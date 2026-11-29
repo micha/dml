@@ -212,6 +212,15 @@ with tempfile.TemporaryDirectory() as tmp:
     timeout: replay_timeout,
   )
 
+  test(
+    'filesystem-sync', python,
+    args: ['-B', files('tests/run_filesystem_sync.py'), quint.full_path(), files('examples/filesystem_sync.py'),
+           lmdb_inventory, files('spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
   recorded_calls_modules = files('spec/recorded_calls_fixtures.qnt', 'spec/recorded_calls_stored_histories.qnt',
                                  'spec/recorded_calls_outbound_histories.qnt')
   test(

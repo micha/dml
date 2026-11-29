@@ -202,7 +202,7 @@ static dml_status export_bundle(dml_repo *repo, const dml_object_id *root, const
   if (status != DML_OK) return status;
   dml_object_id selected;
   if (ref_name != NULL) {
-    status = dml_txn_read_head_id(txn, *ref_name, &selected, error);
+    status = dml_txn_read_ref_id(txn, NULL, *ref_name, &selected, error);
     root = &selected;
   }
   export_walk walk = {.size = BUNDLE_HEADER_SIZE, .next_offset = BUNDLE_HEADER_SIZE};
@@ -326,6 +326,7 @@ typedef struct {
   dml_bytes name;
   bool guarded;
   const dml_object_id *expected;
+  const dml_bytes *remote; /* NULL selects a head; otherwise receive as fetch. */
 } bundle_ref;
 
 /* As in validate_closure, visit referrers before dependencies. This subset
@@ -354,7 +355,7 @@ static dml_status require_old_closure(dml_txn *txn, bundle_index *index, size_t 
 static dml_status check_expected(dml_txn *txn, bundle_index *index, const bundle_ref *ref,
                                  dml_error *error) {
   dml_object_id actual;
-  dml_status status = dml_txn_read_head_id(txn, ref->name, &actual, error);
+  dml_status status = dml_txn_read_ref_id(txn, ref->remote, ref->name, &actual, error);
   if (status == DML_NOT_FOUND && ref->expected == NULL) {
     dml_error_clear(error);
     return DML_OK;
@@ -367,8 +368,13 @@ static dml_status check_expected(dml_txn *txn, bundle_index *index, const bundle
   /* Only a commit can refer to another commit, and only through its parents.
    * Thus commit membership in the exact closure proves all-parent ancestry. */
   size_t old = index_find(index, DML_REC_COMMIT, &actual);
-  if (old == SIZE_MAX) return fail(error, DML_INVALID_STATE, "destination ref would not fast-forward");
-  return require_old_closure(txn, index, old, error);
+  if (old != SIZE_MAX) return require_old_closure(txn, index, old, error);
+  if (ref->remote == NULL) return fail(error, DML_INVALID_STATE, "destination ref would not fast-forward");
+  /* A tracking ref can record a rewind or divergence. If its former tip is
+   * outside the incoming closure, only validate that tip and its direct links. */
+  status = dml_txn_validate_ref_target(txn, &actual, error);
+  if (status == DML_NOT_FOUND) return fail(error, DML_INTEGRITY_ERROR, "tracking ref has a missing target or dependency");
+  return status;
 }
 
 static dml_status store_bundle(dml_repo *repo, bundle_index *index,
@@ -391,8 +397,7 @@ static dml_status store_bundle(dml_repo *repo, bundle_index *index,
     }
   }
   if (status == DML_OK && ref != NULL) {
-    status = replacing ? dml_txn_ref_update(txn, ref->name, root, error)
-                       : dml_txn_ref_create(txn, ref->name, root, error);
+    status = dml_txn_write_ref(txn, ref->remote, ref->name, root, !replacing, error);
   }
   if (status == DML_OK) return dml_txn_commit(&txn, error);
   dml_txn_abort(&txn);
@@ -406,7 +411,10 @@ static dml_status import_bundle(dml_repo *repo, dml_bytes bundle, const bundle_r
   }
   dml_error_clear(error);
   dml_status status = dml_repo_transfer_ready(repo, error);
-  if (status == DML_OK && ref != NULL) status = dml_name_validate(ref->name, error);
+  if (status == DML_OK && ref != NULL) {
+    status = dml_name_validate(ref->name, error);
+    if (status == DML_OK && ref->remote != NULL) status = dml_name_validate(*ref->remote, error);
+  }
   if (status != DML_OK) return status;
   bundle_index index = {0};
   dml_object_id root;
@@ -432,5 +440,12 @@ dml_status dml_repo_import_commit_expected(dml_repo *repo, dml_bytes bundle, dml
                                            const dml_object_id *expected, dml_object_id *out,
                                            dml_error *error) {
   const bundle_ref ref = {.name = ref_name, .guarded = true, .expected = expected};
+  return import_bundle(repo, bundle, &ref, out, error);
+}
+
+dml_status dml_repo_import_commit_tracking(dml_repo *repo, dml_bytes bundle, dml_bytes remote,
+                                           dml_bytes ref_name, const dml_object_id *expected,
+                                           dml_object_id *out, dml_error *error) {
+  const bundle_ref ref = {.name = ref_name, .guarded = true, .expected = expected, .remote = &remote};
   return import_bundle(repo, bundle, &ref, out, error);
 }

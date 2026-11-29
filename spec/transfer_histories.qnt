@@ -19,6 +19,10 @@ module transfer_histories {
   pure def exportRef(repo: str, ref: str, alias: str): Request = call("repo_export_ref", List(repo, ref, alias))
   pure def publish(bundle: str, ref: str, expected: str, id: str): Request =
     call("repo_import_commit_expected", List("dest", bundle, ref, expected, id))
+  pure def receive(bundle: str, remote: str, ref: str, expected: str, id: str): Request =
+    call("repo_import_commit_tracking", List("dest", bundle, remote, ref, expected, id))
+  pure def readTracking(txn: str, remote: str, ref: str, id: str): Request =
+    call("txn_tracking_ref_get", List(txn, remote, ref, id))
   pure def collect(repo: str): List[Request] = List(begin(repo, "write", "collect"),
     call("txn_collect_garbage", List("collect")), commit("collect"))
   pure def fetch(txn: str, kind: str, id: str, packed: str): Request =
@@ -119,6 +123,24 @@ module transfer_histories {
       publish("candidate", "incoming", "oldHead", "fastForward"), importBundle("dest", "divergent", "dangling")))
     .concat(collect("dest")).concat(snapshot("incoming", true)).concat(snapshot("main", false)).concat(finish)
 
+  pure val trackingPublication = seedBoth.concat(List(
+    exportRef("source", "pinned", "candidate"), exportBundle("source", "oldHead", "prior"),
+    begin("dest", "read", "busy"), readTracking("busy", "origin", "main", "noTracking"),
+    readTracking("busy", "bad/name", "main", "badTrackingLookup"),
+    receive("candidate", "origin", "main", "none", "busyFetch"), abort("busy"),
+    receive("candidate", "bad/name", "main", "none", "invalidRemote"),
+    receive("candidate", "origin", "bad/name", "none", "invalidTrackingName"),
+    receive("candidate", "origin", "main", "none", "trackingCreated"),
+    receive("candidate", "origin", "main", "root", "trackingSameTip"),
+    receive(thin, "origin", "main", "root", "thinFetch"),
+    receive("prior", "origin", "main", "oldHead", "staleRewind"),
+    receive("prior", "origin", "main", "root", "rewound")))
+    .concat(integrity("dest")).concat(collect("dest")).concat(reopen("dest"))
+    .concat(List(begin("dest", "read", "tracking"), readTracking("tracking", "origin", "main", "fetchedTip"),
+      read("tracking", "main", "unmovedHead")))
+    .concat(decodeCommit("tracking", "fetchedTip", "fetchedView"))
+    .concat(List(abort("tracking"))).concat(finish)
+
   var histories: List[List[Request]]
   action init = histories' = List(
     seedBoth.concat(outbound).concat(List(exportBundle("dest", "imported", "reexported"),
@@ -137,7 +159,8 @@ module transfer_histories {
       exportBundle("dest", "ffffffffffffffffffffffffffffffff", "missingBundle")))
       .concat(badVariants.foldl(List(), (out, fixture) => out.append(importBundle("dest", fixture.packed, fixture.name))))
       .concat(List(importBundle("dest", minimal, "minimal"), importBundle("dest", minimal, "minimalAgain"), close("dest"))),
-    conditionalPublication
+    conditionalPublication,
+    trackingPublication
   )
   action step = histories' = histories
 }

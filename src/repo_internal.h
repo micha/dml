@@ -5,9 +5,13 @@
 
 dml_status dml_repo_transfer_ready(dml_repo *repo, dml_error *error);
 
-/* Read only the ref row, not its target; NOT_FOUND means the row is absent. */
-dml_status dml_txn_read_head_id(dml_txn *txn, dml_bytes name, dml_object_id *out,
-                                dml_error *error);
+/* NULL remote selects a head; otherwise the pair selects a tracking ref.
+ * Read only the row: NOT_FOUND means the row is absent. */
+dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
+                               dml_object_id *out, dml_error *error);
+dml_status dml_txn_validate_ref_target(dml_txn *txn, const dml_object_id *id, dml_error *error);
+dml_status dml_txn_write_ref(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
+                              const dml_object_id *target, bool create, dml_error *error);
 
 /* Compare with a validated bundle frame without creating or replacing a row.
  * Missing or differing bytes are repository integrity failures. */
@@ -18,9 +22,11 @@ dml_status dml_txn_require_stored_object(dml_txn *txn, dml_record_type type,
 /* Visit the current transaction view in the required mode. Type is zero for
  * an unrecognized key; otherwise suffix follows the object/ref prefix. Bytes
  * are borrowed until the next update or transaction end, including after the
- * cursor closes. The visitor must not update the transaction. */
+ * cursor closes. valid_ref_name applies only to ref rows and accounts for the
+ * namespace. The visitor must not update the transaction. */
 typedef dml_status (*dml_entry_visitor)(void *context, dml_record_type type,
-                                        dml_bytes suffix, dml_bytes record, dml_error *error);
+                                        dml_bytes suffix, dml_bytes record, bool valid_ref_name,
+                                        dml_error *error);
 dml_status dml_txn_scan_entries(dml_txn *txn, dml_txn_mode mode, dml_entry_visitor visitor,
                                  void *context, dml_error *error);
 

@@ -18,7 +18,8 @@ persist immutable objects and atomically create, update, or release refs to comm
   graph scan from ref roots.
 - [transfer.h](../include/dml/transfer.h): buffered commit export/import with an
   exact dependency closure, [atomic staging](spec-next/transfer.md#atomic-staging),
-  and [guarded fast-forward publication](spec-next/transfer.md#guarded-publication).
+  and guarded receive for [push](spec-next/transfer.md#guarded-publication) and
+  [fetch](spec-next/transfer.md#guarded-tracking-receive).
 
 xxHash, LMDB, utf8proc, and uriparser are private dependencies of the [C library](../README.md#install-and-link-the-c-library).
 The [LMDB entity diagram](lmdb-entity-diagram.html) shows the implemented storage model.

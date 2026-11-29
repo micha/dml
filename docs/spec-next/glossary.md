@@ -107,7 +107,12 @@ not the computational data flow represented inside DAGs.
 
 A mutable, repository-scoped named pointer to a commit. Moving a ref does not mutate
 the target commit. A branch head or an execution publication ref is a use of a ref;
-exact ref categories and namespaces remain open.
+see [local refs](repository.md#refs) for the implemented namespaces.
+
+### Tracking ref
+
+A local ref that remembers a fetched tip for one remote label and head name. It
+is not a live pointer and does not move a local head. See [tracking refs](repository.md#tracking-refs).
 
 ### Repository
 

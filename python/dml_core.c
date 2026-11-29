@@ -557,6 +557,18 @@ static PyObject *txn_ref_get(PyObject *self, PyObject *args) {
   return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
 }
 
+static PyObject *txn_tracking_ref_get(PyObject *self, PyObject *args) {
+  PyObject *capsule, *remote_obj, *name_obj;
+  if (!PyArg_ParseTuple(args, "OOO:txn_tracking_ref_get", &capsule, &remote_obj, &name_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes remote, name;
+  if (handle == NULL || !read_bytes(remote_obj, &remote) || !read_bytes(name_obj, &name)) return NULL;
+  dml_object_id id;
+  dml_error error = {0};
+  dml_status status = dml_txn_tracking_ref_get(handle->txn, remote, name, &id, &error);
+  return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
+}
+
 static PyObject *object_decode(PyObject *self, PyObject *record) {
   dml_bytes packed;
   if (!read_bytes(record, &packed)) return NULL;
@@ -628,34 +640,33 @@ static PyObject *repo_import_commit(PyObject *self, PyObject *args) {
   return output_result(status, id_bytes(&root));
 }
 
-static PyObject *repo_export_ref(PyObject *self, PyObject *args) {
+#endif
+
+static PyObject *export_result(PyObject *self, dml_status status, dml_buffer *packed, dml_error *error) {
+#ifdef DML_PRIVATE_REPLAY
   (void)self;
+  (void)error;
+  return output_result(status, take_buffer(packed));
+#else
+  if (status != DML_OK) {
+    dml_buffer_free(packed);
+    return raise_status(self, status, error);
+  }
+  return take_buffer(packed);
+#endif
+}
+
+static PyObject *repo_export_ref(PyObject *self, PyObject *args) {
   PyObject *capsule, *name_obj;
   if (!PyArg_ParseTuple(args, "OO:repo_export_ref", &capsule, &name_obj)) return NULL;
   repo_handle *repo = get_repo(capsule);
   dml_bytes name;
   if (repo == NULL || !read_bytes(name_obj, &name)) return NULL;
   dml_buffer packed = {0};
-  dml_status status = dml_repo_export_ref(repo->repo, name, &packed, NULL);
-  return output_result(status, take_buffer(&packed));
+  dml_error error = {0};
+  dml_status status = dml_repo_export_ref(repo->repo, name, &packed, &error);
+  return export_result(self, status, &packed, &error);
 }
-
-static PyObject *repo_import_commit_expected(PyObject *self, PyObject *args) {
-  (void)self;
-  PyObject *capsule, *bundle_obj, *name_obj, *expected_obj;
-  if (!PyArg_ParseTuple(args, "OOOO:repo_import_commit_expected",
-                        &capsule, &bundle_obj, &name_obj, &expected_obj)) return NULL;
-  repo_handle *repo = get_repo(capsule);
-  dml_bytes bundle, name;
-  dml_object_id expected, root;
-  if (repo == NULL || !read_bytes(bundle_obj, &bundle) || !read_bytes(name_obj, &name) ||
-      (expected_obj != Py_None && !read_id(expected_obj, &expected))) return NULL;
-  memset(root.bytes, 0xa5, sizeof(root.bytes));
-  dml_status status = dml_repo_import_commit_expected(repo->repo, bundle, name,
-      expected_obj == Py_None ? NULL : &expected, &root, NULL);
-  return output_result(status, id_bytes(&root));
-}
-#endif
 
 static PyObject *repo_export_commit(PyObject *self, PyObject *args) {
   PyObject *capsule, *root_obj;
@@ -666,25 +677,18 @@ static PyObject *repo_export_commit(PyObject *self, PyObject *args) {
   dml_buffer packed = {0};
   dml_error error = {0};
   dml_status status = dml_repo_export_commit(repo->repo, &root, &packed, &error);
-#ifdef DML_PRIVATE_REPLAY
-  (void)self;
-  return output_result(status, take_buffer(&packed));
-#else
-  if (status != DML_OK) {
-    dml_buffer_free(&packed);
-    return raise_status(self, status, &error);
-  }
-  return take_buffer(&packed);
-#endif
+  return export_result(self, status, &packed, &error);
 }
 
-static PyObject *repo_import_commit_staged(PyObject *self, PyObject *args) {
-  PyObject *capsule, *bundle_obj, *name_obj;
-  if (!PyArg_ParseTuple(args, "OOO:repo_import_commit_staged", &capsule, &bundle_obj, &name_obj)) return NULL;
+static PyObject *import_to_ref(PyObject *self, PyObject *capsule, PyObject *bundle_obj,
+                               PyObject *remote_obj, PyObject *name_obj, PyObject *expected_obj) {
   repo_handle *repo = get_repo(capsule);
-  dml_bytes bundle, name;
-  if (repo == NULL || !read_bytes(bundle_obj, &bundle) || !read_bytes(name_obj, &name)) return NULL;
-  dml_object_id root;
+  dml_bytes bundle, remote, name;
+  dml_object_id expected, root;
+  if (repo == NULL || !read_bytes(bundle_obj, &bundle) || !read_bytes(name_obj, &name) ||
+      (remote_obj != NULL && !read_bytes(remote_obj, &remote)) ||
+      (expected_obj != NULL && expected_obj != Py_None && !read_id(expected_obj, &expected))) return NULL;
+  const dml_object_id *guard = expected_obj == NULL || expected_obj == Py_None ? NULL : &expected;
   dml_error error = {0};
 #ifdef DML_PRIVATE_REPLAY
   memset(root.bytes, 0xa5, sizeof(root.bytes));
@@ -693,7 +697,14 @@ static PyObject *repo_import_commit_staged(PyObject *self, PyObject *args) {
   PyObject *result = PyBytes_FromStringAndSize(NULL, sizeof(root.bytes));
   if (result == NULL) return NULL;
 #endif
-  dml_status status = dml_repo_import_commit_staged(repo->repo, bundle, name, &root, &error);
+  dml_status status;
+  if (remote_obj != NULL) {
+    status = dml_repo_import_commit_tracking(repo->repo, bundle, remote, name, guard, &root, &error);
+  } else if (expected_obj != NULL) {
+    status = dml_repo_import_commit_expected(repo->repo, bundle, name, guard, &root, &error);
+  } else {
+    status = dml_repo_import_commit_staged(repo->repo, bundle, name, &root, &error);
+  }
 #ifdef DML_PRIVATE_REPLAY
   (void)self;
   return output_result(status, id_bytes(&root));
@@ -705,6 +716,26 @@ static PyObject *repo_import_commit_staged(PyObject *self, PyObject *args) {
   memcpy(PyBytes_AS_STRING(result), root.bytes, sizeof(root.bytes));
   return result;
 #endif
+}
+
+static PyObject *repo_import_commit_staged(PyObject *self, PyObject *args) {
+  PyObject *capsule, *bundle_obj, *name_obj;
+  if (!PyArg_ParseTuple(args, "OOO:repo_import_commit_staged", &capsule, &bundle_obj, &name_obj)) return NULL;
+  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, NULL);
+}
+
+static PyObject *repo_import_commit_expected(PyObject *self, PyObject *args) {
+  PyObject *capsule, *bundle_obj, *name_obj, *expected_obj;
+  if (!PyArg_ParseTuple(args, "OOOO:repo_import_commit_expected",
+                        &capsule, &bundle_obj, &name_obj, &expected_obj)) return NULL;
+  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, expected_obj);
+}
+
+static PyObject *repo_import_commit_tracking(PyObject *self, PyObject *args) {
+  PyObject *capsule, *bundle_obj, *remote_obj, *name_obj, *expected_obj;
+  if (!PyArg_ParseTuple(args, "OOOOO:repo_import_commit_tracking",
+                        &capsule, &bundle_obj, &remote_obj, &name_obj, &expected_obj)) return NULL;
+  return import_to_ref(self, capsule, bundle_obj, remote_obj, name_obj, expected_obj);
 }
 
 static PyObject *txn_collect_garbage(PyObject *self, PyObject *capsule) {
@@ -862,6 +893,7 @@ static PyMethodDef methods[] = {
   {"txn_ref_create", txn_ref_create, METH_VARARGS, NULL},
   {"txn_ref_update", txn_ref_update, METH_VARARGS, NULL},
   {"txn_ref_get", txn_ref_get, METH_VARARGS, NULL},
+  {"txn_tracking_ref_get", txn_tracking_ref_get, METH_VARARGS, NULL},
   {"object_decode", object_decode, METH_O, NULL},
   {"object_view_parent", object_view_parent, METH_VARARGS, NULL},
   {"object_view_entry", object_view_entry, METH_VARARGS, NULL},
@@ -871,12 +903,13 @@ static PyMethodDef methods[] = {
   {"datum_members", datum_members, METH_O, NULL},
   {"txn_lookup_node", txn_lookup_node, METH_VARARGS, NULL},
   {"repo_export_commit", repo_export_commit, METH_VARARGS, NULL},
+  {"repo_export_ref", repo_export_ref, METH_VARARGS, NULL},
   {"repo_import_commit_staged", repo_import_commit_staged, METH_VARARGS, NULL},
+  {"repo_import_commit_expected", repo_import_commit_expected, METH_VARARGS, NULL},
+  {"repo_import_commit_tracking", repo_import_commit_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},
 #ifdef DML_PRIVATE_REPLAY
   {"repo_import_commit", repo_import_commit, METH_VARARGS, NULL},
-  {"repo_export_ref", repo_export_ref, METH_VARARGS, NULL},
-  {"repo_import_commit_expected", repo_import_commit_expected, METH_VARARGS, NULL},
   {"txn_check_integrity", txn_check_integrity, METH_O, NULL},
 #endif
   {NULL, NULL, 0, NULL},

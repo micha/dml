@@ -51,10 +51,10 @@ static bool record_has_type(dml_bytes record, dml_record_type type) {
   return record.len >= 8 && dml_read_u16_le(record.data + 6) == type;
 }
 
-static dml_status collect_ref(integrity_scan *scan, dml_bytes name, dml_bytes target,
+static dml_status collect_ref(integrity_scan *scan, bool valid_name, dml_bytes target,
                               dml_error *error) {
   scan->report.refs++;
-  if (target.len != DML_OBJECT_ID_SIZE || dml_name_validate(name, NULL) != DML_OK) {
+  if (!valid_name || target.len != DML_OBJECT_ID_SIZE) {
     scan->report.broken_refs++;
     return DML_OK;
   }
@@ -95,7 +95,7 @@ static dml_status collect_object(integrity_scan *scan, dml_record_type type, dml
 }
 
 static dml_status collect_entry(void *context, dml_record_type type, dml_bytes suffix,
-                                dml_bytes record, dml_error *error) {
+                                dml_bytes record, bool valid_ref_name, dml_error *error) {
   integrity_scan *scan = context;
   switch (type) {
     case DML_REC_META:
@@ -105,7 +105,7 @@ static dml_status collect_entry(void *context, dml_record_type type, dml_bytes s
       }
       return DML_OK;
     case DML_REC_REF:
-      return collect_ref(scan, suffix, record, error);
+      return collect_ref(scan, valid_ref_name, record, error);
     case DML_REC_DATUM:
     case DML_REC_NODE:
     case DML_REC_DAG:

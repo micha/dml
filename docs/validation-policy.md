@@ -16,9 +16,10 @@ reachability checks, and explicit transactional garbage collection. It also runs
 [independent interpreter conformance](../tests/README.md#interpreter-conformance),
 public Python boundary and lifetime replay, native integrity and collection
 fault checks, native transfer boundary and fault checks, and separate Quint
-workflow checks against the C handoff and Python recorded examples, including
-versioned built-ins, composed node calls, closure-bound dependencies,
-captured ordinary calls, and implementation-bound reuse.
+workflow checks against the C handoff and Python examples. These cover
+filesystem push and fetch, versioned built-ins, composed node calls,
+closure-bound dependencies, captured ordinary calls, and implementation-bound
+reuse.
 
 Without `--quint`, the command only compiles the C core; that does not validate
 runtime behavior. See [Quint behavior checks](../README.md#quint-behavior-checks)

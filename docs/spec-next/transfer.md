@@ -19,7 +19,7 @@ refers to them. The final frame MUST be the commit named in the bundle header.
   stored packed bytes and object IDs. Export of unchanged objects under the same
   root is deterministic; a particular order among independent frames is not a
   wire requirement. Missing or invalid dependencies cause export to fail.
-- `dml_repo_export_ref()` resolves a local ref and exports the exact same
+- `dml_repo_export_ref()` resolves a local head and exports the exact same
   bundle from that read transaction. Later changes to the source ref or
   collection of its old objects do not change the exported bytes. The bundle
   header identifies the selected commit. An absent ref is distinct from a
@@ -73,8 +73,23 @@ stored closure, then returns the root ID without writing anything.
 
 A successful publication leaves the new ref retaining the complete bundle
 closure. A rejection leaves the destination and the returned root ID slot
-unchanged by this call. Only the named ref can be created or updated. These
-operations do not implement a remote transport, remote tracking, or fetch.
+unchanged by this call. Only the named head can be created or updated.
+
+### Guarded tracking receive
+
+`dml_repo_import_commit_tracking()` is the receiving operation for fetch. It
+uses the same bundle validation, expectation check and atomicity as guarded
+publication, but it MUST create or update only the [tracking ref](repository.md#tracking-refs)
+for the supplied `(remote, name)` pair. A matching expectation allows the new
+tip to be an ancestor of the old tip or to have divergent history. A tracking
+ref does not affect the head of the same name.
+
+When the old tip is in the bundle, its complete local closure MUST already
+match the bundle, as for guarded publication. Otherwise the old tip and its
+direct references MUST pass ordinary ref target validation before insertion;
+the receiver does not walk the old tip's full closure in that case. A valid
+same-tip receive with a matching expectation MUST return the ID without writing.
+There is no deletion on a missing source ref: export fails before receive.
 
 ## Binary format version 1
 
@@ -110,7 +125,7 @@ origin or authenticity.
 
 | Condition | Status |
 | --- | --- |
-| Null required argument, nonempty export output, or invalid ref name | `invalid_argument` |
+| Null required argument, nonempty export output, or invalid ref name or remote label | `invalid_argument` |
 | Active repository transaction, existing staging ref, mismatched publication expectation, or non-fast-forward publication | `invalid_state` |
 | Wrong bundle magic/version or nonzero frame reserved field | `invalid_header` |
 | Truncation, invalid framing length/count, size limit, or trailing bytes | `invalid_bounds` |
@@ -118,7 +133,7 @@ origin or authenticity.
 | Incorrect frame ID or final commit ID differing from the header | `integrity_error` |
 | Duplicate, absent, misordered, or unrelated frame; final frame is not a commit | `invalid_payload` |
 | Absent source ref, or missing stored object during export by commit ID | `not_found` |
-| Malformed ref value, missing object in the selected source ref's closure, or missing or differing bytes in the matched old tip's closure during guarded publication | `integrity_error` |
+| Malformed ref value, missing object in the selected source ref's closure, missing or differing bytes in a required old tip's closure, or missing matched tracking tip or direct dependency outside the bundle | `integrity_error` |
 
 Packed-record and repository failures otherwise preserve their underlying status
 (for example `map_full` on import). Apart from the order of checks specified

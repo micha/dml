@@ -9,7 +9,7 @@
 dml_status dml_repo_export_commit(dml_repo *repo, const dml_object_id *root,
                                   dml_buffer *out, dml_error *error);
 
-/* Resolve a local ref and export its commit from the same read snapshot.
+/* Resolve a head and export its commit from the same read snapshot.
  * Uses the same handle and output rules as export by ID. A missing ref returns
  * DML_NOT_FOUND; a present ref with missing objects returns DML_INTEGRITY_ERROR. */
 dml_status dml_repo_export_ref(dml_repo *repo, dml_bytes ref_name,
@@ -36,5 +36,15 @@ dml_status dml_repo_import_commit_staged(dml_repo *repo, dml_bytes bundle, dml_b
 dml_status dml_repo_import_commit_expected(dml_repo *repo, dml_bytes bundle, dml_bytes ref_name,
                                            const dml_object_id *expected, dml_object_id *out,
                                            dml_error *error);
+
+/* Import and publish to a tracking ref, not a local head. NULL expected
+ * requires an absent tracking ref; otherwise the stored tip must match.
+ * Unlike push, this allows a rewind or divergence. An existing tip in the
+ * bundle must already have a matching local closure; one outside the bundle
+ * is checked with its direct references. Same-tip receive writes nothing.
+ * Uses the same handle, output and component name rules as the above. */
+dml_status dml_repo_import_commit_tracking(dml_repo *repo, dml_bytes bundle, dml_bytes remote,
+                                           dml_bytes ref_name, const dml_object_id *expected,
+                                           dml_object_id *out, dml_error *error);
 
 #endif

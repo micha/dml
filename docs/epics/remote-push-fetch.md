@@ -1,9 +1,10 @@
 # Epic: Remote push and fetch
 
 **Status: In progress.** This is a work plan, not an API or implementation
-contract. The push-side C primitives are implemented; the tracking ref,
-filesystem workflow, and network transport are not. See the [as-built transfer
-contract](../spec-next/transfer.md) and the [historical remotes draft](../spec/remotes.md).
+contract. The filesystem push/fetch slice is implemented and replayed in Quint;
+network transport is next. See the [as-built transfer contract](../spec-next/transfer.md),
+the [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories),
+and the [historical remotes draft](../spec/remotes.md).
 
 ## Goal
 
@@ -31,8 +32,9 @@ conditional import and publication in one destination write transaction.
   is not an absent ref. A valid same-tip push with a matching expectation is a
   no-op; it does not bypass the expectation check.
 - **Fetch:** Update only the tracking ref for the selected remote and ref. If
-  the source ref is missing, report that without deleting local state. The
-  tracking-ref layout and whether fetch accepts remote rewinds are open.
+  the source ref is missing, report that without deleting local state.
+  The [tracking namespace](../spec-next/repository.md#tracking-refs) is separate
+  from heads. A matching expectation permits remote rewinds and divergence.
 
 The receiving DML core owns repository checks and publication. Transport moves
 requests and bundles; it does not decide ancestry or hold a repository write
@@ -41,16 +43,17 @@ its sender or transfer resources referenced by URI.
 
 ## Delivery and evidence
 
-1. **Model conditional receive.** Use [Quint/TLC](../validation-policy.md#design-with-tlc-validate-implementation-with-replay)
+1. **Model conditional receive (done).** Use [Quint/TLC](../validation-policy.md#design-with-tlc-validate-implementation-with-replay)
    to model source selection, competing writers, rejected updates, and collection
    around the publication boundary. Include two divergent pushes with the same
    expected tip: at most one publishes, and the loser leaves no new objects.
-2. **Prove the filesystem round trip.** Replay the atomic receive in core tests
-   and push/fetch in a separate workflow test. Cover create, fast-forward through
-   a non-first parent, same tip, divergence, stale expectations in both
-   directions, malformed bundles, and missing source refs. Reopen repositories
-   to verify rollback, unchanged local heads after fetch, and retention through
-   garbage collection.
+2. **Replay the filesystem round trip (done).** Core replay and native tests
+   exercise atomic receive and malformed bundles. The separate
+   [filesystem workflow](../../tests/README.md#process-integration) covers create,
+   fast-forward through a non-first parent, same tip, divergence, rewind, stale
+   expectations in both directions, and missing source refs. It reopens the
+   receiver to verify unchanged local heads and that fetched history survives
+   garbage collection without the source.
 3. **Carry the same operations over one authenticated network transport.** Pick
    the transport and deployment model after the filesystem slice. Test an
    interrupted transfer and a lost reply after publication separately. A lost
@@ -63,7 +66,7 @@ The [Quint model](../../spec/remote_push_fetch_design.qnt) bounds the problem
 to two clients, one destination slot, a separate local head, and a four-commit
 source graph with divergent children and a two-parent descendant. It models
 fetch as compare-and-swap without an ancestry restriction, so a remote rewind
-can be recorded. This is a design candidate, not an implemented fetch rule. It
+can be recorded. This is the policy used by the filesystem slice. The model
 assumes clean storage and atomic transactions; malformed bundles and failed
 commits are abstract rejection cases, not byte-level or native fault checks.
 

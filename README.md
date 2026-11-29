@@ -54,7 +54,7 @@ Pass `DML_QUINT_SCRIPT=` to switch an existing build back to `quint` on `PATH`.
 This builds the test executables in `build/core-check-quint/` and runs
 `quint-refs`, `quint-transfer`, `quint-gc`, `quint-staged-import`,
 `quint-python-binding`, the
-[provenance handoff and recorded workflow integrations](tests/README.md#process-integration),
+[filesystem sync, provenance handoff, and recorded workflow integrations](tests/README.md#process-integration),
 [independent interpreter conformance](tests/README.md#interpreter-conformance),
 and focused native integrity, boundary, and fault tests.
 Quint modules live in [`spec/`](spec/). The [shared trace interpreter](tests/README.md)
@@ -94,6 +94,35 @@ no CLI, C development files, or historical `daggerml` application modules. The
 standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
 [Python contract](docs/spec-next/python.md) for supported operations and an example.
+
+### Push and fetch between filesystem repositories
+
+With the [public binding installed](#install-the-python-binding), use the
+[filesystem sync example](examples/filesystem_sync.py) from the checkout. Both
+repositories must already exist. For example, start with two new paths and use
+`record` to initialize a `main` head in each:
+
+```sh
+python examples/recorded_calls.py record ./local 7 5 3
+python examples/recorded_calls.py record ./peer 2 1 4
+python examples/filesystem_sync.py push ./local main ./peer review absent
+tracked=$(python examples/filesystem_sync.py fetch ./peer main ./local upstream absent)
+python examples/filesystem_sync.py fetch ./peer main ./local upstream "$tracked"
+```
+
+`push SOURCE SOURCE_REF DESTINATION DESTINATION_REF EXPECTED` publishes the
+selected source snapshot to a destination head (`review` in the example).
+`fetch SOURCE SOURCE_REF DESTINATION REMOTE EXPECTED` records the selected
+source head in the destination as a tracking ref (`upstream`, `main`), without
+moving the destination's `main` head. `REMOTE` is a local label, not a URL.
+Read a tracking tip with `core.txn_tracking_ref_get(txn, remote, name)` in a
+read transaction, using `bytes` for the two names.
+
+Pass `absent` to require a new ref, or pass the 32-digit hexadecimal ID of the
+expected destination tip. Both commands print the transferred commit ID on
+success. Neither retries a stale expectation. The [transfer contract](docs/spec-next/transfer.md)
+explains what is accepted by push and fetch. The example passes the bundle in
+memory; it does not configure remotes or use a network transport.
 
 ### Record two composed calls in Python
 

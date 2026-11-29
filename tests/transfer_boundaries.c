@@ -13,6 +13,8 @@
 
 static const char head_key[] = "refs/heads/main";
 static const dml_bytes head = {(const uint8_t *)"main", sizeof("main") - 1};
+static const char tracking_key[] = "refs/remotes/origin/main";
+static const dml_bytes remote = {(const uint8_t *)"origin", sizeof("origin") - 1};
 
 #define CHECK(condition) do { \
   if (!(condition)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); exit(EXIT_FAILURE); } \
@@ -146,6 +148,16 @@ static void guarded_rejected(dml_repo *repo, dml_bytes input, const dml_object_i
   CHECK(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0);
 }
 
+static void tracking_rejected(dml_repo *repo, dml_bytes input, const dml_object_id *expected,
+                              dml_status status) {
+  dml_object_id sentinel;
+  memset(sentinel.bytes, 0xa5, sizeof(sentinel.bytes));
+  dml_object_id out = sentinel;
+  expect(dml_repo_import_commit_tracking(repo, input, remote, head, expected, &out, NULL),
+         status, "rejecting tracking import");
+  CHECK(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0);
+}
+
 static void check_limits(dml_repo *repo, const fixture *oversize) {
   size_t size = HEADER_SIZE + FRAME_SIZE + oversize->packed_bytes.len;
   uint8_t *input = calloc(size, 1);
@@ -245,16 +257,22 @@ static void check_guarded_damage(dml_repo *source, const char *path, const fixtu
   const dml_object_id child = put_object(txn, (dml_object_input){
     .type = DML_REC_COMMIT, .value.commit = {tree, {&base->root, 1}}
   });
+  const dml_object_id sibling = put_object(txn, (dml_object_input){
+    .type = DML_REC_COMMIT, .value.commit.tree = tree
+  });
   OK(dml_txn_ref_update(txn, head, &child, NULL));
   OK(dml_txn_commit(&txn, NULL));
-  dml_buffer advance = {0};
+  dml_buffer advance = {0}, divergent = {0};
   OK(dml_repo_export_ref(source, head, &advance, NULL));
+  OK(dml_repo_export_commit(source, &sibling, &divergent, NULL));
   const dml_bytes child_bundle = {advance.data, advance.len};
+  const dml_bytes sibling_bundle = {divergent.data, divergent.len};
 
   /* A conflicting new commit must roll back the earlier insertion of its tree. */
   raw_row(path, "objects/commits/", &child, conflict, false, 0);
   dml_repo *dest = open_repo(path, false, 0);
   guarded_rejected(dest, child_bundle, &base->root, DML_INTEGRITY_ERROR);
+  tracking_rejected(dest, child_bundle, &base->root, DML_INTEGRITY_ERROR);
   require_head(dest, &base->root);
   OK(dml_repo_close(&dest, NULL));
   raw_row(path, "objects/trees/", &tree, NULL, true, 0);
@@ -268,6 +286,7 @@ static void check_guarded_damage(dml_repo *source, const char *path, const fixtu
   require_head(dest, &base->root);
   guarded_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
   guarded_rejected(dest, child_bundle, &base->root, DML_INTEGRITY_ERROR);
+  tracking_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
   OK(dml_repo_close(&dest, NULL));
   raw_row(path, "objects/datums/", &base->small, NULL, true, 0);
   raw_row(path, "objects/trees/", &tree, NULL, true, 0);
@@ -278,14 +297,50 @@ static void check_guarded_damage(dml_repo *source, const char *path, const fixtu
   dest = open_repo(path, false, 0);
   guarded_rejected(dest, base_bundle, NULL, DML_INVALID_STATE);
   guarded_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
+  tracking_rejected(dest, sibling_bundle, NULL, DML_INVALID_STATE);
+  tracking_rejected(dest, sibling_bundle, &base->root, DML_INTEGRITY_ERROR);
   OK(dml_repo_close(&dest, NULL));
+  raw_row(path, "objects/trees/", &tree, NULL, true, 0);
+  raw_row(path, "objects/commits/", &sibling, NULL, true, 0);
   raw_row(path, "objects/commits/", &base->root, NULL, true, 0);
   raw_row(path, "objects/datums/", &base->small, NULL, true, 0);
   uint8_t head_value[DML_OBJECT_ID_SIZE];
   memcpy(head_value, base->root.bytes, sizeof(head_value));
   const dml_buffer expected_head = {head_value, sizeof(head_value)};
   raw_row(path, head_key, NULL, &expected_head, true, 0);
+  raw_row(path, tracking_key, NULL, &expected_head, true, 0);
   dml_buffer_free(&advance);
+  dml_buffer_free(&divergent);
+}
+
+static void check_malformed_tracking(const char *path, const dml_object_id *root, dml_bytes bundle) {
+  uint8_t raw_target[DML_OBJECT_ID_SIZE];
+  memcpy(raw_target, root->bytes, sizeof(raw_target));
+  const dml_buffer target = {raw_target, sizeof(raw_target)};
+  const dml_buffer wrong_width = {raw_target, 1};
+  raw_row(path, tracking_key, NULL, &wrong_width, false, 0);
+  raw_row(path, "refs/remotes/origin//main", NULL, &target, false, 0);
+  dml_repo *repo = open_repo(path, false, 0);
+  tracking_rejected(repo, bundle, NULL, DML_INTEGRITY_ERROR);
+  dml_txn *txn = NULL;
+  dml_repo_integrity report;
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  dml_object_id out = *root;
+  expect(dml_txn_tracking_ref_get(txn, remote, head, &out, NULL), DML_INTEGRITY_ERROR, "wrong tracking width");
+  CHECK(memcmp(out.bytes, root->bytes, sizeof(out.bytes)) == 0);
+  OK(dml_txn_check_integrity(txn, &report, NULL, NULL, NULL));
+  CHECK(report.refs == 2 && report.broken_refs == 2 && report.invalid_entries == 0);
+  dml_txn_abort(&txn);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  size_t removed = 42;
+  expect(dml_txn_collect_garbage(txn, &removed, NULL), DML_INTEGRITY_ERROR, "broken tracking refs block GC");
+  CHECK(removed == 42);
+  dml_txn_abort(&txn);
+  OK(dml_repo_close(&repo, NULL));
+  raw_row(path, tracking_key, NULL, &wrong_width, true, 3);
+  raw_row(path, "refs/remotes/origin//main", NULL, &target, true, 3);
+  raw_row(path, tracking_key, NULL, NULL, false, 0);
+  raw_row(path, "refs/remotes/origin//main", NULL, NULL, false, 0);
 }
 
 int main(int argc, char **argv) {
@@ -309,6 +364,8 @@ int main(int argc, char **argv) {
   import_rejected(dest, base_bundle, DML_MAP_FULL);
   require_schema_only(dest);
   guarded_rejected(dest, base_bundle, NULL, DML_MAP_FULL);
+  require_schema_only(dest);
+  tracking_rejected(dest, base_bundle, NULL, DML_MAP_FULL);
   require_schema_only(dest);
   expect(dml_repo_export_commit(oversize, &extra_large.root, &empty, NULL), DML_INVALID_BOUNDS, "oversize export");
   CHECK(empty.data == NULL && empty.len == 0);
@@ -335,9 +392,10 @@ int main(int argc, char **argv) {
   OK(dml_repo_close(&dest, NULL));
   raw_row(argv[3], "objects/commits/", &large.root, &conflict, true, 2);
   raw_row(argv[3], "objects/commits/", &large.root, NULL, false, 0);
+  check_malformed_tracking(argv[3], &large.root, base_bundle);
   dest = open_repo(argv[3], false, 0);
   dml_object_id imported;
-  OK(dml_repo_import_commit(dest, base_bundle, &imported, NULL));
+  OK(dml_repo_import_commit_tracking(dest, base_bundle, remote, head, NULL, &imported, NULL));
   CHECK(memcmp(imported.bytes, large.root.bytes, sizeof(imported.bytes)) == 0);
   create_head(dest, &imported);
   OK(dml_repo_close(&dest, NULL));
