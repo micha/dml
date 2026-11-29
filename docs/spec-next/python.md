@@ -58,12 +58,16 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_open(path, create[, map_size])` | Path is `str`, `bytes`, or `os.PathLike`, converted using Python's filesystem encoding before calling C; `create` is `bool`. Returns a repository handle. Omitted or zero `map_size` uses the C default. |
 | `repo_close(repo)` | Consumes the repository handle on success. |
 | `repo_export_commit(repo, root)` | [Bundle bytes](transfer.md#repository-behavior) for the specified commit ID. |
-| `repo_import_commit_staged(repo, bundle, name)` | Imported root commit ID. Accepts bundle `bytes` and [atomically creates](transfer.md#atomic-staging) the named ref; does not replace an existing ref. |
+| `repo_export_ref(repo, name)` | Bundle bytes for the head selected in the export snapshot. |
+| `repo_import_commit_staged(repo, bundle, name)` | Imported root commit ID. Accepts bundle `bytes` and [atomically creates](transfer.md#atomic-staging) the named head; does not replace an existing head. |
+| `repo_import_commit_expected(repo, bundle, name, expected)` | Imported root commit ID from [guarded head publication](transfer.md#guarded-publication). `expected` is the existing commit ID or `None` to require absence. |
+| `repo_import_commit_tracking(repo, bundle, remote, name, expected)` | Imported root commit ID from [guarded tracking receive](transfer.md#guarded-tracking-receive). `expected` is the existing tracking tip ID or `None` to require absence. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
 | `txn_collect_garbage(txn)` | Number of objects removed by [collection](repository.md#explicit-garbage-collection) in the caller's write transaction. The caller still needs to commit. |
 | `txn_ref_create(txn, name, target)`, `txn_ref_update(txn, name, target)`, `txn_ref_delete_expected(txn, name, expected)` | Mutate a ref under the [C ref contract](repository.md#refs). |
-| `txn_ref_get(txn, name)` | Commit ID. |
+| `txn_ref_get(txn, name)` | Local head commit ID. |
+| `txn_tracking_ref_get(txn, remote, name)` | Local [tracking tip](repository.md#tracking-refs) commit ID. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |

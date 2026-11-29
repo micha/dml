@@ -181,6 +181,31 @@ python3 -B tests/run_provenance_handoff.py "$(command -v quint)" \
   spec/handoff_histories.qnt spec/handoff_rules.qnt
 ```
 
+### Filesystem push and fetch
+
+`filesystem-sync` runs the [example command](../README.md#push-and-fetch-between-filesystem-repositories)
+against initialized filesystem repositories. The [workflow histories](../spec/filesystem_sync_histories.qnt)
+cover same-tip, stale and divergent pushes, a second-parent fast-forward,
+tracking isolated by remote and source ref, divergence and rewind on fetch,
+and missing source refs. The sender is moved off its original path before
+collection and readback in the receiver, including through tracking refs.
+
+The [runner](run_filesystem_sync.py) captures process outputs, compares complete
+LMDB key/value inventories on both sides, and reopens the receiver to read ref
+tips, parents, and snapshot values independently of the CLI output. The
+[Quint rules](../spec/filesystem_sync_rules.qnt) check that rejected commands
+leave no residue, fetch leaves the local head unchanged, and the published
+closures still resolve after collection.
+
+To run the workflow against the installed wheel, use the same setup as the
+[public binding replay](#replay-the-public-binding-against-the-installed-wheel):
+
+```sh
+"$consumer_python" -EB "$source/tests/run_filesystem_sync.py" "$(command -v quint)" \
+  "$source/examples/filesystem_sync.py" "$source/build/core-check-quint/lmdb_inventory" \
+  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
+```
+
 ### Recorded calls
 
 The [Python example](../README.md#record-two-composed-calls-in-python) uses the

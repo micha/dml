@@ -75,7 +75,7 @@ dml_status dml_txn_get_object(dml_txn *txn, dml_record_type type,
 /* Exact DAG scope only. Failed lookup is a read failure and does not poison writes. */
 dml_status dml_txn_lookup_node(dml_txn *txn, const dml_object_id *dag,
                                dml_bytes name, dml_object_id *out, dml_error *error);
-/* Ref names use dml_name_validate(). Create never overwrites; update requires
+/* Head names use dml_name_validate(). Create never overwrites; update requires
  * an existing ref. Targets must resolve to commits in this transaction. */
 dml_status dml_txn_ref_create(dml_txn *txn, dml_bytes name, const dml_object_id *target,
                                dml_error *error);
@@ -83,6 +83,11 @@ dml_status dml_txn_ref_update(dml_txn *txn, dml_bytes name, const dml_object_id 
                                dml_error *error);
 dml_status dml_txn_ref_get(dml_txn *txn, dml_bytes name, dml_object_id *out,
                             dml_error *error);
+/* Read the local tracking tip for a (remote, head name) pair, in a separate
+ * namespace from heads. Both components use dml_name_validate(). The read
+ * uses the same target validation and output rules as dml_txn_ref_get(). */
+dml_status dml_txn_tracking_ref_get(dml_txn *txn, dml_bytes remote, dml_bytes name,
+                                    dml_object_id *out, dml_error *error);
 /* Delete only if the stored target ID matches expected. Does not validate or
  * delete objects. Failure poisons a writable transaction, like create/update. */
 dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_object_id *expected,

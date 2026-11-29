@@ -1,0 +1,95 @@
+module filesystem_sync_histories {
+  type Request = { op: str, args: List[str] }
+  type Cell = { kind: str, value: str }
+  type Step = { call: Request, label: str, code: int, diagnostic: List[str],
+    output: List[List[Cell]], source: str, destination: str }
+
+  pure def text(value: str): Cell = { kind: "text", value: value }
+  pure def id(value: str): Cell = { kind: "id", value: value }
+  pure def capture(value: str): Cell = { kind: "capture", value: value }
+  pure def request(op: str, args: List[str]): Step = {
+    call: { op: op, args: args }, label: "ok", code: 0, diagnostic: List(), output: List(),
+    source: "unobserved", destination: "unobserved"
+  }
+  pure def seed(role: str, ref: str, alias: str, value: str, parents: List[str]): Step = {
+    ...request("seed", List(role, ref, alias, value).concat(parents)), output: List(List(capture(alias)))
+  }
+  pure def move(ref: str, alias: str): Step = request("point", List("sender", ref, alias))
+  pure def sync(direction: str, ref: str, target: str, expected: str): Step = {
+    ...request("sync", List(direction, "sender", ref, "receiver", target, expected)), source: "same"
+  }
+  pure def receive(label: str, stepDef: Step, alias: str, destination: str): Step = {
+    ...stepDef, label: label, output: List(List(id(alias))), destination: destination
+  }
+  pure def reject(label: str, stepDef: Step, stage: str, status: str): Step = {
+    ...stepDef, label: label, code: 1, diagnostic: List(stage, status), destination: "same"
+  }
+  pure def push(ref: str, expected: str): Step = sync("push", ref, "main", expected)
+  pure def fetch(ref: str, remote: str, expected: str): Step = sync("fetch", ref, remote, expected)
+  pure val hideSender = { ...request("hide", List("sender")), output: List(List(text("absent"))) }
+  pure def collect(removed: str): Step = {
+    ...request("collect", List("receiver")), output: List(List(text(removed)))
+  }
+  pure def commit(alias: str, value: str, parents: List[str]): List[Cell] =
+    parents.foldl(List(id(alias), text("1"), text("736e617073686f74"), text(value)),
+      (row, parent) => row.append(id(parent)))
+  pure def inspect(label: str, ref: str, remote: str, tip: str, graph: List[List[Cell]]): Step = {
+    ...request("inspect", List("receiver", ref, remote)), label: label, output: List(List(id(tip))).concat(graph)
+  }
+
+  pure val branchHistory = List(
+    seed("sender", "main", "root", "10", List()),
+    seed("sender", "left", "left", "20", List("root")),
+    seed("sender", "right", "right", "30", List("root"))
+  )
+  pure val root = commit("root", "10", List())
+  pure val left = commit("left", "20", List("root"))
+  pure val right = commit("right", "30", List("root"))
+  pure val merge = commit("merge", "40", List("left", "right"))
+  pure val local = commit("local", "99", List())
+
+  pure val pushHistory = branchHistory.concat(List(
+    seed("sender", "merge", "merge", "40", List("left", "right")),
+    reject("push-uninitialized", push("main", "absent"), "destination", "not_found"),
+    request("init_repo", List("receiver")),
+    receive("push-create", push("main", "absent"), "root", "changed"),
+    receive("push-same", push("main", "root"), "root", "same"),
+    reject("push-same-stale", push("main", "absent"), "destination", "invalid_state"),
+    receive("push-fast-forward", push("right", "root"), "right", "changed"),
+    reject("push-divergent", push("left", "right"), "destination", "invalid_state"),
+    reject("push-stale", push("merge", "root"), "destination", "invalid_state"),
+    receive("push-second-parent", push("merge", "right"), "merge", "changed"),
+    reject("push-missing", push("missing", "merge"), "source", "not_found"),
+    hideSender,
+    collect("0"),
+    inspect("push-retained", "main", "", "merge", List(merge, left, right, root))
+  ))
+
+  pure val fetchHistory = branchHistory.concat(List(
+    seed("receiver", "main", "local", "99", List()),
+    move("main", "left"),
+    receive("fetch-create", fetch("main", "origin", "absent"), "left", "changed"),
+    receive("ok", fetch("main", "mirror", "absent"), "left", "changed"),
+    receive("ok", fetch("left", "origin", "absent"), "left", "changed"),
+    move("main", "right"),
+    reject("fetch-stale", fetch("main", "origin", "root"), "destination", "invalid_state"),
+    receive("fetch-divergent", fetch("main", "origin", "left"), "right", "changed"),
+    receive("fetch-same", fetch("main", "origin", "right"), "right", "same"),
+    move("main", "root"),
+    receive("fetch-rewind", fetch("main", "origin", "right"), "root", "changed"),
+    request("unpin", List("sender", "main", "root")),
+    reject("fetch-missing", fetch("main", "origin", "root"), "source", "not_found"),
+    hideSender,
+    collect("5"),
+    inspect("fetch-local-head", "main", "", "local", List(local)),
+    inspect("fetch-retained", "main", "origin", "root", List(root)),
+    inspect("fetch-other-remote", "main", "mirror", "left", List(left, root)),
+    inspect("fetch-other-ref", "left", "origin", "left", List(left, root))
+  ))
+
+  pure val scenarios = List(pushHistory, fetchHistory)
+  var histories: List[List[Request]]
+  action init = histories' = scenarios.foldl(List(), (out, history) =>
+    out.append(history.foldl(List(), (steps, stepDef) => steps.append(stepDef.call))))
+  action step = histories' = histories
+}

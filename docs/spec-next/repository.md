@@ -24,7 +24,9 @@ A repository is an LMDB environment using its main database, with:
 - `objects/datums/<id>`: immutable datum records.
 - `objects/nodes/<id>`, `objects/dags/<id>`, `objects/trees/<id>` and
   `objects/commits/<id>`: the corresponding immutable records.
-- `refs/heads/<name>`: mutable raw 16-byte commit target IDs.
+- `refs/heads/<name>`: mutable raw 16-byte commit target IDs for local heads.
+- `refs/remotes/<remote>/<name>`: mutable raw 16-byte commit target IDs for
+  [tracking refs](#tracking-refs).
 
 `<id>` is 32 lowercase hex bytes. Keys contain the stated bytes without a trailing
 NUL. Ref values are not record envelopes and do not have content identities.
@@ -40,6 +42,11 @@ NUL. Ref values are not record envelopes and do not have content identities.
   interrupted initialization remains eligible for creation.
 - Errors may leave newly created filesystem artifacts; initialization is not an
   atomic filesystem-directory operation.
+
+An older library that predates tracking refs can open a schema-1 repository
+with tracking refs, but its integrity scan reports those rows as unknown keys
+and its garbage collection rejects the repository. Do not downgrade once a
+tracking ref has been created.
 
 The default map size is 64 MiB. A nonzero configured size below 1 MiB is rejected.
 The API exposes no automatic map-growth operation.
@@ -130,8 +137,9 @@ The current lookup scans the packed bindings sequentially.
 
 ## Refs
 
-Ref names MUST satisfy the [ASCII name profile](objects.md#names-and-canonical-ordering).
-The caller supplies a short name such as `main`; storage adds `refs/heads/`.
+The `dml_txn_ref_*()` functions address local heads, including staging refs and
+pins. The caller supplies a short name such as `main`; storage adds `refs/heads/`.
+Names MUST satisfy the [ASCII name profile](objects.md#names-and-canonical-ordering).
 Names are case-sensitive repository data, not filesystem paths.
 
 - `dml_txn_ref_create()` MUST reject an existing ref with `invalid_state`, even if
@@ -160,11 +168,23 @@ A storage transaction can publish an entire snapshot and its ref target atomical
 Moving or deleting a ref does not change historical object bytes or IDs. Update does
 not impose ancestry/fast-forward policy or compare-and-swap semantics.
 
+### Tracking refs
+
+A tracking ref records a locally fetched tip for a `(remote, name)` pair. Both
+components independently MUST satisfy the same ASCII name profile as heads. The
+remote is a caller-supplied local label, not a path, URL, or configured endpoint.
+The two components MUST be supplied separately; a head name cannot address a
+tracking ref.
+
+`dml_txn_tracking_ref_get()` reads the local tracking target in the caller's
+transaction, with the same target validation and result rules as `dml_txn_ref_get()`.
+It does not read the remote repository. Tracking refs are written only through
+[guarded tracking receive](transfer.md#guarded-tracking-receive).
+
 ### Retention roots
 
-Every ref is a retention root, regardless of its name or application role. A head,
-a staging ref such as `incoming`, and a provenance pin such as `result-pin` have the
-same retention semantics: each retains its target commit and the full transitive
+Every ref is a retention root, including local heads, staging refs, provenance
+pins, and tracking refs. Each retains its target commit and the full transitive
 closure of its stored object references, including all parents. An object still
 reachable through another ref remains retained after release. An imported commit
 ID in the caller's memory is not a ref and does not itself retain any objects.

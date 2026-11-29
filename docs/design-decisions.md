@@ -32,6 +32,6 @@ a promise of a new core function or signature.
 
 ## Remote push and fetch
 
-**Status:** Epic started; design open. See the
-[remote push and fetch epic](epics/remote-push-fetch.md) for the proposed scope
-and first validation milestone.
+**Status:** The filesystem slice is implemented. See the [transfer contract](spec-next/transfer.md)
+for current behavior and the [remote push and fetch epic](epics/remote-push-fetch.md)
+for the remaining transport work.

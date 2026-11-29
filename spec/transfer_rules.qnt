@@ -22,6 +22,7 @@ module transfer_rules {
     "incoming" -> "726566732f68656164732f696e636f6d696e67",
     "result-pin" -> "726566732f68656164732f726573756c742d70696e"
   )
+  pure val trackingKey = "726566732f72656d6f7465732f6f726967696e2f6d61696e" // refs/remotes/origin/main
   pure val sentinel = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
   pure val initial: State = { inventories: Map(), open: Set(), repo: "", txn: "", mode: "",
     staged: Map(), poisoned: false, ids: Map(), buffers: Map(), views: Map(), bundles: Map() }
@@ -80,9 +81,12 @@ module transfer_rules {
                     val fixture = variantByPacked.get(value)
                     {status: fixture.status, target: fixture.target}
                   } else {status: "unsupported_request", target: ""}
-      val guarded = op == "repo_import_commit_expected"
+      val tracking = op == "repo_import_commit_tracking"
+      val guarded = tracking or op == "repo_import_commit_expected"
+      val name = if (tracking) args[3] else if (guarded) args[2] else ""
       val status = if (s.repo == repo) "invalid_state"
-        else if (guarded and args[2] == "bad/name") "invalid_argument" else input.status
+        else if (name == "bad/name" or (tracking and args[2] == "bad/name")) "invalid_argument"
+        else input.status
       if (status != "ok") { ...outcome(s, repo, status), value: sentinel }
       else {
         val root = byName.get(input.target)
@@ -93,12 +97,13 @@ module transfer_rules {
         })
         if (not(guarded)) withId(ok(save(s, repo, imported), repo), args[2], root.id)
         else {
-          val key = refKeys.get(args[2])
+          val key = if (tracking) trackingKey else refKeys.get(name)
           val old = lookup(stored, key)
-          val expected = if (args[3] == "none") "" else idOf(s, args[3])
-          if (old != expected or (old != "" and not(needed.contains(byId.get(old).name))))
+          val guard = if (tracking) 4 else 3
+          val expected = if (args[guard] == "none") "" else idOf(s, args[guard])
+          if (old != expected or (not(tracking) and old != "" and not(needed.contains(byId.get(old).name))))
             { ...outcome(s, repo, "invalid_state"), value: sentinel }
-          else withId(ok(save(s, repo, imported.put(key, root.id)), repo), args[4], root.id)
+          else withId(ok(save(s, repo, imported.put(key, root.id)), repo), args[guard+1], root.id)
         }
       }
     }
@@ -123,7 +128,8 @@ module transfer_rules {
     "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30",
     "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48")
 
-  pure def liveRefs(rows: Inventory): Set[str] = refKeys.keys().map(name => refKeys.get(name)).intersect(rows.keys())
+  pure def liveRefs(rows: Inventory): Set[str] =
+    refKeys.keys().map(name => refKeys.get(name)).union(Set(trackingKey)).intersect(rows.keys())
   pure def liveObjects(rows: Inventory): Set[str] = reachable(liveRefs(rows).map(key => byId.get(rows.get(key)).name))
   pure def unreachableObjects(rows: Inventory): List[Object] = {
     val live = liveObjects(rows)
@@ -155,9 +161,13 @@ module transfer_rules {
         if (datum) args[2] else args[3], row.id)
     } else if (Set("txn_ref_create", "txn_ref_update", "txn_ref_delete_expected").contains(op))
       editRef(s, op, args)
-    else if (op == "txn_ref_get") {
-      val id = lookup(s.staged, refKeys.get(args[1]))
-      if (id == "") outcome(s, repo, "not_found") else withId(ok(s, repo), args[2], id)
+    else if (op == "txn_ref_get" or op == "txn_tracking_ref_get") {
+      val tracking = op == "txn_tracking_ref_get"
+      if (tracking and (args[1] == "bad/name" or args[2] == "bad/name")) outcome(s, repo, "invalid_argument")
+      else {
+        val id = lookup(s.staged, if (tracking) trackingKey else refKeys.get(args[1]))
+        if (id == "") outcome(s, repo, "not_found") else withId(ok(s, repo), args[if (tracking) 3 else 2], id)
+      }
     } else if (op == "txn_lookup_node") {
       val dag = byId.get(idOf(s, args[1]))
       val binding = dag.entries.select(entry => entry.name == args[2])
@@ -210,7 +220,8 @@ module transfer_rules {
     } else if (op == "repo_close") ok({ ...s, open: s.open.exclude(Set(args[0])) }, args[0])
     else if (op == "txn_begin" and s.txn == "" and s.open.contains(args[0]))
       ok({ ...s, repo: args[0], mode: args[1], txn: args[2], staged: snapshot(s, args[0]) }, args[0])
-    else if (isExport(op) or Set("repo_import_commit", "repo_import_commit_expected").contains(op)) transfer(s, op, args)
+    else if (isExport(op) or Set("repo_import_commit", "repo_import_commit_expected", "repo_import_commit_tracking").contains(op))
+      transfer(s, op, args)
     else if (Set("object_decode", "datum_decode", "object_view_parent", "object_view_entry").contains(op))
       viewStep(s, op, args)
     else txnStep(s, op, args)
@@ -336,6 +347,28 @@ module transfer_rules {
     }
   }).length() > 0
 
+  pure def trackingRoundTrip(evidence: List[Observation]): bool = evidence.select(row => {
+    val a = row.attempts
+    val receive = "repo_import_commit_tracking"
+    val root = byName.get("root").id
+    val old = byName.get("oldHead").id
+    val thin = variants.select(v => v.name == "thin").head().packed
+    all {
+      has(a, "txn_tracking_ref_get", List("busy", "origin", "main", "noTracking"), "not_found", ""),
+      has(a, receive, List("dest", "candidate", "origin", "main", "none", "busyFetch"), "invalid_state", sentinel),
+      has(a, receive, List("dest", "candidate", "bad/name", "main", "none", "invalidRemote"), "invalid_argument", sentinel),
+      has(a, receive, List("dest", "candidate", "origin", "bad/name", "none", "invalidTrackingName"), "invalid_argument", sentinel),
+      has(a, receive, List("dest", "candidate", "origin", "main", "none", "trackingCreated"), "ok", root),
+      has(a, receive, List("dest", "candidate", "origin", "main", "root", "trackingSameTip"), "ok", root),
+      has(a, receive, List("dest", thin, "origin", "main", "root", "thinFetch"), "invalid_payload", sentinel),
+      has(a, receive, List("dest", "prior", "origin", "main", "oldHead", "staleRewind"), "invalid_state", sentinel),
+      has(a, receive, List("dest", "prior", "origin", "main", "root", "rewound"), "ok", old),
+      hasMatch(a, x => x.op == "txn_collect_garbage" and x.status == "ok" and x.count > 0),
+      has(a, "txn_tracking_ref_get", List("tracking", "origin", "main", "fetchedTip"), "ok", old),
+      has(a, "txn_ref_get", List("tracking", "main", "unmovedHead"), "ok", byName.get("keep").id)
+    }
+  }).length() > 0
+
   pure def coveragePass(evidence: List[Observation], _verdicts: List[List[str]]): bool = {
     val ids = byName
     val allAttempts = evidence.foldl(List(), (out, row) => out.concat(row.attempts))
@@ -375,6 +408,7 @@ module transfer_rules {
       hasMatch(allAttempts, a => a.op == "datum_decode" and a.value == ids.get("fifth").payload),
       roundTrips(evidence),
       guardedRoundTrip(evidence),
+      trackingRoundTrip(evidence),
       rounds
     }
   }

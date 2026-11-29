@@ -30,7 +30,10 @@ stores these objects and mutable refs under local storage transactions. It can
 without writing or [collect unreachable objects explicitly](repository.md#explicit-garbage-collection).
 It can also export self-contained binary commit bundles by ID or local ref and
 import them unpinned, under a new [staging ref](transfer.md#atomic-staging), or
-with [guarded fast-forward publication](transfer.md#guarded-publication).
+with [guarded fast-forward publication](transfer.md#guarded-publication) or
+[guarded tracking receive](transfer.md#guarded-tracking-receive). The
+[filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories)
+uses these operations to exchange one ref between repositories.
 The [public headers](../../include/dml/) define the API, and the
 [entity diagram](../lmdb-entity-diagram.html) shows the implemented storage layout.
 The [Python core binding](python.md) exposes a subset of the local C operations

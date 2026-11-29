@@ -43,6 +43,7 @@ OPERATIONS = {
     "txn_ref_update": Operation(("txn", "name", "id")),
     "txn_ref_delete_expected": Operation(("txn", "name", "id")),
     "txn_ref_get": Operation(("txn", "name"), "id"),
+    "txn_tracking_ref_get": Operation(("txn", "name", "name"), "id"),
     "txn_lookup_node": Operation(("txn", "id", "name"), "id"),
     "object_decode": Operation(("packed",), "view"),
     "object_view_parent": Operation(("view", "int"), "id"),
@@ -53,6 +54,7 @@ OPERATIONS = {
     "repo_import_commit": Operation(("repo", "bundle"), "id", observes_failure=True),
     "repo_import_commit_staged": Operation(("repo", "bundle", "name"), "id", observes_failure=True),
     "repo_import_commit_expected": Operation(("repo", "bundle", "name", "optional_id"), "id", observes_failure=True),
+    "repo_import_commit_tracking": Operation(("repo", "bundle", "name", "name", "optional_id"), "id", observes_failure=True),
     "txn_collect_garbage": Operation(("txn",), "count", observes_failure=True),
     "txn_check_integrity": Operation(("txn",), "integrity"),
 }
