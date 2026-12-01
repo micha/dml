@@ -26,6 +26,14 @@ module filesystem_sync_histories {
   }
   pure def push(ref: str, expected: str): Step = sync("push", ref, "main", expected)
   pure def fetch(ref: str, remote: str, expected: str): Step = sync("fetch", ref, remote, expected)
+  pure def applyTracking(ref: str, selected: str, localHead: str, expected: str): Step = {
+    ...request("apply_tracking", List("origin", ref, selected, localHead, expected)), source: "same"
+  }
+  pure def inspectTracking(label: str, ref: str, selected: str, localHead: str, old: Cell, parents: List[str]): Step = {
+    ...request("inspect_tracking", List("origin", ref, localHead)), label: label, source: "same", destination: "same",
+    output: List(List(text("tracking"), id(selected)), List(text("head"), old))
+      .concat(parents.foldl(List(), (rows, parent) => rows.append(List(text("parent"), id(parent)))))
+  }
   pure val hideSender = { ...request("hide", List("sender")), output: List(List(text("absent"))) }
   pure def collect(removed: str): Step = {
     ...request("collect", List("receiver")), output: List(List(text(removed)))
@@ -87,7 +95,36 @@ module filesystem_sync_histories {
     inspect("fetch-other-ref", "left", "origin", "left", List(left, root))
   ))
 
-  pure val scenarios = List(pushHistory, fetchHistory)
+  pure val applyHistory = branchHistory.concat(List(
+    seed("sender", "merge", "merge", "40", List("left", "right")),
+    request("init_repo", List("receiver")),
+    receive("ok", push("right", "absent"), "right", "changed"),
+    receive("ok", fetch("merge", "origin", "absent"), "merge", "changed"),
+    receive("ok", fetch("left", "mirror", "absent"), "left", "changed"),
+    inspectTracking("inspect-tracking", "merge", "merge", "main", id("right"), List("left", "right")),
+    request("point", List("receiver", "main", "root")),
+    reject("apply-stale-head", applyTracking("merge", "merge", "main", "right"), "apply", "invalid_state"),
+    request("point", List("receiver", "main", "right")),
+    move("merge", "root"),
+    receive("ok", fetch("merge", "origin", "merge"), "root", "changed"),
+    reject("apply-stale-tracking", applyTracking("merge", "merge", "main", "right"), "apply", "invalid_state"),
+    inspectTracking("inspect-rewound", "merge", "root", "main", id("right"), List()),
+    reject("apply-rewind", applyTracking("merge", "root", "main", "right"), "apply", "invalid_state"),
+    move("merge", "merge"),
+    receive("ok", fetch("merge", "origin", "root"), "merge", "changed"),
+    hideSender,
+    inspectTracking("inspect-offline", "merge", "merge", "main", id("right"), List("left", "right")),
+    receive("apply-second-parent", applyTracking("merge", "merge", "main", "right"), "merge", "changed"),
+    receive("apply-same", applyTracking("merge", "merge", "main", "merge"), "merge", "same"),
+    inspectTracking("inspect-unresolved", "merge", "merge", "reviewed", text("unresolved"), List("left", "right")),
+    receive("apply-create", applyTracking("merge", "merge", "reviewed", "absent"), "merge", "changed"),
+    collect("0"),
+    inspect("apply-retained", "main", "", "merge", List(merge, left, right, root)),
+    inspect("apply-tracking-unchanged", "merge", "origin", "merge", List(merge, left, right, root)),
+    inspect("apply-other-tracking-unchanged", "left", "mirror", "left", List(left, root))
+  ))
+
+  pure val scenarios = List(pushHistory, fetchHistory, applyHistory)
   var histories: List[List[Request]]
   action init = histories' = scenarios.foldl(List(), (out, history) =>
     out.append(history.foldl(List(), (steps, stepDef) => steps.append(stepDef.call))))

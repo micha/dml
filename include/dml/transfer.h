@@ -47,4 +47,15 @@ dml_status dml_repo_import_commit_tracking(dml_repo *repo, dml_bytes bundle, dml
                                            dml_bytes ref_name, const dml_object_id *expected,
                                            dml_object_id *out, dml_error *error);
 
+/* Apply an explicitly inspected (remote, tracking_name) to head_name in one
+ * write transaction. Both ref expectations must match their stored IDs;
+ * expected_tracking is required and NULL expected_head requires no head row.
+ * The tracking closure must be intact, and an existing head must be equal to
+ * the tracking tip or reachable through its commit parents. Only the named
+ * head can change; same-tip success and failures leave refs and objects alone.
+ * The repository must have no active transactions. No bundle or transport. */
+dml_status dml_repo_apply_tracking(dml_repo *repo, dml_bytes remote, dml_bytes tracking_name,
+                                   const dml_object_id *expected_tracking, dml_bytes head_name,
+                                   const dml_object_id *expected_head, dml_error *error);
+
 #endif

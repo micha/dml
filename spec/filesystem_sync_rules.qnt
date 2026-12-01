@@ -58,7 +58,10 @@ module filesystem_sync_rules {
   pure val required = Set("push-uninitialized", "push-create", "push-same", "push-same-stale", "push-fast-forward",
     "push-divergent", "push-stale", "push-second-parent", "push-missing", "push-retained", "fetch-create",
     "fetch-stale", "fetch-divergent", "fetch-same", "fetch-rewind", "fetch-missing", "fetch-local-head",
-    "fetch-retained", "fetch-other-remote", "fetch-other-ref")
+    "fetch-retained", "fetch-other-remote", "fetch-other-ref", "inspect-tracking", "apply-stale-head",
+    "apply-stale-tracking", "inspect-rewound", "apply-rewind", "inspect-offline", "apply-second-parent",
+    "apply-same", "inspect-unresolved", "apply-create", "apply-retained", "apply-tracking-unchanged",
+    "apply-other-tracking-unchanged")
   pure def verdictAccepted(verdict: str): bool = verdict == "ok" or required.contains(verdict)
   pure def coveragePass(evidence: List[Observation], verdicts: List[List[str]]): bool = all {
     evidence.length() == scenarios.length(),

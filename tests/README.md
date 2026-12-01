@@ -110,9 +110,11 @@ owner resumes.
   publishes the already captured bundle to a destination ref. It exercises
   absence, same-tip retry, stale expectation, divergence, and a fast-forward
   through the second parent. Reopen and collection checks cover both the
-  published snapshot and an unchanged destination head. See the
-  [design model](../docs/epics/remote-push-fetch.md#design-evidence) for the
-  complementary TLC check. A separate history records and pins a
+  published snapshot and an unchanged destination head. Local apply histories
+  check both guards (even when both current tips are equal), non-first-parent
+  advancement, explicit head creation, rewind and divergence rejection, and
+  exact inventory changes. See the [complementary TLC models](../docs/epics/remote-push-fetch.md#design-evidence).
+  A separate history records and pins a
   result through individual writes, rejects a distinct duplicate pin, returns
   the result, conditionally publishes it, and releases the staging ref with an
   expected target. Integrity reports and exact typed IDs show what the remaining
@@ -123,8 +125,8 @@ owner resumes.
   and last-root collection. The histories exercise ref edits before and after
   collection, partial and full sweeps, explicit abort and poisoned commit.
 - **Native boundary checks:** separate focused tests exercise raw LMDB corruption,
-  map exhaustion, bundle limits and dirty export buffers, and inject allocation
-  and deletion failures. These aren't replay requests and do not emulate core
+  map exhaustion, bundle limits and dirty export buffers. They inject allocation,
+  ref write, commit and deletion failures. These aren't replay requests and do not emulate core
   operations in the adapter.
 
 ## Add a history or operation
@@ -181,14 +183,17 @@ python3 -B tests/run_provenance_handoff.py "$(command -v quint)" \
   spec/handoff_histories.qnt spec/handoff_rules.qnt
 ```
 
-### Filesystem push and fetch
+### Filesystem push, fetch and local apply
 
 `filesystem-sync` runs the [example command](../README.md#push-and-fetch-between-filesystem-repositories)
 against initialized filesystem repositories. The [workflow histories](../spec/filesystem_sync_histories.qnt)
 cover same-tip, stale and divergent pushes, a second-parent fast-forward,
 tracking isolated by remote and source ref, divergence and rewind on fetch,
-and missing source refs. The sender is moved off its original path before
-collection and readback in the receiver, including through tracking refs.
+and missing source refs. A separate history runs local inspect and apply
+with both head and fetch writers between the commands. It checks explicit
+creation, same-tip no-op, rewind rejection, and fast-forward through a second
+parent after the sender is moved off its original path. The runner then
+collects and reads back the receiver's refs and history.
 
 The [runner](run_filesystem_sync.py) captures process outputs, compares complete
 LMDB key/value inventories on both sides, and reopens the receiver to read ref

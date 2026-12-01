@@ -22,7 +22,7 @@ that records fixed calls through this binding.
 - A repository handle permits one active transaction. The binding rejects a
   second begin with `RuntimeError` before calling C; a close with a live
   transaction is rejected by the core without consuming the repository.
-  Bundle export and staged import also require a handle without a live
+  Bundle export, import, and local apply require a handle without a live
   transaction; they do not consume the handle.
 - A live transaction keeps its repository alive. `txn_commit` consumes the
   transaction on C success or failure, including when a read or poisoned
@@ -62,6 +62,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_commit_staged(repo, bundle, name)` | Imported root commit ID. Accepts bundle `bytes` and [atomically creates](transfer.md#atomic-staging) the named head; does not replace an existing head. |
 | `repo_import_commit_expected(repo, bundle, name, expected)` | Imported root commit ID from [guarded head publication](transfer.md#guarded-publication). `expected` is the existing commit ID or `None` to require absence. |
 | `repo_import_commit_tracking(repo, bundle, remote, name, expected)` | Imported root commit ID from [guarded tracking receive](transfer.md#guarded-tracking-receive). `expected` is the existing tracking tip ID or `None` to require absence. |
+| `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
 | `txn_collect_garbage(txn)` | Number of objects removed by [collection](repository.md#explicit-garbage-collection) in the caller's write transaction. The caller still needs to commit. |

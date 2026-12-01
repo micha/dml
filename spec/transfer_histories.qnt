@@ -23,6 +23,8 @@ module transfer_histories {
     call("repo_import_commit_tracking", List("dest", bundle, remote, ref, expected, id))
   pure def readTracking(txn: str, remote: str, ref: str, id: str): Request =
     call("txn_tracking_ref_get", List(txn, remote, ref, id))
+  pure def applyTracking(remote: str, tracked: str, selected: str, ref: str, expected: str): Request =
+    call("repo_apply_tracking", List("dest", remote, tracked, selected, ref, expected))
   pure def collect(repo: str): List[Request] = List(begin(repo, "write", "collect"),
     call("txn_collect_garbage", List("collect")), commit("collect"))
   pure def fetch(txn: str, kind: str, id: str, packed: str): Request =
@@ -141,6 +143,39 @@ module transfer_histories {
     .concat(decodeCommit("tracking", "fetchedTip", "fetchedView"))
     .concat(List(abort("tracking"))).concat(finish)
 
+  pure val trackingApply = seedBoth.concat(List(
+    exportRef("source", "pinned", "candidate"), exportBundle("source", "oldHead", "prior"),
+    applyTracking("origin", "main", "oldHead", "incoming", "none"),
+    applyTracking("bad/name", "main", "oldHead", "incoming", "none"),
+    applyTracking("origin", "bad/name", "oldHead", "incoming", "none"),
+    applyTracking("origin", "main", "oldHead", "bad/name", "none"),
+    receive("prior", "origin", "main", "none", "oldTracking"),
+    begin("dest", "read", "busy"), applyTracking("origin", "main", "oldHead", "incoming", "none"), abort("busy"),
+    applyTracking("origin", "main", "oldHead", "incoming", "none"),
+    receive("candidate", "origin", "main", "oldHead", "newTracking"),
+    begin("dest", "read", "inspect"), readTracking("inspect", "origin", "main", "inspectedTracking"),
+    read("inspect", "incoming", "inspectedHead"), abort("inspect"),
+    // The head writer wins before apply, even though the two current tips are equal.
+    begin("dest", "write", "competingHead"), update("competingHead", "incoming", "root"), commit("competingHead"),
+    applyTracking("origin", "main", "inspectedTracking", "incoming", "inspectedHead"),
+    begin("dest", "write", "restoreHead"), update("restoreHead", "incoming", "oldHead"), commit("restoreHead"),
+    // The fetch writer also wins before apply and the two current tips again equal.
+    receive("prior", "origin", "main", "root", "rewoundTracking"),
+    applyTracking("origin", "main", "inspectedTracking", "incoming", "oldHead"),
+    applyTracking("origin", "main", "oldHead", "incoming", "oldHead"),
+    receive("candidate", "origin", "main", "oldHead", "fetchedAgain"),
+    applyTracking("origin", "main", "root", "main", "keep"),
+    applyTracking("origin", "main", "root", "incoming", "none"),
+    applyTracking("origin", "main", "root", "pinned", "oldHead"),
+    applyTracking("origin", "main", "root", "incoming", "oldHead"),
+    applyTracking("origin", "main", "root", "incoming", "root"),
+    receive("prior", "origin", "main", "root", "rewoundAgain"),
+    applyTracking("origin", "main", "root", "incoming", "root"),
+    applyTracking("origin", "main", "oldHead", "incoming", "root")))
+    .concat(collect("dest")).concat(snapshot("incoming", true))
+    .concat(List(begin("dest", "read", "afterApply"), readTracking("afterApply", "origin", "main", "stillTracking"),
+      read("afterApply", "main", "oldMain"), abort("afterApply"))).concat(finish)
+
   var histories: List[List[Request]]
   action init = histories' = List(
     seedBoth.concat(outbound).concat(List(exportBundle("dest", "imported", "reexported"),
@@ -160,7 +195,8 @@ module transfer_histories {
       .concat(badVariants.foldl(List(), (out, fixture) => out.append(importBundle("dest", fixture.packed, fixture.name))))
       .concat(List(importBundle("dest", minimal, "minimal"), importBundle("dest", minimal, "minimalAgain"), close("dest"))),
     conditionalPublication,
-    trackingPublication
+    trackingPublication,
+    trackingApply
   )
   action step = histories' = histories
 }

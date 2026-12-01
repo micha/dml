@@ -1,4 +1,4 @@
-"""Observe the filesystem push/fetch command using two real repositories."""
+"""Observe filesystem sync and local apply using real repositories."""
 
 import argparse
 from collections import deque
@@ -35,6 +35,8 @@ class FilesystemHistory:
             "point": self.point,
             "unpin": self.unpin,
             "sync": self.sync,
+            "inspect_tracking": self.inspect_tracking,
+            "apply_tracking": self.apply_tracking,
             "hide": self.hide,
             "collect": self.collect,
             "inspect": self.inspect,
@@ -83,19 +85,37 @@ class FilesystemHistory:
             core.txn_commit(txn)
         return self.evidence("unpin", (role, ref, alias))
 
-    def sync(self, direction, source, ref, destination, target, expected):
-        src, dest = self.repo(source), self.repo(destination)
+    def argument(self, name):
+        return self.ids[name].hex() if name in self.ids else name
+
+    def observed_command(self, op, args, command, src, dest, *, fields=False):
         before_source, before_dest = self.inventory(src), self.inventory(dest)
-        expectation = self.ids[expected].hex() if expected in self.ids else expected
-        result = subprocess.run([sys.executable, "-B", self.example, direction, src, ref, dest, target, expectation],
-                                capture_output=True, text=True, encoding="utf-8", timeout=30)
+        result = subprocess.run([sys.executable, "-B", self.example, *command], capture_output=True,
+                                text=True, encoding="utf-8", timeout=30)
         return self.evidence(
-            "sync", (direction, source, ref, destination, target, expected), code=result.returncode,
-            stdout=[[evidence_text(line)] for line in result.stdout.splitlines()],
+            op, args, code=result.returncode,
+            stdout=[[evidence_text(field) for field in (line.split(" ") if fields else [line])]
+                    for line in result.stdout.splitlines()],
             stderr=[[evidence_text(field) for field in line.split(": ", 2)] for line in result.stderr.splitlines()],
             source="same" if self.inventory(src) == before_source else "changed",
             destination="same" if self.inventory(dest) == before_dest else "changed",
         )
+
+    def sync(self, direction, source, ref, destination, target, expected):
+        src, dest = self.repo(source), self.repo(destination)
+        return self.observed_command("sync", (direction, source, ref, destination, target, expected),
+                                     (direction, src, ref, dest, target, self.argument(expected)), src, dest)
+
+    def inspect_tracking(self, remote, ref, head):
+        src, dest = self.repo("sender"), self.repo("receiver")
+        return self.observed_command("inspect_tracking", (remote, ref, head), ("inspect", dest, remote, ref, head),
+                                     src, dest, fields=True)
+
+    def apply_tracking(self, remote, ref, selected, head, expected):
+        src, dest = self.repo("sender"), self.repo("receiver")
+        return self.observed_command("apply_tracking", (remote, ref, selected, head, expected),
+                                     ("apply", dest, remote, ref, self.argument(selected), head, self.argument(expected)),
+                                     src, dest)
 
     def hide(self, role):
         path = self.repo(role)

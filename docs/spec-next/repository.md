@@ -179,7 +179,9 @@ tracking ref.
 `dml_txn_tracking_ref_get()` reads the local tracking target in the caller's
 transaction, with the same target validation and result rules as `dml_txn_ref_get()`.
 It does not read the remote repository. Tracking refs are written only through
-[guarded tracking receive](transfer.md#guarded-tracking-receive).
+[guarded tracking receive](transfer.md#guarded-tracking-receive). An explicit
+[guarded local apply](transfer.md#guarded-local-apply) can use a tracking tip
+to advance a local head without changing the tracking ref.
 
 ### Retention roots
 

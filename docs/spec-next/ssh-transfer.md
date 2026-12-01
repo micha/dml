@@ -24,6 +24,10 @@ connection sharing, forwarding and PTY allocation.
 | `fetch HOST REMOTE_REF LOCAL_REPO REMOTE_LABEL EXPECTED` | Export the selected remote head. The local receiver applies [guarded tracking receive](transfer.md#guarded-tracking-receive) to `(REMOTE_LABEL, REMOTE_REF)`, allowing remote rewinds without moving any local head. |
 | `tip HOST REMOTE_REF` | Read the named remote head in one read transaction. It does not write objects or refs in either repository. An absent head fails with `not_found`; this status can also indicate missing objects when resolving a damaged ref. |
 
+To advance a local head from a fetched tip, use the separate [local inspect
+and apply example](../../README.md#inspect-and-apply-a-fetched-tip). It does not
+start OpenSSH.
+
 `EXPECTED` is `absent` or the 32-digit hexadecimal ID of the expected
 **destination** tip. No operation infers the expectation. A successful command
 prints the selected commit ID as lowercase hex and exits zero. Failures exit

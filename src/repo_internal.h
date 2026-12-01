@@ -37,8 +37,8 @@ dml_status dml_txn_sweep_unreachable(dml_txn *txn, size_t *removed, dml_error *e
 dml_status dml_txn_delete_scanned_object(dml_txn *txn, dml_record_type type,
                                           const dml_object_id *id, dml_error *error);
 
-/* Only for read transactions. The validated packed bytes are borrowed until
- * the transaction ends. Object size is checked before hashing or decoding. */
+/* The validated packed bytes are borrowed until the next update or the
+ * transaction ends. Object size is checked before hashing or decoding. */
 dml_status dml_txn_borrow_object(dml_txn *txn, dml_record_type type, const dml_object_id *id,
                                  size_t max_size, dml_bytes *out, dml_error *error);
 

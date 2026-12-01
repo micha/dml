@@ -109,6 +109,25 @@ module transfer_rules {
     }
   }
 
+  pure def applyTracking(s: State, args: List[str]): Prediction = {
+    val repo = args[0]
+    if (not(s.open.contains(repo))) unsupported(s)
+    else if (s.repo == repo) outcome(s, repo, "invalid_state")
+    else if (Set(args[1], args[2], args[4]).contains("bad/name")) outcome(s, repo, "invalid_argument")
+    else {
+      val rows = snapshot(s, repo)
+      val tip = if (args[1] == "origin" and args[2] == "main") lookup(rows, trackingKey) else ""
+      val headKey = refKeys.get(args[4])
+      val old = lookup(rows, headKey)
+      val expectedHead = if (args[5] == "none") "" else idOf(s, args[5])
+      if (tip == "") outcome(s, repo, "not_found")
+      else if (tip != idOf(s, args[3]) or old != expectedHead) outcome(s, repo, "invalid_state")
+      else if (old != "" and not(reachable(Set(byId.get(tip).name)).contains(byId.get(old).name)))
+        outcome(s, repo, "invalid_state")
+      else ok(save(s, repo, rows.put(headKey, tip)), repo)
+    }
+  }
+
   pure def editRef(s: State, op: str, args: List[str]): Prediction = {
     val key = refKeys.get(args[1])
     val target = idOf(s, args[2])
@@ -222,6 +241,7 @@ module transfer_rules {
       ok({ ...s, repo: args[0], mode: args[1], txn: args[2], staged: snapshot(s, args[0]) }, args[0])
     else if (isExport(op) or Set("repo_import_commit", "repo_import_commit_expected", "repo_import_commit_tracking").contains(op))
       transfer(s, op, args)
+    else if (op == "repo_apply_tracking") applyTracking(s, args)
     else if (Set("object_decode", "datum_decode", "object_view_parent", "object_view_entry").contains(op))
       viewStep(s, op, args)
     else txnStep(s, op, args)
@@ -369,6 +389,26 @@ module transfer_rules {
     }
   }).length() > 0
 
+  pure def applyRoundTrip(evidence: List[Observation]): bool = evidence.select(row => {
+    val a = row.attempts
+    val op = "repo_apply_tracking"
+    val applies = a.select(step => step.op == op)
+    all {
+      applies.length() == 16,
+      has(a, op, List("dest", "origin", "main", "oldHead", "incoming", "none"), "not_found", ""),
+      has(a, op, List("dest", "origin", "main", "oldHead", "incoming", "none"), "ok", ""),
+      has(a, op, List("dest", "origin", "main", "inspectedTracking", "incoming", "inspectedHead"), "invalid_state", ""),
+      has(a, op, List("dest", "origin", "main", "inspectedTracking", "incoming", "oldHead"), "invalid_state", ""),
+      has(a, op, List("dest", "origin", "main", "root", "main", "keep"), "invalid_state", ""),
+      has(a, op, List("dest", "origin", "main", "root", "incoming", "oldHead"), "ok", ""),
+      has(a, op, List("dest", "origin", "main", "root", "incoming", "root"), "ok", ""),
+      has(a, op, List("dest", "origin", "main", "oldHead", "incoming", "root"), "invalid_state", ""),
+      has(a, "txn_ref_get", List("snapshot", "incoming", "tip"), "ok", byName.get("root").id),
+      has(a, "txn_tracking_ref_get", List("afterApply", "origin", "main", "stillTracking"), "ok", byName.get("oldHead").id),
+      has(a, "txn_ref_get", List("afterApply", "main", "oldMain"), "ok", byName.get("keep").id)
+    }
+  }).length() > 0
+
   pure def coveragePass(evidence: List[Observation], _verdicts: List[List[str]]): bool = {
     val ids = byName
     val allAttempts = evidence.foldl(List(), (out, row) => out.concat(row.attempts))
@@ -409,6 +449,7 @@ module transfer_rules {
       roundTrips(evidence),
       guardedRoundTrip(evidence),
       trackingRoundTrip(evidence),
+      applyRoundTrip(evidence),
       rounds
     }
   }
@@ -420,7 +461,18 @@ module transfer_rules {
   pure val leak = { kind: "added", key: byName.get("ancestor").key, before: "", after: byName.get("ancestor").packed }
   pure val controlsPass = {
     val p = predict(dest, rejet)
+    val tip = byName.get("root").id
+    val old = byName.get("oldHead").id
+    val headKey = refKeys.get("incoming")
+    val before = save(dest, "dest", snapshot(dest, "dest").put(headKey, old).put(trackingKey, old))
+    val staleApply: Attempt = { ...rejet, op: "repo_apply_tracking",
+      args: List("dest", "origin", "main", tip, "incoming", old), status: "invalid_state", value: "" }
+    val q = predict(before, staleApply)
+    val slipped = { kind: "modified", key: headKey, before: old, after: tip }
     all {
+      verdict(before, q, staleApply, Map()) == "pass",
+      verdict(before, q, { ...staleApply, status: "ok" }, Map()) == "status",
+      verdict(before, q, { ...staleApply, changes: List(slipped) }, Map()) == "inventory",
       verdict(dest, p, rejet, Map()) == "pass",
       verdict(dest, p, { ...rejet, changes: List(leak) }, Map()) == "inventory",
       verdict(dest, p, { ...rejet, otherChanges: List(leak) }, Map()) == "inventory",

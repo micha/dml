@@ -738,6 +738,23 @@ static PyObject *repo_import_commit_tracking(PyObject *self, PyObject *args) {
   return import_to_ref(self, capsule, bundle_obj, remote_obj, name_obj, expected_obj);
 }
 
+static PyObject *repo_apply_tracking(PyObject *self, PyObject *args) {
+  PyObject *capsule, *remote_obj, *tracking_name_obj, *tracking_obj, *name_obj, *head_obj;
+  if (!PyArg_ParseTuple(args, "OOOOOO:repo_apply_tracking", &capsule, &remote_obj, &tracking_name_obj,
+                        &tracking_obj, &name_obj, &head_obj)) return NULL;
+  repo_handle *repo = get_repo(capsule);
+  dml_bytes remote, tracking_name, name;
+  dml_object_id tracking, head;
+  if (repo == NULL || !read_bytes(remote_obj, &remote) || !read_bytes(tracking_name_obj, &tracking_name) ||
+      !read_id(tracking_obj, &tracking) || !read_bytes(name_obj, &name) ||
+      (head_obj != Py_None && !read_id(head_obj, &head))) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_repo_apply_tracking(repo->repo, remote, tracking_name, &tracking, name,
+                                               head_obj == Py_None ? NULL : &head, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
 static PyObject *txn_collect_garbage(PyObject *self, PyObject *capsule) {
   txn_handle *handle = get_txn(capsule);
   if (handle == NULL) return NULL;
@@ -907,6 +924,7 @@ static PyMethodDef methods[] = {
   {"repo_import_commit_staged", repo_import_commit_staged, METH_VARARGS, NULL},
   {"repo_import_commit_expected", repo_import_commit_expected, METH_VARARGS, NULL},
   {"repo_import_commit_tracking", repo_import_commit_tracking, METH_VARARGS, NULL},
+  {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},
 #ifdef DML_PRIVATE_REPLAY
   {"repo_import_commit", repo_import_commit, METH_VARARGS, NULL},

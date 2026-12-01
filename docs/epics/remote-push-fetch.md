@@ -59,6 +59,9 @@ its sender or transfer resources referenced by URI.
    request (no destination mutation) from a lost reply after publication (the
    client reports outcome unknown). Reading the current tip cannot establish
    whether that particular push committed.
+4. **Apply an inspected tip locally (done).** [Guarded local apply](../spec-next/transfer.md#guarded-local-apply)
+   checks both inspected IDs and advances only the named local head. The
+   process workflow does not require the remote after fetch.
 
 ## Design evidence
 
@@ -110,5 +113,28 @@ and stored objects and refs; it is not a model check of OpenSSH. The separate
 against the installed wheel and a real restricted OpenSSH endpoint. The
 cross-platform replay gate does not start `sshd`.
 
-Out of scope for this epic: pull/merge, force push, pruning and ref deletion,
-atomic multi-ref updates, incremental transfer, and remote execution.
+### Guarded local apply ordering
+
+The [local apply model](../../spec/tracking_apply_design.qnt) bounds the problem
+to one inspected tracking ref, one destination head, a four-commit graph with
+two divergent branches and a second-parent path, and one applying caller.
+A fetch writer and a separate head writer can each move their ref repeatedly
+between inspection and acquisition of the apply write lock. Immutable objects
+are preloaded, commit/read failures are abstract, and writer isolation is an
+assumption. The model checks safety, not liveness or native storage behavior.
+
+```sh
+mkdir -p build/tracking-apply-tlc
+(cd build/tracking-apply-tlc && quint verify ../../spec/tracking_apply_design.qnt --backend=tlc \
+  --invariants decision isolated noResidue onlyHeadAdvances immutableObjectsAndOtherRefs \
+  --search-observations)
+```
+
+TLC (Quint 0.34.0, Java 21) found no violation of the five invariants across
+5,065 distinct states and reached all 12 observations. Removing either guard
+or restricting ancestry to the first parent produced counterexamples. Separate
+[core and process replay](../../tests/README.md#exercised-behavior) cover the
+actual call and the [inspect/apply example](../../README.md#inspect-and-apply-a-fetched-tip).
+
+Out of scope for this epic: automatic pull or merge, force push, pruning and
+ref deletion, atomic multi-ref updates, incremental transfer, and remote execution.

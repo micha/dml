@@ -125,6 +125,30 @@ success. Neither retries a stale expectation. The [transfer contract](docs/spec-
 explains what is accepted by push and fetch. The example passes the bundle in
 memory; it does not configure remotes or use a network transport.
 
+#### Inspect and apply a fetched tip
+
+Local application is separate from fetch, regardless of how the tracking ref
+was recorded. It needs only the receiving repository. Continue the filesystem
+example by inspecting the tracking commit and its parents, then publishing it
+under a new local head `reviewed`:
+
+```sh
+inspection=$(python examples/filesystem_sync.py inspect ./local upstream main reviewed)
+printf '%s\n' "$inspection"
+# After reviewing the report, use its exact tracking ID.
+inspected=$(printf '%s\n' "$inspection" | awk '$1 == "tracking" {print $2}')
+python examples/filesystem_sync.py apply ./local upstream main "$inspected" reviewed absent
+```
+
+`inspect REPO REMOTE_LABEL TRACKING_REF LOCAL_HEAD` reports the tracking tip,
+local head and ordered direct parents of the tracking tip from one read
+snapshot. `head unresolved` means the head could not be resolved, not proof
+that its row is absent. For an existing head, pass its inspected ID instead of
+`absent`. `apply REPO REMOTE_LABEL TRACKING_REF INSPECTED LOCAL_HEAD EXPECTED`
+prints the selected ID on success. Keep the exact IDs you inspected: a racing
+fetch or head update can invalidate either one, and apply will not pick a new
+tip or retry. See [guarded local apply](docs/spec-next/transfer.md#guarded-local-apply).
+
 ### Push and fetch over SSH
 
 Install the Python package on both hosts and follow the
@@ -140,7 +164,9 @@ python -m daggerml.ssh_transfer fetch dml-peer review ./local upstream absent
 
 Push requires the expected remote tip (or `absent`) and only creates,
 fast-forwards, or accepts the same tip. Fetch requires the expected **local
-tracking tip** and does not move a local head.
+tracking tip** and does not move a local head. After the fetch above, use the
+[local inspect and apply example](#inspect-and-apply-a-fetched-tip) with
+`upstream review` instead of `upstream main`.
 A push with `transport: outcome_unknown` is never retried automatically; use
 `tip` to read the current remote value, not to prove that particular push
 committed. See the [SSH contract](docs/spec-next/ssh-transfer.md) for failure

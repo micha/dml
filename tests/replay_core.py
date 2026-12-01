@@ -55,6 +55,7 @@ OPERATIONS = {
     "repo_import_commit_staged": Operation(("repo", "bundle", "name"), "id", observes_failure=True),
     "repo_import_commit_expected": Operation(("repo", "bundle", "name", "optional_id"), "id", observes_failure=True),
     "repo_import_commit_tracking": Operation(("repo", "bundle", "name", "name", "optional_id"), "id", observes_failure=True),
+    "repo_apply_tracking": Operation(("repo", "name", "name", "id", "name", "optional_id")),
     "txn_collect_garbage": Operation(("txn",), "count", observes_failure=True),
     "txn_check_integrity": Operation(("txn",), "integrity"),
 }
