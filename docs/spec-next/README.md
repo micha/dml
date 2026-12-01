@@ -14,6 +14,7 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Nodes, DAGs, trees, commits, names, and borrowed views | [Snapshot and history objects](objects.md) |
 | Repository initialization, storage keys, transactions, refs, retention, integrity, and garbage collection | [Local repository and transactions](repository.md) |
 | Binary commit bundle, export, and atomic import | [Commit transfer](transfer.md) |
+| Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
 | Public CPython binding arguments, results, errors, and handle lifetime | [Python core binding](python.md) |
 | Installed fixed built-ins, value nodes, and recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Installed implementation closures and synchronous node-call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |
@@ -33,7 +34,8 @@ import them unpinned, under a new [staging ref](transfer.md#atomic-staging), or
 with [guarded fast-forward publication](transfer.md#guarded-publication) or
 [guarded tracking receive](transfer.md#guarded-tracking-receive). The
 [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories)
-uses these operations to exchange one ref between repositories.
+and the installed [SSH command](ssh-transfer.md) use these operations to
+exchange one ref between repositories.
 The [public headers](../../include/dml/) define the API, and the
 [entity diagram](../lmdb-entity-diagram.html) shows the implemented storage layout.
 The [Python core binding](python.md) exposes a subset of the local C operations

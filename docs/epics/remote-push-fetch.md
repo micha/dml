@@ -1,10 +1,10 @@
 # Epic: Remote push and fetch
 
-**Status: In progress.** This is a work plan, not an API or implementation
-contract. The filesystem push/fetch slice is implemented and replayed in Quint;
-network transport is next. See the [as-built transfer contract](../spec-next/transfer.md),
-the [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories),
-and the [historical remotes draft](../spec/remotes.md).
+**Status: Filesystem and restricted SSH slices implemented.** This is a delivery
+record, not an API or implementation contract. See the [as-built bundle
+contract](../spec-next/transfer.md), [SSH contract and deployment](../spec-next/ssh-transfer.md),
+and [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories).
+The [historical remotes draft](../spec/remotes.md) does not describe this implementation.
 
 ## Goal
 
@@ -54,11 +54,11 @@ its sender or transfer resources referenced by URI.
    expectations in both directions, and missing source refs. It reopens the
    receiver to verify unchanged local heads and that fetched history survives
    garbage collection without the source.
-3. **Carry the same operations over one authenticated network transport.** Pick
-   the transport and deployment model after the filesystem slice. Test an
-   interrupted transfer and a lost reply after publication separately. A lost
-   reply makes the outcome unknown; reading the current tip can confirm its
-   current value, not whether that particular push committed.
+3. **Carry the same operations over authenticated OpenSSH (done).** The
+   [SSH workflow](../../tests/README.md#ssh-push-and-fetch) separates a truncated
+   request (no destination mutation) from a lost reply after publication (the
+   client reports outcome unknown). Reading the current tip cannot establish
+   whether that particular push committed.
 
 ## Design evidence
 
@@ -85,6 +85,30 @@ second-parent fast-forward, and publication after the source ref moves and its
 old closure is collected. Removing the destination comparison or substituting a
 valid but unselected source tip each produced a counterexample. The model checks
 safety, not liveness.
+
+### SSH publication and reply ordering
+
+The [SSH Quint model](../../spec/ssh_sync_design.qnt) adds one push, one later
+tip read, and at most one independent writer. It assumes an authenticated
+channel that can fail in either direction but cannot forge a response. It
+abstracts the byte framing and reuses the atomic receive assumption from the
+repository model.
+
+```sh
+mkdir -p build/ssh-sync-tlc
+(cd build/ssh-sync-tlc && quint verify ../../spec/ssh_sync_design.qnt --backend=tlc \
+  --invariants completeBeforePublish exactCAS exactTipAndClosure unrelatedRefUnchanged definiteReplies \
+  --search-observations)
+```
+
+TLC with Quint 0.34.0 found no violation of the five safety invariants and
+reached all eight observations. These include lost replies on both sides of
+publication and histories in which a later read observes the same tip whether
+or not the earlier push published. The process replay checks actual framing
+and stored objects and refs; it is not a model check of OpenSSH. A separate
+Linux loopback smoke test with OpenSSH 9.6p1 and the installed wheel exercised
+public-key authentication, push/tip/fetch readback, an unknown host key, and a
+refused command token. The cross-platform replay gate does not start `sshd`.
 
 Out of scope for this epic: pull/merge, force push, pruning and ref deletion,
 atomic multi-ref updates, incremental transfer, and remote execution.

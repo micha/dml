@@ -206,6 +206,33 @@ To run the workflow against the installed wheel, use the same setup as the
   "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
 ```
 
+### SSH push and fetch
+
+`ssh-sync` starts the [transfer module](../docs/spec-next/ssh-transfer.md) as
+separate client and restricted server processes. A test-only pipe relay records and
+can cut or corrupt bytes between them; it does not run OpenSSH or stand in for
+an authentication check. The [runner](run_ssh_sync.py) records process outcomes,
+relay observations, and independent LMDB inventories and ref readback. Quint
+checks those observations against the [workflow histories](../spec/ssh_sync_histories.qnt)
+and [rules](../spec/ssh_sync_rules.qnt). A truncated push request must leave no
+residue. Losing the reply after publication must leave the commit published,
+report an unknown outcome, and not cause an automatic retry. Separate cases
+check invalid framing, stale expectations, all-parent fast-forward, and fetch
+tracking isolated from local heads.
+
+To replay against the installed wheel, use the same setup as the
+[public binding replay](#replay-the-public-binding-against-the-installed-wheel):
+
+```sh
+"$consumer_python" -EB "$source/tests/run_ssh_sync.py" "$(command -v quint)" \
+  "$source/build/core-check-quint/lmdb_inventory" \
+  "$source/spec/ssh_sync_histories.qnt" "$source/spec/ssh_sync_rules.qnt" \
+  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
+```
+
+Run the [SSH deployment and example](../README.md#push-and-fetch-over-ssh)
+separately to exercise real OpenSSH authentication and host-key verification.
+
 ### Recorded calls
 
 The [Python example](../README.md#record-two-composed-calls-in-python) uses the

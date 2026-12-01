@@ -5,6 +5,8 @@
 This document owns the binary commit bundle and its C import/export contract.
 [Records and datums](records.md) owns packed records and content IDs;
 [repository and transactions](repository.md) owns local persistence and refs.
+[SSH push and fetch](ssh-transfer.md) owns the authenticated transport and
+restricted endpoint that use these operations.
 
 ## Repository behavior
 
