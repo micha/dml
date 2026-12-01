@@ -144,7 +144,8 @@ tracking tip** and does not move a local head.
 A push with `transport: outcome_unknown` is never retried automatically; use
 `tip` to read the current remote value, not to prove that particular push
 committed. See the [SSH contract](docs/spec-next/ssh-transfer.md) for failure
-semantics and command options.
+semantics and command options. To verify an installed build locally, run the
+[opt-in OpenSSH loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in).
 
 ### Record two composed calls in Python
 
