@@ -32,6 +32,6 @@ a promise of a new core function or signature.
 
 ## Remote push and fetch
 
-**Status:** The filesystem slice is implemented. See the [transfer contract](spec-next/transfer.md)
-for current behavior and the [remote push and fetch epic](epics/remote-push-fetch.md)
-for the remaining transport work.
+**Status:** The filesystem and restricted SSH slices are implemented. See the
+[bundle contract](spec-next/transfer.md), the [SSH contract](spec-next/ssh-transfer.md),
+and the [remote push and fetch epic](epics/remote-push-fetch.md) for scope and evidence.

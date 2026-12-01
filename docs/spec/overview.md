@@ -1,8 +1,9 @@
 # Historical DaggerML draft specification
 
 **Status: Historical draft, not an implementation contract.** For current
-behavior, start with the [as-built specification](../spec-next/README.md). For
-agreed but unimplemented direction, see [design decisions](../design-decisions.md).
+behavior, start with the [as-built specification](../spec-next/README.md), including
+[SSH push and fetch](../spec-next/ssh-transfer.md). For agreed but unimplemented
+direction, see [design decisions](../design-decisions.md).
 
 The documents below describe an earlier design. Their scope and authority claims
 apply within that draft, not to the current implementation.

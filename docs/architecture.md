@@ -25,9 +25,11 @@ xxHash, LMDB, utf8proc, and uriparser are private dependencies of the [C library
 The [LMDB entity diagram](lmdb-entity-diagram.html) shows the implemented storage model.
 
 The optional [Python core binding](spec-next/python.md) exposes direct calls to
-a subset of the C API. The [opt-in Quint ref suite](../tests/README.md) uses that
-public module; the remaining core replay suites use a private build with additional
-test instrumentation. There is no installed CLI, execution layer, or remote
-adapter on this branch. The
-[feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
+a subset of the C API. The [Quint ref and public binding suites](../tests/README.md)
+use that public module; the other core replay suites use a private build with
+additional test instrumentation. The installed [SSH transfer command](spec-next/ssh-transfer.md)
+frames requests and commit bundles around those calls. OpenSSH authenticates the
+connection and restricts the server command, while the receiving core owns
+validation and atomic publication. There is no general repository CLI or remote
+execution layer. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 preserves the earlier implementations and evidence without defining current behavior.

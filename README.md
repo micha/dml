@@ -54,7 +54,7 @@ Pass `DML_QUINT_SCRIPT=` to switch an existing build back to `quint` on `PATH`.
 This builds the test executables in `build/core-check-quint/` and runs
 `quint-refs`, `quint-transfer`, `quint-gc`, `quint-staged-import`,
 `quint-python-binding`, the
-[filesystem sync, provenance handoff, and recorded workflow integrations](tests/README.md#process-integration),
+[filesystem and SSH transfer, provenance handoff, and recorded workflow integrations](tests/README.md#process-integration),
 [independent interpreter conformance](tests/README.md#interpreter-conformance),
 and focused native integrity, boundary, and fault tests.
 Quint modules live in [`spec/`](spec/). The [shared trace interpreter](tests/README.md)
@@ -89,8 +89,9 @@ python -c 'from daggerml import core; print(core.TXN_READ)'
 
 The wheel targets the CPython ABI and platform used to build it. It includes
 [fixed versioned built-ins](docs/internal-builtins.md) and
-[implementation-bound call scopes](docs/implementation-bound-calls.md). It contains
-no CLI, C development files, or historical `daggerml` application modules. The
+[implementation-bound call scopes](docs/implementation-bound-calls.md) and the
+[SSH transfer command](#push-and-fetch-over-ssh). It contains no C development
+files or historical `daggerml` application modules. The
 standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
 [Python contract](docs/spec-next/python.md) for supported operations and an example.
@@ -123,6 +124,27 @@ expected destination tip. Both commands print the transferred commit ID on
 success. Neither retries a stale expectation. The [transfer contract](docs/spec-next/transfer.md)
 explains what is accepted by push and fetch. The example passes the bundle in
 memory; it does not configure remotes or use a network transport.
+
+### Push and fetch over SSH
+
+Install the Python package on both hosts and follow the
+[restricted endpoint deployment guide](docs/spec-next/ssh-transfer.md#deployment-informative).
+Use a trusted SSH host alias (`dml-peer` below), with its host key already
+verified and its credentials configured. Both repositories must already exist.
+
+```sh
+python -m daggerml.ssh_transfer push ./local main dml-peer review absent
+python -m daggerml.ssh_transfer tip dml-peer review
+python -m daggerml.ssh_transfer fetch dml-peer review ./local upstream absent
+```
+
+Push requires the expected remote tip (or `absent`) and only creates,
+fast-forwards, or accepts the same tip. Fetch requires the expected **local
+tracking tip** and does not move a local head.
+A push with `transport: outcome_unknown` is never retried automatically; use
+`tip` to read the current remote value, not to prove that particular push
+committed. See the [SSH contract](docs/spec-next/ssh-transfer.md) for failure
+semantics and command options.
 
 ### Record two composed calls in Python
 
