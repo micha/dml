@@ -230,8 +230,32 @@ To replay against the installed wheel, use the same setup as the
   "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
 ```
 
-Run the [SSH deployment and example](../README.md#push-and-fetch-over-ssh)
-separately to exercise real OpenSSH authentication and host-key verification.
+#### Real OpenSSH loopback smoke (opt-in)
+
+Use a normal unprivileged Unix account with a working local OpenSSH `sshd`,
+`ssh`, and `ssh-keygen`. The account must be eligible for public-key login
+without PAM. Use the [installed wheel](#replay-the-public-binding-against-the-installed-wheel)
+and run from outside the checkout:
+
+```sh
+(cd /tmp && "$consumer_python" -IB "$source/tests/smoke_ssh_loopback.py" --sshd /usr/sbin/sshd)
+```
+
+Adjust the `sshd` path for your system (omit the option if it is on `PATH`).
+The script starts `sshd` on individual connections to a private ephemeral
+IPv4 loopback listener. It generates test-only keys and explicitly trusts the
+host public key it just generated; no SSH agent, existing keys, or user or
+system SSH config are used. Repositories, keys, configs, and process logs are
+removed when the smoke exits. Its private server config disables `StrictModes`
+for the temporary authorization file; this is not a production deployment
+recipe. Some `sshd` builds require existing system prerequisites such as a
+privilege-separation directory; the smoke does not set up or modify them.
+
+The smoke verifies successful `push`, `tip`, and `fetch` against the installed
+client and forced-command endpoint, then reads both repositories independently.
+It also checks that an unknown host key, unlisted client key, and unexpected
+SSH command are refused. It runs separately from `scripts/check.sh --quint`
+and is not a portable replay dependency.
 
 ### Recorded calls
 

@@ -105,10 +105,10 @@ TLC with Quint 0.34.0 found no violation of the five safety invariants and
 reached all eight observations. These include lost replies on both sides of
 publication and histories in which a later read observes the same tip whether
 or not the earlier push published. The process replay checks actual framing
-and stored objects and refs; it is not a model check of OpenSSH. A separate
-Linux loopback smoke test with OpenSSH 9.6p1 and the installed wheel exercised
-public-key authentication, push/tip/fetch readback, an unknown host key, and a
-refused command token. The cross-platform replay gate does not start `sshd`.
+and stored objects and refs; it is not a model check of OpenSSH. The separate
+[loopback smoke](../../tests/README.md#real-openssh-loopback-smoke-opt-in) runs
+against the installed wheel and a real restricted OpenSSH endpoint. The
+cross-platform replay gate does not start `sshd`.
 
 Out of scope for this epic: pull/merge, force push, pruning and ref deletion,
 atomic multi-ref updates, incremental transfer, and remote execution.
