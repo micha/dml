@@ -287,6 +287,8 @@ static void check_guarded_damage(dml_repo *source, const char *path, const fixtu
   guarded_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
   guarded_rejected(dest, child_bundle, &base->root, DML_INTEGRITY_ERROR);
   tracking_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
+  expect(dml_repo_apply_tracking(dest, remote, head, &base->root, head, &base->root, NULL),
+         DML_INTEGRITY_ERROR, "same-tip apply validates the transitive closure");
   OK(dml_repo_close(&dest, NULL));
   raw_row(path, "objects/datums/", &base->small, NULL, true, 0);
   raw_row(path, "objects/trees/", &tree, NULL, true, 0);
@@ -299,6 +301,10 @@ static void check_guarded_damage(dml_repo *source, const char *path, const fixtu
   guarded_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
   tracking_rejected(dest, sibling_bundle, NULL, DML_INVALID_STATE);
   tracking_rejected(dest, sibling_bundle, &base->root, DML_INTEGRITY_ERROR);
+  expect(dml_repo_apply_tracking(dest, remote, head, &base->root, head, NULL, NULL),
+         DML_INVALID_STATE, "dangling head is not absent");
+  expect(dml_repo_apply_tracking(dest, remote, head, &base->root, head, &base->root, NULL),
+         DML_INTEGRITY_ERROR, "dangling tracking target is not an absent row");
   OK(dml_repo_close(&dest, NULL));
   raw_row(path, "objects/trees/", &tree, NULL, true, 0);
   raw_row(path, "objects/commits/", &sibling, NULL, true, 0);
@@ -322,6 +328,8 @@ static void check_malformed_tracking(const char *path, const dml_object_id *root
   raw_row(path, "refs/remotes/origin//main", NULL, &target, false, 0);
   dml_repo *repo = open_repo(path, false, 0);
   tracking_rejected(repo, bundle, NULL, DML_INTEGRITY_ERROR);
+  expect(dml_repo_apply_tracking(repo, remote, head, root, head, NULL, NULL),
+         DML_INTEGRITY_ERROR, "apply rejects malformed tracking row");
   dml_txn *txn = NULL;
   dml_repo_integrity report;
   OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
@@ -371,6 +379,14 @@ int main(int argc, char **argv) {
   CHECK(empty.data == NULL && empty.len == 0);
   check_limits(dest, &extra_large);
   require_schema_only(dest);
+  OK(dml_repo_close(&oversize, NULL));
+  /* Install a fixture-only tracking row: the oversized record cannot arrive
+   * through a bundle, but local traversal does not enforce wire limits. */
+  raw_row(argv[2], tracking_key, NULL,
+          &(dml_buffer){extra_large.root.bytes, sizeof(extra_large.root.bytes)}, false, 0);
+  oversize = open_repo(argv[2], false, 0);
+  OK(dml_repo_apply_tracking(oversize, remote, head, &extra_large.root, head, NULL, NULL));
+  require_head(oversize, &extra_large.root);
   OK(dml_repo_close(&oversize, NULL));
   OK(dml_repo_close(&dest, NULL));
 

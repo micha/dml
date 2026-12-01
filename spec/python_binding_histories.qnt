@@ -139,6 +139,20 @@ module python_binding_histories {
       begin("source", "read"), check("txn_ref_get", List("txn", "incoming", "restored-ref"),
         { ...bytesResult, value: Saved("root") }), abort, close("source")))
 
+  pure val applyBoundary = writer("source").concat(putObject("tree", List(), "tree"))
+    .concat(putObject("commit", List("tree"), "root")).concat(List(commit,
+      check("repo_apply_tracking", List("source", "origin", "main", "py:none", "main", "none"), typeError),
+      check("repo_apply_tracking", List("source", "origin", "main", "py:short_id:root", "main", "none"), idLength),
+      check("repo_apply_tracking", List("source", "origin", "main", "root", "main", "py:text_id:root"), idLength),
+      check("repo_export_commit", List("source", "root", "bundle"), bytesResult),
+      check("repo_import_commit_tracking", List("source", "bundle", "origin", "main", "none", "fetched"),
+        { ...bytesResult, value: Saved("root"), writes: true }),
+      begin("source", "read"),
+      check("repo_apply_tracking", List("source", "origin", "main", "root", "main", "none"),
+        nativeError("invalid_state", "transfer requires no active transactions")), abort,
+      check("repo_apply_tracking", List("source", "origin", "main", "root", "main", "none"), { ...ok, writes: true }),
+      check("repo_apply_tracking", List("source", "origin", "main", "root", "main", "root"), ok), close("source")))
+
   pure def release(kind: str, alias: str): Check = check("release", List(kind, alias), ok)
 
   pure val consumption = List(
@@ -205,7 +219,7 @@ module python_binding_histories {
     .concat(afterDrop).concat(List(check("repo_export_commit", List("source", "root", "bundle"), bytesResult), close("source")))
 
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
-    listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary,
+    listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop)
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))

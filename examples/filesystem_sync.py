@@ -1,4 +1,4 @@
-"""Push or fetch one ref between existing filesystem repositories."""
+"""Push, fetch, inspect or apply one ref in existing filesystem repositories."""
 
 import argparse
 import re
@@ -7,12 +7,40 @@ import sys
 from daggerml import core
 
 
-def expected_tip(text):
-    if text == "absent":
-        return None
+def commit_id(text):
     if re.fullmatch(r"[0-9a-fA-F]{32}", text):
         return bytes.fromhex(text)
-    raise argparse.ArgumentTypeError("expected 'absent' or a 32-digit hexadecimal commit ID")
+    raise argparse.ArgumentTypeError("expected a 32-digit hexadecimal commit ID")
+
+
+def expected_tip(text):
+    return None if text == "absent" else commit_id(text)
+
+
+def local(args):
+    repo = core.repo_open(args.repository, False)
+    try:
+        if args.command == "apply":
+            core.repo_apply_tracking(repo, args.remote, args.tracking_ref, args.inspected,
+                                     args.local_head, args.expected)
+            return [args.inspected.hex()]
+        txn = core.txn_begin(repo, core.TXN_READ)
+        try:
+            tip = core.txn_tracking_ref_get(txn, args.remote, args.tracking_ref)
+            packed = core.txn_get_object(txn, core.REC_COMMIT, tip)
+            view, _, count = core.object_decode(packed)
+            try:
+                head = core.txn_ref_get(txn, args.local_head).hex()
+            except core.Error as error:
+                if error.args[0] != "not_found":
+                    raise
+                head = "unresolved"
+            parents = [core.object_view_parent(view, i).hex() for i in range(count)]
+            return [f"tracking {tip.hex()}", f"head {head}", *(f"parent {parent}" for parent in parents)]
+        finally:
+            core.txn_abort(txn)
+    finally:
+        core.repo_close(repo)
 
 
 def main():
@@ -28,10 +56,26 @@ def main():
         command.add_argument("destination")
         command.add_argument("target", metavar=target, type=str.encode, help=help_text)
         command.add_argument("expected", type=expected_tip, help="expected destination tip ID or 'absent'")
+    for operation, help_text in (
+        ("inspect", "read a local tracking tip, parents and destination head"),
+        ("apply", "fast-forward a local head from the explicitly inspected tracking tip"),
+    ):
+        command = commands.add_parser(operation, help=help_text)
+        command.add_argument("repository")
+        command.add_argument("remote", metavar="remote_label", type=str.encode)
+        command.add_argument("tracking_ref", type=str.encode)
+        if operation == "apply":
+            command.add_argument("inspected", type=commit_id, help="ID actually inspected")
+        command.add_argument("local_head", type=str.encode)
+        if operation == "apply":
+            command.add_argument("expected", type=expected_tip, help="expected local head ID or 'absent'")
     args = parser.parse_args()
 
-    stage = "source"
+    stage = args.command if args.command in ("inspect", "apply") else "source"
     try:
+        if stage != "source":
+            print(*local(args), sep="\n")
+            return 0
         source = core.repo_open(args.source, False)
         try:
             bundle = core.repo_export_ref(source, args.source_ref)

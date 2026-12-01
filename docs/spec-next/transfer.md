@@ -2,7 +2,8 @@
 
 ## Authority boundary
 
-This document owns the binary commit bundle and its C import/export contract.
+This document owns the binary commit bundle, its C import/export contract, and
+local application of a fetched tracking tip.
 [Records and datums](records.md) owns packed records and content IDs;
 [repository and transactions](repository.md) owns local persistence and refs.
 [SSH push and fetch](ssh-transfer.md) owns the authenticated transport and
@@ -92,6 +93,34 @@ direct references MUST pass ordinary ref target validation before insertion;
 the receiver does not walk the old tip's full closure in that case. A valid
 same-tip receive with a matching expectation MUST return the ID without writing.
 There is no deletion on a missing source ref: export fails before receive.
+
+### Guarded local apply
+
+After fetch and inspection, `dml_repo_apply_tracking()` can advance a named
+local head to the inspected tip of a named `(remote, tracking_name)` pair. The
+repository handle MUST have no active transactions. All three name components
+use the ordinary [name profile](objects.md#names-and-canonical-ordering). An
+expected tracking commit ID is required. The expected head commit ID is also
+explicit; passing `NULL` requires that the head row does not exist.
+
+In one local write transaction, apply MUST check both stored ref IDs against
+the expectations before validating the selected tracking tip's entire typed
+closure. An existing head MUST equal that exact commit or be reachable from it
+through one or more commit parent edges, counting all parents. The comparisons
+are by value, not by ref generation: moving away and back to an expected tip
+is not detected. A valid same-tip apply MUST check both expectations and the
+selected closure and succeed without writing.
+
+Apply MUST publish only the named head. It does not write objects or change the
+tracking ref or any other head; failure leaves committed objects and refs
+unchanged by the call. A missing tracking row is `not_found`; stale IDs, a head
+presence mismatch, and non-fast-forward history are `invalid_state`. A malformed
+ref row or missing object in the selected closure is `integrity_error`; other
+validation and storage failures preserve their underlying status. A dangling
+head is not an absent head. Apply does not scan unrelated objects or use the
+bundle size limits. It does not merge, force, select or retry automatically,
+contact a remote, or execute the selected snapshot. See the [local workflow
+example](../../README.md#inspect-and-apply-a-fetched-tip).
 
 ## Binary format version 1
 

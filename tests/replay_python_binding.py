@@ -102,6 +102,8 @@ class BindingHistory(CoreHistory):
                     return self.resolve("id", text).hex().encode("ascii")
                 packed = self.resolve("packed", text)
                 return bytearray(packed) if tag == "mutable_packed" else packed[:-1]
+            if tag == "none" and not text:
+                return None
             if tag == "bytes":
                 return bytes.fromhex(text)
             if tag == "bytearray":

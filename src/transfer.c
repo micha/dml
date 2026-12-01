@@ -24,7 +24,7 @@ typedef struct {
   dml_record_type type;
   dml_bytes record;
   size_t wire_offset; /* Assigned in export postorder. */
-  bool reachable;     /* Marked from the root during import. */
+  bool reachable;     /* Finished during local traversal; marked from the root during import. */
   bool must_exist;    /* In the current ref's closure during guarded import. */
 } bundle_entry;
 
@@ -32,23 +32,24 @@ typedef struct {
   bundle_entry *entries;
   size_t count;
   size_t capacity;
-  uint32_t *slots; /* Entry index + 1; zero is empty. */
+  size_t *slots; /* Entry index + 1; zero is empty. */
   size_t slot_count;
 } bundle_index;
 
 typedef struct {
   size_t entry;
   dml_object_refs refs;
-} export_frame;
+} closure_frame;
 
 typedef struct {
   bundle_index index;
-  export_frame *stack;
+  closure_frame *stack;
   size_t depth;
   size_t stack_capacity;
+  bool for_bundle;    /* Enforce wire limits and assign frame offsets only on export. */
   size_t size;        /* Includes frames still being visited. */
   size_t next_offset; /* End of frames finished in postorder. */
-} export_walk;
+} closure_walk;
 
 static dml_status fail(dml_error *error, dml_status status, const char *detail) {
   return dml_set_error(error, status, 0, detail);
@@ -77,12 +78,12 @@ static size_t index_slot(const bundle_index *index, dml_record_type type,
 
 static size_t index_find(const bundle_index *index, dml_record_type type, const dml_object_id *id) {
   if (index->slot_count == 0) return SIZE_MAX;
-  uint32_t entry = index->slots[index_slot(index, type, id)];
-  return entry == 0 ? SIZE_MAX : (size_t)entry - 1;
+  size_t entry = index->slots[index_slot(index, type, id)];
+  return entry == 0 ? SIZE_MAX : entry - 1;
 }
 
-/* Both append-only arrays are bounded by the bundle's maximum record count. */
 static void *grow_array(void *data, size_t *capacity, size_t item_size) {
+  if (*capacity > SIZE_MAX / 2) return NULL;
   size_t next = *capacity == 0 ? 16 : *capacity * 2;
   size_t bytes;
   if (!dml_size_mul(next, item_size, &bytes)) return NULL;
@@ -99,77 +100,83 @@ static dml_status index_add(bundle_index *index, bundle_entry entry, dml_error *
     index->entries = entries;
   }
   if (index->count == index->slot_count / 2) {
+    if (index->slot_count > SIZE_MAX / 2) return fail(error, DML_OUT_OF_MEMORY, "growing bundle index");
     size_t count = index->slot_count == 0 ? 32 : index->slot_count * 2;
-    uint32_t *slots = calloc(count, sizeof(*slots));
+    size_t *slots = calloc(count, sizeof(*slots));
     if (slots == NULL) return fail(error, DML_OUT_OF_MEMORY, "growing bundle index");
     free(index->slots);
     index->slots = slots;
     index->slot_count = count;
     for (size_t i = 0; i < index->count; i++) {
       const bundle_entry *old = &index->entries[i];
-      index->slots[index_slot(index, old->type, &old->id)] = (uint32_t)(i + 1);
+      index->slots[index_slot(index, old->type, &old->id)] = i + 1;
     }
   }
   size_t slot = index_slot(index, entry.type, &entry.id);
   index->entries[index->count++] = entry;
-  index->slots[slot] = (uint32_t)index->count;
+  index->slots[slot] = index->count;
   return DML_OK;
 }
 
-static dml_status push_export(dml_txn *txn, export_walk *walk, dml_record_type type,
-                              const dml_object_id *id, dml_error *error) {
-  if (walk->index.count == BUNDLE_MAX_RECORDS) {
+static dml_status push_closure(dml_txn *txn, closure_walk *walk, dml_record_type type,
+                               const dml_object_id *id, dml_error *error) {
+  if (walk->for_bundle && walk->index.count == BUNDLE_MAX_RECORDS) {
     return fail(error, DML_INVALID_BOUNDS, "commit closure exceeds bundle record count limit");
   }
   bundle_entry entry = {.id = *id, .type = type};
-  dml_status status = dml_txn_borrow_object(txn, type, id, BUNDLE_MAX_RECORD_SIZE,
-                                            &entry.record, error);
+  size_t max_record = walk->for_bundle ? BUNDLE_MAX_RECORD_SIZE : SIZE_MAX;
+  dml_status status = dml_txn_borrow_object(txn, type, id, max_record, &entry.record, error);
   if (status != DML_OK) return status;
-  size_t frame_size = BUNDLE_FRAME_HEADER_SIZE + entry.record.len;
-  if (frame_size > BUNDLE_MAX_SIZE - walk->size) {
-    return fail(error, DML_INVALID_BOUNDS, "commit closure exceeds bundle size limit");
+  if (walk->for_bundle) {
+    size_t frame_size = BUNDLE_FRAME_HEADER_SIZE + entry.record.len;
+    if (frame_size > BUNDLE_MAX_SIZE - walk->size) {
+      return fail(error, DML_INVALID_BOUNDS, "commit closure exceeds bundle size limit");
+    }
+    walk->size += frame_size;
   }
   if (walk->depth == walk->stack_capacity) {
-    export_frame *stack = grow_array(walk->stack, &walk->stack_capacity, sizeof(*stack));
-    if (stack == NULL) return fail(error, DML_OUT_OF_MEMORY, "growing bundle traversal stack");
+    closure_frame *stack = grow_array(walk->stack, &walk->stack_capacity, sizeof(*stack));
+    if (stack == NULL) return fail(error, DML_OUT_OF_MEMORY, "growing commit closure traversal stack");
     walk->stack = stack;
   }
   status = index_add(&walk->index, entry, error);
   if (status != DML_OK) return status;
-  export_frame *frame = &walk->stack[walk->depth++];
+  closure_frame *frame = &walk->stack[walk->depth++];
   frame->entry = walk->index.count - 1;
   dml_object_refs_init(&frame->refs, entry.record.data, type);
-  walk->size += frame_size;
   return DML_OK;
 }
 
-static dml_status walk_export(dml_txn *txn, export_walk *walk, const dml_object_id *root,
-                              dml_error *error) {
-  dml_status status = push_export(txn, walk, DML_REC_COMMIT, root, error);
+static dml_status walk_closure(dml_txn *txn, closure_walk *walk, const dml_object_id *root,
+                               dml_error *error) {
+  dml_status status = push_closure(txn, walk, DML_REC_COMMIT, root, error);
   if (status != DML_OK) return status;
   while (walk->depth != 0) {
-    export_frame *frame = &walk->stack[walk->depth - 1];
+    closure_frame *frame = &walk->stack[walk->depth - 1];
     dml_record_type type;
     dml_object_id id;
     if (!dml_object_refs_next(&frame->refs, &type, &id)) {
       bundle_entry *entry = &walk->index.entries[frame->entry];
-      entry->wire_offset = walk->next_offset;
-      walk->next_offset += BUNDLE_FRAME_HEADER_SIZE + entry->record.len;
+      entry->reachable = true;
+      if (walk->for_bundle) {
+        entry->wire_offset = walk->next_offset;
+        walk->next_offset += BUNDLE_FRAME_HEADER_SIZE + entry->record.len;
+      }
       walk->depth--;
       continue;
     }
     size_t existing = index_find(&walk->index, type, &id);
     if (existing == SIZE_MAX) {
-      status = push_export(txn, walk, type, &id, error);
+      status = push_closure(txn, walk, type, &id, error);
       if (status != DML_OK) return status;
-    } else if (walk->index.entries[existing].wire_offset == 0) {
+    } else if (!walk->index.entries[existing].reachable) {
       return fail(error, DML_INTEGRITY_ERROR, "cycle in commit closure");
     }
   }
   return DML_OK;
 }
 
-static dml_status write_bundle(const export_walk *walk, const dml_object_id *root,
+static dml_status write_bundle(const closure_walk *walk, const dml_object_id *root,
                                dml_buffer *out, dml_error *error) {
   uint8_t *data = malloc(walk->size);
   if (data == NULL) return fail(error, DML_OUT_OF_MEMORY, "allocating commit bundle");
@@ -205,9 +212,9 @@ static dml_status export_bundle(dml_repo *repo, const dml_object_id *root, const
     status = dml_txn_read_ref_id(txn, NULL, *ref_name, &selected, error);
     root = &selected;
   }
-  export_walk walk = {.size = BUNDLE_HEADER_SIZE, .next_offset = BUNDLE_HEADER_SIZE};
+  closure_walk walk = {.for_bundle = true, .size = BUNDLE_HEADER_SIZE, .next_offset = BUNDLE_HEADER_SIZE};
   if (status == DML_OK) {
-    status = walk_export(txn, &walk, root, error);
+    status = walk_closure(txn, &walk, root, error);
     if (status == DML_NOT_FOUND && ref_name != NULL) {
       status = fail(error, DML_INTEGRITY_ERROR, "selected ref closure is missing an object");
     }
@@ -448,4 +455,60 @@ dml_status dml_repo_import_commit_tracking(dml_repo *repo, dml_bytes bundle, dml
                                            dml_object_id *out, dml_error *error) {
   const bundle_ref ref = {.name = ref_name, .guarded = true, .expected = expected, .remote = &remote};
   return import_bundle(repo, bundle, &ref, out, error);
+}
+
+static dml_status check_apply_refs(dml_txn *txn, dml_bytes remote, dml_bytes tracking_name,
+                                   const dml_object_id *expected_tracking, dml_bytes head_name,
+                                   const dml_object_id *expected_head, dml_error *error) {
+  dml_object_id actual;
+  dml_status status = dml_txn_read_ref_id(txn, &remote, tracking_name, &actual, error);
+  if (status != DML_OK) return status;
+  if (!id_equal(&actual, expected_tracking)) {
+    return fail(error, DML_INVALID_STATE, "tracking ref differs from expectation");
+  }
+  status = dml_txn_read_ref_id(txn, NULL, head_name, &actual, error);
+  if (status == DML_NOT_FOUND && expected_head == NULL) {
+    dml_error_clear(error);
+    return DML_OK;
+  }
+  if (status == DML_NOT_FOUND || (status == DML_OK &&
+      (expected_head == NULL || !id_equal(&actual, expected_head)))) {
+    return fail(error, DML_INVALID_STATE, "head differs from expectation");
+  }
+  return status;
+}
+
+dml_status dml_repo_apply_tracking(dml_repo *repo, dml_bytes remote, dml_bytes tracking_name,
+                                   const dml_object_id *expected_tracking, dml_bytes head_name,
+                                   const dml_object_id *expected_head, dml_error *error) {
+  if (expected_tracking == NULL) return fail(error, DML_INVALID_ARGUMENT, "expected tracking ID is required");
+  dml_error_clear(error);
+  dml_status status = dml_repo_transfer_ready(repo, error);
+  if (status == DML_OK) status = dml_name_validate(remote, error);
+  if (status == DML_OK) status = dml_name_validate(tracking_name, error);
+  if (status == DML_OK) status = dml_name_validate(head_name, error);
+  if (status != DML_OK) return status;
+  dml_txn *txn = NULL;
+  status = dml_txn_begin(repo, DML_TXN_WRITE, &txn, error);
+  if (status != DML_OK) return status;
+  status = check_apply_refs(txn, remote, tracking_name, expected_tracking, head_name, expected_head, error);
+  closure_walk walk = {0};
+  if (status == DML_OK) {
+    status = walk_closure(txn, &walk, expected_tracking, error);
+    if (status == DML_NOT_FOUND) status = fail(error, DML_INTEGRITY_ERROR, "tracking closure is missing an object");
+    /* Commit references in the selected closure are exactly its parent edges. */
+    if (status == DML_OK && expected_head != NULL &&
+        index_find(&walk.index, DML_REC_COMMIT, expected_head) == SIZE_MAX) {
+      status = fail(error, DML_INVALID_STATE, "head would not fast-forward");
+    }
+  }
+  free(walk.stack);
+  index_free(&walk.index);
+  bool same_tip = expected_head != NULL && id_equal(expected_head, expected_tracking);
+  if (status == DML_OK && !same_tip) {
+    status = dml_txn_write_ref(txn, NULL, head_name, expected_tracking, expected_head == NULL, error);
+    if (status == DML_OK) return dml_txn_commit(&txn, error);
+  }
+  dml_txn_abort(&txn);
+  return status;
 }

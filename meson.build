@@ -426,16 +426,16 @@ with tempfile.TemporaryDirectory() as tmp:
   )
 
   transfer_fault_subject = static_library(
-    'transfer_fault_subject', 'src/transfer.c', 'src/object.c',
+    'transfer_fault_subject', 'src/transfer.c', 'src/object.c', 'src/repo.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
-    c_args: ['-Dmalloc=dml_fault_malloc', '-Dcalloc=dml_fault_calloc', '-Drealloc=dml_fault_realloc'] +
-            force_fault_header,
+    c_args: ['-Dmalloc=dml_fault_malloc', '-Dcalloc=dml_fault_calloc', '-Drealloc=dml_fault_realloc',
+             '-Dmdb_put=dml_fault_put', '-Dmdb_txn_commit=dml_fault_commit'] + force_fault_header,
   )
   transfer_faults = executable(
     'transfer_faults', 'tests/transfer_faults.c',
     objects: transfer_fault_subject.extract_all_objects(recursive: false),
-    dependencies: dml_dep,
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
   )
   test(
     'native-transfer-faults', python,
