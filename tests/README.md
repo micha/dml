@@ -189,8 +189,10 @@ python3 -B tests/run_provenance_handoff.py "$(command -v quint)" \
 against initialized filesystem repositories. The [workflow histories](../spec/filesystem_sync_histories.qnt)
 cover same-tip, stale and divergent pushes, a second-parent fast-forward,
 tracking isolated by remote and source ref, divergence and rewind on fetch,
-and missing source refs. A separate history runs local inspect and apply
-with both head and fetch writers between the commands. It checks explicit
+and missing source refs. The `tip` checks read the exact current head before
+and after a move and reject a missing ref or uninitialized path. They compare
+committed bytes as well as the inventory. A separate history runs local
+inspect and apply with both head and fetch writers between the commands. It checks explicit
 creation, same-tip no-op, rewind rejection, and fast-forward through a second
 parent after the sender is moved off its original path. The runner then
 collects and reads back the receiver's refs and history.
@@ -209,6 +211,42 @@ To run the workflow against the installed wheel, use the same setup as the
 "$consumer_python" -EB "$source/tests/run_filesystem_sync.py" "$(command -v quint)" \
   "$source/examples/filesystem_sync.py" "$source/build/core-check-quint/lmdb_inventory" \
   "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
+```
+
+#### Recorded scale request by filesystem path
+
+`recorded-scale-path` replays the [path-based workflow](../README.md#hand-off-a-saved-scale-request-by-filesystem-path)
+without an SSH process or relay. Its [history](../spec/recorded_scale_path_histories.qnt)
+and [rules](../spec/recorded_scale_path_rules.qnt) check that the portable request
+can be worked without the requester's plan or private main. A fetch offered the
+wrong result must fail before opening its destination, even when the tracking
+expectation would admit a write or the destination does not exist. The replay
+also checks stale guards, unchanged committed bytes on rejection, and that a
+successful fetch changes tracking without moving same-named local heads.
+After the worker path is removed, the runner discards the first publication's
+stdout, checks refs and the receipt, then retries without any writes.
+
+To replay against the installed wheel, use the
+[public binding replay setup](#replay-the-public-binding-against-the-installed-wheel):
+
+```sh
+"$consumer_python" -EB "$source/tests/run_recorded_scale_ssh.py" "$(command -v quint)" \
+  "$source/examples/recorded_calls.py" "$source/build/core-check-quint/lmdb_inventory" \
+  "$source/spec/recorded_scale_path_histories.qnt" "$source/spec/recorded_scale_path_rules.qnt" \
+  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt" \
+  "$source/spec/recorded_scale_ssh_histories.qnt" "$source/spec/recorded_scale_ssh_rules.qnt"
+```
+
+The [bounded TLC design](../spec/recorded_scale_path_design.qnt) checks result
+selection before opening the receiving repository, replacement of the tracking
+ref, and rollback. It models one export snapshot and concurrent ref edits,
+not LMDB storage or process failures beyond an aborted import. Run it outside
+the CI gate with Quint 0.34.0 and Java:
+
+```sh
+mkdir -p build/recorded-scale-path-tlc
+(cd build/recorded-scale-path-tlc && quint verify \
+  ../../spec/recorded_scale_path_design.qnt --backend=tlc --search-observations)
 ```
 
 ### SSH push and fetch

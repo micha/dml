@@ -1,4 +1,4 @@
-"""Observe the recorded scale handoff over the test-only SSH pipe relay."""
+"""Observe recorded scale handoffs by filesystem path or the test-only SSH relay."""
 
 import argparse
 from contextlib import nullcontext
@@ -44,6 +44,11 @@ class RecordedScaleHistory(FilesystemHistory):
                                clone_receipt=self.clone_receipt)
         self.relay = Path(__file__).with_name("ssh_sync_transport.py")
 
+    def repo(self, role):
+        if role == "missing":
+            return self.directory / role
+        return super().repo(role)
+
     def cli(self, role, command, capture, *args):
         return self._cli(False, role, command, capture, *args)
 
@@ -53,20 +58,17 @@ class RecordedScaleHistory(FilesystemHistory):
     def _cli(self, discard_reply, role, command, capture, *args):
         local, worker = self.repo("sender"), self.repo("receiver")
         repo = self.repo(role)
-        source, dest = ((local, worker) if role == "receiver" or command == "push-scale-request"
-                        else (worker, local))
+        source, dest = ((local, worker) if role == "receiver" or command in (
+            "push-scale-request", "push-scale-request-path") else (worker, repo))
         hidden_source = source.with_suffix(".hidden")
-        before_src = (self.inventory(source), self.inventory(hidden_source))
-        before_dest = self.inventory(dest)
-        data = dest / "data.mdb"
-        compare_bytes = command in ("publish-tracked-scale", "publish-requested-scale", "inspect") and data.exists()
-        before_bytes = data.read_bytes() if compare_bytes else None
+        before_src = self.snapshot(source, hidden_source, committed=True)
+        before_dest = self.snapshot(dest, committed=True)
         env = os.environ.copy()
         operands = [self.argument(arg) for arg in args]
-        if command == "push-scale-request":
-            cli = [repo, *operands[:2], HOST, *operands[2:]]
-        elif command == "fetch-scale-result":
-            cli = [HOST, operands[0], repo, *operands[1:]]
+        if command in ("push-scale-request", "push-scale-request-path"):
+            cli = [repo, *operands[:2], worker if command.endswith("-path") else HOST, *operands[2:]]
+        elif command in ("fetch-scale-result", "fetch-scale-result-path"):
+            cli = [worker if command.endswith("-path") else HOST, operands[0], repo, *operands[1:]]
         else:
             cli = [repo, *operands]
         if command in ("push-scale-request", "fetch-scale-result"):
@@ -94,14 +96,11 @@ class RecordedScaleHistory(FilesystemHistory):
             command_name, _, diagnostic = line.partition(": ")
             status = re.match(r"\('([a-z_]+)',", diagnostic)
             stderr.append([command_name, *([status[1]] if status else diagnostic.split(": ", 1))])
-        destination = "same" if self.inventory(dest) == before_dest else "changed"
-        if destination == "same" and compare_bytes and data.read_bytes() != before_bytes:
-            destination = "bytes_changed"
         return self.evidence(
             "lost_cli" if discard_reply else "cli", (role, command, capture, *args), code=result.returncode,
             stdout=stdout, stderr=[[evidence_text(field) for field in row] for row in stderr],
-            source="same" if (self.inventory(source), self.inventory(hidden_source)) == before_src else "changed",
-            destination=destination,
+            source=self.change(before_src, self.snapshot(source, hidden_source, committed=True)),
+            destination=self.change(before_dest, self.snapshot(dest, committed=True)),
         )
 
     def pin(self, role, name, alias):
@@ -200,7 +199,7 @@ def main():
         def history(self, directory):
             return nullcontext(RecordedScaleHistory(directory, args.example, args.scanner))
 
-    with TemporaryDirectory(prefix="dml-recorded-scale-ssh-") as tmp:
+    with TemporaryDirectory(prefix="dml-recorded-scale-") as tmp:
         directory = Path(tmp)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         evidence = [{**replay_history(Processes(), directory / f"history-{i}", history), "scenario": i}
@@ -214,4 +213,4 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, TypeError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"recorded scale SSH replay failed: {error}") from error
+        raise SystemExit(f"recorded scale replay failed: {error}") from error

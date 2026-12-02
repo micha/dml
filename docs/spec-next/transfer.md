@@ -2,12 +2,13 @@
 
 ## Authority boundary
 
-This document owns the binary commit bundle, its C import/export contract, and
-local application of a fetched tracking tip.
+This document owns the binary commit bundle, its C import/export contract, local
+application of a fetched tracking tip, and the generic filesystem sync example.
 [Records and datums](records.md) owns packed records and content IDs;
 [repository and transactions](repository.md) owns local persistence and refs.
-[SSH push and fetch](ssh-transfer.md) owns the authenticated transport and
-restricted endpoint that use these operations.
+[SSH push and fetch](ssh-transfer.md) owns the authenticated exchange and
+restricted endpoint; [tracked scale handoff](recorded-scale-transfer.md) owns
+the exact request and result workflow.
 
 ## Repository behavior
 
@@ -121,6 +122,26 @@ head is not an absent head. Apply does not scan unrelated objects or use the
 bundle size limits. It does not merge, force, select or retry automatically,
 contact a remote, or execute the selected snapshot. See the [local workflow
 example](../../README.md#inspect-and-apply-a-fetched-tip).
+
+## Filesystem sync example
+
+`examples/filesystem_sync.py` addresses existing repositories by filesystem
+path. Generic `push` and `fetch` take an explicit destination expectation and
+pass the exported bundle in memory to guarded publication or guarded tracking
+receive, respectively. They do not select an application plan or result.
+
+`tip REPOSITORY REF` prints the named head's current commit ID as lowercase
+hex. It opens without initialization and resolves the head with the core's
+ordinary head lookup in one read transaction. This does not write objects or
+refs, export a bundle, or inspect tracking refs. The repository still uses
+normal LMDB locking; `tip` is not a filesystem read-only open or a closure
+integrity scan. Repository failures exit nonzero with a `source:` diagnostic
+and native status. `not_found` can mean the repository or head is absent, or
+that missing objects prevent resolving the head. A successful read observes
+that snapshot; it is not a reservation or proof that a previous push committed.
+
+See the [filesystem walkthrough](../../README.md#push-and-fetch-between-filesystem-repositories)
+for the commands and the separate local inspect and apply step.
 
 ## Binary format version 1
 

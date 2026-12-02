@@ -35,6 +35,7 @@ class FilesystemHistory:
             "point": self.point,
             "unpin": self.unpin,
             "sync": self.sync,
+            "tip": self.tip,
             "inspect_tracking": self.inspect_tracking,
             "apply_tracking": self.apply_tracking,
             "hide": self.hide,
@@ -56,6 +57,22 @@ class FilesystemHistory:
         if not repo.exists():
             return None
         return subprocess.run([self.scanner, repo], check=True, capture_output=True, timeout=30).stdout
+
+    def snapshot(self, *repos, committed=False):
+        states = []
+        for repo in repos:
+            data = repo / "data.mdb"
+            if not data.is_file():
+                states.append(("missing data.mdb" if repo.exists() else None, None))
+            else:
+                states.append((self.inventory(repo), data.read_bytes() if committed else None))
+        return states
+
+    @staticmethod
+    def change(before, after):
+        if any(left[0] != right[0] for left, right in zip(before, after)):
+            return "changed"
+        return "same" if before == after else "bytes_changed"
 
     def init_repo(self, role):
         core.repo_close(core.repo_open(self.repo(role), True))
@@ -88,8 +105,9 @@ class FilesystemHistory:
     def argument(self, name):
         return self.ids[name].hex() if name in self.ids else name
 
-    def observed_command(self, op, args, command, src, dest, *, fields=False):
-        before_source, before_dest = self.inventory(src), self.inventory(dest)
+    def observed_command(self, op, args, command, src, dest, *, fields=False, committed=False):
+        before_source = self.snapshot(src, committed=committed)
+        before_dest = self.snapshot(dest, committed=committed)
         result = subprocess.run([sys.executable, "-B", self.example, *command], capture_output=True,
                                 text=True, encoding="utf-8", timeout=30)
         return self.evidence(
@@ -97,14 +115,19 @@ class FilesystemHistory:
             stdout=[[evidence_text(field) for field in (line.split(" ") if fields else [line])]
                     for line in result.stdout.splitlines()],
             stderr=[[evidence_text(field) for field in line.split(": ", 2)] for line in result.stderr.splitlines()],
-            source="same" if self.inventory(src) == before_source else "changed",
-            destination="same" if self.inventory(dest) == before_dest else "changed",
+            source=self.change(before_source, self.snapshot(src, committed=committed)),
+            destination=self.change(before_dest, self.snapshot(dest, committed=committed)),
         )
 
     def sync(self, direction, source, ref, destination, target, expected):
         src, dest = self.repo(source), self.repo(destination)
         return self.observed_command("sync", (direction, source, ref, destination, target, expected),
                                      (direction, src, ref, dest, target, self.argument(expected)), src, dest)
+
+    def tip(self, role, ref):
+        repo = self.repo(role)
+        other = self.repo("receiver" if role == "sender" else "sender")
+        return self.observed_command("tip", (role, ref), ("tip", repo, ref), repo, other, committed=True)
 
     def inspect_tracking(self, remote, ref, head):
         src, dest = self.repo("sender"), self.repo("receiver")

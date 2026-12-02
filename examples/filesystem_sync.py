@@ -1,4 +1,4 @@
-"""Push, fetch, inspect or apply one ref in existing filesystem repositories."""
+"""Push, fetch, read a head tip, inspect or apply refs in existing filesystem repositories."""
 
 import argparse
 import re
@@ -26,6 +26,8 @@ def local(args):
             return [args.inspected.hex()]
         txn = core.txn_begin(repo, core.TXN_READ)
         try:
+            if args.command == "tip":
+                return [core.txn_ref_get(txn, args.ref).hex()]
             tip = core.txn_tracking_ref_get(txn, args.remote, args.tracking_ref)
             packed = core.txn_get_object(txn, core.REC_COMMIT, tip)
             view, _, count = core.object_decode(packed)
@@ -56,6 +58,9 @@ def main():
         command.add_argument("destination")
         command.add_argument("target", metavar=target, type=str.encode, help=help_text)
         command.add_argument("expected", type=expected_tip, help="expected destination tip ID or 'absent'")
+    tip = commands.add_parser("tip", help="read the current peer head without changing any ref")
+    tip.add_argument("repository")
+    tip.add_argument("ref", type=str.encode)
     for operation, help_text in (
         ("inspect", "read a local tracking tip, parents and destination head"),
         ("apply", "fast-forward a local head from the explicitly inspected tracking tip"),
@@ -73,7 +78,7 @@ def main():
 
     stage = args.command if args.command in ("inspect", "apply") else "source"
     try:
-        if stage != "source":
+        if args.command in ("tip", "inspect", "apply"):
             print(*local(args), sep="\n")
             return 0
         source = core.repo_open(args.source, False)

@@ -7,8 +7,9 @@ Use `export-sum` and `stage-input` to move a producer to another repository,
 then `export-scale`, `stage-input`, and `publish-scale` to return the result.
 Use `request-scale`, `export-request`, `work-scale`, and `publish-requested-scale`
 when the source should preserve its expectations across invocations.
-Use `push-scale-request`, `fetch-scale-result`, `inspect-tracked-scale`, and
-`publish-tracked-scale` to exchange those records over SSH without bundle files.
+Use `push-scale-request` and `fetch-scale-result` over SSH, or their `-path`
+variants between filesystem repositories, without bundle files. Verify and
+publish locally with `inspect-tracked-scale` and `publish-tracked-scale`.
 Choose `--receipt-ref` before publishing if you may need to retry locally.
 Use `stage-reused-scale` to stage an existing result, or `publish-reused-scale`
 to publish it directly and retain a separate reuse record.
@@ -846,16 +847,25 @@ def export_request(path, plan_pin, plan_commit, bundle_path):
 
 def _push_scale_request(args, ssh_command):
     _, bundle = _request_bundle(args.repo, args.plan_pin, args.plan_commit)
-    return ssh_transfer._exchange(args, ssh_command, ssh_transfer._PUSH, args.staging_head, bundle, args.expected)
+    if args.command == "push-scale-request":
+        return ssh_transfer._exchange(args, ssh_command, ssh_transfer._PUSH, args.staging_head, bundle, args.expected)
+    with _repository(args.worker_repo, create=False) as worker:
+        return core.repo_import_commit_expected(worker, bundle, args.staging_head, args.expected)
 
 
 def _fetch_scale_result(args, ssh_command):
-    bundle = ssh_transfer._exchange(args, ssh_command, ssh_transfer._FETCH, args.result_head)
+    if args.command == "fetch-scale-result":
+        bundle = ssh_transfer._exchange(args, ssh_command, ssh_transfer._FETCH, args.result_head)
+    else:
+        with _repository(args.worker_repo, create=False) as worker:
+            bundle = core.repo_export_ref(worker, args.result_head)
     # DMLB v1 header: the core validates this root ID against the complete
-    # bundle before import commits. Reject a moved remote head before writing.
+    # bundle before import commits. Reject a moved worker head before opening
+    # the receiving repository.
     if bundle[8:24] != args.result_commit:
         raise ValueError("worker head does not point to the selected result commit")
-    return ssh_transfer._receive(args.repo, args.remote_label, args.result_head, bundle, args.expected)
+    with _repository(args.repo, create=False) as repo:
+        return core.repo_import_commit_tracking(repo, bundle, args.remote_label, args.result_head, args.expected)
 
 
 def _checked_scale(txn, result):
@@ -1848,25 +1858,32 @@ def _parse_commit_id(text, label="producer commit"):
     return identifier
 
 
-def _add_ssh_workflow_commands(commands):
-    # Use the same name, host and expectation parsers as the restricted SSH CLI.
-    push = commands.add_parser("push-scale-request", help="push only an exact plan's portable request over SSH")
-    push.add_argument("repo", type=Path)
-    push.add_argument("plan_pin", type=ssh_transfer._name)
-    push.add_argument("plan_commit", type=_parse_commit_id)
-    push.add_argument("host", type=ssh_transfer._host)
-    push.add_argument("staging_head", type=ssh_transfer._name)
-    push.add_argument("expected", type=ssh_transfer._expected_tip)
-    fetch = commands.add_parser("fetch-scale-result", help="fetch a selected worker result over SSH into tracking")
-    fetch.add_argument("host", type=ssh_transfer._host)
-    fetch.add_argument("result_head", type=ssh_transfer._name)
-    fetch.add_argument("repo", type=Path)
-    fetch.add_argument("remote_label", type=ssh_transfer._name)
-    fetch.add_argument("result_commit", type=_parse_commit_id)
-    fetch.add_argument("expected", type=ssh_transfer._expected_tip)
-    for command in (push, fetch):
-        command.add_argument("--ssh-config", help="use this trusted OpenSSH client configuration file")
-        command.add_argument("--timeout", type=ssh_transfer._timeout, default=120.0)
+def _add_tracked_scale_commands(commands):
+    # Keep identical operands and guards apart from how the peer is addressed.
+    for suffix, peer, peer_type, how in (
+        ("", "host", ssh_transfer._host, "over SSH"),
+        ("-path", "worker_repo", Path, "by filesystem path"),
+    ):
+        push = commands.add_parser("push-scale-request" + suffix,
+                                   help=f"push only an exact plan's portable request {how}")
+        push.add_argument("repo", type=Path)
+        push.add_argument("plan_pin", type=ssh_transfer._name)
+        push.add_argument("plan_commit", type=_parse_commit_id)
+        push.add_argument(peer, type=peer_type)
+        push.add_argument("staging_head", type=ssh_transfer._name)
+        push.add_argument("expected", type=ssh_transfer._expected_tip)
+        fetch = commands.add_parser("fetch-scale-result" + suffix,
+                                    help=f"fetch a selected worker result into tracking {how}")
+        fetch.add_argument(peer, type=peer_type)
+        fetch.add_argument("result_head", type=ssh_transfer._name)
+        fetch.add_argument("repo", type=Path)
+        fetch.add_argument("remote_label", type=ssh_transfer._name)
+        fetch.add_argument("result_commit", type=_parse_commit_id)
+        fetch.add_argument("expected", type=ssh_transfer._expected_tip)
+        if not suffix:
+            for command in (push, fetch):
+                command.add_argument("--ssh-config", help="use this trusted OpenSSH client configuration file")
+                command.add_argument("--timeout", type=ssh_transfer._timeout, default=120.0)
     for name, help_text in (
         ("inspect-tracked-scale", "verify the tracked result belongs to the exact plan"),
         ("publish-tracked-scale", "publish the exact tracked result locally and consume its plan"),
@@ -2064,16 +2081,16 @@ def main(argv=None, *, ssh_command=("ssh",)):
     reader.add_argument("repo", type=Path)
     reader.add_argument("ref", nargs="?", default="main")
     reader.add_argument("--knowledge-commit", help="add a separate view from this exact intent version")
-    _add_ssh_workflow_commands(commands)
+    _add_tracked_scale_commands(commands)
     args = parser.parse_args(argv)
     try:
-        if args.command == "push-scale-request":
+        if args.command in ("push-scale-request", "push-scale-request-path"):
             if args.plan_pin == MAIN:
                 raise ValueError("plan ref must differ from main")
             if args.staging_head == MAIN:
                 raise ValueError("worker staging head must differ from main")
             print(_push_scale_request(args, ssh_command).hex())
-        elif args.command == "fetch-scale-result":
+        elif args.command in ("fetch-scale-result", "fetch-scale-result-path"):
             print(_fetch_scale_result(args, ssh_command).hex())
         elif args.command in ("inspect-tracked-scale", "publish-tracked-scale"):
             if args.plan_pin == MAIN:
