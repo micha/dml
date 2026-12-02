@@ -61,6 +61,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_export_ref(repo, name)` | Bundle bytes for the head selected in the export snapshot. |
 | `repo_import_commit_staged(repo, bundle, name)` | Imported root commit ID. Accepts bundle `bytes` and [atomically creates](transfer.md#atomic-staging) the named head; does not replace an existing head. |
 | `repo_import_commit_expected(repo, bundle, name, expected)` | Imported root commit ID from [guarded head publication](transfer.md#guarded-publication). `expected` is the existing commit ID or `None` to require absence. |
+| `repo_import_commit_expected_receipt(repo, bundle, name, expected, operation_id)` | [Receipted guarded publication](transfer.md#receipted-guarded-publication). The operation ID is name-profile `bytes`. Returns the selected root commit ID after publication or matching receipt replay; this does not report the current head. |
 | `repo_import_commit_tracking(repo, bundle, remote, name, expected)` | Imported root commit ID from [guarded tracking receive](transfer.md#guarded-tracking-receive). `expected` is the existing tracking tip ID or `None` to require absence. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |

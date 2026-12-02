@@ -5,7 +5,7 @@ integrity checks, and explicit garbage collection; repository schema 1.
 
 ## Authority boundary
 
-This document owns local repository initialization, persisted object/ref keys,
+This document owns local repository initialization, persisted object, ref and metadata keys,
 direct reference checks, integrity and reachability, garbage collection, transaction
 behavior and repository/transaction handle ownership. For encoding, IDs, value
 buffers and errors, see [records.md](records.md). For snapshot/history fields and the shared
@@ -21,6 +21,7 @@ not creating a DML history **commit**.
 A repository is an LMDB environment using its main database, with:
 
 - `meta/schema`: metadata record containing schema version 1.
+- `meta/push-receipts/<operation-id>`: [guarded push receipt metadata](#push-receipt-metadata).
 - `objects/datums/<id>`: immutable datum records.
 - `objects/nodes/<id>`, `objects/dags/<id>`, `objects/trees/<id>` and
   `objects/commits/<id>`: the corresponding immutable records.
@@ -43,13 +44,41 @@ NUL. Ref values are not record envelopes and do not have content identities.
 - Errors may leave newly created filesystem artifacts; initialization is not an
   atomic filesystem-directory operation.
 
-An older library that predates tracking refs can open a schema-1 repository
-with tracking refs, but its integrity scan reports those rows as unknown keys
-and its garbage collection rejects the repository. Do not downgrade once a
-tracking ref has been created.
+An older library can open a schema-1 repository containing tracking refs or
+push receipts it does not recognize, but treats those rows as unknown keys
+and refuses garbage collection. Do not downgrade after using these features.
 
 The default map size is 64 MiB. A nonzero configured size below 1 MiB is rejected.
 The API exposes no automatic map-growth operation.
+
+## Push receipt metadata
+
+A [receipted guarded push](transfer.md#receipted-guarded-publication) uses a
+caller-supplied, repository-wide operation ID in the same [ASCII name
+profile](objects.md#names-and-canonical-ordering) as heads, in a separate
+namespace. The value has no record envelope or padding:
+
+| Byte offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | ASCII `DMLP` |
+| 4 | 1 | Profile version `1`: guarded head publication with DMLB v1 and SHA-256 |
+| 5 | 1 | Expectation tag: `0` for absent, `1` for expected commit |
+| 6 | 16 | Raw expected commit ID, or all zeros for absence |
+| 22 | 16 | Raw selected commit ID |
+| 38 | 32 | SHA-256 digest of all received DMLB bytes |
+| 70 | 1–128 | Destination head name bytes, no terminator |
+
+The IDs in the value are literals, not object references. Receipt metadata
+MUST NOT retain objects or be exported in a commit bundle. Valid receipts
+are not counted as refs or objects by integrity checks; a malformed key or
+value is an invalid entry. Lookup of a malformed receipt at the selected
+operation ID rejects rather than treating it as absent. Integrity checks validate
+structure, not what a caller sent or whether the listed IDs still exist.
+
+The receiver creates at most one receipt per operation ID. There is no
+receipt expiry, pruning, deletion or overwrite API. Receipts survive head
+changes and explicit garbage collection; successful fresh IDs accumulate in
+the LMDB map. The existing map-size limit applies.
 
 ## Transactions
 
@@ -199,16 +228,16 @@ transaction. It MUST NOT write or end the transaction. `ok` means the scan
 completed, not that the repository is intact. If the scan fails (for example,
 because allocation fails), the report is unchanged and the visitor is not called.
 
-The scan checks known keys, schema, ref names and widths, and object encodings,
-types, and content IDs. It follows typed references from all valid ref targets,
+The scan checks known keys, schema, push receipt structure, ref names and widths,
+and object encodings, types, and content IDs. It follows typed references from all valid ref targets,
 then checks the remaining locally valid objects. The report distinguishes:
 
 - `refs` and `broken_refs`: ref rows and the subset with malformed names or
   values or a missing or invalid target commit. A valid target with a broken
   dependency is diagnosed through edges instead.
 - `invalid_entries` and `invalid_objects`: unknown or malformed non-ref keys or
-  a bad or missing schema, and invalid records at canonical object keys,
-  respectively.
+  bad metadata (including a missing schema), and invalid records at canonical
+  object keys, respectively.
 - `reachable_objects`: locally valid objects reached from refs, counted once
   even when several refs share them.
 - `broken_reachable_edges` and `broken_unreachable_edges`: references to absent

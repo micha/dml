@@ -681,24 +681,28 @@ static PyObject *repo_export_commit(PyObject *self, PyObject *args) {
 }
 
 static PyObject *import_to_ref(PyObject *self, PyObject *capsule, PyObject *bundle_obj,
-                               PyObject *remote_obj, PyObject *name_obj, PyObject *expected_obj) {
+                               PyObject *remote_obj, PyObject *name_obj, PyObject *expected_obj,
+                               PyObject *operation_obj) {
   repo_handle *repo = get_repo(capsule);
-  dml_bytes bundle, remote, name;
+  dml_bytes bundle, remote, name, operation_id;
   dml_object_id expected, root;
   if (repo == NULL || !read_bytes(bundle_obj, &bundle) || !read_bytes(name_obj, &name) ||
       (remote_obj != NULL && !read_bytes(remote_obj, &remote)) ||
-      (expected_obj != NULL && expected_obj != Py_None && !read_id(expected_obj, &expected))) return NULL;
+      (expected_obj != NULL && expected_obj != Py_None && !read_id(expected_obj, &expected)) ||
+      (operation_obj != NULL && !read_bytes(operation_obj, &operation_id))) return NULL;
   const dml_object_id *guard = expected_obj == NULL || expected_obj == Py_None ? NULL : &expected;
   dml_error error = {0};
 #ifdef DML_PRIVATE_REPLAY
   memset(root.bytes, 0xa5, sizeof(root.bytes));
 #else
-  /* Reserve the receipt before the core can commit the import. */
+  /* Reserve the result buffer before the core can commit the import. */
   PyObject *result = PyBytes_FromStringAndSize(NULL, sizeof(root.bytes));
   if (result == NULL) return NULL;
 #endif
   dml_status status;
-  if (remote_obj != NULL) {
+  if (operation_obj != NULL) {
+    status = dml_repo_import_commit_expected_receipt(repo->repo, bundle, name, guard, operation_id, &root, &error);
+  } else if (remote_obj != NULL) {
     status = dml_repo_import_commit_tracking(repo->repo, bundle, remote, name, guard, &root, &error);
   } else if (expected_obj != NULL) {
     status = dml_repo_import_commit_expected(repo->repo, bundle, name, guard, &root, &error);
@@ -721,21 +725,28 @@ static PyObject *import_to_ref(PyObject *self, PyObject *capsule, PyObject *bund
 static PyObject *repo_import_commit_staged(PyObject *self, PyObject *args) {
   PyObject *capsule, *bundle_obj, *name_obj;
   if (!PyArg_ParseTuple(args, "OOO:repo_import_commit_staged", &capsule, &bundle_obj, &name_obj)) return NULL;
-  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, NULL);
+  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, NULL, NULL);
 }
 
 static PyObject *repo_import_commit_expected(PyObject *self, PyObject *args) {
   PyObject *capsule, *bundle_obj, *name_obj, *expected_obj;
   if (!PyArg_ParseTuple(args, "OOOO:repo_import_commit_expected",
                         &capsule, &bundle_obj, &name_obj, &expected_obj)) return NULL;
-  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, expected_obj);
+  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, expected_obj, NULL);
+}
+
+static PyObject *repo_import_commit_expected_receipt(PyObject *self, PyObject *args) {
+  PyObject *capsule, *bundle_obj, *name_obj, *expected_obj, *operation_obj;
+  if (!PyArg_ParseTuple(args, "OOOOO:repo_import_commit_expected_receipt",
+                        &capsule, &bundle_obj, &name_obj, &expected_obj, &operation_obj)) return NULL;
+  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, expected_obj, operation_obj);
 }
 
 static PyObject *repo_import_commit_tracking(PyObject *self, PyObject *args) {
   PyObject *capsule, *bundle_obj, *remote_obj, *name_obj, *expected_obj;
   if (!PyArg_ParseTuple(args, "OOOOO:repo_import_commit_tracking",
                         &capsule, &bundle_obj, &remote_obj, &name_obj, &expected_obj)) return NULL;
-  return import_to_ref(self, capsule, bundle_obj, remote_obj, name_obj, expected_obj);
+  return import_to_ref(self, capsule, bundle_obj, remote_obj, name_obj, expected_obj, NULL);
 }
 
 static PyObject *repo_apply_tracking(PyObject *self, PyObject *args) {
@@ -923,6 +934,7 @@ static PyMethodDef methods[] = {
   {"repo_export_ref", repo_export_ref, METH_VARARGS, NULL},
   {"repo_import_commit_staged", repo_import_commit_staged, METH_VARARGS, NULL},
   {"repo_import_commit_expected", repo_import_commit_expected, METH_VARARGS, NULL},
+  {"repo_import_commit_expected_receipt", repo_import_commit_expected_receipt, METH_VARARGS, NULL},
   {"repo_import_commit_tracking", repo_import_commit_tracking, METH_VARARGS, NULL},
   {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},

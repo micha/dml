@@ -23,6 +23,23 @@ module transfer_rules {
     "result-pin" -> "726566732f68656164732f726573756c742d70696e"
   )
   pure val trackingKey = "726566732f72656d6f7465732f6f726967696e2f6d61696e" // refs/remotes/origin/main
+  pure val receiptedPush = "repo_import_commit_expected_receipt"
+  pure val receiptKeys = Map(
+    "push-A" -> "6d6574612f707573682d72656365697074732f707573682d41",
+    "same-tip" -> "6d6574612f707573682d72656365697074732f73616d652d746970",
+    "unused" -> "6d6574612f707573682d72656365697074732f756e75736564"
+  )
+  pure val receiptVariant = variants.select(v => v.name == "alternative").head().packed
+  pure val sameTipVariant = variants.select(v => v.name == "valid").head().packed
+  // Independent byte vectors: DMLP/version/expectation, expected, root,
+  // hashlib.sha256 over the fixture's entire DMLB file, then "incoming".
+  pure def receiptBytes(bundle: str, name: str, expected: str): str =
+    if (name != "incoming" or expected != byName.get("oldHead").id) ""
+    else if (bundle == sameTipVariant)
+      "444d4c500101964f70d29d2e06523c0fded8f1d94528964f70d29d2e06523c0fded8f1d9452850ce77d6f0d23de7d302a7c1a9eed2dc6e9a0bcbb563c82dcb37a02adf463100696e636f6d696e67"
+    else if (bundle == receiptVariant)
+      "444d4c500101964f70d29d2e06523c0fded8f1d94528b76bb109a17266105986a0c38328bf74de5d3971bce8262f87aa822bca9e66391f442b029cbced2928af4fa6357879f1696e636f6d696e67"
+    else ""
   pure val sentinel = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
   pure val initial: State = { inventories: Map(), open: Set(), repo: "", txn: "", mode: "",
     staged: Map(), poisoned: false, ids: Map(), buffers: Map(), views: Map(), bundles: Map() }
@@ -82,10 +99,12 @@ module transfer_rules {
                     {status: fixture.status, target: fixture.target}
                   } else {status: "unsupported_request", target: ""}
       val tracking = op == "repo_import_commit_tracking"
-      val guarded = tracking or op == "repo_import_commit_expected"
+      val receipted = op == receiptedPush
+      val operation = if (receipted) args[4] else ""
+      val guarded = tracking or receipted or op == "repo_import_commit_expected"
       val name = if (tracking) args[3] else if (guarded) args[2] else ""
       val status = if (s.repo == repo) "invalid_state"
-        else if (name == "bad/name" or (tracking and args[2] == "bad/name")) "invalid_argument"
+        else if (name == "bad/name" or (tracking and args[2] == "bad/name") or operation == "bad/name") "invalid_argument"
         else input.status
       if (status != "ok") { ...outcome(s, repo, status), value: sentinel }
       else {
@@ -101,9 +120,21 @@ module transfer_rules {
           val old = lookup(stored, key)
           val guard = if (tracking) 4 else 3
           val expected = if (args[guard] == "none") "" else idOf(s, args[guard])
-          if (old != expected or (not(tracking) and old != "" and not(needed.contains(byId.get(old).name))))
-            { ...outcome(s, repo, "invalid_state"), value: sentinel }
-          else withId(ok(save(s, repo, imported.put(key, root.id)), repo), args[guard+1], root.id)
+          val receiptKey = if (receipted) receiptKeys.get(operation) else ""
+          val occupied = receipted and stored.keys().contains(receiptKey)
+          val wanted = if (receipted) receiptBytes(value, name, expected) else ""
+          val output = args[guard + (if (receipted) 2 else 1)]
+          val rejected = { ...outcome(s, repo, "invalid_state"), value: sentinel }
+          if (occupied) {
+            if (wanted != "" and lookup(stored, receiptKey) == wanted) withId(ok(s, repo), output, root.id)
+            else rejected
+          } else if (old != expected or (not(tracking) and old != "" and not(needed.contains(byId.get(old).name)))) rejected
+          else if (receipted and wanted == "") unsupported(s)
+          else {
+            val published = imported.put(key, root.id)
+            val rows = if (receipted) published.put(receiptKey, wanted) else published
+            withId(ok(save(s, repo, rows), repo), output, root.id)
+          }
         }
       }
     }
@@ -239,7 +270,8 @@ module transfer_rules {
     } else if (op == "repo_close") ok({ ...s, open: s.open.exclude(Set(args[0])) }, args[0])
     else if (op == "txn_begin" and s.txn == "" and s.open.contains(args[0]))
       ok({ ...s, repo: args[0], mode: args[1], txn: args[2], staged: snapshot(s, args[0]) }, args[0])
-    else if (isExport(op) or Set("repo_import_commit", "repo_import_commit_expected", "repo_import_commit_tracking").contains(op))
+    else if (isExport(op) or Set("repo_import_commit", "repo_import_commit_expected", receiptedPush,
+                                   "repo_import_commit_tracking").contains(op))
       transfer(s, op, args)
     else if (op == "repo_apply_tracking") applyTracking(s, args)
     else if (Set("object_decode", "datum_decode", "object_view_parent", "object_view_entry").contains(op))
@@ -409,6 +441,33 @@ module transfer_rules {
     }
   }).length() > 0
 
+  pure def receipts(evidence: List[Observation]): bool = evidence.select(row => {
+    val a = row.attempts
+    val steps = a.select(x => x.op == receiptedPush)
+    val root = byName.get("root").id
+    val old = byName.get("oldHead").id
+    val thin = variants.select(v => v.name == "thin").head().packed
+    all {
+      hasMatch(a, x => exactExport(x, "source", "root", "receiptCanonical") and x.value != receiptVariant),
+      has(steps, receiptedPush, List("dest", sameTipVariant, "incoming", "none", "unused", "noBackfill"),
+        "invalid_state", sentinel),
+      has(steps, receiptedPush, List("dest", thin, "incoming", "oldHead", "push-A", "truncatedIntent"),
+        "invalid_payload", sentinel),
+      has(steps, receiptedPush, List("dest", receiptVariant, "incoming", "oldHead", "push-A", "firstReceipt"),
+        "ok", root),
+      hasMatch(steps, x => x.args[5] == "sameTipReceipt" and x.status == "ok" and x.changes.length() == 1
+        and x.changes[0].key == receiptKeys.get("same-tip")),
+      Set("expectedCollision", "refCollision", "selectedCollision", "payloadCollision").subseteq(
+        steps.select(x => x.status == "invalid_state").foldl(Set(), (ids, x) => ids.union(Set(x.args[5])))),
+      has(a, "repo_export_commit", List("dest", "root", "collectedReceiptRoot"), "not_found", ""),
+      has(a, "repo_export_commit", List("dest", "oldHead", "collectedSameTipRoot"), "not_found", ""),
+      has(steps, receiptedPush, List("dest", receiptVariant, "incoming", "oldHead", "push-A", "retryAfterCollection"),
+        "ok", root),
+      has(steps, receiptedPush, List("dest", sameTipVariant, "incoming", "oldHead", "same-tip", "sameTipRetryAfterCollection"),
+        "ok", old)
+    }
+  }).length() > 0
+
   pure def coveragePass(evidence: List[Observation], _verdicts: List[List[str]]): bool = {
     val ids = byName
     val allAttempts = evidence.foldl(List(), (out, row) => out.concat(row.attempts))
@@ -450,6 +509,7 @@ module transfer_rules {
       guardedRoundTrip(evidence),
       trackingRoundTrip(evidence),
       applyRoundTrip(evidence),
+      receipts(evidence),
       rounds
     }
   }
@@ -469,7 +529,15 @@ module transfer_rules {
       args: List("dest", "origin", "main", tip, "incoming", old), status: "invalid_state", value: "" }
     val q = predict(before, staleApply)
     val slipped = { kind: "modified", key: headKey, before: old, after: tip }
+    val retryCase: Attempt = { ...rejet, op: receiptedPush,
+      args: List("dest", receiptVariant, "incoming", old, "push-A", "retry"), status: "ok", value: tip }
+    val receiptsOnly = save(dest, "dest", snapshot(dest, "dest").put(receiptKeys.get("push-A"),
+      receiptBytes(receiptVariant, "incoming", old)))
+    val retry = predict(receiptsOnly, retryCase)
     all {
+      verdict(receiptsOnly, retry, retryCase, Map()) == "pass",
+      verdict(receiptsOnly, retry, { ...retryCase, changes: List(leak) }, Map()) == "inventory",
+      verdict(receiptsOnly, retry, { ...retryCase, value: old }, Map()) == "value",
       verdict(before, q, staleApply, Map()) == "pass",
       verdict(before, q, { ...staleApply, status: "ok" }, Map()) == "status",
       verdict(before, q, { ...staleApply, changes: List(slipped) }, Map()) == "inventory",
