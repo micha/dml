@@ -1,9 +1,9 @@
 # Epic: Remote push and fetch
 
-**Status: Filesystem and restricted SSH slices implemented.** This is a delivery
-record, not an API or implementation contract. See the [as-built bundle
-contract](../spec-next/transfer.md), [SSH contract and deployment](../spec-next/ssh-transfer.md),
-and [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories).
+**Status: Filesystem, restricted SSH, and direct AWS S3 slices implemented.**
+This is a delivery record, not an API or implementation contract. See the
+[as-built bundle contract](../spec-next/transfer.md), [SSH contract](../spec-next/ssh-transfer.md),
+[S3 contract](../spec-next/s3-transfer.md), and [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories).
 The [historical remotes draft](../spec/remotes.md) does not describe this implementation.
 
 ## Goal
@@ -62,6 +62,11 @@ its sender or transfer resources referenced by URI.
 4. **Apply an inspected tip locally (done).** [Guarded local apply](../spec-next/transfer.md#guarded-local-apply)
    checks both inspected IDs and advances only the named local head. The
    process workflow does not require the remote after fetch.
+5. **Publish bundles directly to AWS S3 (done).** The [S3 contract](../spec-next/s3-transfer.md)
+   uses immutable verified bundles and one conditional metadata object to
+   publish a guarded head with its optional historical receipt. Receipt lookup
+   is independent of the current head and exact bundle file. See the
+   [S3 design and replay checks](../../tests/README.md#direct-s3-push-and-fetch).
 
 ## Design evidence
 

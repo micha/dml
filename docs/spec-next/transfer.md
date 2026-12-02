@@ -7,8 +7,9 @@ application of a fetched tracking tip, and the generic filesystem sync example.
 [Records and datums](records.md) owns packed records and content IDs;
 [repository and transactions](repository.md) owns local persistence and refs.
 [SSH push and fetch](ssh-transfer.md) owns the authenticated exchange and
-restricted endpoint; [tracked scale handoff](recorded-scale-transfer.md) owns
-the exact request and result workflow.
+restricted endpoint; [direct S3 push and fetch](s3-transfer.md) owns AWS bucket
+exchange and its separate receipts. [Tracked scale handoff](recorded-scale-transfer.md)
+owns the exact request and result workflow.
 
 ## Repository behavior
 

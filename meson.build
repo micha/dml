@@ -233,6 +233,15 @@ with tempfile.TemporaryDirectory() as tmp:
   )
 
   test(
+    's3-remote', python,
+    args: ['-B', files('tests/run_s3_remote.py'), quint.full_path(), lmdb_inventory,
+           files('spec/s3_remote_histories.qnt', 'spec/s3_remote_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
+  test(
     'recorded-scale-ssh', python,
     args: ['-B', files('tests/run_recorded_scale_ssh.py'), quint.full_path(), files('examples/recorded_calls.py'),
            lmdb_inventory, files('spec/recorded_scale_ssh_histories.qnt', 'spec/recorded_scale_ssh_rules.qnt',

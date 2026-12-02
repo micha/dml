@@ -54,7 +54,7 @@ Pass `DML_QUINT_SCRIPT=` to switch an existing build back to `quint` on `PATH`.
 This builds the test executables in `build/core-check-quint/` and runs
 `quint-refs`, `quint-transfer`, `quint-gc`, `quint-staged-import`,
 `quint-python-binding`, the
-[filesystem and SSH transfer, provenance handoff, and recorded workflow integrations](tests/README.md#process-integration),
+[filesystem, SSH and S3 transfer, provenance handoff, and recorded workflow integrations](tests/README.md#process-integration),
 [independent interpreter conformance](tests/README.md#interpreter-conformance),
 and focused native integrity, boundary, and fault tests.
 Quint modules live in [`spec/`](spec/). The [shared trace interpreter](tests/README.md)
@@ -89,8 +89,9 @@ python -c 'from daggerml import core; print(core.TXN_READ)'
 
 The wheel targets the CPython ABI and platform used to build it. It includes
 [fixed versioned built-ins](docs/internal-builtins.md) and
-[implementation-bound call scopes](docs/implementation-bound-calls.md) and the
-[SSH transfer command](#push-and-fetch-over-ssh). It contains no C development
+[implementation-bound call scopes](docs/implementation-bound-calls.md), the
+[SSH transfer command](#push-and-fetch-over-ssh), and the
+[direct AWS S3 command](#push-and-fetch-directly-with-aws-s3). It contains no C development
 files or historical `daggerml` application modules. The
 standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
@@ -178,12 +179,40 @@ semantics and command options. To verify an installed build locally, run the
 [opt-in OpenSSH loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in).
 For an application-level workflow, see [handing off a saved scale request](#hand-off-a-saved-scale-request-over-ssh).
 
+### Push and fetch directly with AWS S3
+
+Install `python -m pip install '.[s3]'` and follow the
+[S3 deployment guide](docs/spec-next/s3-transfer.md#deployment-and-limits).
+Use a dedicated prefix in an existing AWS general-purpose bucket with trusted
+writers. The following example **writes to S3**, including staged bundles that
+may remain on failure. Use only your own authorized bucket and prefix. Both
+local repositories must already exist.
+
+```sh
+s3() {
+  python -m daggerml.s3_transfer --bucket "$bucket" --prefix "$prefix" --region "$region" "$@"
+}
+# Set bucket, prefix, region, source_id, and a fresh operation_id first.
+s3 prepare ./local "$source_id" review absent "$operation_id" review.json review.dmlb
+s3 push-receipt review.json review.dmlb
+s3 tip review
+s3 fetch review "$source_id" ./receiver upstream absent
+```
+
+Fetch records `upstream review` without moving any local head. Use the separate
+[local inspect and apply](#inspect-and-apply-a-fetched-tip) steps to select and
+apply it. Keep the exact intent and bundle files before the first push. If the
+metadata response is lost, `s3 receipt review.json` checks acknowledgment without
+uploading data. A missing receipt is only a point-in-time observation; see
+[the recovery procedure](docs/spec-next/s3-transfer.md#recovery-procedure-informative)
+before retrying or changing anything.
+
 ### Recover a guarded push acknowledgment
 
-Choose an immutable `source_id` and a fresh `operation_id`. On the first
-attempt use `--save-lookup` to save the exact operands before the destination
-can publish, and keep the receiver address with the file. For example, use
-**one** of these commands:
+For filesystem and SSH pushes, choose an immutable `source_id` and a fresh
+`operation_id`. On the first attempt use `--save-lookup` to save the exact
+operands before the destination can publish, and keep the receiver address
+with the file. For example, use **one** of these commands:
 
 ```sh
 # Filesystem destination
