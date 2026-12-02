@@ -3,7 +3,8 @@
 ## Authority boundary
 
 This document owns `python -m daggerml.ssh_transfer`, deployment of its
-restricted OpenSSH endpoint, and the request and reply framing. [Commit
+restricted OpenSSH endpoint, the request and reply framing, and the recorded
+scale handoff example over SSH. [Commit
 transfer](transfer.md) owns the binary bundle and repository receive rules;
 [repository and transactions](repository.md) owns the head and tracking namespaces.
 
@@ -78,7 +79,45 @@ shows how to run them. The transport is data only.
   transaction. Success sets `main` to the selected result and consumes only the
   plan pin; the tracking ref remains. Rejection leaves objects and refs as they
   were before publication. Neither command needs the worker online. Publication
-  does not fast-forward by ancestry, rerun the computation, or write a receipt.
+  does not fast-forward by ancestry or rerun the computation.
+
+### Tracked scale publication receipts
+
+`publish-tracked-scale --receipt-ref REF` optionally acknowledges a local
+publication with a retained receipt. Choose a fresh local ref before the first
+attempt. `main`, the plan pin and the receipt ref must be distinct valid local
+names. Tracking is a separate namespace; neither the remote label nor the
+tracking name reserves a local head name.
+
+- If the named receipt ref is absent, all first-publication guards still apply. In
+  the same local transaction that sets `main` to the result and consumes the
+  exact plan pin, publication creates the receipt ref and leaves tracking
+  unchanged. If the transaction aborts, no receipt or other change commits.
+- If the receipt ref is occupied, only a valid tracked receipt with all five
+  operands matching acknowledges success. This returns the original result ID
+  without updating any ref or object, even if `main` or tracking has moved, the
+  plan pin has been reused, or collection has removed the original commits.
+  It is not a claim about the current tip. An invalid, mismatched, or wrong-kind
+  receipt at that ref rejects without changes.
+- Without `--receipt-ref`, publication is one-shot. The presence of the result
+  at `main` is not evidence of an earlier success, and a receipt cannot be
+  added to acknowledge a publication made without one.
+
+A receipt is a parentless ordinary commit with a single
+`scale-tracked-publication-v1` tree entry identifying this operation and layout.
+Its DAG has exactly five literal string bindings: `plan_ref`, `plan_commit`,
+`remote_label`, `tracking_ref`, and `result_commit`. The result-ID literal is
+also its root. Names use the [ASCII name profile](objects.md#names-and-canonical-ordering)
+and IDs are 32 lowercase hexadecimal digits. `inspect REPO REF` reports these
+fields along with the receipt's `commit` and `publication_kind`. IDs are
+literals, not links: only the receipt graph is retained by its ref, not the
+named plan, result, or saved history.
+
+This is a source-local example convention, not a selection, proof of execution,
+or provenance record. It trusts the source repository and does not authenticate
+its author. The request and result bundles do not carry it, and a bundle-file
+`publish-requested-scale` receipt is a different kind. No local publication or
+retry starts OpenSSH or changes the meaning of a remote push's `outcome_unknown`.
 
 ## Deployment (informative)
 

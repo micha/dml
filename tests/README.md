@@ -249,6 +249,42 @@ The [bounded TLC model](../spec/recorded_scale_ssh_design.qnt) explores
 competing ref edits before the local publication writer lock; it is separate
 from replay and is not a model of the network.
 
+`recorded-scale-tracked-receipt` uses the same runner with separate
+[histories](../spec/recorded_tracked_scale_receipt_histories.qnt) and
+[rules](../spec/recorded_tracked_scale_receipt_rules.qnt). After fetch it moves
+the worker offline. It discards the first publication's actual stdout and uses
+native reads to check the committed refs and the receipt DAG before retrying.
+It checks unchanged inventory and committed bytes on retry and rejection,
+including stale guards, each changed receipt operand, malformed receipts, and
+mixing receipt kinds. A retry must still acknowledge the original result after
+ref replacement and confirmed collection of the old plan, saved main, and
+result. A one-shot publication cannot acquire a receipt retroactively.
+
+To replay the receipt history against the installed wheel, use the
+[public binding replay setup](#replay-the-public-binding-against-the-installed-wheel):
+
+```sh
+"$consumer_python" -EB "$source/tests/run_recorded_scale_ssh.py" "$(command -v quint)" \
+  "$source/examples/recorded_calls.py" "$source/build/core-check-quint/lmdb_inventory" \
+  "$source/spec/recorded_tracked_scale_receipt_histories.qnt" \
+  "$source/spec/recorded_tracked_scale_receipt_rules.qnt" \
+  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt" \
+  "$source/spec/recorded_scale_ssh_histories.qnt" "$source/spec/recorded_scale_ssh_rules.qnt"
+```
+
+The separate [TLC model](../spec/recorded_tracked_scale_receipt_design.qnt) starts
+after fetch with one plan slot, one tracking slot, and one optional receipt key.
+It checks atomic first publication and retry safety as other writes replace
+refs and collection removes objects. It abstracts away the wire protocol,
+immutable object bodies, and manual changes to a retained receipt. Run it
+separately from CI:
+
+```sh
+mkdir -p build/recorded-tracked-scale-receipt-tlc
+(cd build/recorded-tracked-scale-receipt-tlc && quint verify \
+  ../../spec/recorded_tracked_scale_receipt_design.qnt --backend=tlc --search-observations)
+```
+
 #### Real OpenSSH loopback smoke (opt-in)
 
 Use a normal unprivileged Unix account with a working local OpenSSH `sshd`,
@@ -276,10 +312,13 @@ It also checks that an unknown host key, unlisted client key, and unexpected
 SSH command are refused. A second isolated endpoint runs the recorded example
 from the checkout with the installed package. It verifies the exact push and
 fetch over authenticated SSH, shuts down the endpoint and moves the worker
-repository, then checks offline inspection and publication. The smoke compares
-committed bytes on rejection and reads back native lineage after collection.
-It runs separately from `scripts/check.sh --quint` and is not a portable
-replay dependency.
+repository, then checks offline inspection and publication. The first successful
+publication discards stdout; native reads verify the commit before retry. The
+smoke retries immediately and after moving `main` and tracking, reusing the
+plan pin, and collecting the original plan and result. It checks the exact
+receipt report, compares committed bytes on rejection and retry, and verifies
+the offline worker is unchanged. The smoke runs separately from
+`scripts/check.sh --quint` and is not a portable replay dependency.
 
 ### Recorded calls
 
@@ -346,7 +385,7 @@ publication without the bundles or producer pin. It rejects a future
 implementation at work time, and a forged factor or input edge under the
 right request parent. Native reads check exact lineage after collection.
 
-The [publication retry history](../README.md#retry-publication-if-its-acknowledgment-was-lost)
+The [publication retry history](../README.md#retry-bundle-file-publication-if-its-acknowledgment-was-lost)
 checks first publication, a matching retry, rejection under a missing or occupied
 key, and a retry after a second publication and collection. The retry must return
 the first result ID without changing committed bytes or the newer tip.
