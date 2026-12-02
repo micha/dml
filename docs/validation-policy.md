@@ -18,7 +18,8 @@ public Python boundary and lifetime replay, native integrity and collection
 fault checks, native transfer boundary and fault checks, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
 filesystem push, fetch and guarded local apply, [SSH transfer application framing and
-publication](../tests/README.md#ssh-push-and-fetch), versioned built-ins, composed
+publication](../tests/README.md#ssh-push-and-fetch), [recorded scale over SSH](../tests/README.md#recorded-scale-request-over-ssh),
+versioned built-ins, composed
 node calls, closure-bound dependencies, captured ordinary calls, and
 implementation-bound reuse.
 

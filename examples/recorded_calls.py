@@ -7,6 +7,8 @@ Use `export-sum` and `stage-input` to move a producer to another repository,
 then `export-scale`, `stage-input`, and `publish-scale` to return the result.
 Use `request-scale`, `export-request`, `work-scale`, and `publish-requested-scale`
 when the source should preserve its expectations across invocations.
+Use `push-scale-request`, `fetch-scale-result`, `inspect-tracked-scale`, and
+`publish-tracked-scale` to exchange those records over SSH without bundle files.
 Use `stage-reused-scale` to stage an existing result, or `publish-reused-scale`
 to publish it directly and retain a separate reuse record.
 Use `work-scale-attempt` and `select-scale-attempt` to distinguish executions
@@ -33,7 +35,7 @@ import re
 from typing import NamedTuple
 from uuid import uuid4
 
-from daggerml import core
+from daggerml import core, ssh_transfer
 
 
 ENTRY = b"recorded-calls-v1"
@@ -821,17 +823,36 @@ def export_sum(path, pin, producer_commit, bundle_path):
     return _export_selected(path, pin, producer_commit, bundle_path, _selected_sum)
 
 
-def export_request(path, plan_pin, plan_commit, bundle_path):
-    """Export only the request selected by the exact source-local plan."""
+def _request_bundle(path, plan_pin, plan_commit):
     _check_commit_id(plan_commit, "plan commit")
     with _repository(path, create=False) as repo:
         with _read_transaction(repo) as txn:
             request, _ = _selected_plan(txn, plan_pin, plan_commit)
             _inspect_call(txn, request.sum_dag, SUM, (b"a", b"b"))
-        # The plan and its main expectation are not part of the portable closure.
-        bundle = core.repo_export_commit(repo, request.commit)
+        # Export by immutable request ID, never by the mutable plan name.
+        # This follows the request's producer edge, not the plan's saved-main edge.
+        return request.commit, core.repo_export_commit(repo, request.commit)
+
+
+def export_request(path, plan_pin, plan_commit, bundle_path):
+    """Export only the request selected by the exact source-local plan."""
+    request, bundle = _request_bundle(path, plan_pin, plan_commit)
     _write_bundle(bundle_path, bundle)
-    return request.commit
+    return request
+
+
+def _push_scale_request(args, ssh_command):
+    _, bundle = _request_bundle(args.repo, args.plan_pin, args.plan_commit)
+    return ssh_transfer._exchange(args, ssh_command, ssh_transfer._PUSH, args.staging_head, bundle, args.expected)
+
+
+def _fetch_scale_result(args, ssh_command):
+    bundle = ssh_transfer._exchange(args, ssh_command, ssh_transfer._FETCH, args.result_head)
+    # DMLB v1 header: the core validates this root ID against the complete
+    # bundle before import commits. Reject a moved remote head before writing.
+    if bundle[8:24] != args.result_commit:
+        raise ValueError("worker head does not point to the selected result commit")
+    return ssh_transfer._receive(args.repo, args.remote_label, args.result_head, bundle, args.expected)
 
 
 def _checked_scale(txn, result):
@@ -1015,6 +1036,29 @@ def publish_requested_scale(path, plan_pin, plan_commit, returned, result_commit
             _record_publication(txn, receipt_ref, intent)
         _update_main(txn, result_commit, expected_main)
         core.txn_ref_delete_expected(txn, returned, result_commit)
+        core.txn_ref_delete_expected(txn, plan_pin, plan_commit)
+    return result_commit
+
+
+def _inspect_tracked_result(txn, plan_pin, plan_commit, remote, head, result_commit):
+    request, expected_main = _selected_plan(txn, plan_pin, plan_commit)
+    if core.txn_tracking_ref_get(txn, remote, head) != result_commit:
+        raise ValueError("tracking ref does not point to the selected result commit")
+    return _inspect_snapshot(txn, result_commit, expected_request=request), expected_main
+
+
+def _inspect_tracked_scale(path, plan_pin, plan_commit, remote, head, result_commit):
+    with _repository(path, create=False) as repo, _read_transaction(repo) as txn:
+        report, expected_main = _inspect_tracked_result(txn, plan_pin, plan_commit, remote, head, result_commit)
+        return {**report, "expected_main": expected_main.hex() if expected_main is not None else None}
+
+
+def _publish_tracked_scale(path, plan_pin, plan_commit, remote, head, result_commit):
+    with _write_transaction(path, create=False) as txn:
+        # Revalidate the exact plan and tracking selection while holding the
+        # writer lock. Tracking is retained; only the source-local plan is consumed.
+        _, expected_main = _inspect_tracked_result(txn, plan_pin, plan_commit, remote, head, result_commit)
+        _update_main(txn, result_commit, expected_main)
         core.txn_ref_delete_expected(txn, plan_pin, plan_commit)
     return result_commit
 
@@ -1757,7 +1801,39 @@ def _parse_commit_id(text, label="producer commit"):
     return identifier
 
 
-def main():
+def _add_ssh_workflow_commands(commands):
+    # Use the same name, host and expectation parsers as the restricted SSH CLI.
+    push = commands.add_parser("push-scale-request", help="push only an exact plan's portable request over SSH")
+    push.add_argument("repo", type=Path)
+    push.add_argument("plan_pin", type=ssh_transfer._name)
+    push.add_argument("plan_commit", type=_parse_commit_id)
+    push.add_argument("host", type=ssh_transfer._host)
+    push.add_argument("staging_head", type=ssh_transfer._name)
+    push.add_argument("expected", type=ssh_transfer._expected_tip)
+    fetch = commands.add_parser("fetch-scale-result", help="fetch a selected worker result over SSH into tracking")
+    fetch.add_argument("host", type=ssh_transfer._host)
+    fetch.add_argument("result_head", type=ssh_transfer._name)
+    fetch.add_argument("repo", type=Path)
+    fetch.add_argument("remote_label", type=ssh_transfer._name)
+    fetch.add_argument("result_commit", type=_parse_commit_id)
+    fetch.add_argument("expected", type=ssh_transfer._expected_tip)
+    for command in (push, fetch):
+        command.add_argument("--ssh-config", help="use this trusted OpenSSH client configuration file")
+        command.add_argument("--timeout", type=ssh_transfer._timeout, default=120.0)
+    for name, help_text in (
+        ("inspect-tracked-scale", "verify the tracked result belongs to the exact plan"),
+        ("publish-tracked-scale", "publish the exact tracked result locally and consume its plan"),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("repo", type=Path)
+        command.add_argument("plan_pin", type=ssh_transfer._name)
+        command.add_argument("plan_commit", type=_parse_commit_id)
+        command.add_argument("remote_label", type=ssh_transfer._name)
+        command.add_argument("result_head", type=ssh_transfer._name)
+        command.add_argument("result_commit", type=_parse_commit_id)
+
+
+def main(argv=None, *, ssh_command=("ssh",)):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     writer = commands.add_parser("record", help="record two calls in a new repository")
@@ -1938,9 +2014,27 @@ def main():
     reader.add_argument("repo", type=Path)
     reader.add_argument("ref", nargs="?", default="main")
     reader.add_argument("--knowledge-commit", help="add a separate view from this exact intent version")
-    args = parser.parse_args()
+    _add_ssh_workflow_commands(commands)
+    args = parser.parse_args(argv)
     try:
-        if args.command == "record":
+        if args.command == "push-scale-request":
+            if args.plan_pin == MAIN:
+                raise ValueError("plan ref must differ from main")
+            if args.staging_head == MAIN:
+                raise ValueError("worker staging head must differ from main")
+            print(_push_scale_request(args, ssh_command).hex())
+        elif args.command == "fetch-scale-result":
+            print(_fetch_scale_result(args, ssh_command).hex())
+        elif args.command in ("inspect-tracked-scale", "publish-tracked-scale"):
+            if args.plan_pin == MAIN:
+                raise ValueError("plan ref must differ from main")
+            selection = (args.repo, args.plan_pin, args.plan_commit, args.remote_label, args.result_head,
+                         args.result_commit)
+            if args.command == "inspect-tracked-scale":
+                print(json.dumps(_inspect_tracked_scale(*selection)))
+            else:
+                print(_publish_tracked_scale(*selection).hex())
+        elif args.command == "record":
             print(record(args.repo, args.a, args.b, args.factor).hex())
         elif args.command == "record-sum":
             print(record_sum(args.repo, args.pin.encode("ascii"), args.a, args.b).hex())
@@ -2121,7 +2215,7 @@ def main():
             knowledge = (_parse_commit_id(args.knowledge_commit, "knowledge commit")
                          if args.knowledge_commit is not None else None)
             print(json.dumps(inspect(args.repo, args.ref.encode("ascii"), knowledge_commit=knowledge)))
-    except (core.Error, OSError, ValueError) as error:
+    except (core.Error, OSError, ValueError, ssh_transfer._Failure) as error:
         parser.exit(1, f"{args.command}: {error}\n")
 
 

@@ -1,10 +1,12 @@
-"""Exercise the installed DML endpoint over a private OpenSSH loopback socket."""
+"""Exercise installed DML transfer and recorded scale over private OpenSSH loopback."""
 
 import argparse
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shlex
 import shutil
 import socket
@@ -103,9 +105,18 @@ def expect(label, result, code, stdout=b"", diagnostic=b""):
     print(f"{label}: passed")
 
 
-def smoke(work, listener, sshd, user):
-    local, peer, receiver = (work / name for name in ("local", "peer", "receiver"))
-    local_tip, peer_tip, receiver_tip = seed(local, 7), seed(peer, 42), seed(receiver, 11)
+@contextmanager
+def loopback(work, sshd, user, peer):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(12)
+        with endpoint(work, listener, sshd, user, peer) as client:
+            yield client
+
+
+@contextmanager
+def endpoint(work, listener, sshd, user, peer):
     host_key, member, outsider = (work / name for name in ("host", "member", "outsider"))
     host_pub, member_pub = keygen(host_key), keygen(member)
     keygen(outsider)
@@ -145,36 +156,240 @@ def smoke(work, listener, sshd, user):
         def run(command):
             return exchange(listener, sshd, server_config, command, log, env)
 
-        def dml(ssh_config, *args):
-            return run([sys.executable, "-IB", "-m", "daggerml.ssh_transfer",
-                        "--ssh-config", ssh_config, "--timeout", "10", *args])
-
         try:
-            expected = local_tip.hex().encode("ascii") + b"\n"
-            expect("authenticated push", dml(trusted, "push", local, "main", "dml-loopback", "review", "absent"),
-                   0, expected)
-            expect("authenticated tip", dml(trusted, "tip", "dml-loopback", "review"), 0, expected)
-            expect("authenticated fetch", dml(trusted, "fetch", "dml-loopback", "review", receiver, "upstream", "absent"),
-                   0, expected)
-            expect("unknown host key", dml(untrusted_host, "tip", "dml-loopback", "review"),
-                   1, diagnostic=b"Host key verification failed")
-            expect("unauthorized client key", dml(untrusted_user, "tip", "dml-loopback", "review"),
-                   1, diagnostic=b"Permission denied (publickey)")
-            expect("forced command rejects unexpected token",
-                   run(["ssh", "-F", trusted, "-T", "dml-loopback", "dml-unexpected-command"]),
-                   1, diagnostic=b"server: restricted command required")
-            with transaction(peer) as txn:
-                if (core.txn_ref_get(txn, b"main"), core.txn_ref_get(txn, b"review")) != (peer_tip, local_tip):
-                    raise ValueError("unexpected peer heads after push")
-            with transaction(receiver) as txn:
-                tracked = core.txn_tracking_ref_get(txn, b"upstream", b"review")
-                if (core.txn_ref_get(txn, b"main"), tracked, read_snapshot(txn, tracked)) != (receiver_tip, local_tip, 7):
-                    raise ValueError("unexpected receiver head, tracking tip, or transferred datum")
+            yield run, trusted, untrusted_host, untrusted_user
         except Exception:
             log.seek(0)
             print(log.read().decode("utf-8", errors="replace"), file=sys.stderr, end="")
             raise
+
+
+def smoke(work, sshd, user):
+    local, peer, receiver = (work / name for name in ("local", "peer", "receiver"))
+    local_tip, peer_tip, receiver_tip = seed(local, 7), seed(peer, 42), seed(receiver, 11)
+    with loopback(work, sshd, user, peer) as (run, trusted, untrusted_host, untrusted_user):
+        def dml(ssh_config, *args):
+            return run([sys.executable, "-IB", "-m", "daggerml.ssh_transfer",
+                        "--ssh-config", ssh_config, "--timeout", "10", *args])
+
+        expected = local_tip.hex().encode("ascii") + b"\n"
+        expect("authenticated push", dml(trusted, "push", local, "main", "dml-loopback", "review", "absent"),
+               0, expected)
+        expect("authenticated tip", dml(trusted, "tip", "dml-loopback", "review"), 0, expected)
+        expect("authenticated fetch", dml(trusted, "fetch", "dml-loopback", "review", receiver, "upstream", "absent"),
+               0, expected)
+        expect("unknown host key", dml(untrusted_host, "tip", "dml-loopback", "review"),
+               1, diagnostic=b"Host key verification failed")
+        expect("unauthorized client key", dml(untrusted_user, "tip", "dml-loopback", "review"),
+               1, diagnostic=b"Permission denied (publickey)")
+        expect("forced command rejects unexpected token",
+               run(["ssh", "-F", trusted, "-T", "dml-loopback", "dml-unexpected-command"]),
+               1, diagnostic=b"server: restricted command required")
+        with transaction(peer) as txn:
+            if (core.txn_ref_get(txn, b"main"), core.txn_ref_get(txn, b"review")) != (peer_tip, local_tip):
+                raise ValueError("unexpected peer heads after push")
+        with transaction(receiver) as txn:
+            tracked = core.txn_tracking_ref_get(txn, b"upstream", b"review")
+            if (core.txn_ref_get(txn, b"main"), tracked, read_snapshot(txn, tracked)) != (receiver_tip, local_tip, 7):
+                raise ValueError("unexpected receiver head, tracking tip, or transferred datum")
     print("Independent peer and receiver readback: passed")
+
+
+def id_line(commit):
+    return commit.hex().encode("ascii") + b"\n"
+
+
+def receipt(label, result):
+    if result.returncode != 0 or re.fullmatch(rb"[0-9a-f]{32}\n", result.stdout) is None:
+        raise RuntimeError(f"{label}: exit={result.returncode}, stdout={result.stdout!r}, stderr={result.stderr!r}")
+    return bytes.fromhex(result.stdout.decode("ascii"))
+
+
+def missing(operation, *args):
+    try:
+        operation(*args)
+    except core.Error as error:
+        if error.args[0] == "not_found":
+            return
+        raise
+    raise RuntimeError(f"expected {operation.__name__} to report missing {args[-1]!r}")
+
+
+def replace_head(repo, ref, commit):
+    with transaction(repo, core.TXN_WRITE) as txn:
+        core.txn_ref_update(txn, ref, commit)
+        core.txn_commit(txn)
+
+
+def recorded_tree(txn, commit, entry, parent_count):
+    view, tree, parents = core.object_decode(core.txn_get_object(txn, core.REC_COMMIT, commit))
+    tree_view, _, entries = core.object_decode(core.txn_get_object(txn, core.REC_TREE, tree))
+    if parents != parent_count or entries != 1:
+        raise RuntimeError(f"unexpected recorded commit or tree shape for {entry!r}")
+    dag, name = core.object_view_entry(tree_view, 0)
+    if name != entry:
+        raise RuntimeError(f"unexpected recorded tree entry {name!r}; expected {entry!r}")
+    return dag, tuple(core.object_view_parent(view, i) for i in range(parents))
+
+
+def recorded_literal(txn, node, expected_kind):
+    packed = core.txn_get_object(txn, core.REC_NODE, node)
+    _, datum, _ = core.object_decode(packed)
+    value, kind = core.datum_decode(core.txn_get_datum(txn, datum))
+    if packed != core.object_encode(core.REC_NODE, core.NODE_LITERAL, datum) or kind != expected_kind:
+        raise RuntimeError("expected a recorded literal of the requested kind")
+    return value
+
+
+def read_scale(txn, result, request, producer, implementation):
+    dag, parents = recorded_tree(txn, result, b"requested-scale-v1", 1)
+    request_dag, request_parents = recorded_tree(txn, request, b"scale-request-v1", 1)
+    sum_dag, _ = recorded_tree(txn, producer, b"recorded-sum-v1", 0)
+    if (parents, request_parents) != ((request,), (producer,)):
+        raise RuntimeError("scale does not retain the selected request and producer as sole parents")
+    edge = core.txn_lookup_node(txn, dag, b"input")
+    if core.txn_get_object(txn, core.REC_NODE, edge) != core.object_encode(core.REC_NODE, core.NODE_SUBDAG, sum_dag):
+        raise RuntimeError("scale input is not a sub-DAG edge to the exact producer DAG")
+    for call in (request_dag, dag):
+        version = core.txn_lookup_node(txn, call, b"implementation")
+        if recorded_literal(txn, version, core.DATUM_STRING) != implementation:
+            raise RuntimeError("request or result recorded the wrong implementation")
+    _, sum_root, _ = core.object_decode(core.txn_get_object(txn, core.REC_DAG, sum_dag))
+    _, result_root, _ = core.object_decode(core.txn_get_object(txn, core.REC_DAG, dag))
+    request_factor = core.txn_lookup_node(txn, request_dag, b"factor")
+    factor = core.txn_lookup_node(txn, dag, b"factor")
+    if request_factor != factor:
+        raise RuntimeError("result did not retain the recorded request factor")
+    return tuple(int.from_bytes(recorded_literal(txn, node, core.DATUM_I64), "little", signed=True)
+                 for node in (sum_root, factor, result_root))
+
+
+def unchanged_rejection(label, repo, action, diagnostic):
+    data = repo / "data.mdb"
+    before = data.read_bytes()
+    expect(label, action(), 1, diagnostic=diagnostic)
+    if data.read_bytes() != before:
+        raise RuntimeError(f"{label}: rejection changed committed bytes")
+
+
+def smoke_recorded_scale(work, sshd, user):
+    origin, worker = work / "origin", work / "worker"
+    origin_main, worker_main = seed(origin, 11), seed(worker, 42)
+    example = Path(__file__).resolve().parents[1] / "examples" / "recorded_calls.py"
+
+    def cmd(*args):
+        return [sys.executable, "-IB", example, *args]
+
+    def recorded(*args):
+        return subprocess.run(cmd(*args), capture_output=True, timeout=15, cwd=work)
+
+    producer = receipt("record producer", recorded("record-sum", origin, "producer", "7", "5"))
+    plan, decoy_plan = (receipt(f"record {pin}", recorded("request-scale", origin, "producer", producer.hex(),
+                                                        pin, "3", "--implementation", version))
+                        for pin, version in (("pending", "example.scale@2"), ("decoy-plan", "example.scale@1")))
+    with transaction(origin) as txn:
+        _, (request, saved_main) = recorded_tree(txn, plan, b"scale-plan-v1", 2)
+        _, (decoy_request, _) = recorded_tree(txn, decoy_plan, b"scale-plan-v1", 2)
+        if saved_main != origin_main or request == decoy_request:
+            raise RuntimeError("fixture needs the saved main and two distinct requests for the same sum and factor")
+    source_data = origin / "data.mdb"
+    before_dispatch = source_data.read_bytes()
+    worker_data = worker / "data.mdb"
+    with loopback(work, sshd, user, worker) as (run, trusted, _, _):
+        def over_ssh(*args):
+            return run(cmd(*args, "--ssh-config", trusted, "--timeout", "10"))
+
+        def fetch(label, selected, expected):
+            return over_ssh("fetch-scale-result", "dml-loopback", "result", origin, label, selected.hex(), expected)
+
+        for pin, plan_id, head, selected in (("pending", plan, "incoming", request),
+                                             ("decoy-plan", decoy_plan, "decoy-incoming", decoy_request)):
+            expect(f"SSH dispatch {pin}", over_ssh("push-scale-request", origin, pin, plan_id.hex(), "dml-loopback",
+                                                   head, "absent"), 0, id_line(selected))
+        if source_data.read_bytes() != before_dispatch:
+            raise RuntimeError("dispatch changed the source repository")
+        with transaction(worker) as txn:
+            if (core.txn_ref_get(txn, b"main"), core.txn_ref_get(txn, b"incoming"),
+                    core.txn_ref_get(txn, b"decoy-incoming")) != (worker_main, request, decoy_request):
+                raise RuntimeError("dispatch did not stage only the selected portable requests")
+            missing(core.txn_ref_get, txn, b"result")
+            for local_only in (plan, decoy_plan, origin_main):
+                missing(core.txn_get_object, txn, core.REC_COMMIT, local_only)
+
+        result = receipt("run selected request locally",
+                         recorded("work-scale", worker, "incoming", request.hex(), "result"))
+        decoy = receipt("run decoy request locally",
+                        recorded("work-scale", worker, "decoy-incoming", decoy_request.hex(), "decoy-result"))
+        with transaction(worker) as txn:
+            selected_values = read_scale(txn, result, request, producer, b"example.scale@2")
+            decoy_values = read_scale(txn, decoy, decoy_request, producer, b"example.scale@1")
+            if selected_values != (12, 3, 36) or decoy_values != selected_values or result == decoy:
+                raise RuntimeError("fixture needs equal-valued results with distinct request provenance")
+        before_fetch = worker_data.read_bytes()
+        expect("SSH fetch selected result", fetch("worker", result, "absent"), 0, id_line(result))
+        if worker_data.read_bytes() != before_fetch:
+            raise RuntimeError("fetch changed the worker repository")
+        replace_head(worker, b"result", decoy)
+        unchanged_rejection("SSH fetch refuses a moved result", origin,
+                            lambda: fetch("worker", result, result.hex()),
+                            b"worker head does not point to the selected result commit")
+        expect("SSH fetch exact decoy result under a separate label", fetch("decoy", decoy, "absent"), 0, id_line(decoy))
+
+    # There is no accepting socket or reachable worker at its configured path now.
+    offline = worker.rename(work / "offline-worker")
+    offline_data = (offline / "data.mdb").read_bytes()
+    with transaction(origin) as txn:
+        if (core.txn_ref_get(txn, b"main"), core.txn_ref_get(txn, b"pending"),
+                core.txn_tracking_ref_get(txn, b"worker", b"result"),
+                core.txn_tracking_ref_get(txn, b"decoy", b"result")) != (origin_main, plan, result, decoy):
+            raise RuntimeError("fetch did not isolate tracking refs from heads and the selected plan")
+        missing(core.txn_ref_get, txn, b"result")
+        missing(core.txn_ref_get, txn, b"returned")
+
+    selected = (origin, "pending", plan.hex(), "worker", "result", result.hex())
+    before_inspect = source_data.read_bytes()
+    report = recorded("inspect-tracked-scale", *selected)
+    if report.returncode != 0 or source_data.read_bytes() != before_inspect:
+        raise RuntimeError(f"offline inspection failed or wrote data: {report.stderr!r}")
+    inspected = json.loads(report.stdout)
+    saved = inspected.pop("expected_main")
+    identities = (inspected["commit"], inspected["request_commit"], inspected["producer_commit"])
+    scale = inspected["calls"][1]
+    if (identities != (result.hex(), request.hex(), producer.hex()) or saved != origin_main.hex() or
+            scale["implementation"] != "example.scale@2" or scale["result"]["value"] != 36):
+        raise RuntimeError("offline inspection did not report the exact recorded scale and lineage")
+    print("Offline inspection: passed")
+
+    unchanged_rejection("offline publication refuses stale tracking", origin,
+                        lambda: recorded("publish-tracked-scale", *selected[:3], "decoy", "result", result.hex()),
+                        b"tracking ref does not point to the selected result commit")
+    unchanged_rejection("offline publication refuses equal-valued wrong request", origin,
+                        lambda: recorded("publish-tracked-scale", *selected[:3], "decoy", "result", decoy.hex()),
+                        b"expected request commit")
+    replace_head(origin, b"main", producer)
+    unchanged_rejection("offline publication refuses stale main", origin,
+                        lambda: recorded("publish-tracked-scale", *selected), b"main does not point to the expected commit")
+    replace_head(origin, b"main", origin_main)
+    expect("offline guarded publication", recorded("publish-tracked-scale", *selected), 0, id_line(result))
+
+    collected = recorded("collect", origin)
+    if collected.returncode != 0 or int(collected.stdout) <= 0:
+        raise RuntimeError(f"collection did not remove the consumed plan: {collected.stderr!r}")
+    with transaction(origin) as txn:
+        if (core.txn_ref_get(txn, b"main"), core.txn_ref_get(txn, b"decoy-plan"),
+                core.txn_tracking_ref_get(txn, b"worker", b"result"),
+                core.txn_tracking_ref_get(txn, b"decoy", b"result")) != (result, decoy_plan, result, decoy):
+            raise RuntimeError("publication did not set main and preserve unrelated refs")
+        missing(core.txn_ref_get, txn, b"pending")
+        missing(core.txn_get_object, txn, core.REC_COMMIT, plan)
+        if read_scale(txn, result, request, producer, b"example.scale@2") != (12, 3, 36):
+            raise RuntimeError("published result, factor, or producer did not survive collection")
+    readback = recorded("inspect", origin)
+    if readback.returncode != 0 or json.loads(readback.stdout) != inspected:
+        raise RuntimeError(f"offline readback after collection did not match inspection: {readback.stderr!r}")
+    if worker.exists() or (offline / "data.mdb").read_bytes() != offline_data:
+        raise RuntimeError("offline inspection, publication, or collection changed the worker")
+    print("Offline readback after collection: passed")
 
 
 def main():
@@ -186,11 +401,14 @@ def main():
     if not args.sshd or not all(shutil.which(tool) for tool in ("ssh", "ssh-keygen")):
         parser.error("require ssh, ssh-keygen and sshd (use --sshd if it is not on PATH)")
     # Keep the SSH config paths independent of caller temp-directory settings.
-    with TemporaryDirectory(prefix="dml-openssh-", dir="/tmp") as temp, socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        listener.settimeout(12)
-        smoke(Path(temp), listener, Path(args.sshd).resolve(), pwd.getpwuid(os.geteuid()).pw_name)
+    sshd, user = Path(args.sshd).resolve(), pwd.getpwuid(os.geteuid()).pw_name
+    with TemporaryDirectory(prefix="dml-openssh-", dir="/tmp") as temp:
+        raw = Path(temp) / "raw-transfer"
+        raw.mkdir()
+        smoke(raw, sshd, user)
+        recorded = Path(temp) / "recorded-scale"
+        recorded.mkdir()
+        smoke_recorded_scale(recorded, sshd, user)
 
 
 if __name__ == "__main__":

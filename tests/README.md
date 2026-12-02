@@ -235,6 +235,20 @@ To replay against the installed wheel, use the same setup as the
   "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
 ```
 
+#### Recorded scale request over SSH
+
+`recorded-scale-ssh` reuses the pipe relay to replay the
+[recorded scale workflow](../README.md#hand-off-a-saved-scale-request-over-ssh).
+The [runner](run_recorded_scale_ssh.py) reports process output, native ref and
+object readback, and complete LMDB inventory comparisons. The
+[Quint history](../spec/recorded_scale_ssh_histories.qnt) and
+[rules](../spec/recorded_scale_ssh_rules.qnt) check the portable closure,
+exact selection and staging isolation, successful offline publication, and
+unchanged state after wrong request, stale main, plan and tracking selections.
+The [bounded TLC model](../spec/recorded_scale_ssh_design.qnt) explores
+competing ref edits before the local publication writer lock; it is separate
+from replay and is not a model of the network.
+
 #### Real OpenSSH loopback smoke (opt-in)
 
 Use a normal unprivileged Unix account with a working local OpenSSH `sshd`,
@@ -259,8 +273,13 @@ privilege-separation directory; the smoke does not set up or modify them.
 The smoke verifies successful `push`, `tip`, and `fetch` against the installed
 client and forced-command endpoint, then reads both repositories independently.
 It also checks that an unknown host key, unlisted client key, and unexpected
-SSH command are refused. It runs separately from `scripts/check.sh --quint`
-and is not a portable replay dependency.
+SSH command are refused. A second isolated endpoint runs the recorded example
+from the checkout with the installed package. It verifies the exact push and
+fetch over authenticated SSH, shuts down the endpoint and moves the worker
+repository, then checks offline inspection and publication. The smoke compares
+committed bytes on rejection and reads back native lineage after collection.
+It runs separately from `scripts/check.sh --quint` and is not a portable
+replay dependency.
 
 ### Recorded calls
 
