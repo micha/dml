@@ -24,17 +24,21 @@ module transfer_rules {
   )
   pure val trackingKey = "726566732f72656d6f7465732f6f726967696e2f6d61696e" // refs/remotes/origin/main
   pure val receiptedPush = "repo_import_commit_expected_receipt"
+  pure val receiptLookup = "repo_lookup_push_receipt"
   pure val receiptKeys = Map(
     "push-A" -> "6d6574612f707573682d72656365697074732f707573682d41",
     "same-tip" -> "6d6574612f707573682d72656365697074732f73616d652d746970",
-    "unused" -> "6d6574612f707573682d72656365697074732f756e75736564"
+    "unused" -> "6d6574612f707573682d72656365697074732f756e75736564",
+    "initial" -> "6d6574612f707573682d72656365697074732f696e697469616c"
   )
   pure val receiptVariant = variants.select(v => v.name == "alternative").head().packed
   pure val sameTipVariant = variants.select(v => v.name == "valid").head().packed
   // Independent byte vectors: DMLP/version/expectation, expected, root,
-  // hashlib.sha256 over the fixture's entire DMLB file, then "incoming".
+  // hashlib.sha256 over the fixture's entire DMLB file, then the head name.
   pure def receiptBytes(bundle: str, name: str, expected: str): str =
-    if (name != "incoming" or expected != byName.get("oldHead").id) ""
+    if (bundle == sameTipVariant and name == "pinned" and expected == "")
+      "444d4c50010000000000000000000000000000000000964f70d29d2e06523c0fded8f1d9452850ce77d6f0d23de7d302a7c1a9eed2dc6e9a0bcbb563c82dcb37a02adf46310070696e6e6564"
+    else if (name != "incoming" or expected != byName.get("oldHead").id) ""
     else if (bundle == sameTipVariant)
       "444d4c500101964f70d29d2e06523c0fded8f1d94528964f70d29d2e06523c0fded8f1d9452850ce77d6f0d23de7d302a7c1a9eed2dc6e9a0bcbb563c82dcb37a02adf463100696e636f6d696e67"
     else if (bundle == receiptVariant)
@@ -138,6 +142,26 @@ module transfer_rules {
         }
       }
     }
+  }
+
+  pure def lookupReceipt(s: State, args: List[str]): Prediction = {
+    val repo = args[0]
+    val operation = args[1]
+    val name = args[2]
+    val expected = if (args[3] == "none") "" else idOf(s, args[3])
+    val root = idOf(s, args[4])
+    val digest = args[5]
+    val bundle = if (digest == receiptSha256 and root == byName.get("root").id) receiptVariant
+      else if (digest == sameTipSha256 and root == byName.get("oldHead").id) sameTipVariant else ""
+    val wanted = receiptBytes(bundle, name, expected)
+    val retained = if (receiptKeys.keys().contains(operation))
+      lookup(snapshot(s, repo), receiptKeys.get(operation)) else ""
+    if (not(s.open.contains(repo))) unsupported(s)
+    else if (s.repo == repo) { ...outcome(s, repo, "invalid_state"), value: sentinel }
+    else if (operation == "bad/name" or name == "bad/name") { ...outcome(s, repo, "invalid_argument"), value: sentinel }
+    else if (retained == "") { ...outcome(s, repo, "not_found"), value: sentinel }
+    else if (wanted != retained) { ...outcome(s, repo, "invalid_state"), value: sentinel }
+    else withId(ok(s, repo), args[6], root)
   }
 
   pure def applyTracking(s: State, args: List[str]): Prediction = {
@@ -273,6 +297,7 @@ module transfer_rules {
     else if (isExport(op) or Set("repo_import_commit", "repo_import_commit_expected", receiptedPush,
                                    "repo_import_commit_tracking").contains(op))
       transfer(s, op, args)
+    else if (op == receiptLookup) lookupReceipt(s, args)
     else if (op == "repo_apply_tracking") applyTracking(s, args)
     else if (Set("object_decode", "datum_decode", "object_view_parent", "object_view_entry").contains(op))
       viewStep(s, op, args)
@@ -444,6 +469,7 @@ module transfer_rules {
   pure def receipts(evidence: List[Observation]): bool = evidence.select(row => {
     val a = row.attempts
     val steps = a.select(x => x.op == receiptedPush)
+    val lookups = a.select(x => x.op == receiptLookup)
     val root = byName.get("root").id
     val old = byName.get("oldHead").id
     val thin = variants.select(v => v.name == "thin").head().packed
@@ -464,7 +490,23 @@ module transfer_rules {
       has(steps, receiptedPush, List("dest", receiptVariant, "incoming", "oldHead", "push-A", "retryAfterCollection"),
         "ok", root),
       has(steps, receiptedPush, List("dest", sameTipVariant, "incoming", "oldHead", "same-tip", "sameTipRetryAfterCollection"),
-        "ok", old)
+        "ok", old),
+      has(lookups, receiptLookup, List("dest", "unused", "incoming", "none", "oldHead", sameTipSha256,
+        "missingLegacy"), "not_found", sentinel),
+      has(lookups, receiptLookup, List("dest", "push-A", "incoming", "oldHead", "root", receiptSha256,
+        "notYetRecorded"), "not_found", sentinel),
+      Set("lookupWrongHead", "lookupWrongExpectedTip", "lookupWrongExpectedTag", "lookupWrongRoot",
+        "lookupWrongDigest", "busyLookup").subseteq(lookups.select(x => x.status == "invalid_state")
+          .foldl(Set(), (ids, x) => ids.union(Set(x.args[6])))),
+      has(lookups, receiptLookup, List("dest", "push-A", "incoming", "oldHead", "root", receiptSha256,
+        "immediateLookup"), "ok", root),
+      has(lookups, receiptLookup, List("dest", "push-A", "incoming", "oldHead", "root", receiptSha256,
+        "lookupAfterCollection"), "ok", root),
+      has(lookups, receiptLookup, List("dest", "same-tip", "incoming", "oldHead", "oldHead", sameTipSha256,
+        "lookupSameTipAfterCollection"), "ok", old),
+      has(lookups, receiptLookup, List("dest", "initial", "pinned", "none", "oldHead", sameTipSha256,
+        "lookupExpectedAbsent"), "ok", old),
+      lookups.foldl(true, (passed, x) => passed and x.changes == List() and x.otherChanges == List())
     }
   }).length() > 0
 
@@ -534,7 +576,14 @@ module transfer_rules {
     val receiptsOnly = save(dest, "dest", snapshot(dest, "dest").put(receiptKeys.get("push-A"),
       receiptBytes(receiptVariant, "incoming", old)))
     val retry = predict(receiptsOnly, retryCase)
+    val lookupCase: Attempt = { ...retryCase, op: receiptLookup,
+      args: List("dest", "push-A", "incoming", old, tip, receiptSha256, "lookup") }
+    val historical = predict(receiptsOnly, lookupCase)
     all {
+      verdict(receiptsOnly, historical, lookupCase, Map()) == "pass",
+      verdict(receiptsOnly, historical, { ...lookupCase, status: "not_found" }, Map()) == "status",
+      verdict(receiptsOnly, historical, { ...lookupCase, changes: List(leak) }, Map()) == "inventory",
+      verdict(receiptsOnly, historical, { ...lookupCase, value: old }, Map()) == "value",
       verdict(receiptsOnly, retry, retryCase, Map()) == "pass",
       verdict(receiptsOnly, retry, { ...retryCase, changes: List(leak) }, Map()) == "inventory",
       verdict(receiptsOnly, retry, { ...retryCase, value: old }, Map()) == "value",

@@ -21,6 +21,8 @@ module transfer_histories {
     call("repo_import_commit_expected", List("dest", bundle, ref, expected, id))
   pure def receipt(bundle: str, ref: str, expected: str, operation: str, id: str): Request =
     call("repo_import_commit_expected_receipt", List("dest", bundle, ref, expected, operation, id))
+  pure def lookupReceipt(operation: str, ref: str, expected: str, root: str, digest: str, id: str): Request =
+    call("repo_lookup_push_receipt", List("dest", operation, ref, expected, root, digest, id))
   pure def receive(bundle: str, remote: str, ref: str, expected: str, id: str): Request =
     call("repo_import_commit_tracking", List("dest", bundle, remote, ref, expected, id))
   pure def readTracking(txn: str, remote: str, ref: str, id: str): Request =
@@ -182,10 +184,20 @@ module transfer_histories {
     exportBundle("source", "root", "receiptCanonical"),
     publish(minimal, "incoming", "none", "legacy"),
     receipt(minimal, "incoming", "none", "unused", "noBackfill"),
+    lookupReceipt("unused", "incoming", "none", "oldHead", sameTipSha256, "missingLegacy"),
     receipt(minimal, "incoming", "oldHead", "bad/name", "invalidOperation"),
     receipt(minimal, "incoming", "oldHead", "same-tip", "sameTipReceipt"),
     receipt(thin, "incoming", "oldHead", "push-A", "truncatedIntent"),
+    lookupReceipt("push-A", "incoming", "oldHead", "root", receiptSha256, "notYetRecorded"),
     receipt(alternative, "incoming", "oldHead", "push-A", "firstReceipt"),
+    lookupReceipt("push-A", "incoming", "oldHead", "root", receiptSha256, "immediateLookup"),
+    lookupReceipt("push-A", "pinned", "oldHead", "root", receiptSha256, "lookupWrongHead"),
+    lookupReceipt("push-A", "incoming", "root", "root", receiptSha256, "lookupWrongExpectedTip"),
+    lookupReceipt("push-A", "incoming", "none", "root", receiptSha256, "lookupWrongExpectedTag"),
+    lookupReceipt("push-A", "incoming", "oldHead", "oldHead", receiptSha256, "lookupWrongRoot"),
+    lookupReceipt("push-A", "incoming", "oldHead", "root", sameTipSha256, "lookupWrongDigest"),
+    begin("dest", "read", "lookupBusy"),
+    lookupReceipt("push-A", "incoming", "oldHead", "root", receiptSha256, "busyLookup"), abort("lookupBusy"),
     receipt(alternative, "incoming", "oldHead", "push-A", "immediateRetry"),
     receipt(alternative, "incoming", "root", "push-A", "expectedCollision"),
     begin("dest", "write", "restoreGuards"), create("restoreGuards", "pinned", "oldHead"),
@@ -198,9 +210,14 @@ module transfer_histories {
     .concat(collect("dest")).concat(reopen("dest")).concat(List(
       exportBundle("dest", "root", "collectedReceiptRoot"),
       exportBundle("dest", "oldHead", "collectedSameTipRoot"),
+      lookupReceipt("push-A", "incoming", "oldHead", "root", receiptSha256, "lookupAfterCollection"),
+      lookupReceipt("same-tip", "incoming", "oldHead", "oldHead", sameTipSha256, "lookupSameTipAfterCollection"),
       receipt(alternative, "incoming", "oldHead", "push-A", "retryAfterCollection"),
       receipt(minimal, "incoming", "oldHead", "same-tip", "sameTipRetryAfterCollection")))
-    .concat(integrity("dest")).concat(finish)
+    .concat(integrity("dest")).concat(List(
+      receipt(minimal, "pinned", "none", "initial", "firstCreation"),
+      lookupReceipt("initial", "pinned", "none", "oldHead", sameTipSha256, "lookupExpectedAbsent")))
+    .concat(finish)
 
   var histories: List[List[Request]]
   action init = histories' = List(

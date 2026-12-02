@@ -1,4 +1,4 @@
-"""Observe filesystem or SSH receipted push against real repositories."""
+"""Observe filesystem or SSH receipted push and lookup against real repositories."""
 
 import argparse
 from contextlib import nullcontext
@@ -26,7 +26,7 @@ class ReceiptHistory(FilesystemHistory):
         self.transport = transport
         self.relay = Path(__file__).with_name("ssh_sync_transport.py")
         self.report = directory / "wire.jsonl"
-        self.operations.update(receipt=self.receipt, object_status=self.object_status)
+        self.operations.update(receipt=self.receipt, lookup=self.lookup, object_status=self.object_status)
 
     @staticmethod
     def evidence(op, args, *, wire=(), **observed):
@@ -36,23 +36,48 @@ class ReceiptHistory(FilesystemHistory):
     def storage(repo):
         return (repo / "data.mdb").read_bytes()
 
-    def receipt(self, mode, selected, target, expected, operation_id):
-        source, dest = self.repo("sender"), self.repo("receiver")
-        source_bytes, dest_bytes = self.storage(source), self.storage(dest)
-        old_rows = self.inventory(dest)
+    def operands(self, operation_id):
+        return self.directory / f"lookup-{operation_id}.json"
+
+    def command(self, mode, prefix, dest, tail, *, saved=None):
         self.report.unlink(missing_ok=True)
-        prefix = ("push-receipt", source, self.argument(selected))
-        tail = (target, self.argument(expected), operation_id)
         if self.transport == "ssh":
             argv = [self.relay, "client", *prefix, HOST, *tail]
             env = {**os.environ, "DML_TEST_SSH_MODE": mode, "DML_TEST_SSH_REPO": str(dest),
                    "DML_TEST_SSH_REPORT": str(self.report), "DML_TEST_PUSH_RECEIPT": "1"}
+            if saved is not None:
+                env["DML_TEST_SSH_SAVED_OPERANDS"] = str(saved)
         else:
             argv = [self.example, *prefix, dest, *tail]
             env = None
         child = subprocess.run([sys.executable, "-B", *argv], env=env, text=True, encoding="utf-8",
                                stderr=subprocess.PIPE, timeout=30,
                                stdout=subprocess.DEVNULL if mode == "discard_output" else subprocess.PIPE)
+        return {
+            "code": child.returncode,
+            "stdout": [[evidence_text(line)] for line in (child.stdout or "").splitlines()],
+            "stderr": [[evidence_text(field) for field in line.split(": ", 2)] for line in child.stderr.splitlines()],
+            "wire": [json.loads(line) for line in self.report.read_text(encoding="utf-8").splitlines()]
+            if self.report.exists() else [],
+        }
+
+    def receipt(self, mode, selected, target, expected, operation_id):
+        source, dest = self.repo("sender"), self.repo("receiver")
+        source_bytes, dest_bytes = self.storage(source), self.storage(dest)
+        old_rows = self.inventory(dest)
+        saved = self.operands(operation_id) if mode in ("save", "discard_output", "drop_reply") else None
+        selection, expectation = self.argument(selected), self.argument(expected)
+        if saved is not None:
+            selection = selection.upper()
+            if expected != "absent":
+                expectation = expectation.upper()
+        prefix = ("push-receipt", source, selection)
+        tail = (target, expectation, operation_id)
+        if mode == "blocked_save":
+            tail += ("--save-lookup", self.operands("r"))
+        elif saved is not None:
+            tail += ("--save-lookup", saved)
+        observed = self.command(mode, prefix, dest, tail, saved=saved)
         new_rows = self.inventory(dest)
         if new_rows == old_rows:
             disposition = "same" if dest_bytes == self.storage(dest) else "file-only"
@@ -61,12 +86,29 @@ class ReceiptHistory(FilesystemHistory):
             prefix = b"meta/push-receipts/".hex().encode("ascii")
             disposition = "receipt-only" if all(row.startswith(prefix) for row in changed) else "changed"
         return self.evidence(
-            "receipt", (mode, selected, target, expected, operation_id), code=child.returncode,
-            stdout=[[evidence_text(line)] for line in (child.stdout or "").splitlines()],
-            stderr=[[evidence_text(field) for field in line.split(": ", 2)] for line in child.stderr.splitlines()],
+            "receipt", (mode, selected, target, expected, operation_id), **observed,
             source="same" if source_bytes == self.storage(source) else "changed", destination=disposition,
-            wire=[json.loads(line) for line in self.report.read_text(encoding="utf-8").splitlines()]
-            if self.report.exists() else [],
+        )
+
+    def lookup(self, mode, operation_id, variant, selected, target, expected):
+        source, dest = self.repo("sender"), self.repo("receiver")
+        source_before, dest_before = self.snapshot(source, dest, committed=True)
+        path = self.operands(operation_id)
+        if variant != "exact":
+            fields = json.loads(path.read_bytes())
+            field, substitute = {
+                "key": ("operation_id", "q"), "head": ("destination_ref", "side"),
+                "expected": ("expected", "absent"), "selected": ("selected", "00" * 16),
+                "digest": ("bundle_sha256", "00" * 32), "profile": ("profile", "unsupported"),
+            }[variant]
+            fields[field] = substitute
+            path = self.directory / "lookup-variant.json"
+            path.write_text(json.dumps(fields), encoding="ascii")
+        observed = self.command(mode, ("lookup-receipt",), dest, (path,))
+        source_after, dest_after = self.snapshot(source, dest, committed=True)
+        return self.evidence(
+            "lookup", (mode, operation_id, variant, selected, target, expected), **observed,
+            source=self.change([source_before], [source_after]), destination=self.change([dest_before], [dest_after]),
         )
 
     def object_status(self, role, alias):

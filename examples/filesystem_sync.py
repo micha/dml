@@ -5,6 +5,7 @@ import re
 import sys
 
 from daggerml import core
+from daggerml._push_receipt import LookupFileError, load_lookup, save_lookup
 
 
 def commit_id(text):
@@ -65,6 +66,10 @@ def main():
     receipt.add_argument("target", metavar="destination_ref", type=str.encode)
     receipt.add_argument("expected", type=expected_tip, help="expected destination tip ID or 'absent'")
     receipt.add_argument("operation_id", type=str.encode, help="caller-selected operation ID")
+    receipt.add_argument("--save-lookup", metavar="FILE", help="save lookup operands to a new file before pushing")
+    lookup = commands.add_parser("lookup-receipt", help="query a historical receiver receipt without publishing")
+    lookup.add_argument("destination")
+    lookup.add_argument("operands", metavar="FILE", help="lookup operands saved before pushing")
     tip = commands.add_parser("tip", help="read the current peer head without changing any ref")
     tip.add_argument("repository")
     tip.add_argument("ref", type=str.encode)
@@ -88,17 +93,24 @@ def main():
         if args.command in ("tip", "inspect", "apply"):
             print(*local(args), sep="\n")
             return 0
-        source = core.repo_open(args.source, False)
-        try:
-            bundle = (core.repo_export_commit(source, args.source_id) if args.command == "push-receipt"
-                      else core.repo_export_ref(source, args.source_ref))
-        finally:
-            core.repo_close(source)
+        if args.command == "lookup-receipt":
+            operands = load_lookup(args.operands)
+        else:
+            source = core.repo_open(args.source, False)
+            try:
+                bundle = (core.repo_export_commit(source, args.source_id) if args.command == "push-receipt"
+                          else core.repo_export_ref(source, args.source_ref))
+            finally:
+                core.repo_close(source)
+            if args.command == "push-receipt" and args.save_lookup is not None:
+                save_lookup(args.save_lookup, args.operation_id, args.target, args.expected, args.source_id, bundle)
 
         stage = "destination"
         destination = core.repo_open(args.destination, False)
         try:
-            if args.command == "push-receipt":
+            if args.command == "lookup-receipt":
+                tip = core.repo_lookup_push_receipt(destination, *operands)
+            elif args.command == "push-receipt":
                 tip = core.repo_import_commit_expected_receipt(destination, bundle, args.target, args.expected,
                                                                args.operation_id)
             elif args.command == "push":
@@ -107,6 +119,9 @@ def main():
                 tip = core.repo_import_commit_tracking(destination, bundle, args.target, args.source_ref, args.expected)
         finally:
             core.repo_close(destination)
+    except LookupFileError as error:
+        print(f"operands: {error}", file=sys.stderr)
+        return 1
     except core.Error as error:
         status, _, detail = error.args
         print(f"{stage}: {status}: {detail}", file=sys.stderr)

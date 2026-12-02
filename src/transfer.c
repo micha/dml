@@ -483,6 +483,32 @@ dml_status dml_repo_import_commit_expected_receipt(dml_repo *repo, dml_bytes bun
   return import_bundle(repo, bundle, &ref, out, error);
 }
 
+dml_status dml_repo_lookup_push_receipt(dml_repo *repo, dml_bytes operation_id, dml_bytes ref_name,
+                                         const dml_object_id *expected, const dml_object_id *root,
+                                         dml_bytes bundle_sha256, dml_object_id *out, dml_error *error) {
+  if (root == NULL || out == NULL || bundle_sha256.data == NULL || bundle_sha256.len != DML_SHA256_SIZE) {
+    return fail(error, DML_INVALID_ARGUMENT, "receipt lookup requires a root ID, 32-byte SHA-256 digest and output");
+  }
+  dml_error_clear(error);
+  dml_status status = dml_repo_transfer_ready(repo, error);
+  if (status == DML_OK) status = dml_name_validate(operation_id, error);
+  if (status == DML_OK) status = dml_name_validate(ref_name, error);
+  if (status != DML_OK) return status;
+
+  dml_push_intent intent = {.head = ref_name, .expected = expected, .root = root};
+  memcpy(intent.bundle_hash, bundle_sha256.data, sizeof(intent.bundle_hash));
+  dml_txn *txn = NULL;
+  status = dml_txn_begin(repo, DML_TXN_READ, &txn, error);
+  if (status != DML_OK) return status;
+  bool matches;
+  status = dml_txn_match_push_receipt(txn, operation_id, &intent, &matches, error);
+  dml_txn_abort(&txn);
+  if (status != DML_OK) return status;
+  if (!matches) return fail(error, DML_NOT_FOUND, "push receipt was not found");
+  *out = *root;
+  return DML_OK;
+}
+
 dml_status dml_repo_import_commit_tracking(dml_repo *repo, dml_bytes bundle, dml_bytes remote,
                                            dml_bytes ref_name, const dml_object_id *expected,
                                            dml_object_id *out, dml_error *error) {

@@ -180,25 +180,33 @@ For an application-level workflow, see [handing off a saved scale request](#hand
 
 ### Recover a guarded push acknowledgment
 
-Opt in before the first attempt. Keep an immutable selected commit in the
-source repository (for example, under a separate pin) and save the exact
-`source_id`, destination, head, expectation and a fresh operation ID. For
-example, choose a new destination head and use **one** of these commands:
+Choose an immutable `source_id` and a fresh `operation_id`. On the first
+attempt use `--save-lookup` to save the exact operands before the destination
+can publish, and keep the receiver address with the file. For example, use
+**one** of these commands:
 
 ```sh
 # Filesystem destination
-python examples/filesystem_sync.py push-receipt ./local "$source_id" ./peer receipt-review absent "$operation_id"
+python examples/filesystem_sync.py push-receipt ./local "$source_id" ./peer receipt-review absent "$operation_id" --save-lookup push.json
 # Or authenticated SSH destination
-python -m daggerml.ssh_transfer push-receipt ./local "$source_id" dml-peer receipt-review absent "$operation_id"
+python -m daggerml.ssh_transfer push-receipt ./local "$source_id" dml-peer receipt-review absent "$operation_id" --save-lookup push.json
 ```
 
-If the SSH reply or local command output is lost, repeat the same command
-explicitly. A matching receipt returns the original selected ID without
-moving the current head, even after that receiver history has been collected.
-A receipt is not a `tip` query. Do not select the source by a moving head or
-refresh the original expectation for recovery. See the [receipted publication
-contract](docs/spec-next/transfer.md#receipted-guarded-publication) for exact
-byte matching, source retention and receipt lifetime.
+If the reply or output is lost, look up the receipt at the same receiver:
+
+```sh
+python examples/filesystem_sync.py lookup-receipt ./peer push.json
+# Or over SSH
+python -m daggerml.ssh_transfer lookup-receipt dml-peer push.json
+```
+
+Lookup needs neither the source repository nor the bundle. A match reports
+the original selected ID without checking or moving the current head, even
+after the receiver collects that history. An absent receipt is not proof of
+failure. If you can still export the original bytes, an explicit exact push
+retry (without `--save-lookup`) is also available. Do not refresh the original
+expectation. See the [receipt contracts](docs/spec-next/transfer.md#receipted-guarded-publication)
+for exact byte matching, lookup statuses and receipt lifetime.
 
 ### Record two composed calls in Python
 
