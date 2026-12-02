@@ -9,12 +9,13 @@ module ssh_sync_rules {
   type Observation = { scenario: int, attempts: List[Attempt] }
 
   pure def checkWire(stepDef: f::Step, seen: List[Wire]): bool = {
-    if (stepDef.call.op != "ssh" or stepDef.label == "push_missing") seen.length() == 0
+    if (stepDef.call.op != "ssh" or stepDef.code == 2 or
+      stepDef.diagnostic == List("source", "not_found")) seen.length() == 0
     else if (seen.length() != 1) false
     else {
       val wire = seen[0]
       val args = stepDef.call.args
-      val pushing = args[0] == "push"
+      val pushing = args[0] == "push" or args[0] == "push-id"
       val mode = args[1]
       val remoteStatus = if (stepDef.diagnostic.length() == 2 and stepDef.diagnostic[0] == "remote")
         stepDef.diagnostic[1] else ""
@@ -47,7 +48,8 @@ module ssh_sync_rules {
   pure def compare(ids: r::Ids, expected: f::Step, attempt: Attempt): (r::Ids, str) = {
     val actual = attempt.result
     val output = r::matchRows(ids, expected.output, actual.stdout)
-    val diagnostics = if (expected.diagnostic.length() == 0) actual.stderr == List()
+    val diagnostics = if (expected.code == 2) r::parserDiagnostic(expected.diagnostic, actual.stderr)
+      else if (expected.diagnostic.length() == 0) actual.stderr == List()
       else actual.stderr == List(expected.diagnostic)
     val verdict = if (expected.call != { op: actual.op, args: actual.args }) "wrong_request"
       else if (expected.code != actual.code) "wrong_exit"
@@ -78,7 +80,11 @@ module ssh_sync_rules {
     "tip_reconciliation", "no_blind_retry", "ack_wrong_commit", "committed_with_wrong_ack", "ack_failed_exit",
     "tip_after_failed_exit", "tip_truncated_reply", "fetch_create", "fetch_stale", "fetch_truncated_reply",
     "fetch_trailing_reply", "fetch_divergent", "fetch_same", "fetch_rewind", "fetch_missing", "tip_missing",
-    "fetch_local_head", "fetch_retained", "fetch_other_remote", "fetch_other_ref", "wrong_command")
+    "fetch_local_head", "fetch_retained", "fetch_other_remote", "fetch_other_ref", "wrong_command",
+    "exact_push_both_selectors", "exact_push_neither_selector", "exact_push_by_id", "exact_push_missing_id",
+    "exact_push_retained", "exact_fetch_source_moved", "exact_fetch_invalid_id", "exact_fetch_bad_frame",
+    "exact_fetch_bad_bundle_header", "exact_fetch_bad_bundle_root", "exact_fetch_nonzero_ssh", "exact_fetch_selected",
+    "exact_fetch_stale_destination", "exact_fetch_missing_source", "exact_fetch_retained", "exact_local_head")
     .union(h::malformed.indices().map(i => h::malformed[i]))
   pure def verdictAccepted(verdict: str): bool = verdict == "ok" or required.contains(verdict)
   pure def coveragePass(evidence: List[Observation], verdicts: List[List[str]]): bool = all {

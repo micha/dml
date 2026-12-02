@@ -29,6 +29,13 @@ module filesystem_sync_histories {
   }
   pure def push(ref: str, expected: str): Step = sync("push", ref, "main", expected)
   pure def fetch(ref: str, remote: str, expected: str): Step = sync("fetch", ref, remote, expected)
+  pure def selecting(stepDef: Step, selected: str): Step = {
+    ...stepDef, call: { ...stepDef.call, args: stepDef.call.args.append(selected) }
+  }
+  pure def pushId(expected: str): Step = sync("push-id", "", "main", expected)
+  pure def badSourceId(label: str, stepDef: Step, detail: str): Step = {
+    ...reject(label, stepDef, "error", detail), code: 2
+  }
   pure def applyTracking(ref: str, selected: str, localHead: str, expected: str): Step = {
     ...request("apply_tracking", List("origin", ref, selected, localHead, expected)), source: "same"
   }
@@ -131,7 +138,31 @@ module filesystem_sync_histories {
     inspect("apply-other-tracking-unchanged", "left", "mirror", "left", List(left, root))
   ))
 
-  pure val scenarios = List(pushHistory, fetchHistory, applyHistory)
+  pure val exactHistory = branchHistory.concat(List(
+    receive("ok", tip("sender", "main"), "root", "same"),
+    move("main", "left"),
+    reject("exact-fetch-source-moved", selecting(fetch("main", "origin", "absent"), "root"), "source", "invalid_state"),
+    seed("receiver", "private", "local", "99", List()),
+    badSourceId("exact-fetch-invalid-id", selecting(fetch("main", "origin", "absent"), "bad-id"),
+      "argument --source-id: expected a 32-digit hexadecimal commit ID"),
+    receive("exact-fetch-selected", selecting(fetch("main", "origin", "absent"), "left"), "left", "changed"),
+    reject("exact-fetch-stale-destination", selecting(fetch("main", "origin", "absent"), "left"),
+      "destination", "invalid_state"),
+    badSourceId("exact-push-both-selectors", selecting(push("main", "absent"), "root"),
+      "argument --source-id: not allowed with argument source_ref"),
+    badSourceId("exact-push-neither-selector", pushId("absent"), "one of the arguments source_ref --source-id is required"),
+    receive("exact-push-by-id", selecting(pushId("absent"), "root"), "root", "changed"),
+    reject("exact-push-missing-id", selecting(pushId("root"), "ffffffffffffffffffffffffffffffff"), "source", "not_found"),
+    request("unpin", List("sender", "main", "left")),
+    reject("exact-fetch-missing-source", selecting(fetch("main", "origin", "left"), "left"), "source", "not_found"),
+    hideSender,
+    collect("0"),
+    inspect("exact-push-retained", "main", "", "root", List(root)),
+    inspect("exact-fetch-retained", "main", "origin", "left", List(left, root)),
+    inspect("exact-other-head", "private", "", "local", List(local))
+  ))
+
+  pure val scenarios = List(pushHistory, fetchHistory, applyHistory, exactHistory)
   var histories: List[List[Request]]
   action init = histories' = scenarios.foldl(List(), (out, history) =>
     out.append(history.foldl(List(), (steps, stepDef) => steps.append(stepDef.call))))

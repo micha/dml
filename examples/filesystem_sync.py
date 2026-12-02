@@ -55,7 +55,14 @@ def main():
     ):
         command = commands.add_parser(direction, help=help_text)
         command.add_argument("source")
-        command.add_argument("source_ref", type=str.encode)
+        if direction == "push":
+            selection = command.add_mutually_exclusive_group(required=True)
+            selection.add_argument("source_ref", nargs="?", type=str.encode, help="source head to export")
+        else:
+            selection = command
+            command.add_argument("source_ref", type=str.encode)
+        selection.add_argument("--source-id", type=commit_id,
+                               help="export this immutable commit" if direction == "push" else "require this source head tip")
         command.add_argument("destination")
         command.add_argument("target", metavar=target, type=str.encode, help=help_text)
         command.add_argument("expected", type=expected_tip, help="expected destination tip ID or 'absent'")
@@ -98,10 +105,15 @@ def main():
         else:
             source = core.repo_open(args.source, False)
             try:
-                bundle = (core.repo_export_commit(source, args.source_id) if args.command == "push-receipt"
+                by_id = args.command != "fetch" and args.source_id is not None
+                bundle = (core.repo_export_commit(source, args.source_id) if by_id
                           else core.repo_export_ref(source, args.source_ref))
             finally:
                 core.repo_close(source)
+            # The selected root is from the same snapshot as the export.
+            if args.command == "fetch" and args.source_id is not None and bundle[8:24] != args.source_id:
+                print("source: invalid_state", file=sys.stderr)
+                return 1
             if args.command == "push-receipt" and args.save_lookup is not None:
                 save_lookup(args.save_lookup, args.operation_id, args.target, args.expected, args.source_id, bundle)
 

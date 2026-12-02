@@ -60,6 +60,10 @@ def relay(argv):
         returned += b"!"
     elif mode == "wrong_tip":
         returned = response[:10] + b"\x00" * 16
+    elif mode == "bad_bundle_reply":
+        returned = response[:10] + b"!" + response[11:]
+    elif mode == "fake_bundle_root":
+        returned = response[:18] + b"\x00" * 16 + response[34:]
     elif mode == "failed_exit":
         status = 255
     report = {

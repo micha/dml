@@ -119,10 +119,18 @@ class FilesystemHistory:
             destination=self.change(before_dest, self.snapshot(dest, committed=committed)),
         )
 
-    def sync(self, direction, source, ref, destination, target, expected):
+    def sync(self, direction, source, ref, destination, target, expected, selected=None):
         src, dest = self.repo(source), self.repo(destination)
-        return self.observed_command("sync", (direction, source, ref, destination, target, expected),
-                                     (direction, src, ref, dest, target, self.argument(expected)), src, dest)
+        cli = ["push" if direction == "push-id" else direction, src]
+        if direction != "push-id":
+            cli.append(ref)
+        cli.extend((dest, target, self.argument(expected)))
+        args = (direction, source, ref, destination, target, expected)
+        if selected is not None:
+            cli.extend(("--source-id", self.argument(selected)))
+            args += (selected,)
+        return self.observed_command("sync", args, cli, src, dest,
+                                     committed=selected is not None or direction == "push-id")
 
     def tip(self, role, ref):
         repo = self.repo(role)

@@ -92,7 +92,51 @@ module ssh_sync_histories {
     { ...raw("wrong_command"), code: 1, diagnostic: List("server", "restricted command required"), output: List() }
   ).concat(malformed.foldl(List(), (cases, fixture) => cases.append(raw(fixture))))
 
-  pure val scenarios = List(pushes, unknowns, fetched, frames)
+  pure val exactPushes = f::branchHistory.concat(List(
+    f::request("init_repo", List("receiver")),
+    f::move("main", "left"),
+    f::badSourceId("exact_push_both_selectors", f::selecting(push("pass", "main", "absent"), "root"),
+      "argument --source-id: not allowed with argument local_ref"),
+    f::badSourceId("exact_push_neither_selector", ssh("push-id", "pass", "", "main", "absent"),
+      "one of the arguments local_ref --source-id is required"),
+    f::receive("exact_push_by_id", f::selecting(ssh("push-id", "pass", "", "main", "absent"), "root"), "root", "changed"),
+    f::reject("exact_push_missing_id", f::selecting(ssh("push-id", "pass", "", "main", "root"),
+      "ffffffffffffffffffffffffffffffff"), "source", "not_found"),
+    f::hideSender,
+    checkout("exact_push_retained", "receiver", "main", "", "root", List(f::root))
+  ))
+
+  pure val exactFetched = List(
+    f::seed("receiver", "main", "root", "10", List()),
+    f::seed("receiver", "left", "left", "20", List("root")),
+    f::receive("ok", tip("pass"), "root", "same"),
+    f::request("point", List("receiver", "main", "left")),
+    f::reject("exact_fetch_source_moved", f::selecting(fetch("pass", "main", "origin", "absent"), "root"),
+      "source", "invalid_state"),
+    f::seed("sender", "main", "local", "99", List()),
+    f::badSourceId("exact_fetch_invalid_id", f::selecting(fetch("pass", "main", "origin", "absent"), "bad-id"),
+      "argument --source-id: expected a 32-digit hexadecimal commit ID"),
+    f::reject("exact_fetch_bad_frame", f::selecting(fetch("cut_reply", "main", "origin", "absent"), "left"),
+      "transport", "transport_error"),
+    f::reject("exact_fetch_bad_bundle_header", f::selecting(fetch("bad_bundle_reply", "main", "origin", "absent"), "left"),
+      "transport", "transport_error"),
+    f::reject("exact_fetch_bad_bundle_root", f::selecting(fetch("fake_bundle_root", "main", "origin", "absent"),
+      "00000000000000000000000000000000"), "destination", "integrity_error"),
+    f::reject("exact_fetch_nonzero_ssh", f::selecting(fetch("failed_exit", "main", "origin", "absent"), "left"),
+      "transport", "transport_error"),
+    f::receive("exact_fetch_selected", f::selecting(fetch("pass", "main", "origin", "absent"), "left"), "left", "changed"),
+    f::reject("exact_fetch_stale_destination", f::selecting(fetch("pass", "main", "origin", "absent"), "left"),
+      "destination", "invalid_state"),
+    f::request("unpin", List("receiver", "main", "left")),
+    f::reject("exact_fetch_missing_source", f::selecting(fetch("pass", "main", "origin", "left"), "left"),
+      "remote", "not_found"),
+    { ...f::hideSender, call: { op: "hide", args: List("receiver") } },
+    { ...f::collect("0"), call: { op: "collect", args: List("sender") } },
+    checkout("exact_fetch_retained", "sender", "main", "origin", "left", List(f::left, f::root)),
+    checkout("exact_local_head", "sender", "main", "", "local", List(f::local))
+  )
+
+  pure val scenarios = List(pushes, unknowns, fetched, frames, exactPushes, exactFetched)
   var histories: List[List[f::Request]]
   action init = histories' = scenarios.foldl(List(), (out, history) =>
     out.append(history.foldl(List(), (steps, stepDef) => steps.append(stepDef.call))))
