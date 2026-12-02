@@ -13,8 +13,9 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Datum kinds, canonical records, content identity, buffers, and errors | [Records and datums](records.md) |
 | Nodes, DAGs, trees, commits, names, and borrowed views | [Snapshot and history objects](objects.md) |
 | Repository initialization, storage keys, transactions, refs, retention, integrity, and garbage collection | [Local repository and transactions](repository.md) |
-| Binary commit bundle, export, atomic import, and guarded local apply | [Commit transfer](transfer.md) |
-| Authenticated one-ref SSH exchange, restricted endpoint deployment, and the recorded-scale handoff example | [SSH push and fetch](ssh-transfer.md) |
+| Binary commit bundle, export, atomic import, guarded local apply, and generic filesystem sync | [Commit transfer](transfer.md) |
+| Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
+| Exact scale request and result handoff, offline tracked publication, and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
 | Public CPython binding arguments, results, errors, and handle lifetime | [Python core binding](python.md) |
 | Installed fixed built-ins, value nodes, and recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Installed implementation closures and synchronous node-call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |
@@ -36,7 +37,9 @@ with [guarded fast-forward publication](transfer.md#guarded-publication) or
 [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories)
 and the installed [SSH command](ssh-transfer.md) use these operations to
 exchange one ref between repositories. A separate [guarded local apply](transfer.md#guarded-local-apply)
-can fast-forward a head to an explicitly inspected tracking tip.
+can fast-forward a head to an explicitly inspected tracking tip. The [tracked
+scale example](recorded-scale-transfer.md) adds exact application selection to
+either exchange and can publish offline once the result is tracked.
 The [public headers](../../include/dml/) define the API, and the
 [entity diagram](../lmdb-entity-diagram.html) shows the implemented storage layout.
 The [Python core binding](python.md) exposes a subset of the local C operations

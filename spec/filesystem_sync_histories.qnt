@@ -24,6 +24,9 @@ module filesystem_sync_histories {
   pure def reject(label: str, stepDef: Step, stage: str, status: str): Step = {
     ...stepDef, label: label, code: 1, diagnostic: List(stage, status), destination: "same"
   }
+  pure def tip(role: str, ref: str): Step = {
+    ...request("tip", List(role, ref)), source: "same", destination: "same"
+  }
   pure def push(ref: str, expected: str): Step = sync("push", ref, "main", expected)
   pure def fetch(ref: str, remote: str, expected: str): Step = sync("fetch", ref, remote, expected)
   pure def applyTracking(ref: str, selected: str, localHead: str, expected: str): Step = {
@@ -58,6 +61,8 @@ module filesystem_sync_histories {
 
   pure val pushHistory = branchHistory.concat(List(
     seed("sender", "merge", "merge", "40", List("left", "right")),
+    reject("tip-uninitialized", tip("receiver", "main"), "source", "not_found"),
+    receive("tip-exact", tip("sender", "main"), "root", "same"),
     reject("push-uninitialized", push("main", "absent"), "destination", "not_found"),
     request("init_repo", List("receiver")),
     receive("push-create", push("main", "absent"), "root", "changed"),
@@ -80,12 +85,14 @@ module filesystem_sync_histories {
     receive("ok", fetch("main", "mirror", "absent"), "left", "changed"),
     receive("ok", fetch("left", "origin", "absent"), "left", "changed"),
     move("main", "right"),
+    receive("tip-after-move", tip("sender", "main"), "right", "same"),
     reject("fetch-stale", fetch("main", "origin", "root"), "destination", "invalid_state"),
     receive("fetch-divergent", fetch("main", "origin", "left"), "right", "changed"),
     receive("fetch-same", fetch("main", "origin", "right"), "right", "same"),
     move("main", "root"),
     receive("fetch-rewind", fetch("main", "origin", "right"), "root", "changed"),
     request("unpin", List("sender", "main", "root")),
+    reject("tip-missing", tip("sender", "main"), "source", "not_found"),
     reject("fetch-missing", fetch("main", "origin", "root"), "source", "not_found"),
     hideSender,
     collect("5"),

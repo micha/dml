@@ -3,10 +3,10 @@
 ## Authority boundary
 
 This document owns `python -m daggerml.ssh_transfer`, deployment of its
-restricted OpenSSH endpoint, the request and reply framing, and the recorded
-scale handoff example over SSH. [Commit
-transfer](transfer.md) owns the binary bundle and repository receive rules;
-[repository and transactions](repository.md) owns the head and tracking namespaces.
+restricted OpenSSH endpoint, and the request and reply framing.
+[Commit transfer](transfer.md) owns the binary bundle and repository receive rules;
+[tracked scale handoff](recorded-scale-transfer.md) owns exact request and
+result selection and local publication.
 
 ## Commands
 
@@ -59,65 +59,17 @@ or concurrent sessions.
 
 ## Recorded scale handoff example
 
-This section describes the checkout's `examples/recorded_calls.py` commands,
-not additional endpoint operations. The [walkthrough](../../README.md#hand-off-a-saved-scale-request-over-ssh)
-shows how to run them. The transport is data only.
-
-- `push-scale-request` resolves the exact source-local plan and exports by its
-  immutable request ID. The plan and its saved `main` edge are not exported;
-  the request still includes its producer closure. Push uses the ordinary
-  destination expectation and fast-forward guard and forbids `main` as the
-  staging head. `work-scale` runs separately against the pinned request.
-- `fetch-scale-result` requires the selected worker result ID and the expected
-  local tracking tip or absence. A fetched bundle for a different result is
-  rejected before import. The ordinary tracking receive validates the full
-  bundle and updates only the named tracking ref and imported objects.
-- `inspect-tracked-scale` checks the exact plan and tracking selection and
-  reports the result's lineage and the plan's saved `main` expectation, not
-  whether current `main` matches. `publish-tracked-scale` repeats the plan,
-  tracking and lineage checks and checks current `main` in one local write
-  transaction. Success sets `main` to the selected result and consumes only the
-  plan pin; the tracking ref remains. Rejection leaves objects and refs as they
-  were before publication. Neither command needs the worker online. Publication
-  does not fast-forward by ancestry or rerun the computation.
+The checkout's `push-scale-request` and `fetch-scale-result` commands use the
+ordinary SSH push and fetch operations, not additional endpoint operations.
+They take `--ssh-config PATH` and `--timeout SECONDS` after the subcommand.
+See the [exact selection contract](recorded-scale-transfer.md#exact-request-and-result-transfer)
+and the [SSH walkthrough](../../README.md#hand-off-a-saved-scale-request-over-ssh).
 
 ### Tracked scale publication receipts
 
-`publish-tracked-scale --receipt-ref REF` optionally acknowledges a local
-publication with a retained receipt. Choose a fresh local ref before the first
-attempt. `main`, the plan pin and the receipt ref must be distinct valid local
-names. Tracking is a separate namespace; neither the remote label nor the
-tracking name reserves a local head name.
-
-- If the named receipt ref is absent, all first-publication guards still apply. In
-  the same local transaction that sets `main` to the result and consumes the
-  exact plan pin, publication creates the receipt ref and leaves tracking
-  unchanged. If the transaction aborts, no receipt or other change commits.
-- If the receipt ref is occupied, only a valid tracked receipt with all five
-  operands matching acknowledges success. This returns the original result ID
-  without updating any ref or object, even if `main` or tracking has moved, the
-  plan pin has been reused, or collection has removed the original commits.
-  It is not a claim about the current tip. An invalid, mismatched, or wrong-kind
-  receipt at that ref rejects without changes.
-- Without `--receipt-ref`, publication is one-shot. The presence of the result
-  at `main` is not evidence of an earlier success, and a receipt cannot be
-  added to acknowledge a publication made without one.
-
-A receipt is a parentless ordinary commit with a single
-`scale-tracked-publication-v1` tree entry identifying this operation and layout.
-Its DAG has exactly five literal string bindings: `plan_ref`, `plan_commit`,
-`remote_label`, `tracking_ref`, and `result_commit`. The result-ID literal is
-also its root. Names use the [ASCII name profile](objects.md#names-and-canonical-ordering)
-and IDs are 32 lowercase hexadecimal digits. `inspect REPO REF` reports these
-fields along with the receipt's `commit` and `publication_kind`. IDs are
-literals, not links: only the receipt graph is retained by its ref, not the
-named plan, result, or saved history.
-
-This is a source-local example convention, not a selection, proof of execution,
-or provenance record. It trusts the source repository and does not authenticate
-its author. The request and result bundles do not carry it, and a bundle-file
-`publish-requested-scale` receipt is a different kind. No local publication or
-retry starts OpenSSH or changes the meaning of a remote push's `outcome_unknown`.
+The [tracked receipt contract](recorded-scale-transfer.md#tracked-scale-publication-receipts)
+is shared with the filesystem path workflow. Local publication and retries
+start no OpenSSH session and do not resolve a remote push's `outcome_unknown`.
 
 ## Deployment (informative)
 

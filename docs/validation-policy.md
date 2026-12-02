@@ -17,12 +17,13 @@ reachability checks, and explicit transactional garbage collection. It also runs
 public Python boundary and lifetime replay, native integrity and collection
 fault checks, native transfer boundary and fault checks, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
-filesystem push, fetch and guarded local apply, [SSH transfer application framing and
-publication](../tests/README.md#ssh-push-and-fetch), [recorded scale over SSH and
-local publication retry](../tests/README.md#recorded-scale-request-over-ssh),
-versioned built-ins, composed
-node calls, closure-bound dependencies, captured ordinary calls, and
-implementation-bound reuse.
+filesystem push, fetch, tip and guarded local apply,
+[SSH transfer application framing and publication](../tests/README.md#ssh-push-and-fetch),
+recorded scale handoff and local publication retry
+[by filesystem path](../tests/README.md#recorded-scale-request-by-filesystem-path)
+and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), versioned
+built-ins, composed node calls, closure-bound dependencies, captured ordinary
+calls, and implementation-bound reuse.
 
 Without `--quint`, the command only compiles the C core; that does not validate
 runtime behavior. See [Quint behavior checks](../README.md#quint-behavior-checks)

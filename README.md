@@ -107,6 +107,7 @@ repositories must already exist. For example, start with two new paths and use
 python examples/recorded_calls.py record ./local 7 5 3
 python examples/recorded_calls.py record ./peer 2 1 4
 python examples/filesystem_sync.py push ./local main ./peer review absent
+python examples/filesystem_sync.py tip ./peer review
 tracked=$(python examples/filesystem_sync.py fetch ./peer main ./local upstream absent)
 python examples/filesystem_sync.py fetch ./peer main ./local upstream "$tracked"
 ```
@@ -121,9 +122,12 @@ read transaction, using `bytes` for the two names.
 
 Pass `absent` to require a new ref, or pass the 32-digit hexadecimal ID of the
 expected destination tip. Both commands print the transferred commit ID on
-success. Neither retries a stale expectation. The [transfer contract](docs/spec-next/transfer.md)
-explains what is accepted by push and fetch. The example passes the bundle in
-memory; it does not configure remotes or use a network transport.
+success. Neither retries a stale expectation. `tip REPOSITORY REF` reads and
+prints a head in one read snapshot without initializing a repository or changing
+objects or refs. A missing head fails; the lookup alone cannot prove a prior
+push committed. See the [filesystem sync contract](docs/spec-next/transfer.md#filesystem-sync-example).
+The example passes bundles in memory; it does not configure remotes or use a
+network transport.
 
 #### Inspect and apply a fetched tip
 
@@ -407,6 +411,50 @@ result from the other version cannot substitute, even if both results share the
 same output node. The version is an application label, not a code fingerprint
 or proof of execution.
 
+#### Hand off a saved scale request by filesystem path
+
+With the installed package and the examples from this checkout, use two new
+repository paths. The requester saves a plan with an unrelated `main`;
+initialize the worker separately. Push only the plan's portable request and
+run `work-scale` explicitly:
+
+```sh
+python examples/recorded_calls.py record ./path-origin 20 22 1
+python examples/recorded_calls.py record-sum ./path-worker worker-seed 1 2
+producer=$(python examples/recorded_calls.py record-sum ./path-origin producer 7 5)
+plan=$(python examples/recorded_calls.py request-scale ./path-origin producer "$producer" pending 3 \
+  --implementation example.scale@2)
+request=$(python examples/recorded_calls.py push-scale-request-path ./path-origin pending "$plan" \
+  ./path-worker scale-incoming absent)
+python examples/filesystem_sync.py tip ./path-worker scale-incoming
+result=$(python examples/recorded_calls.py work-scale ./path-worker scale-incoming "$request" scale-result)
+python examples/recorded_calls.py fetch-scale-result-path ./path-worker scale-result ./path-origin \
+  worker "$result" absent
+```
+
+The final `absent` guards the requester's local tracking ref `(worker,
+scale-result)`, not a worker head. No SSH session, configured remote, or bundle
+file is needed. Fetch rejects a different worker result ID before importing.
+
+Inspection and publication now need only `./path-origin`. Move the worker out
+of the way to demonstrate this (use a fresh destination path). Check the
+inspection report for `example.scale@2`, value `36`, and the exact producer
+and request. Keep a local receipt and repeat the same publication to retry:
+
+```sh
+mv ./path-worker ./path-worker-offline
+python examples/recorded_calls.py inspect-tracked-scale ./path-origin pending "$plan" worker scale-result "$result"
+python examples/recorded_calls.py publish-tracked-scale ./path-origin pending "$plan" worker scale-result "$result" \
+  --receipt-ref tracked-ack-001
+python examples/recorded_calls.py publish-tracked-scale ./path-origin pending "$plan" worker scale-result "$result" \
+  --receipt-ref tracked-ack-001
+python examples/recorded_calls.py inspect ./path-origin
+```
+
+The retry returns the same result ID without writing again. See the
+[tracked scale contract](docs/spec-next/recorded-scale-transfer.md) for the
+shared guards and how this differs from SSH and explicit bundle files.
+
 #### Hand off a saved scale request over SSH
 
 Use the Python package built from this checkout and its
@@ -469,7 +517,7 @@ Publication checks current `main` against the saved expectation and rechecks the
 exact plan, tracked tip, and lineage. Publication consumes
 `pending` and leaves tracking in place. A same-valued result for the other
 request version cannot substitute. See the
-[example contract](docs/spec-next/ssh-transfer.md#recorded-scale-handoff-example)
+[tracked scale contract](docs/spec-next/recorded-scale-transfer.md)
 for guards and retention, and the [loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in)
 for a private end-to-end test without deploying a service.
 
@@ -492,7 +540,7 @@ without writing, even if the plan pin has been reused and `main` and tracking
 have moved. It does not tell you what `main` currently points to. If the first
 attempt did not commit, the original guards still apply. This acknowledges
 local publication only, not an SSH push with an unknown outcome. See the
-[tracked receipt contract](docs/spec-next/ssh-transfer.md#tracked-scale-publication-receipts).
+[tracked receipt contract](docs/spec-next/recorded-scale-transfer.md#tracked-scale-publication-receipts).
 
 #### Abandon a scale request without publishing
 

@@ -55,7 +55,7 @@ module filesystem_sync_rules {
     }
   }
 
-  pure val required = Set("push-uninitialized", "push-create", "push-same", "push-same-stale", "push-fast-forward",
+  pure val required = Set("tip-uninitialized", "tip-exact", "tip-after-move", "tip-missing", "push-uninitialized", "push-create", "push-same", "push-same-stale", "push-fast-forward",
     "push-divergent", "push-stale", "push-second-parent", "push-missing", "push-retained", "fetch-create",
     "fetch-stale", "fetch-divergent", "fetch-same", "fetch-rewind", "fetch-missing", "fetch-local-head",
     "fetch-retained", "fetch-other-remote", "fetch-other-ref", "inspect-tracking", "apply-stale-head",
