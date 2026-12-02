@@ -106,22 +106,30 @@ def expect(label, result, code, stdout=b"", diagnostic=b""):
 
 
 @contextmanager
-def loopback(work, sshd, user, peer):
+def loopback(work, sshd, user, peer, *, drop_first_reply=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(12)
-        with endpoint(work, listener, sshd, user, peer) as client:
+        with endpoint(work, listener, sshd, user, peer, drop_first_reply=drop_first_reply) as client:
             yield client
 
 
 @contextmanager
-def endpoint(work, listener, sshd, user, peer):
+def endpoint(work, listener, sshd, user, peer, *, drop_first_reply):
     host_key, member, outsider = (work / name for name in ("host", "member", "outsider"))
     host_pub, member_pub = keygen(host_key), keygen(member)
     keygen(outsider)
     authorized, known, unknown = (work / name for name in ("authorized_keys", "known_hosts", "unknown_hosts"))
     endpoint = shlex.join([sys.executable, "-IB", "-m", "daggerml.ssh_transfer", "serve", str(peer)])
+    if drop_first_reply:
+        marker = work / "drop-first-reply"
+        marker.touch()
+        marker_arg = shlex.quote(str(marker))
+        # Only the test forced command redirects stdout; the real server still
+        # reads the request through authenticated OpenSSH and exits normally.
+        endpoint = (f"if test -f {marker_arg}; then rm -- {marker_arg} && {endpoint} >/dev/null; "
+                    f"else {endpoint}; fi")
     authorized.write_text(f"restrict,command={ssh_quote(endpoint)} {member_pub}\n", encoding="utf-8")
     host, port = listener.getsockname()
     known.write_text(f"[{host}]:{port} {host_pub}\n", encoding="ascii")
@@ -193,6 +201,44 @@ def smoke(work, sshd, user):
             if (core.txn_ref_get(txn, b"main"), tracked, read_snapshot(txn, tracked)) != (receiver_tip, local_tip, 7):
                 raise ValueError("unexpected receiver head, tracking tip, or transferred datum")
     print("Independent peer and receiver readback: passed")
+
+
+def smoke_push_receipt(work, sshd, user):
+    local, peer = (work / name for name in ("sender", "peer"))
+    selected, peer_main = seed(local, 17), seed(peer, 88)
+    identity = "loopback-push"
+    command = ("push-receipt", local, selected.hex(), "dml-loopback", "review", "absent", identity)
+    local_bytes = (local / "data.mdb").read_bytes()
+    peer_data = peer / "data.mdb"
+    with loopback(work, sshd, user, peer, drop_first_reply=True) as (run, trusted, _, _):
+        def dml(*args):
+            return run([sys.executable, "-IB", "-m", "daggerml.ssh_transfer",
+                        "--ssh-config", trusted, "--timeout", "10", *args])
+
+        expect("receipted OpenSSH push with dropped reply", dml(*command), 1,
+               diagnostic=b"transport: outcome_unknown")
+        with transaction(peer, core.TXN_WRITE) as txn:
+            if core.txn_ref_get(txn, b"review") != selected:
+                raise RuntimeError("push did not publish before losing its acknowledgment")
+            core.txn_ref_update(txn, b"review", peer_main)
+            if core.txn_collect_garbage(txn) != 5:
+                raise RuntimeError("collection did not reclaim the old bundle exactly")
+            core.txn_commit(txn)
+        with transaction(peer) as txn:
+            missing(core.txn_get_object, txn, core.REC_COMMIT, selected)
+        retained = peer_data.read_bytes()
+        expect("historical receipt over real OpenSSH after collection", dml(*command), 0, id_line(selected))
+        expect("OpenSSH tip still names the unrelated replacement", dml("tip", "dml-loopback", "review"),
+               0, id_line(peer_main))
+        expect("OpenSSH receipt ID collisions reject", dml(*command[:4], "other", *command[5:]),
+               1, diagnostic=b"remote: invalid_state")
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "filesystem_sync.py"
+    local_retry = subprocess.run([sys.executable, "-IB", example, "push-receipt", local, selected.hex(), peer,
+                                  "review", "absent", identity], capture_output=True, timeout=10)
+    expect("same receiver receipt over the filesystem", local_retry, 0, id_line(selected))
+    if peer_data.read_bytes() != retained or (local / "data.mdb").read_bytes() != local_bytes:
+        raise RuntimeError("retry or rejection changed committed repository bytes")
 
 
 def id_line(commit):
@@ -447,6 +493,9 @@ def main():
         raw = Path(temp) / "raw-transfer"
         raw.mkdir()
         smoke(raw, sshd, user)
+        receipts = Path(temp) / "guarded-push-receipts"
+        receipts.mkdir()
+        smoke_push_receipt(receipts, sshd, user)
         recorded = Path(temp) / "recorded-scale"
         recorded.mkdir()
         smoke_recorded_scale(recorded, sshd, user)
