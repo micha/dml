@@ -107,28 +107,24 @@ repositories must already exist. For example, start with two new paths and use
 ```sh
 python examples/recorded_calls.py record ./local 7 5 3
 python examples/recorded_calls.py record ./peer 2 1 4
-python examples/filesystem_sync.py push ./local main ./peer review absent
-python examples/filesystem_sync.py tip ./peer review
-tracked=$(python examples/filesystem_sync.py fetch ./peer main ./local upstream absent)
-python examples/filesystem_sync.py fetch ./peer main ./local upstream "$tracked"
+source_id=$(python examples/filesystem_sync.py tip ./local main)
+python examples/filesystem_sync.py push ./local ./peer review absent --source-id "$source_id"
+peer_id=$(python examples/filesystem_sync.py tip ./peer main)
+python examples/filesystem_sync.py fetch ./peer main ./local upstream absent --source-id "$peer_id"
 ```
 
-`push SOURCE SOURCE_REF DESTINATION DESTINATION_REF EXPECTED` publishes the
-selected source snapshot to a destination head (`review` in the example).
-`fetch SOURCE SOURCE_REF DESTINATION REMOTE EXPECTED` records the selected
-source head in the destination as a tracking ref (`upstream`, `main`), without
-moving the destination's `main` head. `REMOTE` is a local label, not a URL.
-Read a tracking tip with `core.txn_tracking_ref_get(txn, remote, name)` in a
-read transaction, using `bytes` for the two names.
+`tip` observes a source ID; you can also use a previously recorded ID. Push
+exports that exact commit and publishes it as the destination head (`review`).
+Fetch requires `main` at the source to still match `peer_id` in the export
+snapshot. It records `upstream main` without moving any local head. `upstream`
+is a local label, not an address.
 
-Pass `absent` to require a new ref, or pass the 32-digit hexadecimal ID of the
-expected destination tip. Both commands print the transferred commit ID on
-success. Neither retries a stale expectation. `tip REPOSITORY REF` reads and
-prints a head in one read snapshot without initializing a repository or changing
-objects or refs. A missing head fails; the lookup alone cannot prove a prior
-push committed. See the [filesystem sync contract](docs/spec-next/transfer.md#filesystem-sync-example).
-The example passes bundles in memory; it does not configure remotes or use a
-network transport.
+Pass `absent` to require a new destination ref, or pass that destination's
+expected tip ID: a head for push, a tracking ref for fetch. These guards are
+separate from the source ID. Filesystem and SSH also support selecting the
+source by ref for push, or fetching the observed source head without specifying
+an ID. See the [shared selection workflow](docs/spec-next/transfer.md#selecting-and-tracking-a-remote-snapshot)
+and the [filesystem command forms](docs/spec-next/transfer.md#filesystem-sync-example).
 
 #### Inspect and apply a fetched tip
 
@@ -162,9 +158,10 @@ Use a trusted SSH host alias (`dml-peer` below), with its host key already
 verified and its credentials configured. Both repositories must already exist.
 
 ```sh
-python -m daggerml.ssh_transfer push ./local main dml-peer review absent
-python -m daggerml.ssh_transfer tip dml-peer review
-python -m daggerml.ssh_transfer fetch dml-peer review ./local upstream absent
+source_id=$(python examples/filesystem_sync.py tip ./local main)
+python -m daggerml.ssh_transfer push ./local dml-peer review absent --source-id "$source_id"
+peer_id=$(python -m daggerml.ssh_transfer tip dml-peer review)
+python -m daggerml.ssh_transfer fetch dml-peer review ./local upstream absent --source-id "$peer_id"
 ```
 
 Push requires the expected remote tip (or `absent`) and only creates,
@@ -192,20 +189,22 @@ local repositories must already exist.
 s3() {
   python -m daggerml.s3_transfer --bucket "$bucket" --prefix "$prefix" --region "$region" "$@"
 }
-# Set bucket, prefix, region, source_id, and a fresh operation_id first.
-s3 prepare ./local "$source_id" review absent "$operation_id" review.json review.dmlb
+# Set bucket, prefix, region, and a fresh operation_id first.
+source_id=$(python examples/filesystem_sync.py tip ./local main)
+s3 prepare ./local review absent "$operation_id" review.json review.dmlb --source-id "$source_id"
 s3 push-receipt review.json review.dmlb
-s3 tip review
-s3 fetch review "$source_id" ./receiver upstream absent
+peer_id=$(s3 tip review)
+s3 fetch review ./receiver upstream absent --source-id "$peer_id"
 ```
 
 Fetch records `upstream review` without moving any local head. Use the separate
 [local inspect and apply](#inspect-and-apply-a-fetched-tip) steps to select and
-apply it. Keep the exact intent and bundle files before the first push. If the
-metadata response is lost, `s3 receipt review.json` checks acknowledgment without
-uploading data. A missing receipt is only a point-in-time observation; see
-[the recovery procedure](docs/spec-next/s3-transfer.md#recovery-procedure-informative)
-before retrying or changing anything.
+apply it. For an ordinary push without a receipt, use
+`s3 push ./local review absent --source-id "$source_id"` instead of `prepare`
+and `push-receipt`. For the receipted push above, keep both files.
+`s3 lookup-receipt review.json` checks historical acknowledgment without the
+source repository or bundle. To retry explicitly, use `s3 push-receipt` with
+the exact saved files. See the [S3 recovery procedure](docs/spec-next/s3-transfer.md#recovery-procedure-informative).
 
 ### Recover a guarded push acknowledgment
 
@@ -231,10 +230,11 @@ python -m daggerml.ssh_transfer lookup-receipt dml-peer push.json
 
 Lookup needs neither the source repository nor the bundle. A match reports
 the original selected ID without checking or moving the current head, even
-after the receiver collects that history. An absent receipt is not proof of
-failure. If you can still export the original bytes, an explicit exact push
-retry (without `--save-lookup`) is also available. Do not refresh the original
-expectation. See the [receipt contracts](docs/spec-next/transfer.md#receipted-guarded-publication)
+after the receiver collects that history. For any transport, a missing receipt
+means only that it was absent at the time of the lookup; it is not proof of
+failure. With filesystem or SSH, repeat the same `push-receipt` without
+`--save-lookup` if you can still export the original bytes. Do not change the
+expectation or operation ID. See the [receipt contracts](docs/spec-next/transfer.md#receipted-guarded-publication)
 for exact byte matching, lookup statuses and receipt lifetime.
 
 ### Record two composed calls in Python

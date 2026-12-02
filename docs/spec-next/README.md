@@ -13,7 +13,7 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Datum kinds, canonical records, content identity, buffers, and errors | [Records and datums](records.md) |
 | Nodes, DAGs, trees, commits, names, and borrowed views | [Snapshot and history objects](objects.md) |
 | Repository initialization, storage keys, transactions, refs, retention, integrity, and garbage collection | [Local repository and transactions](repository.md) |
-| Binary commit bundle, export, atomic import, guarded push receipts, local apply, and generic filesystem sync | [Commit transfer](transfer.md) |
+| Binary commit bundle, export, atomic import, guarded push receipts, shared snapshot selection, local apply, and generic filesystem sync | [Commit transfer](transfer.md) |
 | Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
 | Direct AWS S3 repository layout, guarded exchange, and receipt recovery | [Direct S3 push and fetch](s3-transfer.md) |
 | Exact scale request and result handoff, offline tracked publication, and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
@@ -41,11 +41,12 @@ exchange one ref between repositories. Both can opt in to a [durable push
 receipt](transfer.md#receipted-guarded-publication) to acknowledge a successful
 operation without republishing. The [direct S3 command](s3-transfer.md) uses
 full bundles and conditional metadata publication in an AWS bucket prefix,
-with its own historical receipts and read-only recovery. A separate
-[guarded local apply](transfer.md#guarded-local-apply)
-can fast-forward a head to an explicitly inspected tracking tip. The [tracked
-scale example](recorded-scale-transfer.md) adds exact application selection to
-either exchange and can publish offline once the result is tracked.
+with its own historical receipts and read-only recovery. All three share an
+[explicit source selection workflow](transfer.md#selecting-and-tracking-a-remote-snapshot).
+A separate [guarded local apply](transfer.md#guarded-local-apply) can fast-forward
+a head to an explicitly inspected tracking tip. The [tracked scale example](recorded-scale-transfer.md)
+adds exact application selection over filesystem or SSH and can publish offline
+once the result is tracked.
 The [public headers](../../include/dml/) define the API, and the
 [entity diagram](../lmdb-entity-diagram.html) shows the implemented storage layout.
 The [Python core binding](python.md) exposes a subset of the local C operations

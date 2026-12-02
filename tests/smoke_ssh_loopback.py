@@ -180,12 +180,14 @@ def smoke(work, sshd, user):
             return run([sys.executable, "-IB", "-m", "daggerml.ssh_transfer",
                         "--ssh-config", ssh_config, "--timeout", "10", *args])
 
-        expected = local_tip.hex().encode("ascii") + b"\n"
-        expect("authenticated push", dml(trusted, "push", local, "main", "dml-loopback", "review", "absent"),
+        expected = id_line(local_tip)
+        expect("authenticated exact push",
+               dml(trusted, "push", local, "dml-loopback", "review", "absent", "--source-id", local_tip.hex()),
                0, expected)
         expect("authenticated tip", dml(trusted, "tip", "dml-loopback", "review"), 0, expected)
-        expect("authenticated fetch", dml(trusted, "fetch", "dml-loopback", "review", receiver, "upstream", "absent"),
-               0, expected)
+        expect("authenticated exact fetch",
+               dml(trusted, "fetch", "dml-loopback", "review", receiver, "upstream", "absent",
+                   "--source-id", local_tip.hex()), 0, expected)
         expect("unknown host key", dml(untrusted_host, "tip", "dml-loopback", "review"),
                1, diagnostic=b"Host key verification failed")
         expect("unauthorized client key", dml(untrusted_user, "tip", "dml-loopback", "review"),
@@ -196,6 +198,10 @@ def smoke(work, sshd, user):
         with transaction(peer) as txn:
             if (core.txn_ref_get(txn, b"main"), core.txn_ref_get(txn, b"review")) != (peer_tip, local_tip):
                 raise ValueError("unexpected peer heads after push")
+        replace_head(peer, b"review", peer_tip)
+        unchanged_rejection("authenticated exact fetch refuses a moved head", receiver,
+                            lambda: dml(trusted, "fetch", "dml-loopback", "review", receiver, "upstream",
+                                        local_tip.hex(), "--source-id", local_tip.hex()), b"source: invalid_state")
         with transaction(receiver) as txn:
             tracked = core.txn_tracking_ref_get(txn, b"upstream", b"review")
             if (core.txn_ref_get(txn, b"main"), tracked, read_snapshot(txn, tracked)) != (receiver_tip, local_tip, 7):

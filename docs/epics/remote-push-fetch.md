@@ -67,6 +67,10 @@ its sender or transfer resources referenced by URI.
    publish a guarded head with its optional historical receipt. Receipt lookup
    is independent of the current head and exact bundle file. See the
    [S3 design and replay checks](../../tests/README.md#direct-s3-push-and-fetch).
+6. **Align generic snapshot selection and receipt lookup (done).** Each transport
+   supports [`--source-id` and `lookup-receipt`](../spec-next/transfer.md#selecting-and-tracking-a-remote-snapshot)
+   while preserving the original command forms. Exact fetch guards the source
+   snapshot independently of the destination tracking expectation.
 
 ## Design evidence
 
@@ -93,6 +97,24 @@ second-parent fast-forward, and publication after the source ref moves and its
 old closure is collected. Removing the destination comparison or substituting a
 valid but unselected source tip each produced a counterexample. The model checks
 safety, not liveness.
+
+### Exact fetch selection
+
+The [exact-fetch model](../../spec/exact_fetch_design.qnt) distinguishes a tip
+observation, source snapshot capture, and local receive. It uses two intact
+commits and an absent source, with independent source and tracking writers.
+The model assumes native bundle validation and atomic tracking receive; it
+abstracts transport failure and does not check liveness. Run separately from
+CI with Java and Quint 0.34.0:
+
+```sh
+mkdir -p build/exact-fetch-tlc
+(cd build/exact-fetch-tlc && quint verify ../../spec/exact_fetch_design.qnt \
+  --backend=tlc --search-observations)
+```
+
+TLC checked both invariants and reached all five observations, including
+mismatch before the source snapshot and success despite movement after it.
 
 ### SSH publication and reply ordering
 

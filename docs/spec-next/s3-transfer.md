@@ -93,7 +93,7 @@ a different ref or when today's guard would pass. Ordinary push does not
 create or consult receipts. Neither a same-tip observation nor a new operation
 ID establishes whether some earlier push succeeded.
 
-`receipt` is a **read-only** lookup using the explicitly saved intent. It
+`lookup-receipt` is a **read-only** lookup using the explicitly saved intent. It
 uses no local repository or bundle file and makes no bundle request. Success
 means the complete intent matches a receipt in that metadata snapshot;
 `receipt as of metadata read: not_found` means only that the operation ID was
@@ -105,7 +105,9 @@ It is not a test of the current head or of bundle availability.
 1. Before pushing, run `prepare` for the exact source commit, destination,
    expectation, and fresh operation ID. Keep **both** the saved intent and the
    exact DMLB file, not just the moving local head or a way to re-export it.
-   `prepare` works offline, and creates new files without overwriting them.
+   `prepare` works offline and creates the bundle and then the intent file,
+   without overwriting either. These are separate writes, not an atomic pair;
+   failure saving the intent can leave the bundle file.
 2. Run `push-receipt` with those files. If the guard is stale (`invalid_state`),
    do not silently change the expectation. If validation, an upload, or another
    prepublication step fails, that attempt did not submit a metadata write;
@@ -113,18 +115,18 @@ It is not a test of the current head or of bundle availability.
    acknowledgment either. An explicit `conflict` can be retried with the same
    files and destination after inspecting the failure.
 3. If the metadata response is ambiguous (`metadata publication: outcome_unknown`),
-   or the client died without reporting a result, run `receipt` with the saved
-   intent. If it matches, use the historical acknowledgment. On `not_found`,
+   or the client died without reporting a result, run `lookup-receipt` with the
+   saved intent. If it matches, use the historical acknowledgment. On `not_found`,
    wait and recheck, or explicitly retry `push-receipt` with the exact saved
    files and the original target and guard. Do not replace the ID, regenerate
    the bundle, or infer failure from this absence. A lookup failure, including
    a permission error, does not resolve the publication. Without a saved
    receipted operation, a later read cannot settle an ambiguous outcome.
 
-Network failures, timeouts, malformed write acknowledgments and `5xx`
-responses at metadata publication are treated as outcome unknown. They are
-not retried or reclassified on a later read. A recognized conditional conflict
-is a definite rejection of that submission, not of prior attempts.
+Network failures, timeouts, unrecognized write status or unexpected SDK retry
+reports, and `5xx` responses at metadata publication are treated as outcome
+unknown. They are not retried or reclassified on a later read. A recognized
+conditional conflict rejects that submission, not prior attempts.
 
 ## Deployment and limits
 
@@ -167,15 +169,21 @@ is a definite rejection of that submission, not of prior attempts.
 ## Command reference
 
 Invoke `python -m daggerml.s3_transfer --bucket BUCKET --prefix PREFIX --region REGION`
-with one of the commands below. `SOURCE_ID` names an immutable commit, and
-`EXPECTED` is `absent` or the exact hex ID. Local repositories must already
-exist. Success prints the selected ID as lowercase hex. Failures exit nonzero.
+with one of the commands below. `--source-id ID` names an immutable commit; see
+[the shared selection workflow](transfer.md#selecting-and-tracking-a-remote-snapshot).
+`EXPECTED` is `absent` or the exact hex ID. Local repositories must already exist.
+Success prints the selected ID as lowercase hex. Failures exit nonzero.
 
 | Command | Effect |
 | --- | --- |
 | `tip REF` | Validate and read a remote head. |
-| `fetch REF SOURCE_ID REPOSITORY REMOTE_LABEL EXPECTED` | Track that selected head under `(REMOTE_LABEL, REF)`. |
-| `push REPOSITORY SOURCE_ID REF EXPECTED` | Guarded push without a receipt. |
-| `prepare REPOSITORY SOURCE_ID REF EXPECTED OPERATION_ID INTENT_FILE BUNDLE_FILE` | Save the exact target and intent as JSON and the DMLB bytes as a separate file, without contacting S3. |
+| `fetch REF REPOSITORY REMOTE_LABEL EXPECTED --source-id ID` | Track that selected head under `(REMOTE_LABEL, REF)`. |
+| `push REPOSITORY REF EXPECTED --source-id ID` | Guarded push without a receipt. |
+| `prepare REPOSITORY REF EXPECTED OPERATION_ID INTENT_FILE BUNDLE_FILE --source-id ID` | Save the exact target and intent as JSON and the DMLB bytes as a separate file, without contacting S3. |
 | `push-receipt INTENT_FILE BUNDLE_FILE` | Submit or acknowledge the exact saved operation. |
-| `receipt INTENT_FILE` | Read the saved operation's acknowledgment (nonzero on not found or collision). |
+| `lookup-receipt INTENT_FILE` | Read the saved operation's acknowledgment (nonzero on not found or collision). |
+
+The original `receipt` command is an alias for `lookup-receipt`. Instead of
+`--source-id ID`, `fetch` still accepts the ID immediately after `REF`, and
+`push` and `prepare` immediately after `REPOSITORY`. They require exactly one
+of the two forms.

@@ -22,9 +22,10 @@ connection sharing, forwarding and PTY allocation.
 | Command | Operation |
 | --- | --- |
 | `push LOCAL_REPO LOCAL_REF HOST REMOTE_REF EXPECTED` | Export the selected local head. The receiver applies [guarded fast-forward publication](transfer.md#guarded-publication) to the named remote head. |
+| `push LOCAL_REPO HOST REMOTE_REF EXPECTED --source-id ID` | Export the exact commit ID instead of resolving a local head. |
 | `push-receipt LOCAL_REPO SOURCE_ID HOST REMOTE_REF EXPECTED OPERATION_ID [--save-lookup FILE]` | Export the exact commit ID and request [receipted guarded publication](transfer.md#receipted-guarded-publication). A successful exact retry reports the original selection without publishing again. |
 | `lookup-receipt HOST FILE` | Query a [historical receiver receipt](transfer.md#read-only-push-receipt-lookup) using the saved operands. It needs no local repository or bundle and reports the original selected ID on exact match. |
-| `fetch HOST REMOTE_REF LOCAL_REPO REMOTE_LABEL EXPECTED` | Export the selected remote head. The local receiver applies [guarded tracking receive](transfer.md#guarded-tracking-receive) to `(REMOTE_LABEL, REMOTE_REF)`, allowing remote rewinds without moving any local head. |
+| `fetch HOST REMOTE_REF LOCAL_REPO REMOTE_LABEL EXPECTED [--source-id ID]` | Export the selected remote head. If a source ID is supplied, require the returned bundle root to match it. The local receiver applies [guarded tracking receive](transfer.md#guarded-tracking-receive) to `(REMOTE_LABEL, REMOTE_REF)`, allowing remote rewinds without moving any local head. |
 | `tip HOST REMOTE_REF` | Read the named remote head in one read transaction. It does not write objects or refs in either repository. An absent head fails with `not_found`; this status can also indicate missing objects when resolving a damaged ref. |
 
 To advance a local head from a fetched tip, use the separate [local inspect
@@ -62,7 +63,11 @@ alternative when the original bundle can still be exported. For an ordinary
 earlier push committed. A failed fetch, tip, or lookup exchange without an
 authoritative reply reports `transport: transport_error`. The client only
 attempts a fetch import after receiving a complete, successful response and
-clean SSH exit.
+clean SSH exit. Exact fetch checks the returned bundle header and selected
+root before opening the local repository. An invalid header reports
+`transport: transport_error`; a different root reports `source: invalid_state`.
+The client does not issue a separate tip request or change the fetch wire
+frame, so the same restricted endpoint handles both forms.
 
 `--timeout SECONDS` (default 120) bounds the SSH subprocess, including the
 exchange, not local bundle export or local import. A timeout after a push starts

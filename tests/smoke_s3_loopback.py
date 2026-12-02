@@ -6,6 +6,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
@@ -113,12 +115,16 @@ def run(server, path):
             raise ValueError("SDK attempted to leave the loopback fixture")
         return send(session, request)
 
-    def command(args, *, result=None, status=None, local_error=False, prefix=common):
+    def command(args, *, result=None, status=None, local_error=False, usage_error=False, prefix=common):
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = s3_transfer.main([*prefix, *map(str, args)])
-        if local_error:
-            assert code == 1 and out.getvalue() == "" and err.getvalue(), (args, code, err.getvalue())
+            try:
+                code = s3_transfer.main([*prefix, *map(str, args)])
+            except SystemExit as error:
+                code = error.code
+        if local_error or usage_error:
+            assert code == (2 if usage_error else 1) and out.getvalue() == "" and err.getvalue(), (
+                args, code, err.getvalue())
         elif status is None:
             assert (code, out.getvalue(), err.getvalue()) == (0, f"{result.hex()}\n", ""), (args, err.getvalue())
         else:
@@ -127,13 +133,19 @@ def run(server, path):
         assert not server.failures, server.failures
 
     with patch.object(boto3, "client", local_sdk), patch.object(URLLib3Session, "send", local_send):
-        command(("prepare", source, a.hex(), "main", "absent", "initial", intent, bundle), result=a)
+        prepare = ("prepare", source, "main", "absent", "initial", intent, bundle)
+        command((*prepare, "--source-id", a.hex()), result=a)
         assert calls == []  # Preparing is offline.
         saved = intent.read_bytes(), bundle.read_bytes()
         command(("prepare", source, b.hex(), "main", "absent", "other-id", intent, bundle), local_error=True)
-        command(("receipt", intent), status="invalid_argument", prefix=(*common[:-3], PREFIX + "-wrong", *common[-2:]))
+        command((*prepare[:2], a.hex(), *prepare[2:], "--source-id", a.hex()), usage_error=True)
+        command(("push", source, "main", "absent"), usage_error=True)
+        command(("fetch", "main", dest, "origin", "absent"), usage_error=True)
+        command(("fetch", "main", dest, "origin", "absent", "--source-id", "not-an-id"), usage_error=True)
+        command(("lookup-receipt", intent), status="invalid_argument",
+                prefix=(*common[:-3], PREFIX + "-wrong", *common[-2:]))
         assert calls == [] and (intent.read_bytes(), bundle.read_bytes()) == saved
-        command(("receipt", intent), status="not_found")
+        command(("lookup-receipt", intent), status="not_found")
         assert calls == [("GET", METADATA, None, None)]
         calls.clear()
         server.store.publish_fault = "lost_ack"
@@ -144,16 +156,31 @@ def run(server, path):
         assert json.loads(server.store.path(METADATA).read_bytes())["receipts"]["initial"]["root"] == a.hex()
         etag = server.store.etags[METADATA]
         calls.clear()
-        command(("push", source, b.hex(), "main", a.hex()), result=b)
+        command(("push", source, "main", a.hex(), "--source-id", b.hex()), result=b)
         assert [call for call in calls if call[0] == "PUT" and call[1] == METADATA] == [("PUT", METADATA, etag, None)]
+        calls.clear()
+        command(("push", source, b.hex(), "main", b.hex()), result=b)  # Legacy ID position.
+        etag = server.store.etags[METADATA]
+        calls.clear()
+        server.store.publish_fault = "conditional_conflict"
+        command(("push", source, "other", "absent", "--source-id", a.hex()), status="conflict")
+        assert calls == [("GET", METADATA, None, None), ("PUT", blob_key(digest), None, "*"),
+                         ("GET", blob_key(digest), None, None), ("PUT", METADATA, etag, None),
+                         ("GET", METADATA, None, None)], calls  # Staging gets 412, publication gets 409.
         calls.clear()
         source.rename(path / "retired-source")
         bundle.rename(path / "saved-bundle.dmlb")
-        command(("receipt", intent), result=a)
+        command(("lookup-receipt", intent), result=a)
+        command(("receipt", intent), result=a)  # Legacy verb.
         (path / "saved-bundle.dmlb").rename(bundle)
         command(("push-receipt", intent, bundle), result=a)
-        assert calls == [("GET", METADATA, None, None)] * 2
-        command(("fetch", "main", b.hex(), dest, "origin", "absent"), result=b)
+        assert calls == [("GET", METADATA, None, None)] * 3
+        calls.clear()
+        command(("fetch", "main", dest, "origin", "absent", "--source-id", a.hex()), status="invalid_state")
+        assert calls == [("GET", METADATA, None, None)], calls
+        command(("fetch", "main", dest, "origin", "absent", "--source-id", b.hex()), result=b)
+        command(("fetch", "main", b.hex(), dest, "origin", b.hex()), result=b)  # Legacy ID position.
+        command(("fetch", "main", dest, "origin", "absent", "--source-id", b.hex()), status="invalid_state")
         with transaction(dest) as txn:
             assert core.txn_ref_get(txn, b"local") == old
             assert core.txn_tracking_ref_get(txn, b"origin", b"main") == b
@@ -161,6 +188,21 @@ def run(server, path):
         server.redirect = True
         command(("tip", "main"), status="wrong_region")
         assert calls == [("GET", METADATA, None, None)], calls
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "filesystem_sync.py"
+    local = [sys.executable, "-EB", str(example)]
+    inspection = subprocess.run([*local, "inspect", str(dest), "origin", "main", "reviewed"],
+                                capture_output=True, text=True, check=True).stdout
+    inspected = next(line.split()[1] for line in inspection.splitlines() if line.startswith("tracking "))
+    assert inspected == b.hex(), inspection
+    result = subprocess.run([*local, "apply", str(dest), "origin", "main", inspected, "reviewed", "absent"],
+                            capture_output=True, text=True, check=True)
+    assert result.stdout == f"{inspected}\n" and not result.stderr
+    assert calls == [("GET", METADATA, None, None)], calls
+    with transaction(dest) as txn:
+        assert core.txn_ref_get(txn, b"local") == old
+        assert core.txn_ref_get(txn, b"reviewed") == b
+        assert core.txn_tracking_ref_get(txn, b"origin", b"main") == b
 
 
 def main():

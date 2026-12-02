@@ -140,7 +140,7 @@ class History(FilesystemHistory):
     def step_receipt(self, ref, alias, expected, operation_id):
         intent = self.intent(ref, alias, expected, operation_id)
         return self.observe("receipt", (ref, alias, expected, operation_id),
-                            lambda: self.simple(lambda: self.remote().receipt(intent)))
+                            lambda: self.simple(lambda: self.remote().lookup_receipt(intent)))
 
     def step_tip(self, ref):
         return self.observe("tip", (ref,), lambda: self.simple(lambda: self.remote().tip(ref)))
@@ -169,7 +169,7 @@ class History(FilesystemHistory):
             # Interleave an independent client's receipt lookup and publication
             # after staging but before the outer conditional PUT is evaluated.
             observer = self.remote()
-            nested.extend(describe_result(lambda: observer.receipt(outer)))
+            nested.extend(describe_result(lambda: observer.lookup_receipt(outer)))
             nested.extend(describe_result(lambda: observer.push_receipt(inner, self.bundles[other_alias])))
 
         self.store.before_publish = before_publish
