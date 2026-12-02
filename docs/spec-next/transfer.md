@@ -79,6 +79,56 @@ A successful publication leaves the new ref retaining the complete bundle
 closure. A rejection leaves the destination and the returned root ID slot
 unchanged by this call. Only the named head can be created or updated.
 
+### Receipted guarded publication
+
+`dml_repo_import_commit_expected_receipt()` opts in to receiver-side historical
+acknowledgment of a guarded push. The caller chooses a fresh `operation_id`
+using the [name profile](objects.md#names-and-canonical-ordering). IDs are
+case-sensitive and repository-global, not per transport, user or head. Choose
+an ID unique to the intended push (for example a freshly generated UUID in
+text form). This namespace is separate from heads, tracking refs and
+application-local recorded-scale receipts.
+
+- The receiver MUST validate the complete bundle and derive the exact intent
+  before starting its write transaction. The intent consists of the guarded
+  publication/DMLB-v1 receipt profile, destination head name, exact expected
+  tip or absence, selected root ID, and SHA-256 of **all DMLB bytes**. The
+  digest binds encoding and frame order, not just the decoded graph.
+- In the write transaction, if the ID is unused, all ordinary [guarded
+  publication](#guarded-publication) checks MUST pass. Any objects, the head
+  update and the receipt MUST commit atomically. A valid explicit same-tip
+  request with the current tip as its expectation records only a receipt.
+  Abort, including storage failure, MUST leave no receipt or other change.
+- If the ID already exists and all intent fields match, the receiver MUST
+  return the original root ID without writing or inspecting the current head
+  or consulting previously imported objects. The acknowledgment is historical,
+  not a claim about the current tip or whether it still exists. A conflicting
+  intent MUST reject with `invalid_state`, even if it would pass today's guard.
+  A structurally malformed receipt is `integrity_error`.
+- An ordinary push does not create or consult receipts. Observing its candidate
+  at the head does not backfill a receipt: the original stale expectation still
+  rejects. An explicit same-tip push with a new ID and current expectation is
+  a new acknowledged operation, not proof about a legacy call.
+
+Keep the receiver identity/address, head, original expectation, operation ID
+and selected commit ID before attempting a push. For exact recovery, also keep
+its original bundle bytes, or retain the selected source commit and closure
+(for example with a separate source ref, not a moving `main`) and export by
+that ID with the same deterministic exporter. An implementation change could
+choose a different valid encoding order; the original bytes are definitive.
+The native and Python receive APIs accept those bytes directly. The SSH and
+filesystem commands export by explicit commit ID; if that commit is no longer
+available at the source, they fail rather than select a new tip. Do not update
+the expectation or change the ID to recover an ambiguous outcome. No command
+retries automatically and there is no separate acknowledgment lookup.
+
+Receipts are small, trusted [receiver metadata](repository.md#push-receipt-metadata),
+not graph links or authentication. Collection neither removes a receipt nor
+uses it to retain history. Receipts have no automatic expiry or deletion API;
+their storage grows with accepted IDs, subject to the repository map limit.
+Receipts do not travel inside a commit bundle; repository replacement, restoring
+an earlier backup, or losing the receipt store can lose acknowledgments.
+
 ### Guarded tracking receive
 
 `dml_repo_import_commit_tracking()` is the receiving operation for fetch. It
