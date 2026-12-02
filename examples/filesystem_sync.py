@@ -58,6 +58,13 @@ def main():
         command.add_argument("destination")
         command.add_argument("target", metavar=target, type=str.encode, help=help_text)
         command.add_argument("expected", type=expected_tip, help="expected destination tip ID or 'absent'")
+    receipt = commands.add_parser("push-receipt", help="publish an immutable commit with a durable destination receipt")
+    receipt.add_argument("source")
+    receipt.add_argument("source_id", type=commit_id, help="immutable source commit ID")
+    receipt.add_argument("destination")
+    receipt.add_argument("target", metavar="destination_ref", type=str.encode)
+    receipt.add_argument("expected", type=expected_tip, help="expected destination tip ID or 'absent'")
+    receipt.add_argument("operation_id", type=str.encode, help="caller-selected operation ID")
     tip = commands.add_parser("tip", help="read the current peer head without changing any ref")
     tip.add_argument("repository")
     tip.add_argument("ref", type=str.encode)
@@ -83,14 +90,18 @@ def main():
             return 0
         source = core.repo_open(args.source, False)
         try:
-            bundle = core.repo_export_ref(source, args.source_ref)
+            bundle = (core.repo_export_commit(source, args.source_id) if args.command == "push-receipt"
+                      else core.repo_export_ref(source, args.source_ref))
         finally:
             core.repo_close(source)
 
         stage = "destination"
         destination = core.repo_open(args.destination, False)
         try:
-            if args.command == "push":
+            if args.command == "push-receipt":
+                tip = core.repo_import_commit_expected_receipt(destination, bundle, args.target, args.expected,
+                                                               args.operation_id)
+            elif args.command == "push":
                 tip = core.repo_import_commit_expected(destination, bundle, args.target, args.expected)
             else:
                 tip = core.repo_import_commit_tracking(destination, bundle, args.target, args.source_ref, args.expected)
