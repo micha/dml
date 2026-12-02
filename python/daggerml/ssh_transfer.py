@@ -24,6 +24,8 @@ _GUARDED_OPS = (*_PUSH_OPS, _LOOKUP_RECEIPT)
 _RECEIPT_OPS = (_PUSH_RECEIPT, _LOOKUP_RECEIPT)
 _OK, _REJECTED, _BAD_REQUEST = 0, 1, 2
 _ID_SIZE = 16
+_BUNDLE_V1_PREFIX = b"DMLB\x01\x00\x00\x00"
+_BUNDLE_ROOT = slice(8, 8 + _ID_SIZE)
 _BUNDLE_HEADER_SIZE = 28
 _BUNDLE_MAX_SIZE = 64 * 1024 * 1024
 _HOST = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}")
@@ -271,7 +273,7 @@ def _exchange(args, ssh_command, op, name, bundle=b"", expected=None, *, operati
         kind, payload = _read_reply(process.stdout, op)
         if process.wait() != 0 or timed_out.is_set() or (incomplete_write and kind != _BAD_REQUEST):
             raise _ProtocolError
-        if kind == _OK and ((op in _PUSH_OPS and payload != bundle[8:8 + _ID_SIZE])
+        if kind == _OK and ((op in _PUSH_OPS and payload != bundle[_BUNDLE_ROOT])
                             or (op == _LOOKUP_RECEIPT and payload != selected)):
             raise _ProtocolError
     except (OSError, _ProtocolError, KeyboardInterrupt) as error:
@@ -297,7 +299,8 @@ def _client(args, ssh_command):
     stage = "source"
     try:
         if args.command == "push":
-            bundle = _export(args.repository, args.local_ref)
+            by_id = args.source_id is not None
+            bundle = _export(args.repository, args.source_id if by_id else args.local_ref, by_commit=by_id)
             return _exchange(args, ssh_command, _PUSH, args.remote_ref, bundle, args.expected)
         if args.command == "push-receipt":
             bundle = _export(args.repository, args.source_id, by_commit=True)
@@ -312,6 +315,13 @@ def _client(args, ssh_command):
         if args.command == "tip":
             return _exchange(args, ssh_command, _TIP, args.remote_ref)
         bundle = _exchange(args, ssh_command, _FETCH, args.remote_ref)
+        if args.source_id is not None:
+            # The existing fetch reply carries the exact source snapshot. Check
+            # its root before opening the destination; the core validates DMLB.
+            if not bundle.startswith(_BUNDLE_V1_PREFIX):
+                raise _Failure("transport: transport_error")
+            if bundle[_BUNDLE_ROOT] != args.source_id:
+                raise _Failure("source: invalid_state")
         stage = "destination"
         return _receive(args.repository, args.remote, args.remote_ref, bundle, args.expected)
     except core.Error as error:
@@ -323,13 +333,18 @@ def main(argv=None, *, ssh_command=("ssh",)):
     parser.add_argument("--ssh-config", help="use this trusted OpenSSH client configuration file")
     parser.add_argument("--timeout", type=_timeout, default=120.0, help="SSH subprocess deadline in seconds (default: 120)")
     commands = parser.add_subparsers(dest="command", required=True)
-    for verb, selection, kind, help_text in (
-        ("push", "local_ref", _name, "publish a local snapshot to a remote head"),
-        ("push-receipt", "source_id", _commit_id, "guarded push by immutable ID with a durable receiver receipt"),
+    for verb, help_text in (
+        ("push", "publish a local snapshot to a remote head"),
+        ("push-receipt", "guarded push by immutable ID with a durable receiver receipt"),
     ):
         push = commands.add_parser(verb, help=help_text)
         push.add_argument("repository")
-        push.add_argument(selection, type=kind)
+        if verb == "push":
+            selection = push.add_mutually_exclusive_group(required=True)
+            selection.add_argument("local_ref", nargs="?", type=_name, help="source head to export")
+            selection.add_argument("--source-id", type=_commit_id, help="export this immutable commit")
+        else:
+            push.add_argument("source_id", type=_commit_id)
         push.add_argument("host", type=_host)
         push.add_argument("remote_ref", type=_name)
         push.add_argument("expected", type=_expected_tip)
@@ -345,6 +360,7 @@ def main(argv=None, *, ssh_command=("ssh",)):
     fetch.add_argument("repository")
     fetch.add_argument("remote", metavar="remote_label", type=_name)
     fetch.add_argument("expected", type=_expected_tip)
+    fetch.add_argument("--source-id", type=_commit_id, help="require this source head tip")
     tip = commands.add_parser("tip", help="read the current remote tip without changing any ref")
     tip.add_argument("host", type=_host)
     tip.add_argument("remote_ref", type=_name)

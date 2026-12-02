@@ -31,11 +31,21 @@ module filesystem_sync_rules {
     else if (actual.length() != 1 or actual[0].length() != 3) false
     else actual[0][0] == expected[0] and actual[0][1] == expected[1]
 
+  pure def parserDiagnostic(expected: List[str], actual: List[List[str]]): bool =
+    if (actual.length() == 0 or expected.length() != 2) false
+    else {
+      val last = actual[actual.length() - 1]
+      if (last.length() != 3) false else last[1] == expected[0] and last[2] == expected[1]
+    }
+
   pure def compare(ids: Ids, expected: Step, actual: Attempt): (Ids, str) = {
     val output = matchRows(ids, expected.output, actual.stdout)
+    val diagnostics = if (expected.code == 2) parserDiagnostic(expected.diagnostic, actual.stderr)
+      else if (expected.label == "exact-fetch-source-moved") actual.stderr == List(expected.diagnostic)
+      else diagnosticMatches(expected.diagnostic, actual.stderr)
     val verdict = if (expected.call != { op: actual.op, args: actual.args }) "wrong_request"
       else if (expected.code != actual.code) "wrong_exit"
-      else if (not(diagnosticMatches(expected.diagnostic, actual.stderr))) "wrong_diagnostic"
+      else if (not(diagnostics)) "wrong_diagnostic"
       else if (expected.source != actual.source) "wrong_source_inventory"
       else if (expected.destination != actual.destination) "wrong_destination_inventory"
       else if (not(output.valid)) "wrong_output"
@@ -61,7 +71,9 @@ module filesystem_sync_rules {
     "fetch-retained", "fetch-other-remote", "fetch-other-ref", "inspect-tracking", "apply-stale-head",
     "apply-stale-tracking", "inspect-rewound", "apply-rewind", "inspect-offline", "apply-second-parent",
     "apply-same", "inspect-unresolved", "apply-create", "apply-retained", "apply-tracking-unchanged",
-    "apply-other-tracking-unchanged")
+    "apply-other-tracking-unchanged", "exact-fetch-source-moved", "exact-fetch-invalid-id", "exact-fetch-selected",
+    "exact-fetch-stale-destination", "exact-push-both-selectors", "exact-push-neither-selector", "exact-push-by-id",
+    "exact-push-missing-id", "exact-fetch-missing-source", "exact-push-retained", "exact-fetch-retained", "exact-other-head")
   pure def verdictAccepted(verdict: str): bool = verdict == "ok" or required.contains(verdict)
   pure def coveragePass(evidence: List[Observation], verdicts: List[List[str]]): bool = all {
     evidence.length() == scenarios.length(),

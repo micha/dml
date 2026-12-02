@@ -38,8 +38,9 @@ class SshHistory(FilesystemHistory):
     def evidence(op, args, *, wire=(), **observed):
         return {"result": FilesystemHistory.evidence(op, args, **observed), "wire": list(wire)}
 
-    def invoke(self, op, args, source, destination, command, *, env, data=None):
-        before_source, before_dest = self.inventory(source), self.inventory(destination)
+    def invoke(self, op, args, source, destination, command, *, env, data=None, committed=False):
+        before_source = self.snapshot(source, committed=committed)
+        before_dest = self.snapshot(destination, committed=committed)
         self.report.unlink(missing_ok=True)
         result = subprocess.run(command, env=env, input=data, capture_output=True, timeout=30)
         stderr = result.stderr.decode("utf-8", errors="backslashreplace")
@@ -49,17 +50,20 @@ class SshHistory(FilesystemHistory):
         return self.evidence(
             op, args, code=result.returncode, stdout=stdout,
             stderr=[[evidence_text(field) for field in line.split(": ", 2)] for line in stderr.splitlines()],
-            source="same" if self.inventory(source) == before_source else "changed",
-            destination="same" if self.inventory(destination) == before_dest else "changed",
+            source=self.change(before_source, self.snapshot(source, committed=committed)),
+            destination=self.change(before_dest, self.snapshot(destination, committed=committed)),
             wire=[json.loads(line) for line in self.report.read_text(encoding="utf-8").splitlines()]
             if self.report.exists() else [],
         )
 
-    def ssh(self, direction, mode, ref, target, expected):
+    def ssh(self, direction, mode, ref, target, expected, selected=None):
         local, remote = self.repo("sender"), self.repo("receiver")
-        expectation = self.ids[expected].hex() if expected in self.ids else expected
-        if direction == "push":
-            cli = ["push", local, ref, HOST, target, expectation]
+        expectation = self.argument(expected)
+        if direction in ("push", "push-id"):
+            cli = ["push", local]
+            if direction == "push":
+                cli.append(ref)
+            cli.extend((HOST, target, expectation))
         elif direction == "fetch":
             cli = ["fetch", HOST, ref, local, target, expectation]
         elif direction == "tip":
@@ -70,11 +74,15 @@ class SshHistory(FilesystemHistory):
             source, destination = remote, local
         else:
             source, destination = local, remote
-        return self.invoke("ssh", (direction, mode, ref, target, expected), source, destination,
+        args = (direction, mode, ref, target, expected)
+        if selected is not None:
+            cli.extend(("--source-id", self.argument(selected)))
+            args += (selected,)
+        return self.invoke("ssh", args, source, destination,
                            [sys.executable, "-B", self.relay, "client", *cli], env={
                                **os.environ, "DML_TEST_SSH_MODE": mode, "DML_TEST_SSH_REPO": str(remote),
                                "DML_TEST_SSH_REPORT": str(self.report),
-                           })
+                           }, committed=selected is not None or direction == "push-id")
 
     def export(self, ref):
         repo = core.repo_open(self.repo("sender"), False)
