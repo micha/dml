@@ -353,6 +353,36 @@ the request and both calls. The consumed plan no longer retains the old tip.
 These are content IDs, not attempt IDs, and the example does not search for or
 automatically reuse results.
 
+#### Retry bundle-file publication if its acknowledgment was lost
+
+For a publication you may need to retry, choose a fresh source-local receipt ref
+before the first attempt. Save the ref name with the exact plan and result IDs
+and their pin names. Use the following command **instead of** the one-shot
+bundle-file publication above:
+
+```sh
+python examples/recorded_calls.py publish-requested-scale ./origin pending "$plan" returned "$result" \
+  --receipt-ref scale-ack-001
+```
+
+The first successful call creates the receipt in the same transaction that
+updates `main` and consumes both pins. If the process exits before you see its
+output, rerun the same command. It prints the same result ID without changing
+committed state, even if `main` has moved, the old pin names have been reused, or
+collection has removed the result. Success acknowledges the prior publication;
+it does not mean the result is still current. If the first transaction did not
+commit, there is no receipt, and all the original publication guards still apply.
+
+`inspect ./origin scale-ack-001` reports the saved IDs and pin names. The four
+ref names (`main`, plan, staging, and receipt) must be distinct. An occupied
+receipt ref with different names, IDs, or an invalid receipt rejects without
+changes. Keep the receipt ref intact and use a fresh name for each new attempt.
+Receipts record IDs as literals, so they do not keep the plan, old `main`, or
+superseded result alive. They are not part of the worker bundles and are not
+proof against someone who can write arbitrary refs or objects in the source.
+Omitting `--receipt-ref` keeps one-shot behavior; you cannot add a receipt to
+recover a publication that already committed without one.
+
 #### Select a scale implementation version
 
 To plan the same scale under a different version, choose it explicitly when
@@ -443,35 +473,26 @@ request version cannot substitute. See the
 for guards and retention, and the [loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in)
 for a private end-to-end test without deploying a service.
 
-#### Retry publication if its acknowledgment was lost
+#### Retry tracked publication if its acknowledgment was lost
 
-For a publication you may need to retry, choose a fresh source-local receipt ref
-before the first attempt. Save the ref name with the exact plan and result IDs
-and their pin names. Use the following command **instead of** the one-shot
-publication above:
+If you may need to retry, use this command **instead of** the one-shot tracked
+publication above. Choose a fresh source-local receipt ref before the first
+attempt and save the exact arguments, including the remote label and result
+head name:
 
 ```sh
-python examples/recorded_calls.py publish-requested-scale ./origin pending "$plan" returned "$result" \
-  --receipt-ref scale-ack-001
+python examples/recorded_calls.py publish-tracked-scale ./origin pending "$plan" worker scale-result "$result" \
+  --receipt-ref tracked-ack-001
+python examples/recorded_calls.py inspect ./origin tracked-ack-001
 ```
 
-The first successful call creates the receipt in the same transaction that
-updates `main` and consumes both pins. If the process exits before you see its
-output, rerun the same command. It prints the same result ID without changing
-committed state, even if `main` has moved, the old pin names have been reused, or
-collection has removed the result. Success acknowledges the prior publication;
-it does not mean the result is still current. If the first transaction did not
-commit, there is no receipt, and all the original publication guards still apply.
-
-`inspect ./origin scale-ack-001` reports the saved IDs and pin names. The four
-ref names (`main`, plan, staging, and receipt) must be distinct. An occupied
-receipt ref with different names, IDs, or an invalid receipt rejects without
-changes. Keep the receipt ref intact and use a fresh name for each new attempt.
-Receipts record IDs as literals, so they do not keep the plan, old `main`, or
-superseded result alive. They are not part of the worker bundles and are not
-proof against someone who can write arbitrary refs or objects in the source.
-Omitting `--receipt-ref` keeps one-shot behavior; you cannot add a receipt to
-recover a publication that already committed without one.
+If you miss the output, rerun the same `publish-tracked-scale` command with
+that receipt ref. A retained matching receipt returns the original result ID
+without writing, even if the plan pin has been reused and `main` and tracking
+have moved. It does not tell you what `main` currently points to. If the first
+attempt did not commit, the original guards still apply. This acknowledges
+local publication only, not an SSH push with an unknown outcome. See the
+[tracked receipt contract](docs/spec-next/ssh-transfer.md#tracked-scale-publication-receipts).
 
 #### Abandon a scale request without publishing
 

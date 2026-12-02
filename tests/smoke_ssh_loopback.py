@@ -280,8 +280,8 @@ def smoke_recorded_scale(work, sshd, user):
     def cmd(*args):
         return [sys.executable, "-IB", example, *args]
 
-    def recorded(*args):
-        return subprocess.run(cmd(*args), capture_output=True, timeout=15, cwd=work)
+    def recorded(*args, stdout=subprocess.PIPE):
+        return subprocess.run(cmd(*args), stdout=stdout, stderr=subprocess.PIPE, timeout=15, cwd=work)
 
     producer = receipt("record producer", recorded("record-sum", origin, "producer", "7", "5"))
     plan, decoy_plan = (receipt(f"record {pin}", recorded("request-scale", origin, "producer", producer.hex(),
@@ -366,11 +366,23 @@ def smoke_recorded_scale(work, sshd, user):
     unchanged_rejection("offline publication refuses equal-valued wrong request", origin,
                         lambda: recorded("publish-tracked-scale", *selected[:3], "decoy", "result", decoy.hex()),
                         b"expected request commit")
+    publication = ("publish-tracked-scale", *selected, "--receipt-ref", "ack")
     replace_head(origin, b"main", producer)
     unchanged_rejection("offline publication refuses stale main", origin,
-                        lambda: recorded("publish-tracked-scale", *selected), b"main does not point to the expected commit")
+                        lambda: recorded(*publication), b"main does not point to the expected commit")
     replace_head(origin, b"main", origin_main)
-    expect("offline guarded publication", recorded("publish-tracked-scale", *selected), 0, id_line(result))
+    # Let the real child finish and commit, but discard its acknowledgment.
+    expect("offline guarded publication with stdout discarded", recorded(*publication, stdout=subprocess.DEVNULL),
+           0, stdout=None)
+    with transaction(origin) as txn:
+        ack = core.txn_ref_get(txn, b"ack")
+        if core.txn_ref_get(txn, b"main") != result or core.txn_tracking_ref_get(txn, b"worker", b"result") != result:
+            raise RuntimeError("publication did not advance main and preserve tracking before retry")
+        missing(core.txn_ref_get, txn, b"pending")
+    before_retry = source_data.read_bytes()
+    expect("offline retry returns the original result", recorded(*publication), 0, id_line(result))
+    if source_data.read_bytes() != before_retry:
+        raise RuntimeError("offline receipt retry changed committed bytes")
 
     collected = recorded("collect", origin)
     if collected.returncode != 0 or int(collected.stdout) <= 0:
@@ -387,9 +399,38 @@ def smoke_recorded_scale(work, sshd, user):
     readback = recorded("inspect", origin)
     if readback.returncode != 0 or json.loads(readback.stdout) != inspected:
         raise RuntimeError(f"offline readback after collection did not match inspection: {readback.stderr!r}")
-    if worker.exists() or (offline / "data.mdb").read_bytes() != offline_data:
-        raise RuntimeError("offline inspection, publication, or collection changed the worker")
     print("Offline readback after collection: passed")
+
+    # Simulate a later fetch using an already-local bundle; the worker stays offline.
+    repo = core.repo_open(origin, False)
+    try:
+        bundle = core.repo_export_commit(repo, decoy)
+        core.repo_import_commit_tracking(repo, bundle, b"worker", b"result", result)
+    finally:
+        core.repo_close(repo)
+    with transaction(origin, core.TXN_WRITE) as txn:
+        core.txn_ref_update(txn, b"main", producer)
+        core.txn_ref_create(txn, b"pending", decoy_plan)
+        core.txn_commit(txn)
+    collected = recorded("collect", origin)
+    if collected.returncode != 0 or int(collected.stdout) <= 0:
+        raise RuntimeError(f"collection did not remove obsolete history: {collected.stderr!r}")
+    with transaction(origin) as txn:
+        if (core.txn_ref_get(txn, b"main"), core.txn_ref_get(txn, b"pending"),
+                core.txn_tracking_ref_get(txn, b"worker", b"result")) != (producer, decoy_plan, decoy):
+            raise RuntimeError("fixture needs moved main, a reused pin and a changed tracking ref")
+        missing(core.txn_get_object, txn, core.REC_COMMIT, result)
+    before_retry = source_data.read_bytes()
+    expect("offline retry after moved refs and collection", recorded(*publication), 0, id_line(result))
+    info = recorded("inspect", origin, "ack")
+    if info.returncode != 0 or json.loads(info.stdout) != {
+        "commit": ack.hex(), "publication_kind": "scale-tracked-publication-v1", "plan_ref": "pending",
+        "plan_commit": plan.hex(), "remote_label": "worker", "tracking_ref": "result", "result_commit": result.hex(),
+    } or source_data.read_bytes() != before_retry:
+        raise RuntimeError(f"offline retry or receipt inspection was not historical and read-only: {info.stderr!r}")
+    if worker.exists() or (offline / "data.mdb").read_bytes() != offline_data:
+        raise RuntimeError("offline inspection, publication, collection, or retry changed the worker")
+    print("Historical receipt inspection and unchanged worker: passed")
 
 
 def main():

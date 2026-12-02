@@ -9,6 +9,7 @@ Use `request-scale`, `export-request`, `work-scale`, and `publish-requested-scal
 when the source should preserve its expectations across invocations.
 Use `push-scale-request`, `fetch-scale-result`, `inspect-tracked-scale`, and
 `publish-tracked-scale` to exchange those records over SSH without bundle files.
+Choose `--receipt-ref` before publishing if you may need to retry locally.
 Use `stage-reused-scale` to stage an existing result, or `publish-reused-scale`
 to publish it directly and retain a separate reuse record.
 Use `work-scale-attempt` and `select-scale-attempt` to distinguish executions
@@ -46,6 +47,8 @@ PLAN_ENTRY = b"scale-plan-v1"
 REQUESTED_SCALE_ENTRY = b"requested-scale-v1"
 PUBLICATION_ENTRY = b"scale-publication-v1"
 PUBLICATION_FIELDS = (b"plan_ref", b"plan_commit", b"staging_ref", b"result_commit")
+TRACKED_PUBLICATION_ENTRY = b"scale-tracked-publication-v1"
+TRACKED_PUBLICATION_FIELDS = (b"plan_ref", b"plan_commit", b"remote_label", b"tracking_ref", b"result_commit")
 REUSE_ENTRY = b"recorded-scale-reuse-v1"
 SELECTION_ENTRY = b"scale-result-selection-v1"
 ATTEMPT_ENTRY = b"scale-attempt-v1"
@@ -999,12 +1002,12 @@ def publish_scale(path, returned, result_commit, producer_commit, expected_facto
     return result_commit
 
 
-def _record_publication(txn, receipt_ref, fields):
+def _record_publication(txn, receipt_ref, fields, *, entry=PUBLICATION_ENTRY):
     nodes = {name: _put_literal(txn, core.DATUM_STRING, value) for name, value in fields.items()}
     bindings = [field for binding in nodes.items() for field in binding]
     dag = _put_object(txn, core.REC_DAG, nodes[b"result_commit"], *bindings)
     # Literal IDs, not parents: retaining a receipt does not pin the old history.
-    _publish(txn, receipt_ref, PUBLICATION_ENTRY, dag)
+    _publish(txn, receipt_ref, entry, dag)
 
 
 def publish_requested_scale(path, plan_pin, plan_commit, returned, result_commit, *, receipt_ref=None):
@@ -1053,13 +1056,38 @@ def _inspect_tracked_scale(path, plan_pin, plan_commit, remote, head, result_com
         return {**report, "expected_main": expected_main.hex() if expected_main is not None else None}
 
 
-def _publish_tracked_scale(path, plan_pin, plan_commit, remote, head, result_commit):
-    with _write_transaction(path, create=False) as txn:
-        # Revalidate the exact plan and tracking selection while holding the
-        # writer lock. Tracking is retained; only the source-local plan is consumed.
-        _, expected_main = _inspect_tracked_result(txn, plan_pin, plan_commit, remote, head, result_commit)
-        _update_main(txn, result_commit, expected_main)
-        core.txn_ref_delete_expected(txn, plan_pin, plan_commit)
+def _publish_tracked_scale(path, plan_pin, plan_commit, remote, head, result_commit, *, receipt_ref=None):
+    """Publish a tracked result or acknowledge an exact retained local receipt."""
+    if receipt_ref is not None:
+        _check_commit_id(plan_commit, "plan commit")
+        _check_commit_id(result_commit, "result commit")
+        for label, name in (("plan", plan_pin), ("remote", remote), ("tracking", head), ("receipt", receipt_ref)):
+            _check_ref_name(name, label)
+        if len({plan_pin, receipt_ref, MAIN}) != 3:
+            raise ValueError("plan, receipt, and main refs must be distinct")
+        intent = {b"plan_ref": plan_pin, b"plan_commit": plan_commit.hex().encode("ascii"),
+                  b"remote_label": remote, b"tracking_ref": head,
+                  b"result_commit": result_commit.hex().encode("ascii")}
+    with _repository(path, create=False) as repo:
+        txn = core.txn_begin(repo, core.TXN_WRITE)
+        try:
+            if receipt_ref is not None:
+                receipt = _optional_ref(txn, receipt_ref)
+                if receipt is not None:
+                    if _read_tracked_publication(txn, receipt) != intent:
+                        raise ValueError("receipt does not match the requested tracked publication")
+                    # A historical acknowledgment, not a new publication. End
+                    # the writer without committing or resolving the live inputs.
+                    return result_commit
+            _, expected_main = _inspect_tracked_result(txn, plan_pin, plan_commit, remote, head, result_commit)
+            if receipt_ref is not None:
+                _record_publication(txn, receipt_ref, intent, entry=TRACKED_PUBLICATION_ENTRY)
+            _update_main(txn, result_commit, expected_main)
+            # Tracking stays intact; consume only the selected local plan.
+            core.txn_ref_delete_expected(txn, plan_pin, plan_commit)
+            core.txn_commit(txn)
+        finally:
+            core.txn_abort(txn)  # Also safe after commit consumes the handle.
     return result_commit
 
 
@@ -1224,6 +1252,21 @@ def _read_publication(txn, commit):
     if not (REF_NAME.fullmatch(plan) and REF_NAME.fullmatch(stage) and len({plan, stage, MAIN}) == 3
             and COMMIT_HEX.fullmatch(fields[b"plan_commit"]) and COMMIT_HEX.fullmatch(fields[b"result_commit"])):
         raise ValueError("publication receipt has invalid ref names or commit IDs")
+    return fields
+
+
+def _read_tracked_publication(txn, commit):
+    _, parents, entry, dag = _snapshot(txn, commit)
+    if entry != TRACKED_PUBLICATION_ENTRY or parents != 0:
+        raise ValueError("expected a parentless scale-tracked-publication-v1 receipt")
+    _, root, count = _object(txn, core.REC_DAG, dag)
+    if count != len(TRACKED_PUBLICATION_FIELDS) or root != core.txn_lookup_node(txn, dag, b"result_commit"):
+        raise ValueError("tracked publication receipt has the wrong DAG layout")
+    fields = {name: _read_string_field(txn, dag, name) for name in TRACKED_PUBLICATION_FIELDS}
+    if not (all(REF_NAME.fullmatch(fields[name]) for name in (b"plan_ref", b"remote_label", b"tracking_ref"))
+            and fields[b"plan_ref"] != MAIN and COMMIT_HEX.fullmatch(fields[b"plan_commit"])
+            and COMMIT_HEX.fullmatch(fields[b"result_commit"])):
+        raise ValueError("tracked publication receipt has invalid ref names or commit IDs")
     return fields
 
 
@@ -1732,8 +1775,12 @@ def _inspect_snapshot(txn, commit, *, expected_request=None, knowledge_commit=No
                 "previous_table_commit": table.previous.hex() if table.previous is not None else None,
                 "table_implementation": table.implementation.decode("ascii"),
                 "entries": {key.hex(): _selection_identity(*row) for key, row in table.entries.items()}}
-    if entry == PUBLICATION_ENTRY:
-        fields = _read_publication(txn, commit)
+    if entry in (PUBLICATION_ENTRY, TRACKED_PUBLICATION_ENTRY):
+        if entry == TRACKED_PUBLICATION_ENTRY:
+            fields = _read_tracked_publication(txn, commit)
+            report["publication_kind"] = entry.decode("ascii")
+        else:
+            fields = _read_publication(txn, commit)
         return {**report, **{name.decode("ascii"): value.decode("ascii") for name, value in fields.items()}}
     if entry == ATTEMPT_ENTRY:
         attempt = _read_scale_attempt(txn, commit)
@@ -1831,6 +1878,9 @@ def _add_ssh_workflow_commands(commands):
         command.add_argument("remote_label", type=ssh_transfer._name)
         command.add_argument("result_head", type=ssh_transfer._name)
         command.add_argument("result_commit", type=_parse_commit_id)
+        if name == "publish-tracked-scale":
+            command.add_argument("--receipt-ref", type=ssh_transfer._name,
+                                 help="keep a source-local receipt for safe retries")
 
 
 def main(argv=None, *, ssh_command=("ssh",)):
@@ -2033,7 +2083,7 @@ def main(argv=None, *, ssh_command=("ssh",)):
             if args.command == "inspect-tracked-scale":
                 print(json.dumps(_inspect_tracked_scale(*selection)))
             else:
-                print(_publish_tracked_scale(*selection).hex())
+                print(_publish_tracked_scale(*selection, receipt_ref=args.receipt_ref).hex())
         elif args.command == "record":
             print(record(args.repo, args.a, args.b, args.factor).hex())
         elif args.command == "record-sum":

@@ -14,7 +14,7 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Nodes, DAGs, trees, commits, names, and borrowed views | [Snapshot and history objects](objects.md) |
 | Repository initialization, storage keys, transactions, refs, retention, integrity, and garbage collection | [Local repository and transactions](repository.md) |
 | Binary commit bundle, export, atomic import, and guarded local apply | [Commit transfer](transfer.md) |
-| Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
+| Authenticated one-ref SSH exchange, restricted endpoint deployment, and the recorded-scale handoff example | [SSH push and fetch](ssh-transfer.md) |
 | Public CPython binding arguments, results, errors, and handle lifetime | [Python core binding](python.md) |
 | Installed fixed built-ins, value nodes, and recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Installed implementation closures and synchronous node-call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |
