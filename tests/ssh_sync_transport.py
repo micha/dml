@@ -64,6 +64,11 @@ def main():
     if mode == "client":
         from daggerml.ssh_transfer import main as client
         return client(argv, ssh_command=(sys.executable, "-B", __file__, "relay"))
+    if mode == "recorded-client":
+        example, *args = argv
+        sys.path.insert(0, str(Path(example).parent))
+        from recorded_calls import main as client
+        return client(args, ssh_command=(sys.executable, "-B", __file__, "relay"))
     raise ValueError(f"unexpected fixture mode: {mode}")
 
 

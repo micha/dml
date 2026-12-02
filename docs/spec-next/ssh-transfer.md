@@ -26,7 +26,8 @@ connection sharing, forwarding and PTY allocation.
 
 To advance a local head from a fetched tip, use the separate [local inspect
 and apply example](../../README.md#inspect-and-apply-a-fetched-tip). It does not
-start OpenSSH.
+start OpenSSH. For application-checked publication rather than a fast-forward,
+see the [recorded scale handoff example](#recorded-scale-handoff-example).
 
 `EXPECTED` is `absent` or the 32-digit hexadecimal ID of the expected
 **destination** tip. No operation infers the expectation. A successful command
@@ -54,6 +55,30 @@ after receiving a complete, successful response and clean SSH exit.
 exchange, not local bundle export or local import. A timeout after a push starts
 is also outcome unknown. Storage and wire limits do not bound CPU, peak memory,
 or concurrent sessions.
+
+## Recorded scale handoff example
+
+This section describes the checkout's `examples/recorded_calls.py` commands,
+not additional endpoint operations. The [walkthrough](../../README.md#hand-off-a-saved-scale-request-over-ssh)
+shows how to run them. The transport is data only.
+
+- `push-scale-request` resolves the exact source-local plan and exports by its
+  immutable request ID. The plan and its saved `main` edge are not exported;
+  the request still includes its producer closure. Push uses the ordinary
+  destination expectation and fast-forward guard and forbids `main` as the
+  staging head. `work-scale` runs separately against the pinned request.
+- `fetch-scale-result` requires the selected worker result ID and the expected
+  local tracking tip or absence. A fetched bundle for a different result is
+  rejected before import. The ordinary tracking receive validates the full
+  bundle and updates only the named tracking ref and imported objects.
+- `inspect-tracked-scale` checks the exact plan and tracking selection and
+  reports the result's lineage and the plan's saved `main` expectation, not
+  whether current `main` matches. `publish-tracked-scale` repeats the plan,
+  tracking and lineage checks and checks current `main` in one local write
+  transaction. Success sets `main` to the selected result and consumes only the
+  plan pin; the tracking ref remains. Rejection leaves objects and refs as they
+  were before publication. Neither command needs the worker online. Publication
+  does not fast-forward by ancestry, rerun the computation, or write a receipt.
 
 ## Deployment (informative)
 

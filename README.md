@@ -172,6 +172,7 @@ A push with `transport: outcome_unknown` is never retried automatically; use
 committed. See the [SSH contract](docs/spec-next/ssh-transfer.md) for failure
 semantics and command options. To verify an installed build locally, run the
 [opt-in OpenSSH loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in).
+For an application-level workflow, see [handing off a saved scale request](#hand-off-a-saved-scale-request-over-ssh).
 
 ### Record two composed calls in Python
 
@@ -375,6 +376,72 @@ request parent and a recorded implementation that matches that request. A
 result from the other version cannot substitute, even if both results share the
 same output node. The version is an application label, not a code fingerprint
 or proof of execution.
+
+#### Hand off a saved scale request over SSH
+
+Use the Python package built from this checkout and its
+`examples/recorded_calls.py` on both machines. On the worker, initialize a fresh
+repository from a local shell; use its absolute path when setting up the
+[restricted endpoint](docs/spec-next/ssh-transfer.md#deployment-informative),
+which needs read and write access to the repository:
+
+```sh
+worker_repo="$HOME/dml-scale-worker"
+python examples/recorded_calls.py record-sum "$worker_repo" worker-seed 1 2
+```
+
+On the requester, configure `dml-worker` as the trusted SSH host alias. Create
+an unrelated local `main`, record the sum, and save a plan for version `@2`:
+
+```sh
+python examples/recorded_calls.py record ./origin 20 22 1
+producer=$(python examples/recorded_calls.py record-sum ./origin producer 7 5)
+plan=$(python examples/recorded_calls.py request-scale ./origin producer "$producer" pending 3 \
+  --implementation example.scale@2)
+request=$(python examples/recorded_calls.py push-scale-request ./origin pending "$plan" \
+  dml-worker scale-incoming absent)
+printf '%s\n' "$request"
+```
+
+The push stages the portable request, not the source-local plan or its saved
+`main` edge. Keep the request ID after a successful push. If the push reports
+`outcome_unknown`, use `inspect ./origin pending` and check that `commit` matches
+`$plan` before taking `request_commit` from that report. Compare that request ID
+to `python -m daggerml.ssh_transfer tip dml-worker scale-incoming` before proceeding.
+Do not infer success from an unknown outcome or retry with a new expectation.
+
+In the worker's **local shell**, set `request` to the request ID from the
+requester and run the computation explicitly:
+
+```sh
+result=$(python examples/recorded_calls.py work-scale "$worker_repo" scale-incoming "$request" scale-result)
+printf '%s\n' "$result"
+```
+
+Back on the requester, set `result` to the worker's printed ID. Fetch that
+exact result into the local tracking ref `(worker, scale-result)`; `absent`
+is the expected initial tracking tip. After fetch, the worker can go offline:
+
+```sh
+python examples/recorded_calls.py fetch-scale-result dml-worker scale-result ./origin worker "$result" absent
+python examples/recorded_calls.py inspect-tracked-scale ./origin pending "$plan" worker scale-result "$result"
+```
+
+Check that the report shows `example.scale@2`, value `36`, and the exact
+producer and request. Then publish and inspect the new `main`:
+
+```sh
+python examples/recorded_calls.py publish-tracked-scale ./origin pending "$plan" worker scale-result "$result"
+python examples/recorded_calls.py inspect ./origin
+```
+
+Publication checks current `main` against the saved expectation and rechecks the
+exact plan, tracked tip, and lineage. Publication consumes
+`pending` and leaves tracking in place. A same-valued result for the other
+request version cannot substitute. See the
+[example contract](docs/spec-next/ssh-transfer.md#recorded-scale-handoff-example)
+for guards and retention, and the [loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in)
+for a private end-to-end test without deploying a service.
 
 #### Retry publication if its acknowledgment was lost
 

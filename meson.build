@@ -231,6 +231,16 @@ with tempfile.TemporaryDirectory() as tmp:
     timeout: replay_timeout,
   )
 
+  test(
+    'recorded-scale-ssh', python,
+    args: ['-B', files('tests/run_recorded_scale_ssh.py'), quint.full_path(), files('examples/recorded_calls.py'),
+           lmdb_inventory, files('spec/recorded_scale_ssh_histories.qnt', 'spec/recorded_scale_ssh_rules.qnt',
+                                 'spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
   recorded_calls_modules = files('spec/recorded_calls_fixtures.qnt', 'spec/recorded_calls_stored_histories.qnt',
                                  'spec/recorded_calls_outbound_histories.qnt')
   test(
