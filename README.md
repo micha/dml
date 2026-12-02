@@ -178,6 +178,28 @@ semantics and command options. To verify an installed build locally, run the
 [opt-in OpenSSH loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in).
 For an application-level workflow, see [handing off a saved scale request](#hand-off-a-saved-scale-request-over-ssh).
 
+### Recover a guarded push acknowledgment
+
+Opt in before the first attempt. Keep an immutable selected commit in the
+source repository (for example, under a separate pin) and save the exact
+`source_id`, destination, head, expectation and a fresh operation ID. For
+example, choose a new destination head and use **one** of these commands:
+
+```sh
+# Filesystem destination
+python examples/filesystem_sync.py push-receipt ./local "$source_id" ./peer receipt-review absent "$operation_id"
+# Or authenticated SSH destination
+python -m daggerml.ssh_transfer push-receipt ./local "$source_id" dml-peer receipt-review absent "$operation_id"
+```
+
+If the SSH reply or local command output is lost, repeat the same command
+explicitly. A matching receipt returns the original selected ID without
+moving the current head, even after that receiver history has been collected.
+A receipt is not a `tip` query. Do not select the source by a moving head or
+refresh the original expectation for recovery. See the [receipted publication
+contract](docs/spec-next/transfer.md#receipted-guarded-publication) for exact
+byte matching, source retention and receipt lifetime.
+
 ### Record two composed calls in Python
 
 With the [public binding installed](#install-the-python-binding), run the

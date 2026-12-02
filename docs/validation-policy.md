@@ -19,6 +19,7 @@ fault checks, native transfer boundary and fault checks, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
 filesystem push, fetch, tip and guarded local apply,
 [SSH transfer application framing and publication](../tests/README.md#ssh-push-and-fetch),
+[guarded push receipts over filesystem and SSH](../tests/README.md#guarded-push-receipts),
 recorded scale handoff and local publication retry
 [by filesystem path](../tests/README.md#recorded-scale-request-by-filesystem-path)
 and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), versioned

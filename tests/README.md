@@ -273,6 +273,45 @@ To replay against the installed wheel, use the same setup as the
   "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
 ```
 
+#### Guarded push receipts
+
+`filesystem-push-receipt` and `ssh-push-receipt` replay separate application
+histories against real repositories and subprocesses. The filesystem history
+discards stdout; the SSH history uses the pipe relay to lose or corrupt replies
+and interrupt or corrupt request frames. [Quint](../spec/guarded_push_receipt_rules.qnt)
+checks immutable source selection, absence and same-tip acknowledgment,
+all-parent fast-forward, intent collisions, and historical retry after head
+replacement and collection. It compares complete committed `data.mdb` bytes
+on rejection and retry. The separate core transfer replay checks same-root
+DMLB byte-order collisions; native fault checks inject receipt writes and
+transaction commit failures.
+
+To run both workflows against the installed wheel, use the
+[public binding replay setup](#replay-the-public-binding-against-the-installed-wheel):
+
+```sh
+for transport in filesystem ssh; do
+  "$consumer_python" -EB "$source/tests/run_push_receipt.py" "$(command -v quint)" "$transport" \
+    "$source/examples/filesystem_sync.py" "$source/build/core-check-quint/lmdb_inventory" \
+    "$source/spec/guarded_push_receipt_histories.qnt" "$source/spec/guarded_push_receipt_rules.qnt" \
+    "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
+done
+```
+
+The [separate TLC design model](../spec/guarded_push_receipt_design.qnt)
+bounds the receiver to two heads, two receipt IDs and a fixed DAG, with two
+callers that may compete or repeat their exact selected inputs. It assumes
+atomic serialized transactions, validated transport, collision-resistant
+fingerprinting and independently saved bundle bytes. It checks the safety
+of input completion, publication, receipt reuse, and collection, not delivery
+fairness, format correctness, storage corruption or source-byte availability.
+
+```sh
+mkdir -p build/guarded-push-receipt-tlc
+(cd build/guarded-push-receipt-tlc && quint verify \
+  ../../spec/guarded_push_receipt_design.qnt --backend=tlc --search-observations)
+```
+
 #### Recorded scale request over SSH
 
 `recorded-scale-ssh` reuses the pipe relay to replay the
@@ -347,8 +386,12 @@ privilege-separation directory; the smoke does not set up or modify them.
 The smoke verifies successful `push`, `tip`, and `fetch` against the installed
 client and forced-command endpoint, then reads both repositories independently.
 It also checks that an unknown host key, unlisted client key, and unexpected
-SSH command are refused. A second isolated endpoint runs the recorded example
-from the checkout with the installed package. It verifies the exact push and
+SSH command are refused. A separate endpoint discards the first receipted
+push reply after publication. It changes the receiving head and collects the
+original history, checks historical acknowledgment by both SSH and direct
+filesystem without changing committed bytes, and rejects a colliding intent.
+A third isolated endpoint runs the recorded example from the checkout with
+the installed package. It verifies the exact push and
 fetch over authenticated SSH, shuts down the endpoint and moves the worker
 repository, then checks offline inspection and publication. The first successful
 publication discards stdout; native reads verify the commit before retry. The

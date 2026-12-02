@@ -265,6 +265,18 @@ with tempfile.TemporaryDirectory() as tmp:
     timeout: replay_timeout,
   )
 
+  foreach transport : ['filesystem', 'ssh']
+    test(
+      transport + '-push-receipt', python,
+      args: ['-B', files('tests/run_push_receipt.py'), quint.full_path(), transport, files('examples/filesystem_sync.py'),
+             lmdb_inventory, files('spec/guarded_push_receipt_histories.qnt', 'spec/guarded_push_receipt_rules.qnt',
+                                   'spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt')] + quint_args,
+      env: binding_env,
+      depends: public_python_core,
+      timeout: replay_timeout,
+    )
+  endforeach
+
   recorded_calls_modules = files('spec/recorded_calls_fixtures.qnt', 'spec/recorded_calls_stored_histories.qnt',
                                  'spec/recorded_calls_outbound_histories.qnt')
   test(

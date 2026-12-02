@@ -17,7 +17,8 @@ _MAGIC = b"DMLS"
 _VERSION = 1
 _REQUEST = struct.Struct("!4sBBHI")
 _REPLY = struct.Struct("!4sBBI")
-_PUSH, _FETCH, _TIP = 1, 2, 3
+_PUSH, _FETCH, _TIP, _PUSH_RECEIPT = 1, 2, 3, 4
+_PUSH_OPS = (_PUSH, _PUSH_RECEIPT)
 _OK, _REJECTED, _BAD_REQUEST = 0, 1, 2
 _ID_SIZE = 16
 _BUNDLE_HEADER_SIZE = 28
@@ -39,12 +40,19 @@ class _Failure(Exception):
     pass
 
 
+def _commit_id(text):
+    if re.fullmatch(r"[0-9a-fA-F]{32}", text):
+        return bytes.fromhex(text)
+    raise argparse.ArgumentTypeError("expected a 32-digit hexadecimal commit ID")
+
+
 def _expected_tip(text):
     if text == "absent":
         return None
-    if re.fullmatch(r"[0-9a-fA-F]{32}", text):
-        return bytes.fromhex(text)
-    raise argparse.ArgumentTypeError("expected 'absent' or a 32-digit hexadecimal commit ID")
+    try:
+        return _commit_id(text)
+    except argparse.ArgumentTypeError:
+        raise argparse.ArgumentTypeError("expected 'absent' or a 32-digit hexadecimal commit ID") from None
 
 
 def _name(text):
@@ -86,7 +94,7 @@ def _read_request(stream):
     magic, version, op, name_size, bundle_size = _REQUEST.unpack(_read_exact(stream, _REQUEST.size))
     if magic != _MAGIC or version != _VERSION or not 1 <= name_size <= 128:
         raise _ProtocolError
-    if op == _PUSH:
+    if op in _PUSH_OPS:
         if not _bundle_size_valid(bundle_size):
             raise _ProtocolError
     elif op not in (_FETCH, _TIP) or bundle_size != 0:
@@ -96,16 +104,24 @@ def _read_request(stream):
     if not _NAME.fullmatch(name):
         raise _ProtocolError
     expected = None
+    operation_id = None
     bundle = b""
-    if op == _PUSH:
+    if op in _PUSH_OPS:
         marker = _read_exact(stream, 1)
         if marker == b"\x01":
             expected = _read_exact(stream, _ID_SIZE)
         elif marker != b"\x00":
             raise _ProtocolError
+        if op == _PUSH_RECEIPT:
+            size = _read_exact(stream, 1)[0]
+            if not 1 <= size <= 128:
+                raise _ProtocolError
+            operation_id = _read_exact(stream, size)
+            if not _NAME.fullmatch(operation_id):
+                raise _ProtocolError
         bundle = _read_exact(stream, bundle_size)
     _require_eof(stream)
-    return op, name, expected, bundle
+    return op, name, expected, bundle, operation_id
 
 
 def _read_reply(stream, op):
@@ -136,10 +152,12 @@ def _write_reply(stream, kind, payload=b""):
     stream.flush()
 
 
-def _export(path, name):
+def _export(path, selection, *, by_commit=False):
     repo = core.repo_open(path, False)
     try:
-        return core.repo_export_ref(repo, name)
+        if by_commit:
+            return core.repo_export_commit(repo, selection)
+        return core.repo_export_ref(repo, selection)
     finally:
         core.repo_close(repo)
 
@@ -152,10 +170,12 @@ def _receive(path, remote, name, bundle, expected):
         core.repo_close(repo)
 
 
-def _serve_request(path, op, name, expected, bundle):
+def _serve_request(path, op, name, expected, bundle, operation_id):
     # No request reads or reply writes with a repository transaction open.
     repo = core.repo_open(path, False)
     try:
+        if op == _PUSH_RECEIPT:
+            return core.repo_import_commit_expected_receipt(repo, bundle, name, expected, operation_id)
         if op == _PUSH:
             return core.repo_import_commit_expected(repo, bundle, name, expected)
         if op == _FETCH:
@@ -193,7 +213,7 @@ def _serve(path):
         _write_reply(sys.stdout.buffer, _OK, payload)
 
 
-def _exchange(args, ssh_command, op, name, bundle=b"", expected=None):
+def _exchange(args, ssh_command, op, name, bundle=b"", expected=None, *, operation_id=None):
     ssh = [*ssh_command, "-T", "-S", "none", "-a", "-x", "-e", "none",
            "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes",
            "-oPermitLocalCommand=no", "-oSessionType=default", "-oRemoteCommand=none",
@@ -201,8 +221,10 @@ def _exchange(args, ssh_command, op, name, bundle=b"", expected=None):
     if args.ssh_config is not None:
         ssh.extend(("-F", args.ssh_config))
     ssh.extend(("--", args.host, _COMMAND))
-    if op == _PUSH and not _bundle_size_valid(len(bundle)):
+    if op in _PUSH_OPS and not _bundle_size_valid(len(bundle)):
         raise _Failure("source: invalid_bounds")
+    if op == _PUSH_RECEIPT and (operation_id is None or not _NAME.fullmatch(operation_id)):
+        raise _Failure("source: invalid_argument")
     try:
         process = subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     except OSError as error:
@@ -225,8 +247,10 @@ def _exchange(args, ssh_command, op, name, bundle=b"", expected=None):
             with process.stdin as stream:
                 stream.write(_REQUEST.pack(_MAGIC, _VERSION, op, len(name), len(bundle)))
                 stream.write(name)
-                if op == _PUSH:
+                if op in _PUSH_OPS:
                     stream.write(b"\x00" if expected is None else b"\x01" + expected)
+                    if op == _PUSH_RECEIPT:
+                        stream.write(bytes([len(operation_id)]) + operation_id)
                     stream.write(bundle)
         except BrokenPipeError:
             # The server may have rejected malformed framing before reading the tail.
@@ -234,10 +258,10 @@ def _exchange(args, ssh_command, op, name, bundle=b"", expected=None):
         kind, payload = _read_reply(process.stdout, op)
         if process.wait() != 0 or timed_out.is_set() or (incomplete_write and kind != _BAD_REQUEST):
             raise _ProtocolError
-        if op == _PUSH and kind == _OK and payload != bundle[8:8 + _ID_SIZE]:
+        if op in _PUSH_OPS and kind == _OK and payload != bundle[8:8 + _ID_SIZE]:
             raise _ProtocolError
     except (OSError, _ProtocolError, KeyboardInterrupt) as error:
-        status = "outcome_unknown" if op == _PUSH else "transport_error"
+        status = "outcome_unknown" if op in _PUSH_OPS else "transport_error"
         raise _Failure(f"transport: {status}") from error
     finally:
         deadline.cancel()
@@ -261,6 +285,10 @@ def _client(args, ssh_command):
         if args.command == "push":
             bundle = _export(args.repository, args.local_ref)
             return _exchange(args, ssh_command, _PUSH, args.remote_ref, bundle, args.expected)
+        if args.command == "push-receipt":
+            bundle = _export(args.repository, args.source_id, by_commit=True)
+            return _exchange(args, ssh_command, _PUSH_RECEIPT, args.remote_ref, bundle,
+                             args.expected, operation_id=args.operation_id)
         if args.command == "tip":
             return _exchange(args, ssh_command, _TIP, args.remote_ref)
         bundle = _exchange(args, ssh_command, _FETCH, args.remote_ref)
@@ -275,12 +303,18 @@ def main(argv=None, *, ssh_command=("ssh",)):
     parser.add_argument("--ssh-config", help="use this trusted OpenSSH client configuration file")
     parser.add_argument("--timeout", type=_timeout, default=120.0, help="SSH subprocess deadline in seconds (default: 120)")
     commands = parser.add_subparsers(dest="command", required=True)
-    push = commands.add_parser("push", help="publish a local snapshot to a remote head")
-    push.add_argument("repository")
-    push.add_argument("local_ref", type=_name)
-    push.add_argument("host", type=_host)
-    push.add_argument("remote_ref", type=_name)
-    push.add_argument("expected", type=_expected_tip)
+    for verb, selection, kind, help_text in (
+        ("push", "local_ref", _name, "publish a local snapshot to a remote head"),
+        ("push-receipt", "source_id", _commit_id, "guarded push by immutable ID with a durable receiver receipt"),
+    ):
+        push = commands.add_parser(verb, help=help_text)
+        push.add_argument("repository")
+        push.add_argument(selection, type=kind)
+        push.add_argument("host", type=_host)
+        push.add_argument("remote_ref", type=_name)
+        push.add_argument("expected", type=_expected_tip)
+        if verb == "push-receipt":
+            push.add_argument("operation_id", type=_name)
     fetch = commands.add_parser("fetch", help="record a remote snapshot in a local tracking ref")
     fetch.add_argument("host", type=_host)
     fetch.add_argument("remote_ref", type=_name)

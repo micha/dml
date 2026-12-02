@@ -20,12 +20,21 @@ def relay(argv):
         forwarded = request[:-1]
     elif mode == "extra_request":
         forwarded += b"!"
-    elif mode in ("bad_marker", "bad_bundle"):
+    elif mode in ("bad_marker", "bad_bundle", "cut_receipt_id", "bad_receipt_id", "oversize_receipt_id", "unknown_opcode"):
         marker_offset = 12 + struct.unpack_from("!H", request, 6)[0]
+        fields_end = marker_offset + (17 if request[marker_offset] == 1 else 1)
         if mode == "bad_marker":
             forwarded = request[:marker_offset] + b"\xff" + request[marker_offset + 1:]
+        elif mode == "cut_receipt_id":
+            forwarded = request[:fields_end + request[fields_end]]
+        elif mode == "bad_receipt_id":
+            forwarded = request[:fields_end + 1] + b"/" + request[fields_end + 2:]
+        elif mode == "oversize_receipt_id":
+            forwarded = request[:fields_end] + b"\x81" + request[fields_end + 1:]
+        elif mode == "unknown_opcode":
+            forwarded = request[:5] + b"\xff" + request[6:]
         else:
-            bundle_offset = marker_offset + (17 if request[marker_offset] == 1 else 1)
+            bundle_offset = fields_end + (1 + request[fields_end] if request[5] == 4 else 0)
             forwarded = request[:bundle_offset] + b"!" + request[bundle_offset + 1:]
     result = subprocess.run(
         [sys.executable, "-B", "-m", "daggerml.ssh_transfer", "serve", os.environ["DML_TEST_SSH_REPO"]],
@@ -50,6 +59,18 @@ def relay(argv):
         "replySize": len(response), "receivedSize": len(returned),
         "serverCode": result.returncode, "relayCode": status,
     }
+    if os.environ.get("DML_TEST_PUSH_RECEIPT") == "1":
+        magic, version, op, ref_size, bundle_size = struct.unpack_from("!4sBBHI", request)
+        marker = 12 + ref_size
+        bundle_start = len(request) - bundle_size
+        report.update(
+            headerMagic=magic.hex(), version=version, opcode=op,
+            ref=request[12:marker].decode("ascii"), bundleSize=bundle_size,
+            expectationTag=request[marker],
+            expected=request[marker + 1:marker + (17 if request[marker] == 1 else 1)].hex(),
+            idField=request[marker + (17 if request[marker] == 1 else 1):bundle_start].hex(),
+            root=request[bundle_start + 8:bundle_start + 24].hex(),
+        )
     with Path(os.environ["DML_TEST_SSH_REPORT"]).open("a", encoding="utf-8") as log:
         log.write(json.dumps(report) + "\n")
     sys.stdout.buffer.write(returned)
