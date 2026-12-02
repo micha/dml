@@ -2,6 +2,7 @@
 #define DML_REPO_INTERNAL_H
 
 #include "dml/repo.h"
+#include "sha256.h"
 
 dml_status dml_repo_transfer_ready(dml_repo *repo, dml_error *error);
 
@@ -19,8 +20,23 @@ dml_status dml_txn_require_stored_object(dml_txn *txn, dml_record_type type,
                                          const dml_object_id *id, dml_bytes record,
                                          dml_error *error);
 
-/* Visit the current transaction view in the required mode. Type is zero for
- * an unrecognized key; otherwise suffix follows the object/ref prefix. Bytes
+typedef struct {
+  dml_bytes head;
+  const dml_object_id *expected;
+  const dml_object_id *root;
+  uint8_t bundle_hash[DML_SHA256_SIZE];
+} dml_push_intent;
+
+/* Read and create in the same write transaction. The caller has validated the
+ * names. Matching never resolves any refs or objects. */
+dml_status dml_txn_match_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
+                                      bool *matches, dml_error *error);
+dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
+                                       dml_error *error);
+
+/* Visit the current transaction view in the required mode. Valid push receipts
+ * are metadata and are not visited. Type is zero for an unrecognized key or
+ * malformed receipt; otherwise suffix follows the object/ref prefix. Bytes
  * are borrowed until the next update or transaction end, including after the
  * cursor closes. valid_ref_name applies only to ref rows and accounts for the
  * namespace. The visitor must not update the transaction. */

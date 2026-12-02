@@ -15,6 +15,8 @@ static const char head_key[] = "refs/heads/main";
 static const dml_bytes head = {(const uint8_t *)"main", sizeof("main") - 1};
 static const char tracking_key[] = "refs/remotes/origin/main";
 static const dml_bytes remote = {(const uint8_t *)"origin", sizeof("origin") - 1};
+static const dml_bytes operation_id = {(const uint8_t *)"receipt-test", sizeof("receipt-test") - 1};
+static const char receipt_key[] = "meta/push-receipts/receipt-test";
 
 #define CHECK(condition) do { \
   if (!(condition)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); exit(EXIT_FAILURE); } \
@@ -145,6 +147,16 @@ static void guarded_rejected(dml_repo *repo, dml_bytes input, const dml_object_i
   out = sentinel;
   expect(dml_repo_import_commit_expected(repo, input, head, expected, &out, NULL),
          status, "rejecting guarded import");
+  CHECK(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0);
+}
+
+static void receipted_rejected(dml_repo *repo, dml_bytes input, const dml_object_id *expected,
+                               dml_status status) {
+  dml_object_id sentinel;
+  memset(sentinel.bytes, 0xa5, sizeof(sentinel.bytes));
+  dml_object_id out = sentinel;
+  expect(dml_repo_import_commit_expected_receipt(repo, input, head, expected, operation_id, &out, NULL),
+         status, "rejecting receipted import");
   CHECK(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0);
 }
 
@@ -285,12 +297,14 @@ static void check_guarded_damage(dml_repo *source, const char *path, const fixtu
   dest = open_repo(path, false, 0);
   require_head(dest, &base->root);
   guarded_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
+  receipted_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
   guarded_rejected(dest, child_bundle, &base->root, DML_INTEGRITY_ERROR);
   tracking_rejected(dest, base_bundle, &base->root, DML_INTEGRITY_ERROR);
   expect(dml_repo_apply_tracking(dest, remote, head, &base->root, head, &base->root, NULL),
          DML_INTEGRITY_ERROR, "same-tip apply validates the transitive closure");
   OK(dml_repo_close(&dest, NULL));
   raw_row(path, "objects/datums/", &base->small, NULL, true, 0);
+  raw_row(path, receipt_key, NULL, NULL, true, 0);
   raw_row(path, "objects/trees/", &tree, NULL, true, 0);
   raw_row(path, "objects/commits/", &child, NULL, true, 0);
 
@@ -351,6 +365,38 @@ static void check_malformed_tracking(const char *path, const dml_object_id *root
   raw_row(path, "refs/remotes/origin//main", NULL, NULL, false, 0);
 }
 
+static void check_malformed_receipts(const char *path, dml_bytes bundle) {
+  /* A recognized key with unsupported metadata version and an invalid key
+   * suffix with a structurally valid value are separate integrity findings. */
+  uint8_t value[74] = {'D', 'M', 'L', 'P', 1};
+  memcpy(value + 70, "main", 4);
+  const dml_buffer metadata = {value, sizeof(value)};
+  static const char bad_key[] = "meta/push-receipts/bad/name";
+  raw_row(path, bad_key, NULL, &metadata, false, 0);
+  value[4] = 2;
+  raw_row(path, receipt_key, NULL, &metadata, false, 0);
+
+  dml_repo *repo = open_repo(path, false, 0);
+  receipted_rejected(repo, bundle, NULL, DML_INTEGRITY_ERROR);
+  dml_txn *txn = NULL;
+  dml_repo_integrity report;
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  OK(dml_txn_check_integrity(txn, &report, NULL, NULL, NULL));
+  CHECK(report.refs == 0 && report.invalid_objects == 0 && report.invalid_entries == 2);
+  dml_txn_abort(&txn);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  size_t removed = 42;
+  expect(dml_txn_collect_garbage(txn, &removed, NULL), DML_INTEGRITY_ERROR, "bad receipt metadata blocks GC");
+  CHECK(removed == 42);
+  expect(dml_txn_commit(&txn, NULL), DML_INVALID_STATE, "receipt metadata damage poisons GC transaction");
+  OK(dml_repo_close(&repo, NULL));
+
+  raw_row(path, head_key, NULL, NULL, true, 3);
+  raw_row(path, receipt_key, NULL, &metadata, true, 3);
+  raw_row(path, receipt_key, NULL, NULL, false, 0);
+  raw_row(path, bad_key, NULL, NULL, false, 0);
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 4);
   dml_repo *source = open_repo(argv[1], true, 0);
@@ -372,6 +418,8 @@ int main(int argc, char **argv) {
   import_rejected(dest, base_bundle, DML_MAP_FULL);
   require_schema_only(dest);
   guarded_rejected(dest, base_bundle, NULL, DML_MAP_FULL);
+  require_schema_only(dest);
+  receipted_rejected(dest, base_bundle, NULL, DML_MAP_FULL);
   require_schema_only(dest);
   tracking_rejected(dest, base_bundle, NULL, DML_MAP_FULL);
   require_schema_only(dest);
@@ -409,6 +457,7 @@ int main(int argc, char **argv) {
   raw_row(argv[3], "objects/commits/", &large.root, &conflict, true, 2);
   raw_row(argv[3], "objects/commits/", &large.root, NULL, false, 0);
   check_malformed_tracking(argv[3], &large.root, base_bundle);
+  check_malformed_receipts(argv[3], base_bundle);
   dest = open_repo(argv[3], false, 0);
   dml_object_id imported;
   OK(dml_repo_import_commit_tracking(dest, base_bundle, remote, head, NULL, &imported, NULL));

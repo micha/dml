@@ -334,6 +334,7 @@ typedef struct {
   bool guarded;
   const dml_object_id *expected;
   const dml_bytes *remote; /* NULL selects a head; otherwise receive as fetch. */
+  const dml_bytes *operation_id; /* Non-NULL only for an opt-in guarded push. */
 } bundle_ref;
 
 /* As in validate_closure, visit referrers before dependencies. This subset
@@ -386,25 +387,38 @@ static dml_status check_expected(dml_txn *txn, bundle_index *index, const bundle
 
 static dml_status store_bundle(dml_repo *repo, bundle_index *index,
                                 const dml_object_id *root, const bundle_ref *ref,
-                                dml_error *error) {
+                                const dml_push_intent *intent, dml_error *error) {
   dml_txn *txn = NULL;
   dml_status status = dml_txn_begin(repo, DML_TXN_WRITE, &txn, error);
-  const bool replacing = ref != NULL && ref->expected != NULL;
-  if (status == DML_OK && ref != NULL && ref->guarded) {
-    status = check_expected(txn, index, ref, error);
-    if (status == DML_OK && replacing && id_equal(root, ref->expected)) {
+  if (status == DML_OK && intent != NULL) {
+    bool matches;
+    status = dml_txn_match_push_receipt(txn, *ref->operation_id, intent, &matches, error);
+    if (status == DML_OK && matches) {
       dml_txn_abort(&txn);
-      return DML_OK; /* The entire local closure already matches. */
+      return DML_OK; /* Historical acknowledgment, independent of the current head. */
     }
   }
-  for (size_t i = 0; status == DML_OK && i < index->count; i++) {
+  const bool replacing = ref != NULL && ref->expected != NULL;
+  bool same_tip = false;
+  if (status == DML_OK && ref != NULL && ref->guarded) {
+    status = check_expected(txn, index, ref, error);
+    same_tip = status == DML_OK && replacing && id_equal(root, ref->expected);
+    if (same_tip && intent == NULL) {
+      dml_txn_abort(&txn);
+      return DML_OK; /* Legacy same-tip receive does not write anything. */
+    }
+  }
+  for (size_t i = 0; status == DML_OK && !same_tip && i < index->count; i++) {
     const bundle_entry *entry = &index->entries[i];
     if (!entry->must_exist) {
       status = dml_txn_store_validated_object(txn, entry->type, &entry->id, entry->record, error);
     }
   }
-  if (status == DML_OK && ref != NULL) {
+  if (status == DML_OK && ref != NULL && !same_tip) {
     status = dml_txn_write_ref(txn, ref->remote, ref->name, root, !replacing, error);
+  }
+  if (status == DML_OK && intent != NULL) {
+    status = dml_txn_create_push_receipt(txn, *ref->operation_id, intent, error);
   }
   if (status == DML_OK) return dml_txn_commit(&txn, error);
   dml_txn_abort(&txn);
@@ -421,12 +435,24 @@ static dml_status import_bundle(dml_repo *repo, dml_bytes bundle, const bundle_r
   if (status == DML_OK && ref != NULL) {
     status = dml_name_validate(ref->name, error);
     if (status == DML_OK && ref->remote != NULL) status = dml_name_validate(*ref->remote, error);
+    if (status == DML_OK && ref->operation_id != NULL) status = dml_name_validate(*ref->operation_id, error);
   }
   if (status != DML_OK) return status;
   bundle_index index = {0};
   dml_object_id root;
   status = parse_bundle(bundle, &index, &root, error);
-  if (status == DML_OK) status = store_bundle(repo, &index, &root, ref, error);
+  if (status == DML_OK) {
+    dml_push_intent receipt;
+    const dml_push_intent *intent = NULL;
+    if (ref != NULL && ref->operation_id != NULL) {
+      receipt.head = ref->name;
+      receipt.expected = ref->expected;
+      receipt.root = &root;
+      dml_sha256(bundle.data, bundle.len, receipt.bundle_hash);
+      intent = &receipt;
+    }
+    status = store_bundle(repo, &index, &root, ref, intent, error);
+  }
   if (status == DML_OK) *out = root;
   index_free(&index);
   return status;
@@ -447,6 +473,13 @@ dml_status dml_repo_import_commit_expected(dml_repo *repo, dml_bytes bundle, dml
                                            const dml_object_id *expected, dml_object_id *out,
                                            dml_error *error) {
   const bundle_ref ref = {.name = ref_name, .guarded = true, .expected = expected};
+  return import_bundle(repo, bundle, &ref, out, error);
+}
+
+dml_status dml_repo_import_commit_expected_receipt(dml_repo *repo, dml_bytes bundle, dml_bytes ref_name,
+                                                   const dml_object_id *expected, dml_bytes operation_id,
+                                                   dml_object_id *out, dml_error *error) {
+  const bundle_ref ref = {.name = ref_name, .guarded = true, .expected = expected, .operation_id = &operation_id};
   return import_bundle(repo, bundle, &ref, out, error);
 }
 

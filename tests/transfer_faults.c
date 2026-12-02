@@ -8,7 +8,8 @@
 
 static size_t fail_at;
 static size_t allocation_count;
-static bool fail_put, fail_commit;
+static bool fail_put, fail_commit, fail_receipt_put;
+static size_t object_puts, head_puts, receipt_puts;
 static const dml_bytes stage_ref = {(const uint8_t *)"incoming", sizeof("incoming") - 1};
 static const dml_bytes remote = {(const uint8_t *)"origin", sizeof("origin") - 1};
 static const dml_bytes review_ref = {(const uint8_t *)"review", sizeof("review") - 1};
@@ -30,8 +31,17 @@ void *dml_fault_realloc(void *old, size_t size) {
   return fail_allocation() ? NULL : realloc(old, size);
 }
 
+static bool key_starts_with(const MDB_val *key, const char *prefix) {
+  const size_t size = strlen(prefix);
+  return key->mv_size >= size && memcmp(key->mv_data, prefix, size) == 0;
+}
+
 int dml_fault_put(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *value, unsigned int flags) {
-  return fail_put ? MDB_MAP_FULL : mdb_put(txn, dbi, key, value, flags);
+  const bool receipt = key_starts_with(key, "meta/push-receipts/");
+  object_puts += key_starts_with(key, "objects/");
+  head_puts += key_starts_with(key, "refs/heads/");
+  receipt_puts += receipt;
+  return fail_put || (receipt && fail_receipt_put) ? MDB_MAP_FULL : mdb_put(txn, dbi, key, value, flags);
 }
 
 int dml_fault_commit(MDB_txn *txn) {
@@ -248,8 +258,62 @@ static void check_apply_failures(dml_repo *dest, dml_bytes bundle, const dml_obj
   require(false, "apply did not eventually succeed");
 }
 
+static void check_receipt_failures(dml_repo *dest, dml_bytes bundle, const dml_object_id *root,
+                                   const dml_object_id *tree) {
+  dml_error error = {0};
+  dml_object_id sentinel;
+  memset(sentinel.bytes, 0xa5, sizeof(sentinel.bytes));
+  const dml_bytes id = {(const uint8_t *)"operation-A", sizeof("operation-A") - 1};
+  const dml_bytes same_tip_id = {(const uint8_t *)"operation-B", sizeof("operation-B") - 1};
+  const dml_bytes first_heads[] = {stage_ref, review_ref};
+  for (size_t attempt = 0; attempt < 2; attempt++) {
+    dml_object_id out = sentinel;
+    object_puts = head_puts = receipt_puts = 0;
+    fail_receipt_put = attempt == 0;
+    fail_commit = attempt == 1;
+    dml_status status = dml_repo_import_commit_expected_receipt(dest, bundle, first_heads[attempt],
+                                                                 NULL, id, &out, &error);
+    fail_receipt_put = fail_commit = false;
+    require_status(status, DML_MAP_FULL, &error, "injecting receipt put or commit failure");
+    require(object_puts > 1 && head_puts == 1 && receipt_puts == 1, "fault did not reach a late receipt write");
+    require(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0, "failed receipt import changed the output");
+    require_ref(dest, first_heads[attempt], root, DML_NOT_FOUND);
+    require_object(dest, DML_REC_COMMIT, root, DML_NOT_FOUND);
+    require_object(dest, DML_REC_TREE, tree, DML_NOT_FOUND);
+  }
+
+  /* A different intent for the same ID would collide if either failed write
+   * had left a receipt. Success here also proves the ID wasn't reserved. */
+  dml_object_id out;
+  require_status(dml_repo_import_commit_expected_receipt(dest, bundle, remote, NULL, id, &out, &error),
+                 DML_OK, &error, "publishing after failure with a previously unused operation ID");
+  require(memcmp(out.bytes, root->bytes, sizeof(out.bytes)) == 0, "receipt returned wrong root");
+  require_ref(dest, remote, root, DML_OK);
+
+  for (size_t attempt = 0; attempt < 2; attempt++) {
+    out = sentinel;
+    object_puts = head_puts = receipt_puts = 0;
+    fail_commit = attempt == 0;
+    fail_receipt_put = attempt == 1;
+    dml_status status = dml_repo_import_commit_expected_receipt(dest, bundle, remote, root,
+                                                                 same_tip_id, &out, &error);
+    fail_receipt_put = fail_commit = false;
+    require_status(status, DML_MAP_FULL, &error, "same-tip first success requires a durable receipt");
+    require(object_puts == 0 && head_puts == 0 && receipt_puts == 1, "same-tip attempt wrote more than its receipt");
+    require(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0, "failed same-tip receipt changed the output");
+    require_ref(dest, remote, root, DML_OK);
+  }
+  require_status(dml_repo_import_commit_expected_receipt(dest, bundle, remote, root, same_tip_id, &out, &error),
+                 DML_OK, &error, "committing a same-tip receipt after rollback");
+  fail_put = fail_commit = true;
+  dml_status status = dml_repo_import_commit_expected_receipt(dest, bundle, remote, NULL, id, &out, &error);
+  fail_put = fail_commit = false;
+  require_status(status, DML_OK, &error, "matching receipt retry must neither write nor commit");
+  require(memcmp(out.bytes, root->bytes, sizeof(out.bytes)) == 0, "receipt retry returned wrong root");
+}
+
 int main(int argc, char **argv) {
-  require(argc == 3, "usage: transfer_faults SOURCE DESTINATION");
+  require(argc == 4, "usage: transfer_faults SOURCE DESTINATION RECEIPT-DESTINATION");
   dml_error error = {0};
   dml_repo *source = NULL;
   dml_repo *dest = NULL;
@@ -263,8 +327,11 @@ int main(int argc, char **argv) {
   check_stage_arguments(dest, input);
   check_stage_failures(dest, input, &root, &tree);
   check_apply_failures(dest, input, &root);
-  dml_buffer_free(&bundle);
   require_status(dml_repo_close(&dest, &error), DML_OK, &error, "closing destination");
+  require_status(dml_repo_open(argv[3], &options, &dest, &error), DML_OK, &error, "opening receipt destination");
+  check_receipt_failures(dest, input, &root, &tree);
+  require_status(dml_repo_close(&dest, &error), DML_OK, &error, "closing receipt destination");
+  dml_buffer_free(&bundle);
   require_status(dml_repo_close(&source, &error), DML_OK, &error, "closing source");
   return EXIT_SUCCESS;
 }

@@ -19,6 +19,8 @@ module transfer_histories {
   pure def exportRef(repo: str, ref: str, alias: str): Request = call("repo_export_ref", List(repo, ref, alias))
   pure def publish(bundle: str, ref: str, expected: str, id: str): Request =
     call("repo_import_commit_expected", List("dest", bundle, ref, expected, id))
+  pure def receipt(bundle: str, ref: str, expected: str, operation: str, id: str): Request =
+    call("repo_import_commit_expected_receipt", List("dest", bundle, ref, expected, operation, id))
   pure def receive(bundle: str, remote: str, ref: str, expected: str, id: str): Request =
     call("repo_import_commit_tracking", List("dest", bundle, remote, ref, expected, id))
   pure def readTracking(txn: str, remote: str, ref: str, id: str): Request =
@@ -176,6 +178,30 @@ module transfer_histories {
     .concat(List(begin("dest", "read", "afterApply"), readTracking("afterApply", "origin", "main", "stillTracking"),
       read("afterApply", "main", "oldMain"), abort("afterApply"))).concat(finish)
 
+  pure val receiptPublication = seedBoth.concat(List(
+    exportBundle("source", "root", "receiptCanonical"),
+    publish(minimal, "incoming", "none", "legacy"),
+    receipt(minimal, "incoming", "none", "unused", "noBackfill"),
+    receipt(minimal, "incoming", "oldHead", "bad/name", "invalidOperation"),
+    receipt(minimal, "incoming", "oldHead", "same-tip", "sameTipReceipt"),
+    receipt(thin, "incoming", "oldHead", "push-A", "truncatedIntent"),
+    receipt(alternative, "incoming", "oldHead", "push-A", "firstReceipt"),
+    receipt(alternative, "incoming", "oldHead", "push-A", "immediateRetry"),
+    receipt(alternative, "incoming", "root", "push-A", "expectedCollision"),
+    begin("dest", "write", "restoreGuards"), create("restoreGuards", "pinned", "oldHead"),
+    update("restoreGuards", "incoming", "oldHead"), commit("restoreGuards"),
+    receipt(alternative, "pinned", "oldHead", "push-A", "refCollision"),
+    receipt(minimal, "incoming", "oldHead", "push-A", "selectedCollision"),
+    receipt("receiptCanonical", "incoming", "oldHead", "push-A", "payloadCollision"),
+    begin("dest", "write", "move"), release("move", "pinned", "oldHead"),
+    update("move", "incoming", "keep"), commit("move")))
+    .concat(collect("dest")).concat(reopen("dest")).concat(List(
+      exportBundle("dest", "root", "collectedReceiptRoot"),
+      exportBundle("dest", "oldHead", "collectedSameTipRoot"),
+      receipt(alternative, "incoming", "oldHead", "push-A", "retryAfterCollection"),
+      receipt(minimal, "incoming", "oldHead", "same-tip", "sameTipRetryAfterCollection")))
+    .concat(integrity("dest")).concat(finish)
+
   var histories: List[List[Request]]
   action init = histories' = List(
     seedBoth.concat(outbound).concat(List(exportBundle("dest", "imported", "reexported"),
@@ -196,7 +222,8 @@ module transfer_histories {
       .concat(List(importBundle("dest", minimal, "minimal"), importBundle("dest", minimal, "minimalAgain"), close("dest"))),
     conditionalPublication,
     trackingPublication,
-    trackingApply
+    trackingApply,
+    receiptPublication
   )
   action step = histories' = histories
 }

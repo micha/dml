@@ -283,7 +283,75 @@ static const char *const object_prefixes[] = {
 };
 static const char head_prefix[] = "refs/heads/";
 static const char tracking_prefix[] = "refs/remotes/";
+static const char push_receipt_prefix[] = "meta/push-receipts/";
 #define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1)
+#define PUSH_RECEIPT_KEY_MAX (sizeof(push_receipt_prefix) - 1 + DML_NAME_MAX_SIZE)
+
+/* Version 1 identifies the guarded-head DMLB v1 / SHA-256 profile. */
+static const uint8_t push_receipt_header[] = {'D', 'M', 'L', 'P', 1};
+enum {
+  PUSH_RECEIPT_TAG = sizeof(push_receipt_header),
+  PUSH_RECEIPT_EXPECTED = PUSH_RECEIPT_TAG + 1,
+  PUSH_RECEIPT_ROOT = PUSH_RECEIPT_EXPECTED + DML_OBJECT_ID_SIZE,
+  PUSH_RECEIPT_HASH = PUSH_RECEIPT_ROOT + DML_OBJECT_ID_SIZE,
+  PUSH_RECEIPT_HEAD = PUSH_RECEIPT_HASH + DML_SHA256_SIZE,
+  PUSH_RECEIPT_VALUE_MAX = PUSH_RECEIPT_HEAD + DML_NAME_MAX_SIZE,
+};
+
+static MDB_val push_receipt_key(dml_bytes id, uint8_t key[PUSH_RECEIPT_KEY_MAX]) {
+  const size_t prefix_len = sizeof(push_receipt_prefix) - 1;
+  memcpy(key, push_receipt_prefix, prefix_len);
+  memcpy(key + prefix_len, id.data, id.len);
+  return (MDB_val){prefix_len + id.len, key};
+}
+
+static MDB_val push_receipt_value(const dml_push_intent *intent, uint8_t value[PUSH_RECEIPT_VALUE_MAX]) {
+  memcpy(value, push_receipt_header, sizeof(push_receipt_header));
+  value[PUSH_RECEIPT_TAG] = intent->expected != NULL;
+  if (intent->expected != NULL) memcpy(value + PUSH_RECEIPT_EXPECTED, intent->expected->bytes, DML_OBJECT_ID_SIZE);
+  else memset(value + PUSH_RECEIPT_EXPECTED, 0, DML_OBJECT_ID_SIZE);
+  memcpy(value + PUSH_RECEIPT_ROOT, intent->root->bytes, DML_OBJECT_ID_SIZE);
+  memcpy(value + PUSH_RECEIPT_HASH, intent->bundle_hash, DML_SHA256_SIZE);
+  memcpy(value + PUSH_RECEIPT_HEAD, intent->head.data, intent->head.len);
+  return (MDB_val){PUSH_RECEIPT_HEAD + intent->head.len, value};
+}
+
+static bool valid_push_receipt(const MDB_val *value) {
+  const uint8_t *bytes = value->mv_data;
+  static const uint8_t absent[DML_OBJECT_ID_SIZE] = {0};
+  return value->mv_size > PUSH_RECEIPT_HEAD && value->mv_size <= PUSH_RECEIPT_VALUE_MAX &&
+         memcmp(bytes, push_receipt_header, sizeof(push_receipt_header)) == 0 &&
+         bytes[PUSH_RECEIPT_TAG] <= 1 && (bytes[PUSH_RECEIPT_TAG] == 1 ||
+           memcmp(bytes + PUSH_RECEIPT_EXPECTED, absent, sizeof(absent)) == 0) &&
+         dml_name_validate((dml_bytes){bytes + PUSH_RECEIPT_HEAD, value->mv_size - PUSH_RECEIPT_HEAD}, NULL) == DML_OK;
+}
+
+dml_status dml_txn_match_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
+                                      bool *matches, dml_error *error) {
+  *matches = false;
+  uint8_t key_data[PUSH_RECEIPT_KEY_MAX], value_data[PUSH_RECEIPT_VALUE_MAX];
+  MDB_val key = push_receipt_key(id, key_data), actual;
+  int code = mdb_get(txn->native, txn->repo->dbi, &key, &actual);
+  if (code == MDB_NOTFOUND) return DML_OK;
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading push receipt");
+  if (!valid_push_receipt(&actual)) {
+    return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "malformed push receipt");
+  }
+  MDB_val wanted = push_receipt_value(intent, value_data);
+  if (actual.mv_size != wanted.mv_size || memcmp(actual.mv_data, wanted.mv_data, actual.mv_size) != 0) {
+    return dml_set_error(error, DML_INVALID_STATE, 0, "push operation ID is already bound to another intent");
+  }
+  *matches = true;
+  return DML_OK;
+}
+
+dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
+                                       dml_error *error) {
+  uint8_t key_data[PUSH_RECEIPT_KEY_MAX], value_data[PUSH_RECEIPT_VALUE_MAX];
+  MDB_val key = push_receipt_key(id, key_data), value = push_receipt_value(intent, value_data);
+  int code = mdb_put(txn->native, txn->repo->dbi, &key, &value, MDB_NOOVERWRITE);
+  return code == MDB_SUCCESS ? DML_OK : storage_error(error, code, "creating push receipt");
+}
 
 static size_t object_key(dml_record_type type, const dml_object_id *id, char key[48]) {
   const char *prefix = object_prefixes[type - DML_REC_DATUM];
@@ -343,6 +411,10 @@ dml_status dml_txn_scan_entries(dml_txn *txn, dml_txn_mode mode, dml_entry_visit
   for (code = mdb_cursor_get(cursor, &key, &value, MDB_FIRST); code == MDB_SUCCESS;
        code = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) {
     dml_bytes suffix = {key.mv_data, key.mv_size};
+    /* Valid receipts carry no graph references; corrupt metadata is damage. */
+    if (strip_prefix(&suffix, push_receipt_prefix, sizeof(push_receipt_prefix) - 1) &&
+        dml_name_validate(suffix, NULL) == DML_OK && valid_push_receipt(&value)) continue;
+    suffix = (dml_bytes){key.mv_data, key.mv_size};
     bool valid_ref_name = false;
     dml_record_type type = classify_entry_key(&suffix, &valid_ref_name);
     status = visitor(context, type, suffix, (dml_bytes){value.mv_data, value.mv_size},

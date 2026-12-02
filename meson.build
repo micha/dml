@@ -41,6 +41,7 @@ libdml = static_library(
     'src/record.c',
     'src/repo.c',
     'src/repo_check.c',
+    'src/sha256.c',
     'src/text.c',
     'src/transfer.c',
     'src/uri.c',
@@ -479,7 +480,7 @@ import sys
 import tempfile
 
 with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run([sys.argv[1], Path(tmp) / 'source', Path(tmp) / 'dest'], check=True)
+    subprocess.run([sys.argv[1], *(Path(tmp) / name for name in ('source', 'dest', 'receipt-dest'))], check=True)
 ''', transfer_faults],
   )
 endif

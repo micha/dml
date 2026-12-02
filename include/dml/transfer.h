@@ -37,6 +37,18 @@ dml_status dml_repo_import_commit_expected(dml_repo *repo, dml_bytes bundle, dml
                                            const dml_object_id *expected, dml_object_id *out,
                                            dml_error *error);
 
+/* Opt in to a durable guarded-push receipt. operation_id is a repository-wide
+ * caller-selected name satisfying dml_name_validate(). The first success stores
+ * the receipt atomically with publication (or alone for a valid same-tip push).
+ * A later request with that ID and the same head, expectation and exact bundle
+ * fingerprint returns the original root without consulting the current head or
+ * its objects or writing anything. A different intent returns DML_INVALID_STATE.
+ * Uses the guarded import's bundle, handle and output rules. Receipts do not
+ * retain objects and are never pruned by garbage collection. */
+dml_status dml_repo_import_commit_expected_receipt(dml_repo *repo, dml_bytes bundle, dml_bytes ref_name,
+                                                   const dml_object_id *expected, dml_bytes operation_id,
+                                                   dml_object_id *out, dml_error *error);
+
 /* Import and publish to a tracking ref, not a local head. NULL expected
  * requires an absent tracking ref; otherwise the stored tip must match.
  * Unlike push, this allows a rewind or divergence. An existing tip in the
