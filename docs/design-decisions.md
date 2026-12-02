@@ -32,6 +32,7 @@ a promise of a new core function or signature.
 
 ## Remote push and fetch
 
-**Status:** The filesystem and restricted SSH slices are implemented. See the
-[bundle contract](spec-next/transfer.md), the [SSH contract](spec-next/ssh-transfer.md),
-and the [remote push and fetch epic](epics/remote-push-fetch.md) for scope and evidence.
+**Status:** Filesystem, restricted SSH, and direct AWS S3 slices are implemented.
+See the [bundle contract](spec-next/transfer.md), [SSH contract](spec-next/ssh-transfer.md),
+[S3 contract](spec-next/s3-transfer.md), and [remote push and fetch epic](epics/remote-push-fetch.md)
+for scope and evidence.

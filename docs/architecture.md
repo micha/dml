@@ -30,6 +30,8 @@ use that public module; the other core replay suites use a private build with
 additional test instrumentation. The installed [SSH transfer command](spec-next/ssh-transfer.md)
 frames requests and commit bundles around those calls. OpenSSH authenticates the
 connection and restricts the server command, while the receiving core owns
-validation and atomic publication. There is no general repository CLI or remote
-execution layer. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
+validation and atomic publication. The [direct S3 transfer command](spec-next/s3-transfer.md)
+uses the core to validate full bundles and local tracking updates. For remote
+publication it uses conditional writes to one S3 metadata object, not LMDB
+transactions on S3. There is no general repository CLI or remote execution layer. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 preserves the earlier implementations and evidence without defining current behavior.

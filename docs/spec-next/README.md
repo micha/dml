@@ -15,6 +15,7 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Repository initialization, storage keys, transactions, refs, retention, integrity, and garbage collection | [Local repository and transactions](repository.md) |
 | Binary commit bundle, export, atomic import, guarded push receipts, local apply, and generic filesystem sync | [Commit transfer](transfer.md) |
 | Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
+| Direct AWS S3 repository layout, guarded exchange, and receipt recovery | [Direct S3 push and fetch](s3-transfer.md) |
 | Exact scale request and result handoff, offline tracked publication, and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
 | Public CPython binding arguments, results, errors, and handle lifetime | [Python core binding](python.md) |
 | Installed fixed built-ins, value nodes, and recorded call profiles | [Internal built-ins](../internal-builtins.md) |
@@ -38,7 +39,10 @@ with [guarded fast-forward publication](transfer.md#guarded-publication) or
 and the installed [SSH command](ssh-transfer.md) use these operations to
 exchange one ref between repositories. Both can opt in to a [durable push
 receipt](transfer.md#receipted-guarded-publication) to acknowledge a successful
-operation without republishing. A separate [guarded local apply](transfer.md#guarded-local-apply)
+operation without republishing. The [direct S3 command](s3-transfer.md) uses
+full bundles and conditional metadata publication in an AWS bucket prefix,
+with its own historical receipts and read-only recovery. A separate
+[guarded local apply](transfer.md#guarded-local-apply)
 can fast-forward a head to an explicitly inspected tracking tip. The [tracked
 scale example](recorded-scale-transfer.md) adds exact application selection to
 either exchange and can publish offline once the result is tracked.

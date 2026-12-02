@@ -406,6 +406,41 @@ receipt report, compares committed bytes on rejection and retry, and verifies
 the offline worker is unchanged. The smoke runs separately from
 `scripts/check.sh --quint` and is not a portable replay dependency.
 
+### Direct S3 push and fetch
+
+`s3-remote` exercises the [installed S3 application contract](../docs/spec-next/s3-transfer.md)
+against real DML repositories and a deterministic conditional object store. It
+uses no SDK, network or credentials. The [runner](run_s3_remote.py) records the
+written heads, receipts and blob digests independently of command results, the
+store requests, and the native inventory and lineage. The
+[Quint rules](../spec/s3_remote_rules.qnt) judge the
+[histories](../spec/s3_remote_histories.qnt), including competing clients,
+interrupted upload and publication, exact historical acknowledgment, corruption
+and tracking without a local head change. Run with `scripts/check.sh --quint`,
+or `meson test -C build/core-check-quint --print-errorlogs s3-remote`.
+
+The [design model](../spec/s3_remote_design.qnt) checks finite publication
+interleavings separately. With Java available, run
+`quint verify spec/s3_remote_design.qnt --backend=tlc --search-observations`.
+The model starts with two initialized heads and assumes an intact store with
+strongly consistent reads, serialized ETag CAS, and immutable staging. First
+creation is covered by replay. Quint 0.34.0 with TLC explored 4,678 distinct
+states and reached all nine design observations.
+
+For the real SDK boundary, install the wheel with its `s3` extra in a clean
+virtual environment and run from outside the checkout with no `PYTHONPATH`:
+
+```sh
+(cd /tmp && "$consumer_python" -EB "$source/tests/smoke_s3_loopback.py")
+```
+
+The smoke invokes the installed command through Boto3, using a private loopback
+HTTP endpoint and dummy credentials only. It checks signed conditional headers,
+checksum, no retry after losing a publication acknowledgment, historical receipt
+recovery without either a source repository or bundle file, local tracking, and
+rejection of a region redirect without replay. It does not exercise AWS IAM,
+TLS, or the actual S3 service.
+
 ### Recorded calls
 
 The [Python example](../README.md#record-two-composed-calls-in-python) uses the

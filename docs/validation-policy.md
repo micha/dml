@@ -20,6 +20,7 @@ workflow checks against the C handoff and Python examples. These cover
 filesystem push, fetch, tip and guarded local apply,
 [SSH transfer application framing and publication](../tests/README.md#ssh-push-and-fetch),
 [guarded push receipts over filesystem and SSH](../tests/README.md#guarded-push-receipts),
+[direct S3 publication and recovery against a conditional-store fixture](../tests/README.md#direct-s3-push-and-fetch),
 recorded scale handoff and local publication retry
 [by filesystem path](../tests/README.md#recorded-scale-request-by-filesystem-path)
 and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), versioned
