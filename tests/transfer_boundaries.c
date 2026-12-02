@@ -160,6 +160,16 @@ static void receipted_rejected(dml_repo *repo, dml_bytes input, const dml_object
   CHECK(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0);
 }
 
+static void lookup_rejected(dml_repo *repo, dml_bytes operation, dml_bytes name,
+                             const dml_object_id *root, dml_bytes digest, dml_status status) {
+  dml_object_id sentinel;
+  memset(sentinel.bytes, 0xa5, sizeof(sentinel.bytes));
+  dml_object_id out = sentinel;
+  expect(dml_repo_lookup_push_receipt(repo, operation, name, NULL, root, digest, &out, NULL),
+         status, "rejecting receipt lookup");
+  CHECK(memcmp(out.bytes, sentinel.bytes, sizeof(out.bytes)) == 0);
+}
+
 static void tracking_rejected(dml_repo *repo, dml_bytes input, const dml_object_id *expected,
                               dml_status status) {
   dml_object_id sentinel;
@@ -365,7 +375,7 @@ static void check_malformed_tracking(const char *path, const dml_object_id *root
   raw_row(path, "refs/remotes/origin//main", NULL, NULL, false, 0);
 }
 
-static void check_malformed_receipts(const char *path, dml_bytes bundle) {
+static void check_malformed_receipts(const char *path, const dml_object_id *root, dml_bytes bundle) {
   /* A recognized key with unsupported metadata version and an invalid key
    * suffix with a structurally valid value are separate integrity findings. */
   uint8_t value[74] = {'D', 'M', 'L', 'P', 1};
@@ -378,6 +388,19 @@ static void check_malformed_receipts(const char *path, dml_bytes bundle) {
 
   dml_repo *repo = open_repo(path, false, 0);
   receipted_rejected(repo, bundle, NULL, DML_INTEGRITY_ERROR);
+  const uint8_t digest_bytes[33] = {0};
+  const dml_bytes digest = {digest_bytes, 32};
+  const dml_bytes malformed_name = {(const uint8_t *)"bad/name", sizeof("bad/name") - 1};
+  lookup_rejected(repo, operation_id, head, root, digest, DML_INTEGRITY_ERROR);
+  lookup_rejected(repo, head, head, root, digest, DML_NOT_FOUND); /* unrelated malformed rows */
+  lookup_rejected(repo, malformed_name, head, root, digest, DML_INVALID_ARGUMENT);
+  lookup_rejected(repo, operation_id, malformed_name, root, digest, DML_INVALID_ARGUMENT);
+  lookup_rejected(repo, operation_id, head, NULL, digest, DML_INVALID_ARGUMENT);
+  lookup_rejected(repo, operation_id, head, root, (dml_bytes){NULL, 32}, DML_INVALID_ARGUMENT);
+  lookup_rejected(repo, operation_id, head, root, (dml_bytes){digest_bytes, 31}, DML_INVALID_ARGUMENT);
+  lookup_rejected(repo, operation_id, head, root, (dml_bytes){digest_bytes, 33}, DML_INVALID_ARGUMENT);
+  expect(dml_repo_lookup_push_receipt(repo, operation_id, head, NULL, root, digest, NULL, NULL),
+         DML_INVALID_ARGUMENT, "receipt lookup requires output");
   dml_txn *txn = NULL;
   dml_repo_integrity report;
   OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
@@ -457,7 +480,7 @@ int main(int argc, char **argv) {
   raw_row(argv[3], "objects/commits/", &large.root, &conflict, true, 2);
   raw_row(argv[3], "objects/commits/", &large.root, NULL, false, 0);
   check_malformed_tracking(argv[3], &large.root, base_bundle);
-  check_malformed_receipts(argv[3], base_bundle);
+  check_malformed_receipts(argv[3], &large.root, base_bundle);
   dest = open_repo(argv[3], false, 0);
   dml_object_id imported;
   OK(dml_repo_import_commit_tracking(dest, base_bundle, remote, head, NULL, &imported, NULL));

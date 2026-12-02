@@ -49,6 +49,19 @@ dml_status dml_repo_import_commit_expected_receipt(dml_repo *repo, dml_bytes bun
                                                    const dml_object_id *expected, dml_bytes operation_id,
                                                    dml_object_id *out, dml_error *error);
 
+/* Look up the exact guarded-head DMLB v1 / SHA-256 receipt in a read snapshot.
+ * operation_id and ref_name must satisfy dml_name_validate(). expected is the
+ * original expected tip (NULL means absence); root is the selected commit ID.
+ * bundle_sha256 is the 32 raw SHA-256 bytes of the entire original DMLB input.
+ * The repository must have no active transactions. Lookup needs no bundle
+ * bytes and does not inspect current refs or objects.
+ * Match writes the historical root to out. No row returns DML_NOT_FOUND, not
+ * proof of failure. A different valid intent returns DML_INVALID_STATE; a
+ * malformed retained row returns DML_INTEGRITY_ERROR. Errors leave out unchanged. */
+dml_status dml_repo_lookup_push_receipt(dml_repo *repo, dml_bytes operation_id, dml_bytes ref_name,
+                                         const dml_object_id *expected, const dml_object_id *root,
+                                         dml_bytes bundle_sha256, dml_object_id *out, dml_error *error);
+
 /* Import and publish to a tracking ref, not a local head. NULL expected
  * requires an absent tracking ref; otherwise the stored tip must match.
  * Unlike push, this allows a rewind or divergence. An existing tip in the

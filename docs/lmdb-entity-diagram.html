@@ -126,7 +126,7 @@ const entities = [
     key: 'meta/push-receipts/<operation-id>', size: '71–198 bytes · no envelope',
     fields: ['profile + expected tip', 'selected ID + bundle digest', 'destination head name'],
     summary: 'Receiver-local acknowledgment of one historically accepted guarded push, not the current head.',
-    rules: ['A caller-selected ASCII operation ID is unique per repository, separate from ref names.', 'First acceptance creates the receipt in the publication transaction. Replay matches the original intent, including the SHA-256 fingerprint of the complete bundle bytes.', 'Retained as metadata; integrity checks validate its structure and collection does not prune it.'],
+    rules: ['A caller-selected ASCII operation ID is unique per repository, separate from ref names.', 'First acceptance creates the receipt in the publication transaction. Retry and read-only lookup match the original intent, including the SHA-256 fingerprint of the complete bundle bytes. Lookup reads only the keyed receipt, not refs or objects.', 'Retained as metadata; integrity checks validate its structure and collection does not prune it.'],
     links: ['No object references. Listed IDs are literals and do not retain history.'], source: 'repository.md#push-receipt-metadata' },
   { id: 'node', hashedFields: true, title: 'Node', x: 420, y: 460, key: 'objects/nodes/<id>', size: '40 bytes · packed object',
     fields: ['kind : LITERAL | SUBDAG', 'target : Datum ID | DAG ID'],

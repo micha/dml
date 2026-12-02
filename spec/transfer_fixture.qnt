@@ -1,6 +1,10 @@
 module transfer_fixture {
   // Goldens: documented v1 envelopes, canonical ordering and XXH3-128 masked content IDs.
   // Objects are listed in dependency order. No expected row is learned from DML or the scan.
+  // SHA-256 of the complete "valid" and "alternative" fixture byte vectors.
+  pure val sameTipSha256 = "50ce77d6f0d23de7d302a7c1a9eed2dc6e9a0bcbb563c82dcb37a02adf463100"
+  pure val receiptSha256 = "de5d3971bce8262f87aa822bca9e66391f442b029cbced2928af4fa6357879f1"
+
   type Object = { name: str, kind: str, tag: str, id: str, key: str, packed: str,
     deps: List[str], entries: List[{ name: str, hexName: str, target: str }],
     reference: str, count: int, payload: str, datumKind: int }

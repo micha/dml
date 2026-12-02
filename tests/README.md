@@ -281,10 +281,15 @@ discards stdout; the SSH history uses the pipe relay to lose or corrupt replies
 and interrupt or corrupt request frames. [Quint](../spec/guarded_push_receipt_rules.qnt)
 checks immutable source selection, absence and same-tip acknowledgment,
 all-parent fast-forward, intent collisions, and historical retry after head
-replacement and collection. It compares complete committed `data.mdb` bytes
-on rejection and retry. The separate core transfer replay checks same-root
-DMLB byte-order collisions; native fault checks inject receipt writes and
-transaction commit failures.
+replacement and collection. Lookup checks cover operands saved before request,
+non-overwrite on save failure, original absence, and lookup after collection
+without a source repository or saved bundle. They also cover missing receipts,
+intent mismatches, malformed operand files, simulated old-peer opcode rejection,
+and malformed or lost SSH replies without fallback. The runner compares entire
+committed `data.mdb` bytes as well as inventory on lookup, rejection, and retry.
+The separate core transfer replay checks same-root DMLB byte-order collisions
+and row-only lookup. Native checks also cover malformed stored receipts and
+inject receipt writes and transaction commit failures.
 
 To run both workflows against the installed wheel, use the
 [public binding replay setup](#replay-the-public-binding-against-the-installed-wheel):

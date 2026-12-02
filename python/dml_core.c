@@ -742,6 +742,30 @@ static PyObject *repo_import_commit_expected_receipt(PyObject *self, PyObject *a
   return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, expected_obj, operation_obj);
 }
 
+static PyObject *repo_lookup_push_receipt(PyObject *self, PyObject *args) {
+  PyObject *capsule, *operation_obj, *name_obj, *expected_obj, *root_obj, *digest_obj;
+  if (!PyArg_ParseTuple(args, "OOOOOO:repo_lookup_push_receipt",
+                        &capsule, &operation_obj, &name_obj, &expected_obj, &root_obj, &digest_obj)) return NULL;
+  repo_handle *repo = get_repo(capsule);
+  dml_bytes operation_id, name, digest;
+  dml_object_id expected, root, result;
+  if (repo == NULL || !read_bytes(operation_obj, &operation_id) || !read_bytes(name_obj, &name) ||
+      (expected_obj != Py_None && !read_id(expected_obj, &expected)) || !read_id(root_obj, &root) ||
+      !read_bytes(digest_obj, &digest)) return NULL;
+  dml_error error = {0};
+#ifdef DML_PRIVATE_REPLAY
+  memset(result.bytes, 0xa5, sizeof(result.bytes));
+#endif
+  dml_status status = dml_repo_lookup_push_receipt(repo->repo, operation_id, name,
+    expected_obj == Py_None ? NULL : &expected, &root, digest, &result, &error);
+#ifdef DML_PRIVATE_REPLAY
+  (void)self;
+  return output_result(status, id_bytes(&result));
+#else
+  return status == DML_OK ? id_bytes(&result) : raise_status(self, status, &error);
+#endif
+}
+
 static PyObject *repo_import_commit_tracking(PyObject *self, PyObject *args) {
   PyObject *capsule, *bundle_obj, *remote_obj, *name_obj, *expected_obj;
   if (!PyArg_ParseTuple(args, "OOOOO:repo_import_commit_tracking",
@@ -935,6 +959,7 @@ static PyMethodDef methods[] = {
   {"repo_import_commit_staged", repo_import_commit_staged, METH_VARARGS, NULL},
   {"repo_import_commit_expected", repo_import_commit_expected, METH_VARARGS, NULL},
   {"repo_import_commit_expected_receipt", repo_import_commit_expected_receipt, METH_VARARGS, NULL},
+  {"repo_lookup_push_receipt", repo_lookup_push_receipt, METH_VARARGS, NULL},
   {"repo_import_commit_tracking", repo_import_commit_tracking, METH_VARARGS, NULL},
   {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},

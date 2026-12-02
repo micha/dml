@@ -22,7 +22,8 @@ connection sharing, forwarding and PTY allocation.
 | Command | Operation |
 | --- | --- |
 | `push LOCAL_REPO LOCAL_REF HOST REMOTE_REF EXPECTED` | Export the selected local head. The receiver applies [guarded fast-forward publication](transfer.md#guarded-publication) to the named remote head. |
-| `push-receipt LOCAL_REPO SOURCE_ID HOST REMOTE_REF EXPECTED OPERATION_ID` | Export the exact commit ID and request [receipted guarded publication](transfer.md#receipted-guarded-publication). A successful exact retry reports the original selection without publishing again. |
+| `push-receipt LOCAL_REPO SOURCE_ID HOST REMOTE_REF EXPECTED OPERATION_ID [--save-lookup FILE]` | Export the exact commit ID and request [receipted guarded publication](transfer.md#receipted-guarded-publication). A successful exact retry reports the original selection without publishing again. |
+| `lookup-receipt HOST FILE` | Query a [historical receiver receipt](transfer.md#read-only-push-receipt-lookup) using the saved operands. It needs no local repository or bundle and reports the original selected ID on exact match. |
 | `fetch HOST REMOTE_REF LOCAL_REPO REMOTE_LABEL EXPECTED` | Export the selected remote head. The local receiver applies [guarded tracking receive](transfer.md#guarded-tracking-receive) to `(REMOTE_LABEL, REMOTE_REF)`, allowing remote rewinds without moving any local head. |
 | `tip HOST REMOTE_REF` | Read the named remote head in one read transaction. It does not write objects or refs in either repository. An absent head fails with `not_found`; this status can also indicate missing objects when resolving a damaged ref. |
 
@@ -39,22 +40,29 @@ failed; the framed rejection carries a status name, not local diagnostics. In
 particular, a stale expectation and a non-fast-forward push can both report
 `remote: invalid_state`.
 
-Each request transfers one ref, in one direction, using a full commit bundle.
-Neither endpoint holds a repository write transaction open during network I/O.
+Push and fetch transfer one ref in one direction using a full commit bundle.
+Tip and receipt lookup do not transfer a bundle. Neither endpoint holds a
+repository write transaction open during network I/O.
 The receiver starts publication only after the complete input frame and end of
 input. A push truncated before the full request reaches the receiver cannot
 publish. A push can publish before the client sees its reply. After OpenSSH
 starts, an absent, incomplete or invalid push reply (including one followed by
 a nonzero SSH exit) is reported as `transport: outcome_unknown`. That status
 is conservative: the request might not have reached the server. A lost reply
-does not undo a committed push. The client never retries. For `push-receipt`,
-keep the immutable source selection and other operands as described in
-[receipted guarded publication](transfer.md#receipted-guarded-publication), then
-explicitly repeat the same request. For an ordinary `push`, a new `tip` reads
-the current value but cannot establish whether the earlier push committed. A
-failed fetch or tip exchange reports `transport: transport_error`
-when it has no authoritative reply. The client only attempts a fetch import
-after receiving a complete, successful response and clean SSH exit.
+does not undo a committed push. The client never retries. To allow a later
+lookup, pass `--save-lookup FILE` on the first `push-receipt`. The client saves
+the [lookup operands](transfer.md#filesystem-sync-example) using the exact
+exported bytes before starting OpenSSH. Saving failure stops the push.
+`lookup-receipt` uses the same file; use the original receiver identity. A
+missing receipt or missing receiver can report `remote: not_found`; this is
+not proof of push failure. Local file errors are reported under `operands:`.
+[Explicit push retry](transfer.md#receipted-guarded-publication) remains an
+alternative when the original bundle can still be exported. For an ordinary
+`push`, a new `tip` reads the current value but cannot establish whether the
+earlier push committed. A failed fetch, tip, or lookup exchange without an
+authoritative reply reports `transport: transport_error`. The client only
+attempts a fetch import after receiving a complete, successful response and
+clean SSH exit.
 
 `--timeout SECONDS` (default 120) bounds the SSH subprocess, including the
 exchange, not local bundle export or local import. A timeout after a push starts
@@ -107,8 +115,8 @@ before connecting. See
 key restrictions and [`sshd_config(5)`](https://man.openbsd.org/sshd_config.5#ForceCommand)
 for force-command options.
 
-A permitted identity can read and push to **any** named head in that repository;
-there is no per-ref authorization. Use separate isolated endpoints for different
+A permitted identity can read and push to **any** named head and query
+receipts in that repository; there is no per-ref authorization. Use separate isolated endpoints for different
 trust domains and apply normal SSH session and resource limits. DML content IDs
 are not authentication, and the bundle does not transfer URI-addressed resources.
 There is no pull/merge, force push, pruning, multi-ref exchange, incremental
@@ -122,27 +130,31 @@ The embedded [DMLB bundle](transfer.md#binary-format-version-1) is unchanged.
 The SSH session carries exactly one request on stdin and one reply on stdout;
 stderr is not part of the protocol.
 
-- **Request:** The operation is push (`1`), fetch (`2`), tip (`3`), or
-  receipted push (`4`). The remaining header fields are the 2-byte ref length
-  and 4-byte bundle length. The header is followed by the named head's 1–128
-  [ASCII name bytes](objects.md#names-and-canonical-ordering). Both push
-  operations then have a one-byte expectation tag (`0` for absence; `1`
-  followed by 16 raw ID bytes for a tip). Only operation `4` has a one-byte
-  operation ID length followed by that many (1–128) ASCII name bytes. A
-  28-byte to 64-MiB DMLB bundle follows either push's fields. Fetch and tip
-  require zero bundle length and have no expectation or operation ID field.
+- **Request:** The operation is push (`1`), fetch (`2`), tip (`3`), receipted
+  push (`4`), or receipt lookup (`5`). The remaining header fields are the
+  2-byte ref length and 4-byte bundle length. The header is followed by the
+  named head's 1–128 [ASCII name bytes](objects.md#names-and-canonical-ordering).
+  Operations `1`, `4`, and `5` then have a one-byte expectation tag (`0` for
+  absence; `1` followed by 16 raw ID bytes for a tip). Operations `4` and `5`
+  then have a one-byte operation ID length followed by that many (1–128) ASCII
+  name bytes. A 28-byte to 64-MiB DMLB bundle follows either push's fields.
+  Fetch, tip, and receipt lookup require zero bundle length. Lookup ends with
+  the 16 raw bytes of the selected root ID and 32 raw SHA-256 digest bytes; the
+  receipt profile is fixed by the opcode. Fetch and tip have no other fields.
   The server rejects truncation, trailing bytes or malformed framing before
   opening the repository.
 - **Reply:** The reply kind is success (`0`), core rejection (`1`), or framing
   rejection (`2`). The remaining header field is the 4-byte payload length.
-  Success carries the 16 raw ID bytes for push or tip, or a 28-byte to 64-MiB
-  bundle for fetch. A core rejection carries one known non-success C status name
-  in ASCII (1–32 bytes); a framing rejection has no payload. The client rejects
-  invalid sizes, unknown kinds/statuses, truncation and trailing bytes. A push
-  acknowledgment must name the root in the sent bundle. For any reply to be
-  authoritative the OpenSSH process must exit normally with status zero.
+  Success carries the 16 raw ID bytes for push, tip or lookup, or a 28-byte to
+  64-MiB bundle for fetch. A core rejection carries one known non-success C
+  status name in ASCII (1–32 bytes); a framing rejection has no payload. The
+  client rejects invalid sizes, unknown kinds/statuses, truncation and trailing
+  bytes. A push acknowledgment must name the root in the sent bundle; a lookup
+  acknowledgment must name the requested root. For any reply to be authoritative
+  the OpenSSH process must exit normally with status zero.
 
-An older endpoint rejects the unknown operation as malformed framing. The
-client does not downgrade to operation `1`. Installing the updated endpoint
-does not change operation `1`, `2` or `3`, the forced command token, or host
-key and client authentication requirements.
+An older endpoint rejects an unknown operation as malformed framing, reported
+as `remote: protocol_error`. There is no downgrade: lookup never sends a push
+or queries the current head as a fallback. Adding lookup does not change
+operations `1` through `4`, the forced command token, or host key and client
+authentication requirements.

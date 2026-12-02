@@ -1,5 +1,6 @@
 """Test-only pipe relay for real client and server processes, with controlled cuts."""
 
+from hashlib import sha256
 import json
 import os
 import struct
@@ -16,10 +17,16 @@ def relay(argv):
     request = sys.stdin.buffer.read()
     mode = os.environ["DML_TEST_SSH_MODE"]
     forwarded = request
-    if mode == "cut_request":
+    if mode in ("cut_request", "cut_lookup"):
         forwarded = request[:-1]
     elif mode == "extra_request":
         forwarded += b"!"
+    elif mode == "old_peer" and request[5] == 5:
+        # Emulate the v1 dispatcher before it recognized lookup: the unknown
+        # operation receives a framing rejection, not a failed publication.
+        forwarded = request[:5] + b"\xff" + request[6:]
+    elif mode == "lookup_bundle_size":
+        forwarded = request[:8] + struct.pack("!I", 28) + request[12:]
     elif mode in ("bad_marker", "bad_bundle", "cut_receipt_id", "bad_receipt_id", "oversize_receipt_id", "unknown_opcode"):
         marker_offset = 12 + struct.unpack_from("!H", request, 6)[0]
         fields_end = marker_offset + (17 if request[marker_offset] == 1 else 1)
@@ -36,6 +43,8 @@ def relay(argv):
         else:
             bundle_offset = fields_end + (1 + request[fields_end] if request[5] == 4 else 0)
             forwarded = request[:bundle_offset] + b"!" + request[bundle_offset + 1:]
+    saved_path = os.environ.get("DML_TEST_SSH_SAVED_OPERANDS")
+    saved = json.loads(Path(saved_path).read_bytes())["bundle_sha256"] if saved_path else ""
     result = subprocess.run(
         [sys.executable, "-B", "-m", "daggerml.ssh_transfer", "serve", os.environ["DML_TEST_SSH_REPO"]],
         env={**os.environ, "SSH_ORIGINAL_COMMAND": argv[-1]}, input=forwarded, capture_output=True, timeout=10,
@@ -62,14 +71,16 @@ def relay(argv):
     if os.environ.get("DML_TEST_PUSH_RECEIPT") == "1":
         magic, version, op, ref_size, bundle_size = struct.unpack_from("!4sBBHI", request)
         marker = 12 + ref_size
-        bundle_start = len(request) - bundle_size
+        expect_end = marker + (17 if request[marker] == 1 else 1)
+        tail = len(request) - (48 if op == 5 else bundle_size)
         report.update(
             headerMagic=magic.hex(), version=version, opcode=op,
             ref=request[12:marker].decode("ascii"), bundleSize=bundle_size,
-            expectationTag=request[marker],
-            expected=request[marker + 1:marker + (17 if request[marker] == 1 else 1)].hex(),
-            idField=request[marker + (17 if request[marker] == 1 else 1):bundle_start].hex(),
-            root=request[bundle_start + 8:bundle_start + 24].hex(),
+            expectationTag=request[marker], expected=request[marker + 1:expect_end].hex(),
+            idField=request[expect_end:tail].hex(),
+            root=(request[tail:tail + 16] if op == 5 else request[tail + 8:tail + 24]).hex(),
+            digest=request[tail + 16:].hex() if op == 5 else sha256(request[tail:]).hexdigest(),
+            savedDigest=saved,
         )
     with Path(os.environ["DML_TEST_SSH_REPORT"]).open("a", encoding="utf-8") as log:
         log.write(json.dumps(report) + "\n")

@@ -110,17 +110,16 @@ application-local recorded-scale receipts.
   rejects. An explicit same-tip push with a new ID and current expectation is
   a new acknowledged operation, not proof about a legacy call.
 
-Keep the receiver identity/address, head, original expectation, operation ID
-and selected commit ID before attempting a push. For exact recovery, also keep
-its original bundle bytes, or retain the selected source commit and closure
-(for example with a separate source ref, not a moving `main`) and export by
-that ID with the same deterministic exporter. An implementation change could
-choose a different valid encoding order; the original bytes are definitive.
-The native and Python receive APIs accept those bytes directly. The SSH and
-filesystem commands export by explicit commit ID; if that commit is no longer
-available at the source, they fail rather than select a new tip. Do not update
-the expectation or change the ID to recover an ambiguous outcome. No command
-retries automatically and there is no separate acknowledgment lookup.
+For an exact push retry, keep the original receiver identity and intent
+operands, and the original bundle bytes. Alternatively, retain the selected
+source commit and closure (for example with a separate source ref, not a
+moving `main`) and re-export that ID with the same deterministic exporter.
+An implementation change could choose a different valid encoding order; the
+original bytes are definitive. The native and Python receive APIs accept those
+bytes directly. The SSH and filesystem push commands export by explicit commit
+ID; if that commit is gone at the source, they fail rather than select a new
+tip. Do not update the expectation or change the ID to recover an ambiguous
+outcome. No command retries automatically.
 
 Receipts are small, trusted [receiver metadata](repository.md#push-receipt-metadata),
 not graph links or authentication. Collection neither removes a receipt nor
@@ -128,6 +127,26 @@ uses it to retain history. Receipts have no automatic expiry or deletion API;
 their storage grows with accepted IDs, subject to the repository map limit.
 Receipts do not travel inside a commit bundle; repository replacement, restoring
 an earlier backup, or losing the receipt store can lose acknowledgments.
+
+### Read-only push receipt lookup
+
+`dml_repo_lookup_push_receipt()` uses the guarded publication/DMLB-v1 profile.
+The caller supplies the original operation ID, destination head, expected tip
+(`NULL` for original absence), selected root ID, and exactly 32 raw bytes of
+SHA-256 over the complete original DMLB bundle. Save these operands and the
+receiver identity before attempting the push; lookup needs neither the bundle
+nor access to the original source. The original destination matters: operation
+IDs are scoped to a repository, and the operands do not identify it.
+
+The repository handle MUST have no active transactions. Lookup MUST read
+only the receipt selected by the operation ID in one read transaction. It MUST NOT read any head or graph object or write any
+repository state. Exact match returns the original selected ID, including
+when the head has moved and the selected objects have been collected. A
+missing receipt is `not_found`, which is not proof that a push failed. A
+well-formed but different receipt is `invalid_state`; a structurally malformed
+receipt at that key is `integrity_error`. All failures leave the output ID
+unchanged. The operation is neither publication nor a claim about the current
+head. It uses normal LMDB locking, not a filesystem read-only open.
 
 ### Guarded tracking receive
 
@@ -190,8 +209,29 @@ and native status. `not_found` can mean the repository or head is absent, or
 that missing objects prevent resolving the head. A successful read observes
 that snapshot; it is not a reservation or proof that a previous push committed.
 
+`push-receipt SOURCE SOURCE_ID DESTINATION DESTINATION_REF EXPECTED OPERATION_ID`
+accepts `--save-lookup FILE`. When given, the command exports by ID and creates
+and closes a new operand file before opening the destination. It hashes the
+same bytes that it passes to the receiver. The file is never overwritten;
+failing to save it stops the push, and successful saving does not imply the
+push succeeded. Keep the file with the original receiver address. Its name's
+survival across a system crash is not guaranteed. The same file format is used
+by [SSH](ssh-transfer.md#commands).
+
+The operand file is one JSON object (at most 1024 bytes) with six string
+fields: `profile` (`guarded-head-dmlb-v1`), `operation_id`, `destination_ref`,
+`expected` (`absent` or a 32-digit hex ID), `selected` (a 32-digit hex ID) and
+`bundle_sha256` (64 hex digits). Names use the ordinary ASCII name profile.
+Unknown, missing or duplicate fields are rejected.
+
+`lookup-receipt DESTINATION FILE` loads those operands and opens only the
+existing destination. It prints the original selected ID in lowercase hex
+on exact match; otherwise it exits nonzero with `operands:` for file errors or
+`destination:` with the native status. A `not_found` status can also mean the
+repository itself could not be found. Receipt absence does not prove failure.
+
 See the [filesystem walkthrough](../../README.md#push-and-fetch-between-filesystem-repositories)
-for the commands and the separate local inspect and apply step.
+for sync commands and the separate local inspect and apply step.
 
 ## Binary format version 1
 

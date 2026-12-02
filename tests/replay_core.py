@@ -56,6 +56,8 @@ OPERATIONS = {
     "repo_import_commit_expected": Operation(("repo", "bundle", "name", "optional_id"), "id", observes_failure=True),
     "repo_import_commit_expected_receipt": Operation(
         ("repo", "bundle", "name", "optional_id", "name"), "id", observes_failure=True),
+    "repo_lookup_push_receipt": Operation(
+        ("repo", "name", "name", "optional_id", "id", "digest"), "id", observes_failure=True),
     "repo_import_commit_tracking": Operation(("repo", "bundle", "name", "name", "optional_id"), "id", observes_failure=True),
     "repo_apply_tracking": Operation(("repo", "name", "name", "id", "name", "optional_id")),
     "txn_collect_garbage": Operation(("txn",), "count", observes_failure=True),
@@ -135,6 +137,8 @@ class CoreHistory:
     def resolve(self, kind, arg):
         if kind == "optional_id":
             return None if arg == "none" else self.resolve("id", arg)
+        if kind == "digest":
+            return bytes.fromhex(arg)
         if kind in ("packed", "id", "bundle") and arg.startswith("hex:"):
             return bytes.fromhex(arg[4:])
         if kind == "bundle" and "~" in arg:

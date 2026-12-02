@@ -27,8 +27,9 @@ typedef struct {
   uint8_t bundle_hash[DML_SHA256_SIZE];
 } dml_push_intent;
 
-/* Read and create in the same write transaction. The caller has validated the
- * names. Matching never resolves any refs or objects. */
+/* The caller has validated the names. Matching is read-only in either mode,
+ * never resolves refs or objects, and reports a missing row as no match.
+ * Receipted import matches and creates in the same write transaction. */
 dml_status dml_txn_match_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
                                       bool *matches, dml_error *error);
 dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,

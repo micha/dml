@@ -208,6 +208,7 @@ def smoke_push_receipt(work, sshd, user):
     selected, peer_main = seed(local, 17), seed(peer, 88)
     identity = "loopback-push"
     command = ("push-receipt", local, selected.hex(), "dml-loopback", "review", "absent", identity)
+    operands = work / "lookup.json"
     local_bytes = (local / "data.mdb").read_bytes()
     peer_data = peer / "data.mdb"
     with loopback(work, sshd, user, peer, drop_first_reply=True) as (run, trusted, _, _):
@@ -215,7 +216,7 @@ def smoke_push_receipt(work, sshd, user):
             return run([sys.executable, "-IB", "-m", "daggerml.ssh_transfer",
                         "--ssh-config", trusted, "--timeout", "10", *args])
 
-        expect("receipted OpenSSH push with dropped reply", dml(*command), 1,
+        expect("receipted OpenSSH push with dropped reply", dml(*command, "--save-lookup", operands), 1,
                diagnostic=b"transport: outcome_unknown")
         with transaction(peer, core.TXN_WRITE) as txn:
             if core.txn_ref_get(txn, b"review") != selected:
@@ -227,18 +228,21 @@ def smoke_push_receipt(work, sshd, user):
         with transaction(peer) as txn:
             missing(core.txn_get_object, txn, core.REC_COMMIT, selected)
         retained = peer_data.read_bytes()
-        expect("historical receipt over real OpenSSH after collection", dml(*command), 0, id_line(selected))
+        expect("historical push retry over real OpenSSH after collection", dml(*command), 0, id_line(selected))
         expect("OpenSSH tip still names the unrelated replacement", dml("tip", "dml-loopback", "review"),
                0, id_line(peer_main))
         expect("OpenSSH receipt ID collisions reject", dml(*command[:4], "other", *command[5:]),
                1, diagnostic=b"remote: invalid_state")
+        offline = local.rename(local.with_suffix(".offline"))
+        expect("historical lookup over real OpenSSH without the source", dml("lookup-receipt", "dml-loopback", operands),
+               0, id_line(selected))
 
     example = Path(__file__).resolve().parents[1] / "examples" / "filesystem_sync.py"
-    local_retry = subprocess.run([sys.executable, "-IB", example, "push-receipt", local, selected.hex(), peer,
-                                  "review", "absent", identity], capture_output=True, timeout=10)
-    expect("same receiver receipt over the filesystem", local_retry, 0, id_line(selected))
-    if peer_data.read_bytes() != retained or (local / "data.mdb").read_bytes() != local_bytes:
-        raise RuntimeError("retry or rejection changed committed repository bytes")
+    local_lookup = subprocess.run([sys.executable, "-IB", example, "lookup-receipt", peer, operands],
+                                  capture_output=True, timeout=10)
+    expect("same receiver receipt over the filesystem without the source", local_lookup, 0, id_line(selected))
+    if peer_data.read_bytes() != retained or (offline / "data.mdb").read_bytes() != local_bytes:
+        raise RuntimeError("lookup, retry or rejection changed committed repository bytes")
 
 
 def id_line(commit):
