@@ -328,9 +328,11 @@ class S3Remote:
             raise S3Error("invalid_state", "operation ID collision")
         return intent.root
 
-    def receipt(self, intent):
+    def lookup_receipt(self, intent):
         _, state = self._snapshot()
         return self._receipt(state, intent)
+
+    receipt = lookup_receipt  # Original method name.
 
     def push(self, ref, expected, bundle):
         _guard(ref, expected)
@@ -421,11 +423,19 @@ def _expected(text):
     return None if text == "absent" else _commit_id(text)
 
 
+def _add_source_selection(command):
+    selection = command.add_mutually_exclusive_group(required=True)
+    selection.add_argument("positional_source_id", metavar="SOURCE_ID", nargs="?", type=_commit_id)
+    selection.add_argument("--source-id", metavar="ID", type=_commit_id, help="immutable source commit ID")
+
+
 def _cli(args):
     target = _target(args.bucket, args.prefix, args.region)
+    if args.command in ("prepare", "push", "fetch"):
+        source_id = args.source_id if args.source_id is not None else args.positional_source_id
     if args.command in ("prepare", "push"):
         with _repo(args.repository, "source") as repo:
-            bundle = core.repo_export_commit(repo, args.source_id)
+            bundle = core.repo_export_commit(repo, source_id)
     if args.command == "prepare":
         intent = PushIntent.from_bundle(args.ref, args.expected, bundle, args.operation_id)
         saved = _encoded({"target": target, "operation_id": intent.operation_id, "intent": intent._record()})
@@ -434,18 +444,18 @@ def _cli(args):
         with open(args.intent_file, "xb") as stream:
             stream.write(saved)
         return intent.root
-    if args.command in ("push-receipt", "receipt"):
+    if args.command in ("push-receipt", "lookup-receipt"):
         intent = _load_intent(args.intent_file, target)
     remote = S3Remote(**target)
     if args.command == "tip":
         return remote.tip(args.ref)
     if args.command == "fetch":
-        return remote.fetch(args.ref, args.source_id, args.repository, args.remote_label, args.expected)
+        return remote.fetch(args.ref, source_id, args.repository, args.remote_label, args.expected)
     if args.command == "push":
         return remote.push(args.ref, args.expected, bundle)
     if args.command == "push-receipt":
         return remote.push_receipt(intent, _read_file(args.bundle_file, _BUNDLE_MAX_SIZE))
-    result = remote.receipt(intent)
+    result = remote.lookup_receipt(intent)
     if result is None:
         raise S3Error("not_found", "receipt as of metadata read")
     return result
@@ -460,21 +470,24 @@ def main(argv=None):
     commands.add_parser("tip", help="read and validate a remote head").add_argument("ref")
     fetch = commands.add_parser("fetch", help="fetch an explicitly selected tip to a local tracking ref")
     fetch.add_argument("ref")
-    fetch.add_argument("source_id", type=_commit_id)
+    _add_source_selection(fetch)
     fetch.add_argument("repository")
     fetch.add_argument("remote_label")
     fetch.add_argument("expected", type=_expected)
     for verb, help_text in (("push", "guarded push without a receipt"), ("prepare", "save an intent and bundle offline")):
         command = commands.add_parser(verb, help=help_text)
         command.add_argument("repository")
-        command.add_argument("source_id", type=_commit_id)
+        _add_source_selection(command)
         command.add_argument("ref")
         command.add_argument("expected", type=_expected)
         if verb == "prepare":
             command.add_argument("operation_id")
             command.add_argument("intent_file")
             command.add_argument("bundle_file")
-    commands.add_parser("receipt", help="check historical acknowledgment from a saved intent").add_argument("intent_file")
+    lookup = commands.add_parser("lookup-receipt", aliases=["receipt"],
+                                 help="check historical acknowledgment from a saved intent")
+    lookup.set_defaults(command="lookup-receipt")
+    lookup.add_argument("intent_file")
     receipt_push = commands.add_parser("push-receipt", help="guarded push using an exact saved intent and bundle")
     receipt_push.add_argument("intent_file")
     receipt_push.add_argument("bundle_file")

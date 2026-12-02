@@ -189,9 +189,11 @@ python3 -B tests/run_provenance_handoff.py "$(command -v quint)" \
 against initialized filesystem repositories. The [workflow histories](../spec/filesystem_sync_histories.qnt)
 cover same-tip, stale and divergent pushes, a second-parent fast-forward,
 tracking isolated by remote and source ref, divergence and rewind on fetch,
-and missing source refs. The `tip` checks read the exact current head before
-and after a move and reject a missing ref or uninitialized path. They compare
-committed bytes as well as the inventory. A separate history runs local
+and missing source refs. Exact push and fetch cases distinguish an immutable
+source selection from a moving head and check that a wrong source or stale
+tracking expectation leaves no residue. The `tip` checks read the exact current
+head before and after a move and reject a missing ref or uninitialized path.
+They compare committed bytes as well as the inventory. A separate history runs local
 inspect and apply with both head and fetch writers between the commands. It checks explicit
 creation, same-tip no-op, rewind rejection, and fast-forward through a second
 parent after the sender is moved off its original path. The runner then
@@ -261,7 +263,9 @@ and [rules](../spec/ssh_sync_rules.qnt). A truncated push request must leave no
 residue. Losing the reply after publication must leave the commit published,
 report an unknown outcome, and not cause an automatic retry. Separate cases
 check invalid framing, stale expectations, all-parent fast-forward, and fetch
-tracking isolated from local heads.
+tracking isolated from local heads. Exact fetch also rejects a moved head or
+bad bundle header before opening the destination, without changing the SSH
+request frame.
 
 To replay against the installed wheel, use the same setup as the
 [public binding replay](#replay-the-public-binding-against-the-installed-wheel):
@@ -388,9 +392,10 @@ for the temporary authorization file; this is not a production deployment
 recipe. Some `sshd` builds require existing system prerequisites such as a
 privilege-separation directory; the smoke does not set up or modify them.
 
-The smoke verifies successful `push`, `tip`, and `fetch` against the installed
-client and forced-command endpoint, then reads both repositories independently.
-It also checks that an unknown host key, unlisted client key, and unexpected
+The smoke verifies exact `push`, `tip`, and exact `fetch` against the installed
+client and forced-command endpoint. It checks that a moved source head fails
+an exact fetch without touching the destination, then reads both repositories
+independently. It also checks that an unknown host key, unlisted client key, and unexpected
 SSH command are refused. A separate endpoint discards the first receipted
 push reply after publication. It changes the receiving head and collects the
 original history, checks historical acknowledgment by both SSH and direct
@@ -436,10 +441,11 @@ virtual environment and run from outside the checkout with no `PYTHONPATH`:
 
 The smoke invokes the installed command through Boto3, using a private loopback
 HTTP endpoint and dummy credentials only. It checks signed conditional headers,
-checksum, no retry after losing a publication acknowledgment, historical receipt
-recovery without either a source repository or bundle file, local tracking, and
-rejection of a region redirect without replay. It does not exercise AWS IAM,
-TLS, or the actual S3 service.
+checksum, conditional 409/412 responses, no retry after losing a publication
+acknowledgment, and `lookup-receipt` without a source repository or bundle file.
+It also exercises exact source selection, legacy syntax, local tracking with
+offline inspect/apply, and rejection of a region redirect without replay. It
+does not exercise AWS IAM, TLS, or the actual S3 service.
 
 ### Recorded calls
 

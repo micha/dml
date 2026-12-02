@@ -2,8 +2,9 @@
 
 ## Authority boundary
 
-This document owns the binary commit bundle, its C import/export contract, local
-application of a fetched tracking tip, and the generic filesystem sync example.
+This document owns the binary commit bundle, its C import/export contract, the
+shared selection workflow and local application of a fetched tracking tip, and
+the generic filesystem sync example.
 [Records and datums](records.md) owns packed records and content IDs;
 [repository and transactions](repository.md) owns local persistence and refs.
 [SSH push and fetch](ssh-transfer.md) owns the authenticated exchange and
@@ -143,8 +144,9 @@ The repository handle MUST have no active transactions. Lookup MUST read
 only the receipt selected by the operation ID in one read transaction. It MUST NOT read any head or graph object or write any
 repository state. Exact match returns the original selected ID, including
 when the head has moved and the selected objects have been collected. A
-missing receipt is `not_found`, which is not proof that a push failed. A
-well-formed but different receipt is `invalid_state`; a structurally malformed
+missing receipt is `not_found` as of this read, not proof that a push failed or
+that an in-flight push will not commit. A well-formed but different receipt is
+`invalid_state`; a structurally malformed
 receipt at that key is `integrity_error`. All failures leave the output ID
 unchanged. The operation is neither publication nor a claim about the current
 head. It uses normal LMDB locking, not a filesystem read-only open.
@@ -193,12 +195,46 @@ bundle size limits. It does not merge, force, select or retry automatically,
 contact a remote, or execute the selected snapshot. See the [local workflow
 example](../../README.md#inspect-and-apply-a-fetched-tip).
 
+## Selecting and tracking a remote snapshot
+
+With any transport, use `tip` on a named source head to observe its ID, or use
+an ID already recorded by the caller. For a push from a local repository, the
+filesystem `tip` can select that source ID. `push ... --source-id ID` exports
+that immutable commit regardless of later head movement. It still requires the
+caller to set the expected **destination head** or its absence. If the commit
+cannot be exported, the command fails rather than selecting a different tip.
+
+`fetch ... --source-id ID` requires the named remote head in the captured source
+snapshot to match the selected ID. This is not a request to fetch a historical
+commit by ID. A missing head or mismatched selection fails before opening the
+local destination. The command also requires an expected **local tracking tip**
+or absence, independently of the source ID. A successful fetch updates only
+the tracking ref; the remote label is a local tracking namespace, not an address.
+The source may move again after its snapshot. A subsequent local `inspect` and
+[guarded `apply`](#guarded-local-apply) use only the receiving repository and can
+run offline regardless of the transport.
+
+For historical acknowledgment rather than source selection, `lookup-receipt`
+reads a saved exact push intent at the original receiver without the source
+repository or bundle. Receipt storage and exact retry inputs are specific to the
+receiver: [filesystem](#filesystem-sync-example), [SSH](ssh-transfer.md#commands),
+and [S3](s3-transfer.md#receipts-and-recovery).
+
 ## Filesystem sync example
 
 `examples/filesystem_sync.py` addresses existing repositories by filesystem
-path. Generic `push` and `fetch` take an explicit destination expectation and
-pass the exported bundle in memory to guarded publication or guarded tracking
-receive, respectively. They do not select an application plan or result.
+path. Generic `push` and `fetch` pass the exported bundle in memory to guarded
+publication or guarded tracking receive, respectively. They do not select an
+application plan or result.
+
+| Command | Selection |
+| --- | --- |
+| `push SOURCE SOURCE_REF DESTINATION DESTINATION_REF EXPECTED` | Export the named source head in one read snapshot. |
+| `push SOURCE DESTINATION DESTINATION_REF EXPECTED --source-id ID` | Export the exact commit ID instead of a source ref. |
+| `fetch SOURCE SOURCE_REF DESTINATION REMOTE_LABEL EXPECTED [--source-id ID]` | Export the named source head in one snapshot; if an ID is given, require the exported root to match it. |
+
+An exact fetch mismatch reports `source: invalid_state`. Without `--source-id`,
+fetch tracks the named head as observed by export without a source ID check.
 
 `tip REPOSITORY REF` prints the named head's current commit ID as lowercase
 hex. It opens without initialization and resolves the head with the core's
