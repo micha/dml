@@ -15,6 +15,7 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Repository initialization, storage keys, transactions, refs, retention, integrity, and garbage collection | [Local repository and transactions](repository.md) |
 | Binary commit bundle, disk-backed transfer file, export, atomic import, guarded push receipts, shared snapshot selection, local apply, and generic filesystem sync | [Commit transfer](transfer.md) |
 | Resumable full sync, stable pieces, manifests, external staging and versioned filesystem/SSH/S3 workflows | [Resumable full sync](full-sync.md) |
+| Incremental typed inventory, cross-snapshot/native record reuse, missing-record transport and S3 publication preflight/cache | [Incremental sync](incremental-sync.md) |
 | Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
 | Direct AWS S3 repository layout, guarded exchange, and receipt recovery | [Direct S3 push and fetch](s3-transfer.md) |
 | Exact scale request and result handoff, offline tracked publication, and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
@@ -50,7 +51,11 @@ adds exact application selection over filesystem or SSH and can publish offline
 once the result is tracked. The additive installed [full-sync-v1 workflow](full-sync.md)
 transfers complete closures larger than the legacy bundle cap using bounded
 record pieces, disk-backed native validation, new-process resume and guarded
-publication across filesystem, restricted SSH and direct AWS S3.
+publication across filesystem, restricted SSH and direct AWS S3. The separate
+[incremental profile](incremental-sync.md) negotiates missing records across
+snapshots, safely materializes matching native receiver records before network
+I/O, and preserves complete-closure validation and guarded publication on all
+three backends.
 The [public headers](../../include/dml/) define the API, and the
 [entity diagram](../lmdb-entity-diagram.html) shows the implemented storage layout.
 The [Python core binding](python.md) exposes a subset of the local C operations

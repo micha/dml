@@ -339,7 +339,7 @@ def s3_server(work):
 
 
 @contextmanager
-def ssh_server(work, peer):
+def ssh_server(work, peer, module="full_sync"):
     from smoke_ssh_loopback import keygen, ssh_quote
     sshd = shutil.which("sshd") or "/usr/sbin/sshd"
     host, member = work / "host-key", work / "member-key"
@@ -377,7 +377,7 @@ def publish(self,intent):
  return result
 full_sync.LocalEndpoint.publish=publish
 raise SystemExit(full_sync.main(["serve",sys.argv[1]]))
-''')
+'''.replace("full_sync", module))
     import shlex
     endpoint = shlex.join((sys.executable, "-IB", str(wrapper), str(peer), str(marker)))
     authorized.write_text(f"restrict,command={ssh_quote(endpoint)} {member_pub}\n")

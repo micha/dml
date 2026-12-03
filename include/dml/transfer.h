@@ -83,6 +83,17 @@ dml_status dml_repo_apply_tracking(dml_repo *repo, dml_bytes remote, dml_bytes t
                                    const dml_object_id *expected_tracking, dml_bytes head_name,
                                    const dml_object_id *expected_head, dml_error *error);
 
+/* Export one canonical DMLL frame (24-byte header plus packed record) from a
+ * caller-owned READ transaction to an exclusive fresh trusted local path.
+ * Supports datum through commit. Checks this record's encoding/type/key ID and
+ * 16-MiB packed-record bound before copying; does NOT validate its references
+ * or certify a closure. Does not end the transaction, write repository state,
+ * or imply durable transfer completion. Failure removes only its own output.
+ * Caller owns subsequent fsync, strong-hash verification and immutable staging. */
+dml_status dml_txn_export_record_file(dml_txn *txn, dml_record_type type,
+                                       const dml_object_id *id, const char *path,
+                                       dml_error *error);
+
 /* Additive disk-backed DMLL v1 transfer. Paths are trusted local C strings.
  * Export path and scratch path must not exist. Scratch is an ephemeral private
  * LMDB index (8 GiB map on 64-bit POSIX; 256 MiB on Windows or 32-bit),
@@ -115,5 +126,25 @@ dml_status dml_repo_import_file_tracking(dml_repo *repo, const char *path, const
 dml_status dml_repo_lookup_file_push_receipt(dml_repo *repo, dml_bytes operation_id, dml_bytes name,
                                             const dml_object_id *expected, const dml_object_id *root,
                                             dml_bytes stream_sha256, dml_object_id *out, dml_error *error);
+
+/* M2 incremental application receipt profile 3. The complete DMLL stream,
+ * validation, publication and resource rules are identical to file transfer;
+ * receipts never match profiles 1 or 2, even with otherwise identical intent. */
+dml_status dml_repo_import_incremental_file_expected_receipt(dml_repo *repo,
+                                                             const char *path,
+                                                             const char *scratch_path,
+                                                             dml_bytes name,
+                                                             const dml_object_id *expected,
+                                                             dml_bytes operation_id,
+                                                             dml_object_id *out,
+                                                             dml_error *error);
+dml_status dml_repo_lookup_incremental_file_push_receipt(dml_repo *repo,
+                                                        dml_bytes operation_id,
+                                                        dml_bytes name,
+                                                        const dml_object_id *expected,
+                                                        const dml_object_id *root,
+                                                        dml_bytes stream_sha256,
+                                                        dml_object_id *out,
+                                                        dml_error *error);
 
 #endif

@@ -108,14 +108,14 @@ def serve(path, map_size):
 
 
 class SSHEndpoint:
-    def __init__(self, host, config, timeout, ssh_command=("ssh",)):
+    def __init__(self, host, config, timeout, ssh_command=("ssh",), command=COMMAND):
         ssh = [*ssh_command, "-T", "-S", "none", "-a", "-x", "-e", "none",
                "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes",
                "-oPermitLocalCommand=no", "-oSessionType=default", "-oRemoteCommand=none",
                "-oStdinNull=no", "-oForkAfterAuthentication=no", "-oTunnel=no", "-oConnectionAttempts=1"]
         if config is not None:
             ssh.extend(("-F", config))
-        ssh.extend(("--", host, COMMAND))
+        ssh.extend(("--", host, command))
         try:
             self.process = subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         except OSError as error:

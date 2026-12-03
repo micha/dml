@@ -456,6 +456,14 @@ The additive [full-sync-v1 contract](../docs/spec-next/full-sync.md) is covered 
 - `native-file-transfer-boundaries`: malformed/truncated/thin/unrelated streams,
   content IDs, map exhaustion after forced dirty-page spill, rollback/reopen/retry,
   no implicit repair of damaged old history, receipt profile isolation.
+- `quint-incremental-native`: one C API call per step for every typed bounded
+  frame export, no-clobber/mode/type rejection, and exact profile-3 metadata
+  insertion, collision and historical lookup/replay after collection. Independent
+  documented byte vectors predict receipt bytes; Quint owns inventory verdicts.
+- `native-incremental-transfer-boundaries`: byte-exact typed frame export,
+  old-reader snapshot export after a concurrent GC writer commits, external file
+  survival, legitimate over-limit native records, record-local export despite a
+  missing/oversized child, corrupt requested IDs, and profile-1/2/3 isolation.
 - `full-sync-filesystem`: separate CLI processes, durable pause/resume after
   retiring the source, no early publication, tracking-only fetch, old read-snapshot
   isolation, offline inspect/apply, saved receipt after head movement/collection,
@@ -496,6 +504,56 @@ Each CLI reports Python traced peak, process VmHWM where available and externall
 sampled anonymous/RSS memory. `--extra-commits 9 --backend filesystem` doubles
 payload without increasing record size. This opt-in evidence does **not** test
 real AWS, IAM, TLS, maximum profile capacity, Windows or 32-bit large transfers.
+
+### Incremental repository sync
+
+The separate [incremental contract](../docs/spec-next/incremental-sync.md) adds:
+
+- `incremental-sync-filesystem`: new CLI processes, actual frame-body counters,
+  cold native inventory after deleting fixture-owned external cache, changed
+  snapshot push/fetch, source-independent pause/resume, same-tip no payload,
+  stale guards, tracking-only fetch, offline apply and historical receipts.
+- `incremental-sync-protocol`: lying availability, deletion/corruption after
+  probing, forged typed manifest identity, a thin stream despite native records,
+  second-parent ancestry, divergent rejection, M1/capability refusal, cache-option
+  applicability and bounded SSH inventory acknowledgment/exit failures.
+- `incremental-sync-s3`: conditional/checksum disk fixture, multi-head/receipt
+  preflight, distinct-piece HEAD dedup, warm verified control cache, missing/corrupt
+  old/other-head/historical-manifest no-repair, stale/checksum/CAS/lost-ACK cases,
+  and damaged selected source rejected despite complete native receiver reuse.
+
+The native single-C-call and boundary suites listed above cover the bounded
+record exporter and isolated profile-3 receipts. Quint judges replay observations;
+application histories do not replace native API replay. Preimplementation finite
+TLC checks are [incremental_sync_design.qnt](../spec/incremental_sync_design.qnt)
+and [incremental_s3_design.qnt](../spec/incremental_s3_design.qnt). See
+[the evidence record](../docs/incremental-sync-validation.md) for assumptions,
+negative controls and exact results.
+
+After installing the public wheel plus `s3` extra in a consumer environment,
+run from outside the source Python package with a fresh evidence directory:
+
+```sh
+(cd /tmp && "$consumer_python" -EB "$source/tests/smoke_incremental_sync.py" /tmp/dml-incremental-evidence)
+```
+
+The default first closure exceeds 64 MiB. A changed value adds six frames totaling
+1452 bytes to 45 shared frames. The installed filesystem/restricted OpenSSH/SigV4
+Boto3 loopbacks independently verify exact all-parent contents and count actual
+record body bytes both directions, including S3 PUT readback and cold old-history
+validation GETs. S3 also records **all** metadata/manifest bodies and GET/HEAD/PUT
+counts. The fixture has two heads/three receipts before the changed push. It uses
+explicit global `--manifest-cache PATH` for warm S3 publication checks and turns
+it off for the cold control comparison. Preflight's per-phase dedup assertion is
+in the focused Quint suite; total installed-operation HEAD counts include final
+validation and source checks, not just preflight.
+
+The script covers new-process interrupted push/fetch and lost piece/final replies,
+selected source changes, no early refs, cold native reuse, corrupt completions,
+S3 no-repair/source-damage rejection and metadata-only historical lookup without
+source/payload. It does not exercise real AWS/IAM/TLS, remote GC, maximum profile
+size, Windows/32-bit large transfers, or constant total RSS. Evidence is retained
+outside disposable `build/`; no unrelated data is cleaned up.
 
 ### Recorded calls
 

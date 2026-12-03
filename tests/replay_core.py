@@ -12,7 +12,7 @@ import struct
 from trace_support import Replay, inventory_diff, scan_inventory
 
 
-RECORD_TYPES = {"node": 3, "dag": 4, "tree": 5, "commit": 6}
+RECORD_TYPES = {"datum": 2, "node": 3, "dag": 4, "tree": 5, "commit": 6}
 DATUM_KINDS = {"null": 1, "i64": 3, "string": 6, "uri": 7, "list": 8, "map": 10}
 NODE_KINDS = {"literal": 1, "subdag": 2}
 TXN_MODES = {"read": 1, "write": 2}
@@ -62,6 +62,11 @@ OPERATIONS = {
     "repo_apply_tracking": Operation(("repo", "name", "name", "id", "name", "optional_id")),
     "repo_export_commit_file": Operation(("repo", "id", "path", "path"), "id"),
     "repo_export_ref_file": Operation(("repo", "name", "path", "path"), "id"),
+    "txn_export_record_file": Operation(("txn", "type", "id", "path")),
+    "repo_import_file_expected_receipt": Operation(("repo", "path", "path", "name", "optional_id", "name"), "id"),
+    "repo_import_incremental_file_expected_receipt": Operation(("repo", "path", "path", "name", "optional_id", "name"), "id"),
+    "repo_lookup_file_push_receipt": Operation(("repo", "name", "name", "optional_id", "id", "digest"), "id"),
+    "repo_lookup_incremental_file_push_receipt": Operation(("repo", "name", "name", "optional_id", "id", "digest"), "id"),
     "repo_import_file_expected": Operation(("repo", "path", "path", "name", "optional_id"), "id"),
     "repo_import_file_tracking": Operation(("repo", "path", "path", "name", "name", "optional_id"), "id"),
     "txn_collect_garbage": Operation(("txn",), "count", observes_failure=True),
@@ -256,6 +261,13 @@ class CoreHistory:
         value, count, items = "", 0, []
         if result is not NO_RESULT:
             value, count, items = self.observe_output(spec.output, out, status, result)
+        if status == "ok" and op == "txn_export_record_file":
+            with self.path(args[3]).open("rb") as stream:
+                tag, reserved, length, identifier = FRAME.unpack(stream.read(FRAME.size))
+                packed = stream.read(length)
+                if reserved or len(packed) != length or stream.read(1):
+                    raise ValueError("invalid exported record frame")
+                items = [str(tag), identifier.hex(), packed.hex()]
         if status == "ok" and op in ("repo_export_commit_file", "repo_export_ref_file"):
             with self.path(args[2]).open("rb") as stream:
                 header = stream.read(32)

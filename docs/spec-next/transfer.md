@@ -315,8 +315,47 @@ stream's SHA-256, destination head, original expectation and selected root.
 `dml_repo_lookup_file_push_receipt()` reads only that keyed receipt with the same
 historical, collision and failure rules as [legacy lookup](#read-only-push-receipt-lookup),
 but uses profile 2. The repository-global operation-ID namespace is shared:
-a profile-1 receipt cannot acknowledge a profile-2 operation, or vice versa.
-Neither profile retains graph objects. Lookup needs neither source nor stream.
+receipts cannot acknowledge another profile. No profile retains graph objects.
+Lookup needs neither source nor stream.
+
+### Native incremental inventory and receipt isolation
+
+`dml_txn_export_record_file()` exports exactly one typed frame in the DMLL
+frame layout, not a DMLL stream. It requires a caller-owned **read transaction**,
+a datum/node/DAG/tree/commit type, an object ID and a fresh trusted local output
+path. It MUST validate the requested record's envelope, encoding, type and
+key/content ID, and enforce the 16-MiB packed-record bound **before copying**.
+It MUST NOT read that record's dependencies or certify closure integrity.
+Thus a small record referencing a missing or oversized child can be exported;
+only complete [native import](#disk-backed-full-closure-transfer) certifies the
+selected closure.
+
+The call MUST create its output exclusively, preserve the exact packed bytes,
+and write the canonical 24-byte frame header. It neither ends the transaction
+nor changes repository state. A later GC writer cannot change the caller's
+read snapshot. Failure removes only a file created by that call and does not
+poison the read transaction. Null required arguments or an empty path are
+`invalid_argument`; a write transaction is `invalid_state`, an unsupported type
+is `invalid_kind`, a missing typed row is `not_found`, and an oversized row is
+`invalid_bounds`. Ordinary codec, integrity and filesystem errors are preserved.
+An existing output is `storage_error` and MUST NOT be replaced.
+
+Closing a successful file does not claim fsync durability or transfer completion.
+The [incremental application](incremental-sync.md) owns strong SHA-256/size
+agreement, durable external materialization, inventory negotiation and reuse.
+Those external files are not native records or retention roots. No repository
+write transaction is held over network I/O.
+
+`dml_repo_import_incremental_file_expected_receipt()` and
+`dml_repo_lookup_incremental_file_push_receipt()` use **DMLP profile 3**. They
+MUST retain exactly the full DMLL validation, guard, old-history no-repair,
+transactional spill, historical lookup and output rules of the profile-2 file
+operations. Profile 3 binds the same complete DMLL SHA-256 and head/expectation/
+selected ID operands, but it MUST NOT match a profile-1 or profile-2 receipt,
+even when all other operands agree. The operation-ID namespace remains shared.
+There is no native thin importer, inventory table, progress record or new graph
+entity. Tracking receive continues to use the complete DMLL tracking operation
+without receipts.
 
 ### DMLL v1 format and limits
 

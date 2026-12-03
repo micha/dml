@@ -8,6 +8,8 @@ staging, manifests and resume state. [Commit transfer](transfer.md#disk-backed-f
 owns native DMLL validation/publication and its receipt profile;
 [local repositories](repository.md) owns live LMDB objects, refs and collection.
 Legacy DMLB, filesystem, SSH and S3 commands/profiles remain unchanged.
+The separate [incremental profile](incremental-sync.md) owns cross-snapshot
+missing-record negotiation; it does not alter this M1 exact-stream contract.
 
 ## Selection and publication
 

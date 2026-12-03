@@ -70,6 +70,8 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Same, with a native profile-2 historical push receipt. |
 | `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-only receive; permits rewind/divergence, never changes a local head. |
 | `repo_lookup_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | Read-only exact profile-2 receipt lookup. Digest is exactly 32 raw SHA-256 bytes of the entire original DMLL file. |
+| `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Complete atomic DMLL guarded head receive, with an isolated native [profile-3 receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
+| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | Read-only exact profile-3 lookup; same operands as profile 2, never matches another profile. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
@@ -79,6 +81,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_tracking_ref_get(txn, remote, name)` | Local [tracking tip](repository.md#tracking-refs) commit ID. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
+| `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
 | `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_I64` (signed 64-bit integer), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` (list or tuple of datum IDs), or `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples). |
 | `datum_decode(packed)` | `(payload_bytes, kind)`; payload is canonical [packed bytes](records.md#packed-representation), not a converted Python value. |
@@ -91,9 +94,11 @@ Arguments are positional. Functions without a listed result return `None`.
 Disk-transfer paths accept `str`, `bytes` or `os.PathLike`, using the same
 filesystem conversion as `repo_open`. The scratch path must not exist and is
 removed on normal return. Names, operation IDs and raw IDs still use `bytes`;
-`expected=None` requires absence. File operations require no active repository
-transaction, and reserve their Python result bytes before calling mutating C
-operations. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
+`expected=None` requires absence. Repository-level file operations require no
+active repository transaction, and reserve their Python result bytes before
+calling mutating C operations. `txn_export_record_file` instead requires a live
+read transaction and does not end it; it accepts the same filesystem path types
+but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics.
 
 LIST members and both MAP IDs in each pair MUST be 16-byte `bytes`. The

@@ -13,6 +13,7 @@ dml_status dml_txn_spill_transfer(dml_txn *txn, dml_error *error);
  * Read only the row: NOT_FOUND means the row is absent. */
 dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
                                dml_object_id *out, dml_error *error);
+bool dml_txn_is_read(const dml_txn *txn);
 dml_status dml_txn_validate_ref_target(dml_txn *txn, const dml_object_id *id, dml_error *error);
 dml_status dml_txn_write_ref(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
                               const dml_object_id *target, bool create, dml_error *error);
@@ -28,7 +29,7 @@ typedef struct {
   const dml_object_id *expected;
   const dml_object_id *root;
   uint8_t bundle_hash[DML_SHA256_SIZE];
-  uint8_t profile; /* Zero/1: DMLB v1. 2: DMLL v1. */
+  uint8_t profile; /* Zero/1: DMLB v1. 2: full DMLL v1. 3: incremental DMLL v1. */
 } dml_push_intent;
 
 /* The caller has validated the names. Matching is read-only in either mode,

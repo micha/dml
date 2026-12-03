@@ -773,6 +773,23 @@ static PyObject *repo_import_commit_tracking(PyObject *self, PyObject *args) {
   return import_to_ref(self, capsule, bundle_obj, remote_obj, name_obj, expected_obj, NULL);
 }
 
+static PyObject *txn_export_record_file(PyObject *self, PyObject *args) {
+  PyObject *owner, *id_obj, *path;
+  int type;
+  if (!PyArg_ParseTuple(args, "OiOO:txn_export_record_file", &owner, &type, &id_obj, &path)) return NULL;
+  txn_handle *txn = get_txn(owner);
+  dml_object_id id;
+  if (txn == NULL || !read_id(id_obj, &id)) return NULL;
+  PyObject *encoded_path = NULL;
+  if (!PyUnicode_FSConverter(path, &encoded_path)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_export_record_file(txn->txn, (dml_record_type)type, &id,
+                                                PyBytes_AS_STRING(encoded_path), &error);
+  Py_DECREF(encoded_path);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
 /* Disk transfer paths use the filesystem converter, like repo_open. The
  * return allocation precedes any filesystem/repository mutation. */
 static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
@@ -782,7 +799,7 @@ static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
     if (!PyArg_ParseTuple(args, "OOOO", &owner, &selection, &path, &scratch)) return NULL;
   } else if (operation == 2) {
     if (!PyArg_ParseTuple(args, "OOOOO", &owner, &path, &scratch, &name, &expected)) return NULL;
-  } else if (operation == 3) {
+  } else if (operation == 3 || operation == 5) {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &name, &expected, &operation_id)) return NULL;
   } else {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &remote, &name, &expected)) return NULL;
@@ -809,6 +826,7 @@ static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
   else if (operation == 1) status = dml_repo_export_ref_file(repo->repo, selected_name, p, s, &root, &error);
   else if (operation == 2) status = dml_repo_import_file_expected(repo->repo, p, s, head, g, &root, &error);
   else if (operation == 3) status = dml_repo_import_file_expected_receipt(repo->repo, p, s, head, g, id, &root, &error);
+  else if (operation == 5) status = dml_repo_import_incremental_file_expected_receipt(repo->repo, p, s, head, g, id, &root, &error);
   else status = dml_repo_import_file_tracking(repo->repo, p, s, label, head, g, &root, &error);
   Py_DECREF(encoded_path); Py_DECREF(encoded_scratch);
   if (status != DML_OK) { Py_DECREF(result); return raise_status(self, status, &error); }
@@ -820,7 +838,8 @@ static PyObject *repo_export_ref_file(PyObject *self, PyObject *args) { return f
 static PyObject *repo_import_file_expected(PyObject *self, PyObject *args) { return file_transfer(self, args, 2); }
 static PyObject *repo_import_file_expected_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 3); }
 static PyObject *repo_import_file_tracking(PyObject *self, PyObject *args) { return file_transfer(self, args, 4); }
-static PyObject *repo_lookup_file_push_receipt(PyObject *self, PyObject *args) {
+static PyObject *repo_import_incremental_file_expected_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 5); }
+static PyObject *lookup_file_receipt(PyObject *self, PyObject *args, bool incremental) {
   PyObject *owner, *operation, *name, *expected, *root, *hash;
   if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &operation, &name, &expected, &root, &hash)) return NULL;
   repo_handle *repo = get_repo(owner); dml_object_id guard, selected, result;
@@ -828,9 +847,18 @@ static PyObject *repo_lookup_file_push_receipt(PyObject *self, PyObject *args) {
   if (repo == NULL || !read_bytes(operation, &id) || !read_bytes(name, &head) ||
       (expected != Py_None && !read_id(expected, &guard)) || !read_id(root, &selected) || !read_bytes(hash, &digest)) return NULL;
   dml_error error = {0};
-  dml_status status = dml_repo_lookup_file_push_receipt(repo->repo, id, head,
-    expected == Py_None ? NULL : &guard, &selected, digest, &result, &error);
+  dml_status status = incremental
+    ? dml_repo_lookup_incremental_file_push_receipt(repo->repo, id, head,
+        expected == Py_None ? NULL : &guard, &selected, digest, &result, &error)
+    : dml_repo_lookup_file_push_receipt(repo->repo, id, head,
+        expected == Py_None ? NULL : &guard, &selected, digest, &result, &error);
   return status == DML_OK ? id_bytes(&result) : raise_status(self, status, &error);
+}
+static PyObject *repo_lookup_file_push_receipt(PyObject *self, PyObject *args) {
+  return lookup_file_receipt(self, args, false);
+}
+static PyObject *repo_lookup_incremental_file_push_receipt(PyObject *self, PyObject *args) {
+  return lookup_file_receipt(self, args, true);
 }
 
 static PyObject *repo_apply_tracking(PyObject *self, PyObject *args) {
@@ -1016,6 +1044,9 @@ static PyMethodDef methods[] = {
   {"txn_lookup_node", txn_lookup_node, METH_VARARGS, NULL},
   {"repo_export_commit", repo_export_commit, METH_VARARGS, NULL},
   {"repo_export_ref", repo_export_ref, METH_VARARGS, NULL},
+  {"txn_export_record_file", txn_export_record_file, METH_VARARGS, NULL},
+  {"repo_import_incremental_file_expected_receipt", repo_import_incremental_file_expected_receipt, METH_VARARGS, NULL},
+  {"repo_lookup_incremental_file_push_receipt", repo_lookup_incremental_file_push_receipt, METH_VARARGS, NULL},
   {"repo_export_commit_file", repo_export_commit_file, METH_VARARGS, NULL},
   {"repo_export_ref_file", repo_export_ref_file, METH_VARARGS, NULL},
   {"repo_import_file_expected", repo_import_file_expected, METH_VARARGS, NULL},
@@ -1081,6 +1112,7 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       PyModule_AddIntConstant(self, "DATUM_URI", DML_DATUM_URI) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_LIST", DML_DATUM_LIST) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_MAP", DML_DATUM_MAP) < 0 ||
+      PyModule_AddIntConstant(self, "REC_DATUM", DML_REC_DATUM) < 0 ||
       PyModule_AddIntConstant(self, "REC_NODE", DML_REC_NODE) < 0 ||
       PyModule_AddIntConstant(self, "REC_DAG", DML_REC_DAG) < 0 ||
       PyModule_AddIntConstant(self, "REC_TREE", DML_REC_TREE) < 0 ||
