@@ -66,7 +66,7 @@ namespace. The value has no record envelope or padding:
 | Byte offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Profile `1`: guarded head/DMLB v1; profile `2`: guarded head/[DMLL v1](transfer.md#disk-backed-full-closure-transfer). Both use SHA-256. |
+| 4 | 1 | Profile `1`: guarded head/DMLB v1; profile `2`: guarded head/[full DMLL v1](transfer.md#disk-backed-full-closure-transfer); profile `3`: [incremental application/DMLL v1](transfer.md#native-incremental-inventory-and-receipt-isolation). All use SHA-256. |
 | 5 | 1 | Expectation tag: `0` for absent, `1` for expected commit |
 | 6 | 16 | Raw expected commit ID, or all zeros for absence |
 | 22 | 16 | Raw selected commit ID |
@@ -80,12 +80,15 @@ value is an invalid entry. Lookup of a malformed receipt at the selected
 operation ID rejects rather than treating it as absent. Integrity checks validate
 structure, not what a caller sent or whether the listed IDs still exist.
 
-The profile is part of the matched intent. The two profiles share the same
-operation-ID namespace; neither acknowledges the other. Older schema-1 libraries
-that recognize only profile 1 classify a profile-2 row as invalid metadata and
-refuse collection. The repository schema and other key families are unchanged.
-External full-sync pieces, manifests, saved intents, native scratch indexes and
-validated temporary spools are not LMDB repository entities or retention roots.
+The profile is part of the matched intent. All profiles share the same
+operation-ID namespace; no profile acknowledges another. Older schema-1 libraries
+that do not recognize a retained profile classify its row as invalid metadata
+and refuse collection. The repository schema and other key families are unchanged.
+External full-sync or incremental pieces, manifests, saved intents, native scratch
+indexes and validated temporary spools are not LMDB repository entities or
+retention roots. Incremental inventory materializes bounded native frames in a
+read snapshot; it does not add stored inventory/progress metadata or native GC
+roots. See [native inventory](transfer.md#native-incremental-inventory-and-receipt-isolation).
 
 The receiver creates at most one receipt per operation ID. There is no
 receipt expiry, pruning, deletion or overwrite API. Receipts survive head

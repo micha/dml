@@ -18,7 +18,10 @@ public Python boundary and lifetime replay, native integrity and collection
 fault checks, native transfer boundary and fault checks, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
 filesystem push, fetch, tip and guarded local apply, disk-backed DMLL native API
-replay and boundaries, new-process resumable filesystem full-sync workflows,
+replay and boundaries, new-process resumable filesystem full-sync workflows, bounded native incremental
+record export and isolated receipts, cross-snapshot native-inventory push/fetch,
+and separate incremental manifest/SSH/S3 workflow checks (including all-published
+preflight, control-cache/dedup and selected-source integrity),
 [SSH transfer application framing and publication](../tests/README.md#ssh-push-and-fetch),
 [guarded push receipts over filesystem and SSH](../tests/README.md#guarded-push-receipts),
 [direct S3 publication and recovery against a conditional-store fixture](../tests/README.md#direct-s3-push-and-fetch),
@@ -32,8 +35,9 @@ Without `--quint`, the command only compiles the C core; that does not validate
 runtime behavior. See [Quint behavior checks](../README.md#quint-behavior-checks)
 for tooling. The CI gate does not measure coverage or build the Python wheel.
 Opt-in installed large full-sync consumers and real OpenSSH/Boto3 loopback
-evidence are described in [full-sync validation](full-sync-validation.md); these
-do not establish real AWS, IAM or TLS coverage.
+evidence are described in [full-sync validation](full-sync-validation.md) and
+[incremental-sync validation](incremental-sync-validation.md); these do not
+establish real AWS, IAM or TLS coverage.
 
 The suites and coverage reports described at
 [`feasibility-complete`](https://github.com/micha/dml/tree/feasibility-complete)

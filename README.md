@@ -259,6 +259,35 @@ receipt identity, resource bounds, limits and commands, and the
 payload memory versus total RSS. This milestone does not implement
 cross-snapshot inventory/missing-record negotiation or URI-artifact transfer.
 
+### Incremental repository sync
+
+Use the separate installed `daggerml.incremental_sync` profile for **push and
+fetch across different snapshots**. It transfers only missing complete typed
+records, including reuse from native receiver objects even without a prior
+transfer cache. It still validates the complete selected all-parent closure and
+publishes atomically under the original guard; fetch remains tracking-only.
+
+```sh
+python -m daggerml.incremental_sync prepare ./local "$source_id" ./incremental-state review absent "$operation_id" \
+  --backend filesystem --repository ./peer
+python -m daggerml.incremental_sync push ./incremental-state
+python -m daggerml.incremental_sync fetch ./incremental-fetch "$source_id" ./receiver upstream review absent \
+  --backend filesystem --repository ./peer
+# Explicit original-operation recovery, not a new selection:
+python -m daggerml.incremental_sync resume ./incremental-state
+python -m daggerml.incremental_sync lookup ./incremental-state
+```
+
+SSH requires its own `dml-incremental-sync-v1` restricted endpoint/token. S3
+requires a new dedicated prefix and optional SDK, not an M1/legacy prefix.
+Optional global `--manifest-cache PATH` explicitly caches verified **S3
+publication-control manifests** across operations. S3 checks all published
+heads/receipts before uploading; missing-only record payload is **not** constant
+or sublinear inventory/control work. Cold control-manifest downloads and all
+checksum HEADs remain visible costs. See the [owning contract](docs/spec-next/incremental-sync.md)
+and [validation evidence](docs/incremental-sync-validation.md) for exact layout,
+no-repair/GC safety, operation counts, resource qualifications and limits.
+
 ### Recover a guarded push acknowledgment
 
 For filesystem and SSH pushes, choose an immutable `source_id` and a fresh

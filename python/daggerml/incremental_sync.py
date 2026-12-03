@@ -1,0 +1,456 @@
+"""Typed missing-record repository sync (filesystem, restricted OpenSSH, AWS S3)."""
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import re
+import sys
+from tempfile import TemporaryDirectory
+
+from daggerml import core
+from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
+                         Files, SyncError, checked_digest, checked_id,
+                         checked_name, encoded, file_hash, read_json, repository, require, save_json)
+from ._incremental_files import PROFILE, Manifest, capture, materialize
+
+COMMAND = PROFILE
+
+
+def validate_intent(intent):
+    require(isinstance(intent, dict), "intent", "invalid_argument")
+    base = {"profile", "action", "target", "ref", "expected", "root", "stream_sha256", "manifest_sha256"}
+    action = intent.get("action")
+    extra = {"operation_id"} if action == "push" else {"local_repository", "remote_label"}
+    require(action in ("push", "fetch") and intent.keys() == base | extra and intent["profile"] == PROFILE,
+            "intent profile/fields", "invalid_argument")
+    checked_name(intent["ref"])
+    checked_id(intent["expected"], absent=True)
+    checked_id(intent["root"])
+    checked_digest(intent["stream_sha256"])
+    checked_digest(intent["manifest_sha256"])
+    validate_target(intent["target"])
+    if action == "push":
+        checked_name(intent["operation_id"])
+    else:
+        checked_name(intent["remote_label"])
+        require(isinstance(intent["local_repository"], str) and os.path.isabs(intent["local_repository"]),
+                "local repository", "invalid_argument")
+    return intent
+
+
+def validate_target(target):
+    require(isinstance(target, dict), "target", "invalid_argument")
+    kind = target.get("backend")
+    if kind == "filesystem":
+        require(target.keys() == {"backend", "repository"} and isinstance(target["repository"], str)
+                and os.path.isabs(target["repository"]), "filesystem target", "invalid_argument")
+    elif kind == "ssh":
+        require(target.keys() == {"backend", "host"} and isinstance(target["host"], str)
+                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}", target["host"]),
+                "SSH target", "invalid_argument")
+    elif kind == "s3":
+        from .s3_transfer import _target
+        require(target.keys() == {"backend", "bucket", "prefix", "region"}, "S3 target", "invalid_argument")
+        from .s3_transfer import S3Error
+        try:
+            _target(target["bucket"], target["prefix"], target["region"])
+            require(len(target["prefix"]) <= 877, "S3 scoped key prefix", "invalid_argument")
+        except S3Error as error:
+            raise SyncError(error.status, "S3 target") from error
+    else:
+        raise SyncError("unsupported_profile", "target")
+    return target
+
+
+def native_capability():
+    require(all(hasattr(core, name) for name in (
+        "repo_export_commit_file", "repo_export_ref_file", "repo_import_file_expected_receipt",
+        "repo_import_file_tracking", "txn_export_record_file",
+        "repo_import_incremental_file_expected_receipt", "repo_lookup_incremental_file_push_receipt")),
+            "native capability", "unsupported_profile")
+
+
+def capabilities(identity):
+    return {"profile": PROFILE, "inventory_scope": "typed-sha256", "identity": identity, "piece_max": PIECE_MAX,
+            "manifest_max": MANIFEST_MAX, "count_max": COUNT_MAX, "total_max": TOTAL_MAX}
+
+
+def check_capabilities(caps):
+    require(isinstance(caps, dict) and isinstance(caps.get("identity"), str), "capabilities", "unsupported_profile")
+    checked_digest(caps["identity"])
+    require(caps == capabilities(caps["identity"]), "capabilities", "unsupported_profile")
+    return caps
+
+
+def receiver_identity(path):
+    path = Path(path).resolve(strict=True)
+    stat = (path / "data.mdb").stat()
+    return hashlib.sha256(encoded([str(path), stat.st_dev, stat.st_ino])).hexdigest()
+
+
+class LocalEndpoint:
+    def __init__(self, path, map_size=MAP_SIZE):
+        self.path = Path(path).resolve(strict=True)
+        self.map_size = map_size
+        self.files = Files(self.path / ".dml-incremental-sync-v1")
+        self.scope = None
+
+    def set_scope(self, stream_hash):
+        self.scope = checked_digest(stream_hash)
+
+    def scoped_files(self, kind):
+        require(kind in ("pieces", "manifests"), "file kind", "invalid_argument")
+        return self.files
+
+    def capabilities(self):
+        native_capability()
+        with repository(self.path, self.map_size):
+            pass
+        return capabilities(receiver_identity(self.path))
+
+    def has(self, kind, digest, size=None):
+        return self.scoped_files(kind).has(kind, digest, size)
+
+    def put(self, kind, digest, size, stream):
+        self.scoped_files(kind).put(kind, digest, size, stream)
+
+    def get(self, kind, digest, stream, size=None):
+        return self.scoped_files(kind).get(kind, digest, stream, size)
+
+    def select(self, ref, root):
+        checked_name(ref)
+        manifest = capture(self.path, checked_id(root), self.files, self.map_size, ref)
+        self.set_scope(manifest.stream_hash)
+        return {"manifest_sha256": manifest.digest, "root": manifest.root,
+                "stream_sha256": manifest.stream_hash}
+
+    def preflight(self, intent):
+        # External staging cannot repair native published rows; final native
+        # publication validates that old closure before any object insertion.
+        validate_intent(intent)
+
+    def inventory(self, digest):
+        manifest = Manifest(self.files.path("manifests", digest), digest)
+        materialize(self.path, self.files, manifest, self.map_size)
+
+    def tip(self, ref):
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_READ)
+            try:
+                return core.txn_ref_get(txn, checked_name(ref).encode("ascii")).hex()
+            finally:
+                core.txn_abort(txn)
+
+    def lookup(self, intent):
+        validate_intent(intent)
+        require(intent["action"] == "push", "lookup action", "invalid_argument")
+        with repository(self.path, self.map_size) as repo:
+            return core.repo_lookup_incremental_file_push_receipt(
+                repo, intent["operation_id"].encode("ascii"), intent["ref"].encode("ascii"),
+                checked_id(intent["expected"], absent=True), checked_id(intent["root"]),
+                bytes.fromhex(intent["stream_sha256"])).hex()
+
+    def publish(self, intent):
+        validate_intent(intent)
+        require(intent["action"] == "push", "publish action", "invalid_argument")
+        try:
+            return self.lookup(intent)
+        except core.Error as error:
+            if error.args[0] != "not_found":
+                raise
+        manifest = Manifest(self.files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
+        manifest.check_intent(intent)
+        with TemporaryDirectory(prefix=".publish-", dir=self.files.directory) as tmp:
+            stream = Path(tmp) / "input.dmll"
+            # Publication never trusts a prior session's selected scope.
+            self.set_scope(intent["stream_sha256"])
+            manifest.assemble(self.scoped_files("pieces"), stream)
+            with repository(self.path, self.map_size) as repo:
+                return core.repo_import_incremental_file_expected_receipt(
+                    repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
+                    checked_id(intent["expected"], absent=True), intent["operation_id"].encode("ascii")).hex()
+
+
+def save_state(state, intent):
+    validate_intent(intent)
+    save_json(Path(state) / "intent.json", intent)
+    save_json(Path(state) / "seal.json", {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest()})
+
+
+def load_state(state):
+    intent = validate_intent(read_json(Path(state) / "intent.json"))
+    seal = read_json(Path(state) / "seal.json")
+    require(seal == {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest()}, "changed saved intent", "invalid_state")
+    return intent
+
+
+def bind_state(state, intent, caps, destination_identity=None):
+    check_capabilities(caps)
+    expected = {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest(),
+                "receiver_identity": caps["identity"], "destination_identity": destination_identity}
+    path = Path(state) / "binding.json"
+    if path.exists():
+        require(read_json(path) == expected, "resume identity/intent", "invalid_state")
+    else:
+        save_json(path, expected)
+
+
+@contextmanager
+def endpoint(target, args, cache=None):
+    validate_target(target)
+    manifest_cache = getattr(args, "manifest_cache", None)
+    require(manifest_cache is None or target["backend"] == "s3", "manifest cache requires S3", "invalid_argument")
+    if target["backend"] == "filesystem":
+        yield LocalEndpoint(target["repository"], args.map_size)
+    elif target["backend"] == "ssh":
+        from ._incremental_ssh import SSHEndpoint
+        with SSHEndpoint(target["host"], args.ssh_config, args.timeout) as remote:
+            yield remote
+    else:
+        from ._incremental_s3 import S3Endpoint
+        from .s3_transfer import S3Error
+        try:
+            yield S3Endpoint(target["bucket"], target["prefix"], target["region"], args.map_size, cache,
+                             manifest_cache=manifest_cache)
+        except S3Error as error:
+            raise SyncError(error.status, "S3") from error
+
+
+def _manifest_from_remote(remote, digest, files):
+    if not files.has("manifests", digest):
+        files.directory.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".manifest-", dir=files.directory) as tmp:
+            path = Path(tmp) / "manifest"
+            with path.open("wb") as out:
+                remote.get("manifests", digest, out)
+            actual, size = file_hash(path, MANIFEST_MAX)
+            require(actual == digest, "manifest digest")
+            with path.open("rb") as source:
+                files.put("manifests", digest, size, source)
+    return Manifest(files.path("manifests", digest), digest)
+
+
+def _copy_push(remote, files, manifest, budget=None):
+    remote.set_scope(manifest.stream_hash)
+    # Manifest negotiation is bounded/disk-backed. Native inventory copies
+    # durable verified frames and ends its read snapshot BEFORE this reply.
+    if not remote.has("manifests", manifest.digest, manifest.size):
+        with manifest.path.open("rb") as source:
+            remote.put("manifests", manifest.digest, manifest.size, source)
+    remote.inventory(manifest.digest)
+    sent = 0
+    for digest, size in manifest.rows():
+        require(files.has("pieces", digest, size), "local capture")
+        if remote.has("pieces", digest, size):
+            continue
+        if budget is not None and sent >= budget:
+            raise SyncError("paused", "piece budget (resume with the same state)")
+        with files.path("pieces", digest).open("rb") as source:
+            remote.put("pieces", digest, size, source)
+        sent += 1
+    if not remote.has("manifests", manifest.digest, manifest.size):
+        with manifest.path.open("rb") as source:
+            remote.put("manifests", manifest.digest, manifest.size, source)
+
+
+def _copy_fetch(remote, files, manifest, budget=None):
+    remote.set_scope(manifest.stream_hash)
+    received = 0
+    for digest, size in manifest.rows():
+        if files.has("pieces", digest, size):
+            continue
+        if budget is not None and received >= budget:
+            raise SyncError("paused", "piece budget (resume with the same state)")
+        with TemporaryDirectory(prefix=".receive-", dir=files.directory) as tmp:
+            path = Path(tmp) / "piece"
+            with path.open("wb") as out:
+                remote.get("pieces", digest, out, size)
+            with path.open("rb") as source:
+                files.put("pieces", digest, size, source)
+        received += 1
+
+
+def resume(state, args, lookup=False):
+    native_capability()
+    intent = load_state(state)
+    files = Files(Path(state) / "data")
+    with endpoint(intent["target"], args, files) as remote:
+        caps = remote.capabilities()  # Refuse incompatible endpoints before any remote mutation.
+        dest_identity = None
+        if intent["action"] == "fetch":
+            require(not lookup, "lookup requires push", "invalid_argument")
+            local = LocalEndpoint(intent["local_repository"], args.map_size)
+            dest_identity = local.capabilities()["identity"]
+        bind_state(state, intent, caps, dest_identity)
+        if lookup:
+            return remote.lookup(intent)
+        if intent["action"] == "push":
+            # Explicit retry may acknowledge historical publication without any
+            # source capture, current head or graph read. No auto-resubmission
+            # follows an ambiguous final reply.
+            try:
+                return remote.lookup(intent)
+            except core.Error as error:
+                if error.args[0] != "not_found":
+                    raise
+            except SyncError as error:
+                if error.status != "not_found":
+                    raise
+            manifest = Manifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
+            manifest.check_intent(intent)
+            remote.preflight(intent)
+            _copy_push(remote, files, manifest, args.piece_budget)
+            return remote.publish(intent)
+        manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
+        manifest.check_intent(intent)
+        materialize(intent["local_repository"], files, manifest, args.map_size)
+        _copy_fetch(remote, files, manifest, args.piece_budget)
+        # Native/local reuse must not conceal missing or corrupt selected
+        # source staging. This is control/checksum I/O, never old body GETs.
+        require(remote.has("manifests", manifest.digest, manifest.size), "missing selected source manifest")
+        for digest, size in manifest.rows():
+            require(remote.has("pieces", digest, size), "missing selected source piece")
+    # No network activity while the native destination write transaction exists.
+    with TemporaryDirectory(prefix=".import-", dir=state) as tmp:
+        stream = Path(tmp) / "input.dmll"
+        manifest.assemble(files, stream)
+        with repository(intent["local_repository"], args.map_size) as repo:
+            return core.repo_import_file_tracking(
+                repo, stream, Path(tmp) / "scratch", intent["remote_label"].encode("ascii"),
+                intent["ref"].encode("ascii"), checked_id(intent["expected"], absent=True)).hex()
+
+
+def target_arguments(command):
+    command.add_argument("--backend", choices=("filesystem", "ssh", "s3"), required=True)
+    command.add_argument("--repository", help="filesystem remote's existing repository")
+    command.add_argument("--host", help="SSH alias; identity, port and user belong in trusted SSH configuration")
+    command.add_argument("--bucket")
+    command.add_argument("--prefix")
+    command.add_argument("--region")
+
+
+def target_from_args(args):
+    values = {name: getattr(args, name) for name in ("repository", "host", "bucket", "prefix", "region")}
+    used = {"filesystem": {"repository"}, "ssh": {"host"}, "s3": {"bucket", "prefix", "region"}}[args.backend]
+    require(all((value is not None) == (name in used) for name, value in values.items()),
+            "target fields", "invalid_argument")
+    target = {"backend": args.backend, **{name: values[name] for name in used}}
+    if args.backend == "filesystem":
+        target["repository"] = str(Path(target["repository"]).resolve(strict=True))
+    return validate_target(target)
+
+
+def id_text(text):
+    if re.fullmatch(r"[0-9a-fA-F]{32}", text):
+        return text.lower()
+    raise argparse.ArgumentTypeError("expected a 32-digit hexadecimal commit ID")
+
+
+def expectation(text):
+    return None if text == "absent" else id_text(text)
+
+
+def positive(text):
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--map-size", type=positive, default=MAP_SIZE,
+                        help=f"explicit local LMDB map capacity in bytes (default {MAP_SIZE}; no auto-growth)")
+    parser.add_argument("--ssh-config", help="trusted runtime OpenSSH config; never copied into saved intent")
+    from .ssh_transfer import _timeout
+    parser.add_argument("--timeout", type=_timeout, default=120.0)
+    parser.add_argument("--piece-budget", type=positive, help="pause after at most this many new payload pieces")
+    parser.add_argument("--manifest-cache", help="explicit S3-only verified control-manifest cache; not saved intent or authority")
+    commands = parser.add_subparsers(dest="command", required=True)
+    prepare = commands.add_parser("prepare", help="capture immutable source and save exact push intent offline")
+    prepare.add_argument("source")
+    prepare.add_argument("source_id", type=id_text)
+    prepare.add_argument("state")
+    prepare.add_argument("ref")
+    prepare.add_argument("expected", type=expectation)
+    prepare.add_argument("operation_id")
+    target_arguments(prepare)
+    fetch = commands.add_parser("fetch", help="capture selected remote head, then receive only a local tracking ref")
+    fetch.add_argument("state")
+    fetch.add_argument("source_id", type=id_text)
+    fetch.add_argument("local_repository")
+    fetch.add_argument("remote_label")
+    fetch.add_argument("ref")
+    fetch.add_argument("expected", type=expectation)
+    target_arguments(fetch)
+    for name in ("push", "resume", "lookup"):
+        commands.add_parser(name).add_argument("state")
+    tip = commands.add_parser("tip", help="observe a remote head ID, not a reservation or closure scan")
+    tip.add_argument("ref")
+    target_arguments(tip)
+    serve = commands.add_parser("serve", help="restricted fixed-repository incremental-sync-v1 SSH endpoint")
+    serve.add_argument("repository")
+    args = parser.parse_args(argv)
+    try:
+        native_capability()
+        if args.command == "serve":
+            require(args.manifest_cache is None, "manifest cache requires S3", "invalid_argument")
+            from ._incremental_ssh import serve
+            serve(args.repository, args.map_size)
+            return 0
+        if args.command == "prepare":
+            target = target_from_args(args)
+            require(args.manifest_cache is None or target["backend"] == "s3", "manifest cache requires S3", "invalid_argument")
+            checked_name(args.ref)
+            checked_name(args.operation_id)
+            state = Path(args.state)
+            state.mkdir()
+            manifest = capture(args.source, checked_id(args.source_id), Files(state / "data"), args.map_size)
+            intent = {"profile": PROFILE, "action": "push", "target": target, "ref": args.ref,
+                      "expected": args.expected, "root": manifest.root, "stream_sha256": manifest.stream_hash,
+                      "manifest_sha256": manifest.digest, "operation_id": args.operation_id}
+            save_state(state, intent)
+            result = manifest.root
+        elif args.command == "fetch":
+            target = target_from_args(args)
+            require(args.manifest_cache is None or target["backend"] == "s3", "manifest cache requires S3", "invalid_argument")
+            checked_name(args.ref)
+            checked_name(args.remote_label)
+            state = Path(args.state)
+            state.mkdir()
+            with endpoint(target, args) as remote:
+                caps = remote.capabilities()
+                check_capabilities(caps)
+                selection = remote.select(args.ref, args.source_id)
+                require(selection["root"] == args.source_id, "source", "invalid_state")
+                intent = {"profile": PROFILE, "action": "fetch", "target": target, "ref": args.ref,
+                          "expected": args.expected, **selection,
+                          "local_repository": str(Path(args.local_repository).resolve(strict=True)),
+                          "remote_label": args.remote_label}
+                save_state(state, intent)
+                local = LocalEndpoint(intent["local_repository"], args.map_size)
+                bind_state(state, intent, caps, local.capabilities()["identity"])
+            result = resume(state, args)
+        elif args.command == "tip":
+            with endpoint(target_from_args(args), args) as remote:
+                caps = remote.capabilities()
+                check_capabilities(caps)
+                result = remote.tip(args.ref)
+        else:
+            if args.command == "push":
+                require(load_state(args.state)["action"] == "push", "push state", "invalid_argument")
+            result = resume(args.state, args, lookup=args.command == "lookup")
+        print(result)
+    except core.Error as error:
+        print(f"repository: {error.args[0]}", file=sys.stderr)
+        return 1
+    except (SyncError, OSError, ValueError, UnicodeError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
