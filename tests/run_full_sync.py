@@ -9,17 +9,30 @@ import sys
 from tempfile import TemporaryDirectory
 
 from daggerml import core
+from daggerml._sync_files import MAP_SIZE
 from recorded_call_fixtures import literal, put
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 
+_open_repositories = set()
+
+
 @contextmanager
 def repo(path, create=False):
-    handle = core.repo_open(path, create)
+    physical = Path(path).resolve()
+    if physical in _open_repositories:
+        raise ValueError("fixture must not open one physical repository twice in this process")
+    # Concurrent readers/writers use the same explicit map capacity. In
+    # particular, Windows LMDB must not resize beneath an existing mapping.
+    handle = core.repo_open(path, create, MAP_SIZE)
+    _open_repositories.add(physical)
     try:
         yield handle
     finally:
-        core.repo_close(handle)
+        try:
+            core.repo_close(handle)
+        finally:
+            _open_repositories.remove(physical)
 
 
 def seed(source):
@@ -91,22 +104,32 @@ def run(directory, scanner, example):
         return {piece.name: (piece.stat().st_ino, piece.stat().st_mtime_ns, piece.stat().st_size)
                 for piece in path.glob("*") if piece.is_file() and not piece.name.startswith(".")}
 
-    def observe(label, command, snapshot=None, completed=None):
+    def observe(label, command, snapshot=False, completed=None):
         before = inventory()
-        child = subprocess.run([sys.executable, "-B", *map(str, command)], capture_output=True,
-                               text=True, encoding="utf-8", timeout=60)
+        old_review = "unobserved"
+        argv = [sys.executable, "-B", *map(str, command)]
+        if snapshot:
+            # Keep one old reader across the child's publication, then close
+            # it before opening a current view in this process. Two MDB_envs
+            # for one physical repository in one process are unsupported.
+            with repo(remote) as reader:
+                old = core.txn_begin(reader, core.TXN_READ)
+                try:
+                    child = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                    try:
+                        old_review = alias(core.txn_ref_get(old, b"review"))
+                    except core.Error as error:
+                        old_review = error.args[0]
+                finally:
+                    core.txn_abort(old)
+        else:
+            child = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=60)
         output = child.stdout.strip()
         for identifier, name in aliases.items():
             output = output.replace(identifier, name)
         fields = child.stderr.strip().split(": ")
         status = (fields[1] if fields[0] in ("apply", "inspect", "repository") and len(fields) > 1
                   else fields[-1]) if child.stderr.strip() else ""
-        old_review = "unobserved"
-        if snapshot is not None:
-            try:
-                old_review = alias(core.txn_ref_get(snapshot, b"review"))
-            except core.Error as error:
-                old_review = error.args[0]
         first_pieces, next_pieces = scoped_pieces(state), scoped_pieces(next_state)
         rows.append({"label": label, "code": child.returncode, "output": output.replace("\n", "|"),
                      "snapshotReview": old_review,
@@ -124,12 +147,7 @@ def run(directory, scanner, example):
     observe("prepare", [*full, "prepare", source, ids["merge"].hex(), state, "review", "absent", "operation-1", *target])
     observe("paused", [*full, "--piece-budget", "2", "push", state])
     source.rename(directory / "retired-source")
-    with repo(remote) as reader:
-        snapshot = core.txn_begin(reader, core.TXN_READ)
-        try:
-            observe("resumed", [*full, "resume", state], snapshot)
-        finally:
-            core.txn_abort(snapshot)
+    observe("resumed", [*full, "resume", state], snapshot=True)
     observe("next-prepare", [*full, "prepare", directory / "retired-source", ids["next"].hex(),
                              next_state, "review-next", "absent", "operation-2", *target])
     observe("next-paused", [*full, "--piece-budget", "2", "push", next_state])
