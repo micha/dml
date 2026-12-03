@@ -270,6 +270,91 @@ repository itself could not be found. Receipt absence does not prove failure.
 See the [filesystem walkthrough](../../README.md#push-and-fetch-between-filesystem-repositories)
 for sync commands and the separate local inspect and apply step.
 
+## Disk-backed full-closure transfer
+
+The additive `*_file` APIs use **DMLL v1**, not DMLB. The legacy bundle APIs,
+64-MiB limit, bytes, digests, and receipt profile are unchanged. The installed
+[full-sync application](full-sync.md) owns pieces, manifests, saved intents,
+resume and transport negotiation; these are not native repository records.
+
+`dml_repo_export_commit_file()` and `dml_repo_export_ref_file()` MUST capture
+the selected commit's complete typed closure, including every parent, in one
+source read transaction. They return its ID and create a dependency-first file
+exclusively; an existing output MUST NOT be replaced. Export is deterministic
+for unchanged input with this exporter. Failure removes an output created by
+that call, leaves the ID output unchanged, and does not change repository state.
+An absent source ref is `not_found`; missing objects under a selected ref are
+`integrity_error`.
+
+The caller supplies a trusted local output/input path and a **fresh, nonexisting
+scratch file path**. The native scratch LMDB uses a private no-lock environment
+with an 8-GiB virtual map on 64-bit POSIX platforms, or 256 MiB on Windows
+and 32-bit platforms. Windows can reserve the map capacity on disk; the smaller
+scratch capacity can reject inputs with `map_full` before the encoded limits.
+Its fixed-size typed index and iterative traversal stack reside on disk, not in
+closure-sized heap arrays. The scratch file is removed on return; process death
+may leave it behind. The caller owns external temporary-state cleanup. The core
+does not hold a write transaction during network I/O or export.
+
+`dml_repo_import_file_expected()` and `dml_repo_import_file_tracking()` MUST
+validate the entire file and exact selected closure before receiving. Validation
+rejects duplicate, unrelated, missing, mistyped or misordered frames even when
+the destination already contains their objects. Validated record bytes are
+copied to a private temporary spool, so later input-file mutation cannot change
+what is inserted. One receiver write transaction then applies the corresponding
+[head](#guarded-publication) or [tracking](#guarded-tracking-receive) guard,
+checks the required old closure against the stream **before any insertion**,
+and inserts objects and updates only the selected ref atomically. Same-tip and
+failure behavior match the corresponding bundle operation. Old history MUST
+NOT be repaired implicitly. All APIs require no active repository transaction;
+ID output slots change only on success.
+
+`dml_repo_import_file_expected_receipt()` additionally records a **DMLP profile
+2** receipt in that same transaction. Its intent binds the exact whole DMLL
+stream's SHA-256, destination head, original expectation and selected root.
+`dml_repo_lookup_file_push_receipt()` reads only that keyed receipt with the same
+historical, collision and failure rules as [legacy lookup](#read-only-push-receipt-lookup),
+but uses profile 2. The repository-global operation-ID namespace is shared:
+a profile-1 receipt cannot acknowledge a profile-2 operation, or vice versa.
+Neither profile retains graph objects. Lookup needs neither source nor stream.
+
+### DMLL v1 format and limits
+
+Integers are unsigned little-endian. The 32-byte header contains ASCII `DMLL`
+at offset 0, version `1` as four bytes at offset 4, the raw 16-byte root commit
+ID at offset 8, and an eight-byte nonzero frame count at offset 24. Exactly that
+many frames follow, using the [DMLB frame layout](#binary-format-version-1).
+There is no trailing data; dependencies precede their users and the selected
+root commit is last.
+
+Both directions enforce at most **16,777,216 frames**, **16 MiB per packed
+record**, and **1 TiB total encoded bytes**, including headers. Scratch or
+repository capacity can reject smaller inputs with `map_full`; disk/file failures
+are `storage_error`. Reopening the receiver with a larger explicit map and
+retrying does not relax the saved expectation. Existing path errors are
+`storage_error`; null required arguments are `invalid_argument`. Framing, packed
+record, ID, closure and guard failures use the corresponding DMLB statuses below.
+
+Transfer-owned heap buffers and disk-index operations are bounded independently
+of total payload bytes; import uses one 16-MiB record buffer plus bounded
+per-record decoding/hash work. This is **not a constant-RSS or constant-disk
+promise**: mapped page cache, source/destination maps, protected LMDB pages,
+engine spill-ID bookkeeping and concurrent calls have separate costs. After each
+file-receiver object insertion, an internal adapter to the pinned LMDB engine
+forces its existing spill algorithm to write eligible **unpublished** dirty
+pages. This bounds buffered dirty payload to one record rather than accumulating
+the whole transfer; it does not use `MDB_WRITEMAP`, insert dummy objects, commit
+an intermediate batch, or weaken rollback. LMDB spill-ID metadata can grow with
+the transaction's object count. Legacy bundle receivers do not invoke this
+adapter. The adapter is coupled to the exact LMDB version pinned by
+`subprojects/lmdb.wrap`; an LMDB upgrade requires independent review of its
+private spill interfaces/estimator, dirty-payload bound and rollback/snapshot
+regressions, even if the adapter still compiles. Import spools the whole
+validated payload on disk and commits the complete insertion as one transaction. No
+benchmark establishes the maximum count or 1-TiB limit as practical capacity.
+[Local apply](#guarded-local-apply) and integrity/collection retain their existing
+closure-sized metadata indexes; they do not materialize a transfer payload.
+
 ## Binary format version 1
 
 All integer fields are unsigned little-endian. IDs are the 16 raw bytes of the

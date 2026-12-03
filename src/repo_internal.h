@@ -5,6 +5,9 @@
 #include "sha256.h"
 
 dml_status dml_repo_transfer_ready(dml_repo *repo, dml_error *error);
+/* Spill unpublished dirty payload pages through the pinned LMDB adapter.
+ * Only the new file receiver calls this; it does not commit a transaction. */
+dml_status dml_txn_spill_transfer(dml_txn *txn, dml_error *error);
 
 /* NULL remote selects a head; otherwise the pair selects a tracking ref.
  * Read only the row: NOT_FOUND means the row is absent. */
@@ -25,6 +28,7 @@ typedef struct {
   const dml_object_id *expected;
   const dml_object_id *root;
   uint8_t bundle_hash[DML_SHA256_SIZE];
+  uint8_t profile; /* Zero/1: DMLB v1. 2: DMLL v1. */
 } dml_push_intent;
 
 /* The caller has validated the names. Matching is read-only in either mode,

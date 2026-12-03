@@ -44,6 +44,7 @@ libdml = static_library(
     'src/sha256.c',
     'src/text.c',
     'src/transfer.c',
+    'src/transfer_file.c',
     'src/uri.c',
   ),
   include_directories: dml_inc,
@@ -150,6 +151,16 @@ if get_option('quint_tests')
     )
   endforeach
 
+  test(
+    'quint-file-transfer', python,
+    args: ['-B', trace_interpreter, quint.full_path(), private_python_core, lmdb_inventory,
+           files('spec/file_transfer_histories.qnt', 'spec/file_transfer_rules.qnt'),
+           '--quint-module', files('spec/transfer_histories.qnt'),
+           '--quint-module', files('spec/transfer_rules.qnt'),
+           '--quint-module', files('spec/transfer_fixture.qnt')] + quint_args,
+    timeout: replay_timeout,
+  )
+
   # Instrument the test copies only, never the installed library.
   fault_header = meson.current_source_dir() / 'tests/fault_allocators.h'
   force_fault_header = ['-include', fault_header]
@@ -181,6 +192,22 @@ with tempfile.TemporaryDirectory() as tmp:
 ''', repo_check],
   )
 
+  transfer_file_boundaries = executable(
+    'transfer_file_boundaries', 'tests/transfer_file_boundaries.c',
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+  )
+  test(
+    'native-file-transfer-boundaries', python,
+    args: ['-c', '''
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run([sys.argv[1], Path(tmp)], check=True)
+''', transfer_file_boundaries],
+  )
+
   transfer_boundaries = executable(
     'transfer_boundaries', 'tests/transfer_boundaries.c',
     dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
@@ -210,6 +237,24 @@ with tempfile.TemporaryDirectory() as tmp:
     'provenance-handoff', python,
     args: ['-B', files('tests/run_provenance_handoff.py'), quint.full_path(), provenance_handoff, handoff_fixture,
            files('spec/handoff_histories.qnt', 'spec/handoff_rules.qnt')] + quint_args,
+    timeout: replay_timeout,
+  )
+
+  test(
+    'full-sync-protocol', python,
+    args: ['-B', files('tests/run_full_sync_protocol.py'), quint.full_path(),
+           files('spec/full_sync_protocol_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
+  test(
+    'full-sync-filesystem', python,
+    args: ['-B', files('tests/run_full_sync.py'), quint.full_path(), lmdb_inventory,
+           files('examples/filesystem_sync.py', 'spec/full_sync_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
     timeout: replay_timeout,
   )
 

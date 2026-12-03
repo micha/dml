@@ -13,7 +13,8 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Datum kinds, canonical records, content identity, buffers, and errors | [Records and datums](records.md) |
 | Nodes, DAGs, trees, commits, names, and borrowed views | [Snapshot and history objects](objects.md) |
 | Repository initialization, storage keys, transactions, refs, retention, integrity, and garbage collection | [Local repository and transactions](repository.md) |
-| Binary commit bundle, export, atomic import, guarded push receipts, shared snapshot selection, local apply, and generic filesystem sync | [Commit transfer](transfer.md) |
+| Binary commit bundle, disk-backed transfer file, export, atomic import, guarded push receipts, shared snapshot selection, local apply, and generic filesystem sync | [Commit transfer](transfer.md) |
+| Resumable full sync, stable pieces, manifests, external staging and versioned filesystem/SSH/S3 workflows | [Resumable full sync](full-sync.md) |
 | Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
 | Direct AWS S3 repository layout, guarded exchange, and receipt recovery | [Direct S3 push and fetch](s3-transfer.md) |
 | Exact scale request and result handoff, offline tracked publication, and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
@@ -46,7 +47,10 @@ with its own historical receipts and read-only recovery. All three share an
 A separate [guarded local apply](transfer.md#guarded-local-apply) can fast-forward
 a head to an explicitly inspected tracking tip. The [tracked scale example](recorded-scale-transfer.md)
 adds exact application selection over filesystem or SSH and can publish offline
-once the result is tracked.
+once the result is tracked. The additive installed [full-sync-v1 workflow](full-sync.md)
+transfers complete closures larger than the legacy bundle cap using bounded
+record pieces, disk-backed native validation, new-process resume and guarded
+publication across filesystem, restricted SSH and direct AWS S3.
 The [public headers](../../include/dml/) define the API, and the
 [entity diagram](../lmdb-entity-diagram.html) shows the implemented storage layout.
 The [Python core binding](python.md) exposes a subset of the local C operations

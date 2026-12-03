@@ -64,6 +64,12 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_commit_expected_receipt(repo, bundle, name, expected, operation_id)` | [Receipted guarded publication](transfer.md#receipted-guarded-publication). The operation ID is name-profile `bytes`. Returns the selected root commit ID after publication or matching receipt replay; this does not report the current head. |
 | `repo_lookup_push_receipt(repo, operation_id, ref_name, expected, root, bundle_sha256)` | [Read-only push receipt lookup](transfer.md#read-only-push-receipt-lookup). `operation_id` and `ref_name` are name-profile `bytes`; `expected` is a commit ID or `None` for original absence. `bundle_sha256` is exactly 32 raw bytes, not hex. Returns the original `root` as `bytes` on exact match, or raises the corresponding native-status exception. |
 | `repo_import_commit_tracking(repo, bundle, remote, name, expected)` | Imported root commit ID from [guarded tracking receive](transfer.md#guarded-tracking-receive). `expected` is the existing tracking tip ID or `None` to require absence. |
+| `repo_export_commit_file(repo, root, path, scratch_path)` | [Disk-backed DMLL export](transfer.md#disk-backed-full-closure-transfer). Exclusively creates `path`; returns the selected root ID. |
+| `repo_export_ref_file(repo, name, path, scratch_path)` | Selects and exports the head in one source read snapshot; returns its root ID. |
+| `repo_import_file_expected(repo, path, scratch_path, name, expected)` | Atomic DMLL guarded head receive; returns the root ID. |
+| `repo_import_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Same, with a native profile-2 historical push receipt. |
+| `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-only receive; permits rewind/divergence, never changes a local head. |
+| `repo_lookup_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | Read-only exact profile-2 receipt lookup. Digest is exactly 32 raw SHA-256 bytes of the entire original DMLL file. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
@@ -81,6 +87,14 @@ Arguments are positional. Functions without a listed result return `None`.
 | `object_decode(packed)` | `(view, reference_id, count)`; reference and count follow [`dml_object_view`](../../include/dml/object.h). |
 | `object_view_entry(view, index)` | `(dag_id, name)` for a tree; index is zero-based. |
 | `object_view_parent(view, index)` | Parent commit ID for a commit; index is zero-based. |
+
+Disk-transfer paths accept `str`, `bytes` or `os.PathLike`, using the same
+filesystem conversion as `repo_open`. The scratch path must not exist and is
+removed on normal return. Names, operation IDs and raw IDs still use `bytes`;
+`expected=None` requires absence. File operations require no active repository
+transaction, and reserve their Python result bytes before calling mutating C
+operations. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
+apply; these functions do not add Python network or resume semantics.
 
 LIST members and both MAP IDs in each pair MUST be 16-byte `bytes`. The
 [C encoder](records.md#datum-model) preserves LIST order, sorts MAP keys, and
