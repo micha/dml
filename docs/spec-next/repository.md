@@ -49,7 +49,12 @@ push receipts it does not recognize, but treats those rows as unknown keys
 and refuses garbage collection. Do not downgrade after using these features.
 
 The default map size is 64 MiB. A nonzero configured size below 1 MiB is rejected.
-The API exposes no automatic map-growth operation.
+The API exposes no automatic map-growth operation. On Windows, opening a normal
+writable environment can size its file to the configured map capacity. Changing
+that capacity while another opener has a mapped view can fail with
+`storage_error`; coordinate explicit capacity across concurrent openers and close
+other views before resizing. A read transaction does not make the environment
+open filesystem-read-only.
 
 ## Push receipt metadata
 

@@ -125,6 +125,18 @@ Evidence includes:
   large consumer was repeated after centralizing the 877-byte scoped-key
   prefix guard, which rejects before SDK setup and leaves legacy limits intact.
 
+The first hosted Windows run passed the new native/protocol suites but failed
+its filesystem observation fixture: the harness held an old environment while
+opening a second environment for the same file in the same process, and used
+inconsistent map capacities. The fixture now uses one explicit capacity, retains
+its old reader across the child commit, observes that old snapshot, then closes
+it before current-view readbacks. The old-snapshot/new-publication Quint
+assertions and Windows coverage are unchanged. Installed application paths were
+independently inspected: they open source/destination handles sequentially and
+do not reproduce the harness's dual-open lifetime violation. Windows concurrent
+openers must coordinate capacity rather than resize an actively mapped file.
+The failed job/log is preserved; hosted rerun conclusions belong to the PR.
+
 The separate legacy installed OpenSSH and SDK loopbacks also passed. An initial
 legacy SDK invocation used isolation mode that hid its test-fixture imports;
 that harness invocation failed and was rerun successfully with its documented
