@@ -83,4 +83,37 @@ dml_status dml_repo_apply_tracking(dml_repo *repo, dml_bytes remote, dml_bytes t
                                    const dml_object_id *expected_tracking, dml_bytes head_name,
                                    const dml_object_id *expected_head, dml_error *error);
 
+/* Additive disk-backed DMLL v1 transfer. Paths are trusted local C strings.
+ * Export path and scratch path must not exist. Scratch is an ephemeral private
+ * LMDB index (8 GiB map on 64-bit POSIX; 256 MiB on Windows or 32-bit),
+ * removed on return. Windows can reserve the map capacity on disk.
+ * Export captures one source read snapshot and creates the file exclusively;
+ * errors remove only a file created by this call. Import snapshots validated
+ * bytes into a private temporary spool before opening its receiving transaction.
+ * Transfer heap data and dirty payload pages are record-bounded; a private
+ * pinned-engine spill adapter writes uncommitted pages after each insertion.
+ * Native spill-ID metadata/page cache are separate, not constant-RSS promises.
+ * Limits: 16,777,216 frames, 16 MiB packed record, 1 TiB total encoded bytes.
+ * Same handle/name/expectation/output and atomicity rules as DMLB operations.
+ * Export returns the selected root; import returns it only on success. */
+dml_status dml_repo_export_commit_file(dml_repo *repo, const dml_object_id *root,
+                                        const char *path, const char *scratch_path,
+                                        dml_object_id *out, dml_error *error);
+dml_status dml_repo_export_ref_file(dml_repo *repo, dml_bytes name, const char *path,
+                                     const char *scratch_path, dml_object_id *out, dml_error *error);
+dml_status dml_repo_import_file_expected(dml_repo *repo, const char *path, const char *scratch_path,
+                                         dml_bytes name, const dml_object_id *expected,
+                                         dml_object_id *out, dml_error *error);
+dml_status dml_repo_import_file_expected_receipt(dml_repo *repo, const char *path, const char *scratch_path,
+                                                 dml_bytes name, const dml_object_id *expected,
+                                                 dml_bytes operation_id, dml_object_id *out, dml_error *error);
+dml_status dml_repo_import_file_tracking(dml_repo *repo, const char *path, const char *scratch_path,
+                                         dml_bytes remote, dml_bytes name, const dml_object_id *expected,
+                                         dml_object_id *out, dml_error *error);
+/* Read-only historical lookup, isolated from the legacy DMLB receipt profile.
+ * stream_sha256 is the exact whole DMLL stream digest, 32 raw bytes. */
+dml_status dml_repo_lookup_file_push_receipt(dml_repo *repo, dml_bytes operation_id, dml_bytes name,
+                                            const dml_object_id *expected, const dml_object_id *root,
+                                            dml_bytes stream_sha256, dml_object_id *out, dml_error *error);
+
 #endif

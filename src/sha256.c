@@ -58,19 +58,50 @@ static void compress(uint32_t state[8], const uint8_t block[64]) {
   state[7] += h;
 }
 
-void dml_sha256(const uint8_t *data, size_t len, uint8_t out[DML_SHA256_SIZE]) {
-  uint32_t state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                       0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-  const uint64_t bits = (uint64_t)len * 8;
-  for (; len >= 64; data += 64, len -= 64) compress(state, data);
-  uint8_t tail[128] = {0};
-  memcpy(tail, data, len);
-  tail[len] = 0x80;
-  const size_t padded = len < 56 ? 64 : 128;
-  for (size_t i = 0; i < 8; i++) tail[padded - 1 - i] = (uint8_t)(bits >> (8 * i));
-  compress(state, tail);
-  if (padded == 128) compress(state, tail + 64);
-  for (size_t i = 0; i < 8; i++) {
-    for (size_t j = 0; j < 4; j++) out[4 * i + j] = (uint8_t)(state[i] >> (24 - 8 * j));
+void dml_sha256_init(dml_sha256_context *context) {
+  *context = (dml_sha256_context){.state = {
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}};
+}
+
+void dml_sha256_update(dml_sha256_context *context, const uint8_t *data, size_t len) {
+  context->bytes += len;
+  if (context->used != 0) {
+    size_t take = 64 - context->used;
+    if (take > len) take = len;
+    memcpy(context->block + context->used, data, take);
+    context->used += take;
+    data += take;
+    len -= take;
+    if (context->used == 64) {
+      compress(context->state, context->block);
+      context->used = 0;
+    }
   }
+  for (; len >= 64; data += 64, len -= 64) compress(context->state, data);
+  if (len != 0) {
+    memcpy(context->block + context->used, data, len);
+    context->used += len;
+  }
+}
+
+void dml_sha256_final(dml_sha256_context *context, uint8_t out[DML_SHA256_SIZE]) {
+  const uint64_t bits = context->bytes * 8;
+  uint8_t tail[128] = {0};
+  memcpy(tail, context->block, context->used);
+  tail[context->used] = 0x80;
+  const size_t padded = context->used < 56 ? 64 : 128;
+  for (size_t i = 0; i < 8; i++) tail[padded - 1 - i] = (uint8_t)(bits >> (8 * i));
+  compress(context->state, tail);
+  if (padded == 128) compress(context->state, tail + 64);
+  for (size_t i = 0; i < 8; i++) {
+    for (size_t j = 0; j < 4; j++) out[4 * i + j] = (uint8_t)(context->state[i] >> (24 - 8 * j));
+  }
+}
+
+void dml_sha256(const uint8_t *data, size_t len, uint8_t out[DML_SHA256_SIZE]) {
+  dml_sha256_context context;
+  dml_sha256_init(&context);
+  dml_sha256_update(&context, data, len);
+  dml_sha256_final(&context, out);
 }

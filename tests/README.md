@@ -447,6 +447,56 @@ It also exercises exact source selection, legacy syntax, local tracking with
 offline inspect/apply, and rejection of a region redirect without replay. It
 does not exercise AWS IAM, TLS, or the actual S3 service.
 
+### Resumable full repository sync
+
+The additive [full-sync-v1 contract](../docs/spec-next/full-sync.md) is covered by:
+
+- `quint-file-transfer`: actual single C API calls per replay step, typed/all-parent
+  closure, exact LMDB inventory rollback, guarded heads and tracking rewind.
+- `native-file-transfer-boundaries`: malformed/truncated/thin/unrelated streams,
+  content IDs, map exhaustion after forced dirty-page spill, rollback/reopen/retry,
+  no implicit repair of damaged old history, receipt profile isolation.
+- `full-sync-filesystem`: separate CLI processes, durable pause/resume after
+  retiring the source, no early publication, tracking-only fetch, old read-snapshot
+  isolation, offline inspect/apply, saved receipt after head movement/collection,
+  changed-intent refusal, and exact-stream-only completion reuse. A different
+  16-frame snapshot sharing 15 hashes must transmit all frames in its own scope;
+  a new process reuses that exact scope's two completed files. Quint owns verdicts.
+- `full-sync-protocol`: actual subprocess pipes through the SSH client framing,
+  malformed or wrong IDs/statuses, truncated replies, close/trailing/exit failures,
+  and conservative publication ambiguity. Three additional nonnetwork cases
+  check the new S3 profile's 877-byte prefix/key limit before SDK setup. This is
+  not OpenSSH authentication.
+
+These suites run in `scripts/check.sh --quint`. Finite preimplementation design
+checks are in [resumable_sync_design.qnt](../spec/resumable_sync_design.qnt),
+[the exact-stream scope supplement](../spec/resumable_scope_design.qnt), and
+the complementary [S3 CAS model](../spec/s3_remote_design.qnt); their bounded
+assumptions/results are recorded in [validation evidence](../docs/full-sync-validation.md).
+
+For **installed** Unix consumers with real private OpenSSH and Boto3 loopback,
+install the wheel plus `s3` extra, then run with a fresh persistent evidence path
+outside disposable `build/`:
+
+```sh
+(cd /tmp && "$consumer_python" -IB "$source/tests/smoke_full_sync.py" /tmp/dml-full-evidence)
+```
+
+The default selected closure is nine distinct 8-MiB payloads (over the old 64-MiB
+cap), including two parent branches. The script checks exact payload hashes,
+reopened source-independent history/GC, new-process piece reuse, corrupt/missing
+pieces, source-head movement, offline apply, no early publication, exact receipts
+and lost final replies. S3 checks real signed SDK requests, immutable conditional
+staging, full checksum HEAD reuse without body retransmission, and a racing
+unrelated metadata CAS. All three backends must transmit a new 46-frame snapshot's 45
+shared hashes in its own namespace, then reuse only exact-stream progress on
+new-process resume. Capability refusal is checked before staging mutation,
+including metadata lacking the exact-stream marker.
+Each CLI reports Python traced peak, process VmHWM where available and externally
+sampled anonymous/RSS memory. `--extra-commits 9 --backend filesystem` doubles
+payload without increasing record size. This opt-in evidence does **not** test
+real AWS, IAM, TLS, maximum profile capacity, Windows or 32-bit large transfers.
+
 ### Recorded calls
 
 The [Python example](../README.md#record-two-composed-calls-in-python) uses the

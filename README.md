@@ -14,7 +14,19 @@ That package and its application layers are not maintained or run on this branch
 ## Build and validation
 
 Use a C11 compiler, Meson 1.4 or newer, and Ninja. Meson uses the pinned dependency
-wraps from `subprojects/`. Run the [build check](docs/validation-policy.md) with:
+wraps from `subprojects/`. When updating an existing checkout that already has
+an unpacked LMDB subproject, preserve any local vendor edits, then refresh its
+maintained overlay before reconfiguring:
+
+```sh
+meson subprojects packagefiles --apply lmdb
+```
+
+Fresh dependency extraction applies the overlay automatically. The overlay
+includes the pinned-engine transactional spill adapter; a stale unpacked overlay
+can otherwise miss its symbol. The command replaces overlay files, so do not
+use it to discard unpreserved local changes. Run the
+[build check](docs/validation-policy.md) with:
 
 ```sh
 scripts/check.sh
@@ -91,7 +103,8 @@ The wheel targets the CPython ABI and platform used to build it. It includes
 [fixed versioned built-ins](docs/internal-builtins.md) and
 [implementation-bound call scopes](docs/implementation-bound-calls.md), the
 [SSH transfer command](#push-and-fetch-over-ssh), and the
-[direct AWS S3 command](#push-and-fetch-directly-with-aws-s3). It contains no C development
+[direct AWS S3 command](#push-and-fetch-directly-with-aws-s3), and the additive
+[resumable full-sync command](#large-resumable-full-sync). It contains no C development
 files or historical `daggerml` application modules. The
 standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
@@ -205,6 +218,46 @@ and `push-receipt`. For the receipted push above, keep both files.
 `s3 lookup-receipt review.json` checks historical acknowledgment without the
 source repository or bundle. To retry explicitly, use `s3 push-receipt` with
 the exact saved files. See the [S3 recovery procedure](docs/spec-next/s3-transfer.md#recovery-procedure-informative).
+
+### Large, resumable full sync
+
+The installed `daggerml.full_sync` command is an **explicit new profile**, not
+an increase to the legacy 64-MiB DMLB limit. It captures complete all-parent
+history as bounded content-addressed record pieces, streams manifests through
+disk, and resumes in a new process without retransmitting verified completed
+pieces **within the exact captured stream**. A different snapshot does not
+reuse another stream's completion or negotiate its missing pieces. Publication
+still checks the original guard atomically; fetch changes only tracking refs. Both repositories must already exist.
+
+```sh
+# Use an immutable ID and a fresh operation_id; STATE must be a new directory.
+python -m daggerml.full_sync prepare ./local "$source_id" ./push-state review absent "$operation_id" \
+  --backend filesystem --repository ./peer
+python -m daggerml.full_sync --piece-budget 10 push ./push-state
+# If paused/interrupted, resume exactly that capture and guard in a new process.
+python -m daggerml.full_sync resume ./push-state
+python -m daggerml.full_sync lookup ./push-state
+python -m daggerml.full_sync fetch ./fetch-state "$source_id" ./receiver upstream review absent \
+  --backend filesystem --repository ./peer
+```
+
+`prepare` is offline. A staged/uploaded piece is not an acknowledgment. Keep
+state after `outcome_unknown`; use historical `lookup`, not a changed guard or
+new operation ID. Inspection and [local apply](#inspect-and-apply-a-fetched-tip)
+remain separate offline steps. Use `--map-size BYTES` for sufficient local LMDB
+capacity (default 4 GiB virtual map on 64-bit POSIX, 256 MiB on Windows/32-bit;
+no automatic growth).
+
+For SSH, replace the remote selector with `--backend ssh --host dml-peer` and
+install the **separate restricted full-sync endpoint/token**. For S3 use
+`--backend s3 --bucket BUCKET --prefix PREFIX --region REGION`, an existing
+bucket, and a dedicated initially empty prefix: legacy metadata is refused,
+not migrated. Do not run an S3 push against resources you do not own/authorize.
+See the [owning contract](docs/spec-next/full-sync.md) for deployment, framing,
+receipt identity, resource bounds, limits and commands, and the
+[installed loopback validation](docs/full-sync-validation.md) for measured
+payload memory versus total RSS. This milestone does not implement
+cross-snapshot inventory/missing-record negotiation or URI-artifact transfer.
 
 ### Recover a guarded push acknowledgment
 

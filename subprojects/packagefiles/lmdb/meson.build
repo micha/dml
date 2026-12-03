@@ -13,7 +13,7 @@ threads_dep = dependency('threads')
 liblmdb = static_library(
   'lmdb',
   [
-    'libraries/liblmdb/mdb.c',
+    'dml_mdb.c',
     'libraries/liblmdb/midl.c',
   ],
   include_directories: lmdb_inc,

@@ -60,6 +60,10 @@ OPERATIONS = {
         ("repo", "name", "name", "optional_id", "id", "digest"), "id", observes_failure=True),
     "repo_import_commit_tracking": Operation(("repo", "bundle", "name", "name", "optional_id"), "id", observes_failure=True),
     "repo_apply_tracking": Operation(("repo", "name", "name", "id", "name", "optional_id")),
+    "repo_export_commit_file": Operation(("repo", "id", "path", "path"), "id"),
+    "repo_export_ref_file": Operation(("repo", "name", "path", "path"), "id"),
+    "repo_import_file_expected": Operation(("repo", "path", "path", "name", "optional_id"), "id"),
+    "repo_import_file_tracking": Operation(("repo", "path", "path", "name", "name", "optional_id"), "id"),
     "txn_collect_garbage": Operation(("txn",), "count", observes_failure=True),
     "txn_check_integrity": Operation(("txn",), "integrity"),
 }
@@ -252,6 +256,21 @@ class CoreHistory:
         value, count, items = "", 0, []
         if result is not NO_RESULT:
             value, count, items = self.observe_output(spec.output, out, status, result)
+        if status == "ok" and op in ("repo_export_commit_file", "repo_export_ref_file"):
+            with self.path(args[2]).open("rb") as stream:
+                header = stream.read(32)
+                magic, version, root, frames = struct.unpack("<4sI16sQ", header)
+                if magic != b"DMLL" or version != 1 or not 0 < frames <= 16777216:
+                    raise ValueError("invalid exported file header")
+                items = [root.hex()]
+                for _ in range(frames):
+                    tag, reserved, length, identifier = FRAME.unpack(stream.read(FRAME.size))
+                    packed = stream.read(length)
+                    if reserved or len(packed) != length:
+                        raise ValueError("invalid exported file frame")
+                    items.extend((str(tag), identifier.hex(), packed.hex()))
+                if stream.read(1):
+                    raise ValueError("unexpected exported file suffix")
         if status == "ok":
             if op == "repo_open" and self.scanner is not None:
                 self.before.setdefault(primary, {})

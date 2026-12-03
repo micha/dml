@@ -442,7 +442,7 @@ static dml_status import_bundle(dml_repo *repo, dml_bytes bundle, const bundle_r
   dml_object_id root;
   status = parse_bundle(bundle, &index, &root, error);
   if (status == DML_OK) {
-    dml_push_intent receipt;
+    dml_push_intent receipt = {0};
     const dml_push_intent *intent = NULL;
     if (ref != NULL && ref->operation_id != NULL) {
       receipt.head = ref->name;

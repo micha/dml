@@ -287,7 +287,7 @@ static const char push_receipt_prefix[] = "meta/push-receipts/";
 #define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1)
 #define PUSH_RECEIPT_KEY_MAX (sizeof(push_receipt_prefix) - 1 + DML_NAME_MAX_SIZE)
 
-/* Version 1 identifies the guarded-head DMLB v1 / SHA-256 profile. */
+/* Profiles 1 and 2 identify guarded-head DMLB v1 and DMLL v1 / SHA-256. */
 static const uint8_t push_receipt_header[] = {'D', 'M', 'L', 'P', 1};
 enum {
   PUSH_RECEIPT_TAG = sizeof(push_receipt_header),
@@ -307,6 +307,7 @@ static MDB_val push_receipt_key(dml_bytes id, uint8_t key[PUSH_RECEIPT_KEY_MAX])
 
 static MDB_val push_receipt_value(const dml_push_intent *intent, uint8_t value[PUSH_RECEIPT_VALUE_MAX]) {
   memcpy(value, push_receipt_header, sizeof(push_receipt_header));
+  value[4] = intent->profile == 2 ? 2 : 1;
   value[PUSH_RECEIPT_TAG] = intent->expected != NULL;
   if (intent->expected != NULL) memcpy(value + PUSH_RECEIPT_EXPECTED, intent->expected->bytes, DML_OBJECT_ID_SIZE);
   else memset(value + PUSH_RECEIPT_EXPECTED, 0, DML_OBJECT_ID_SIZE);
@@ -320,7 +321,7 @@ static bool valid_push_receipt(const MDB_val *value) {
   const uint8_t *bytes = value->mv_data;
   static const uint8_t absent[DML_OBJECT_ID_SIZE] = {0};
   return value->mv_size > PUSH_RECEIPT_HEAD && value->mv_size <= PUSH_RECEIPT_VALUE_MAX &&
-         memcmp(bytes, push_receipt_header, sizeof(push_receipt_header)) == 0 &&
+         memcmp(bytes, push_receipt_header, 4) == 0 && (bytes[4] == 1 || bytes[4] == 2) &&
          bytes[PUSH_RECEIPT_TAG] <= 1 && (bytes[PUSH_RECEIPT_TAG] == 1 ||
            memcmp(bytes + PUSH_RECEIPT_EXPECTED, absent, sizeof(absent)) == 0) &&
          dml_name_validate((dml_bytes){bytes + PUSH_RECEIPT_HEAD, value->mv_size - PUSH_RECEIPT_HEAD}, NULL) == DML_OK;
@@ -517,6 +518,15 @@ dml_status dml_repo_transfer_ready(dml_repo *repo, dml_error *error) {
     return dml_set_error(error, DML_INVALID_STATE, 0, "transfer requires no active transactions");
   }
   return DML_OK;
+}
+
+/* Implemented beside the pinned engine, not an installed/public LMDB API. */
+extern int dml_mdb_txn_spill(MDB_txn *txn, MDB_dbi dbi);
+dml_status dml_txn_spill_transfer(dml_txn *txn, dml_error *error) {
+  int code = dml_mdb_txn_spill(txn->native, txn->repo->dbi);
+  if (code == MDB_SUCCESS) return DML_OK;
+  txn->poisoned = 1;
+  return storage_error(error, code, "spilling unpublished transfer pages");
 }
 
 dml_status dml_txn_borrow_object(dml_txn *txn, dml_record_type type, const dml_object_id *id,

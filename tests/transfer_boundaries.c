@@ -383,7 +383,7 @@ static void check_malformed_receipts(const char *path, const dml_object_id *root
   const dml_buffer metadata = {value, sizeof(value)};
   static const char bad_key[] = "meta/push-receipts/bad/name";
   raw_row(path, bad_key, NULL, &metadata, false, 0);
-  value[4] = 2;
+  value[4] = 3; /* Profiles 1 (DMLB) and 2 (DMLL) are supported. */
   raw_row(path, receipt_key, NULL, &metadata, false, 0);
 
   dml_repo *repo = open_repo(path, false, 0);
