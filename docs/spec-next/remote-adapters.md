@@ -171,3 +171,15 @@ S3's ordinary HTTP 404 / `404` code. `NoSuchBucket`, permission and transport
 errors do not mean an absent object. The [S3 trusted-writer, retention, IAM and deployment restrictions](s3-transfer.md#deployment-and-limits)
 apply. Metadata CAS is not a transaction across S3 keys. Hermetic tests do not
 establish real AWS, IAM, TLS, maximum-size or arbitrary-administrator safety.
+
+## Black-box validation (informative)
+
+[`tests/check_remote_adapter.py`](../../tests/check_remote_adapter.py) checks this
+wire contract independently, then exercises the real incremental client and
+native core. It requires disposable empty targets and leaves test data behind.
+Its stronger conditional-store acceptance requires `published:false` for an
+absent key with a nonnull expectation; a wire-allowed `write_rejected` fails that
+check, without establishing a violation of the general wire contract.
+The [validation instructions](../../tests/README.md#standalone-black-box-adapter-conformance)
+cover third-party executables, portable fixtures, negative controls and installed
+S3 loopbacks; passing bounded cases does not establish arbitrary-adapter safety.

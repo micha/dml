@@ -719,8 +719,9 @@ against an extra externally managed local service, such as Floci. Precreate buck
 `dml-full-fixture`; a unique prefix avoids collisions. The wrapper still restricts
 SDK requests to that exact loopback HTTP endpoint. This supplementary run does not
 infer/check that service's wire bodies, concurrency, signature enforcement or
-fault behavior. It is not real AWS/IAM/TLS coverage. All these loopbacks are opt-in,
-not part of the portable Quint gate or a black-box adapter conformance suite.
+fault behavior. It is not real AWS/IAM/TLS coverage. These installed loopbacks are
+opt-in, not part of the portable Quint gate. The separate reusable adapter checker
+is described [below](#standalone-black-box-adapter-conformance).
 
 ### Executable remote adapters
 
@@ -747,6 +748,99 @@ suffix (`.exe` on Windows):
   --testrepo-exe "$source/build/core-check-quint/dml-remote-testrepo" \
   --testcas-exe "$source/build/core-check-quint/dml-remote-testcas"
 ```
+
+#### Standalone black-box adapter conformance
+
+`tests/check_remote_adapter.py` accepts an arbitrary adapter executable and JSON
+target, without fixture trace files, runtime fault knobs or remote filesystem
+inspection. It requires an installed `daggerml` consumer (or the build's binding
+environment) and no SDK in that consumer environment. For example:
+
+```sh
+"$consumer_python" -EB "$source/tests/check_remote_adapter.py" \
+  --backend s3 --executable /path/to/dml-remote-s3 \
+  --target-json '{"bucket":"disposable-test-bucket","prefix":"conformance","region":"us-east-1"}' \
+  --runtime-option head_workers=4 --alt-runtime-option head_workers=2 \
+  --mode cas-store --json --report /tmp/adapter-report.json
+```
+
+**Use fresh, disposable targets.** The checker writes immutable objects,
+`metadata.json`, heads and historical receipts; it does not delete or restore
+remote data. Target JSON omits `backend`. Optional `--wire-target-json` separates
+low-level wire probes from workflow publication. If omitted, both layers share
+one target; the CAS wire layer finishes with canonical empty incremental metadata
+before the workflow starts. `--executable` is optional when the trusted executable
+is already on PATH. An explicit executable is exposed through a private child-only
+PATH directory, including `.exe` discovery on Windows; it is never run via a shell.
+`--mode auto` is the default. Runtime options are repeatable `KEY=JSON` values;
+alternative options must retain the same endpoint identity.
+
+The low-level layer checks capabilities/identity, strict canonical frames, binary
+payloads/checksums, immutable writes, ordered full-size batches, invalid bounds,
+framed rejections and clean close. CAS mode additionally checks absent/current/
+stale metadata conditions. Its strict conditional-store profile intentionally
+requires `{"published":false}` for a non-null expectation against absent metadata,
+followed by independent proof of continued absence. This is stronger than the
+[wire contract](../docs/spec-next/remote-adapters.md#cas-store-mode), which also
+permits `write_rejected` for a definite unretried recognized 4xx. Such a rejection
+fails this suite's stricter profile; it does not alone establish a wire-protocol
+violation. The workflow layer uses fresh consumer processes for
+paused/resumed push and fetch, verifies exact all-entity contents independently,
+checks guarded and all-parent fast-forward publication, head enumeration (when
+supported), historical exact lookup, local-head preservation and offline apply.
+`--opaque-repository` visibly skips only divergent-publication rejection for the
+transport-only repository fixture; it is not appropriate for a native repository
+adapter. Unsupported optional features are reported, not silently assumed.
+
+The portable gate runs `remote-adapter-black-box` against the native LocalEndpoint
+wire fixture, the shared CAS fixture (each with separate and shared targets),
+their scalar-fallback profiles (also absent optional native head enumeration),
+and the explicitly opaque repository fixture. `remote-adapter-black-box-controls`
+requires broken framing/checksum/immutability/batching/close/identity/CAS adapters
+to fail; `remote-adapter-fixtures` independently checks fixture rejection,
+bad-upload preservation and truncated-upload temporary cleanup. Existing Quint
+adapter histories remain independent.
+These bounded cases do not prove arbitrary adapters, maximum-size transfers,
+cloud IAM/TLS or concurrent administrator safety.
+
+For the real installed S3 adapter, reuse the clean split environments above:
+
+```sh
+(cd /tmp && env -u PYTHONPATH /tmp/dml-consumer-a/bin/python -B \
+  "$source/tests/smoke_adapter_conformance_s3.py" \
+  --s3-adapter /tmp/dml-adapter-b/bin/dml-remote-s3 \
+  --work /tmp/dml-adapter-conformance-evidence)
+```
+
+This opt-in driver runs both target arrangements against the SigV4 conditional
+HTTP fixture using the unmodified installed adapter in environment B, with
+`head_workers=4` and alternate `head_workers=2`. Add
+`--s3-endpoint-url http://127.0.0.1:PORT` to repeat against an external loopback
+service such as Floci; first create bucket `dml-full-fixture`. Unique prefixes
+avoid collisions. Both target arrangements are attempted even if one fails;
+reports and captured stdout/stderr are retained under `--work`. External-service
+wire/signature enforcement is not inferred from the in-process fixture's
+observations. No fault/endpoint hooks are installed
+in either package, and this is not real AWS/IAM/TLS evidence.
+
+Local Linux/aarch64 validation used fresh CPython 3.13 split environments: A had
+only `daggerml` (no Boto3 or `Requires-Dist`), and B had `dml-remote-s3`/Boto3
+1.44.19 (no `daggerml`). Seven installed fixture arrangements, 12 rejection
+controls, four fixture regressions, 13 standalone adapter unit tests and the
+63-test `scripts/check.sh --quint` gate passed. Both real-adapter SigV4 loopback
+arrangements passed all 25 reported checks.
+
+Floci 2.6.0 was also run against both arrangements; neither passed this suite's
+strict conditional-store profile. At the absent-metadata/non-null-expectation
+probe it returned HTTP 404 `NoSuchKey` with zero retries, which the adapter
+correctly framed as `write_rejected`, rather than the profile's required
+`{"published":false}`. Actual failure reports were retained; the workflow layer
+and subsequent conformance cases were not exercised against Floci. Separate
+low-level probes observed successful required-absence creation and matching-ETag
+updates, plus HTTP 412 for stale existing-ETag and existing-key required-absence
+writes. Those observations do not turn the failed Floci suite into a pass.
+
+#### Earlier executable-adapter validation
 
 The slice's local Linux/aarch64 validation passed all 59 adapter cases, 13
 standalone SDK/framing unit tests and the complete 58-test `scripts/check.sh

@@ -1,0 +1,149 @@
+"""Test-only executable repository adapter backed by the real LocalEndpoint.
+
+This thin wire bridge delegates all storage/publication authority to daggerml;
+it is never installed. The opaque transport fixture remains independent.
+"""
+from pathlib import Path
+import sys
+
+from daggerml import core
+from daggerml.incremental_sync import LocalEndpoint, MAP_SIZE
+from daggerml._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX,
+                                 Files, SyncError, checked_digest, checked_id,
+                                 checked_name, repository)
+from remote_adapter_fixture import (PROTOCOL, BATCH_MAX, read_message,
+                                    rejected, reply)
+
+
+def fields(request, *names):
+    if request.keys() != {"op", *names}:
+        raise SyncError("protocol_error", "native fixture fields")
+
+
+def main():
+    request = read_message()
+    if (not isinstance(request, dict)
+            or request.keys() != {"op", "protocol", "backend", "target", "runtime_options"}
+            or request["op"] != "capabilities" or request["protocol"] != PROTOCOL
+            or request["backend"] != "testnative"
+            or not isinstance(request["target"], dict) or request["target"].keys() != {"directory"}
+            or not isinstance(request["target"]["directory"], str)
+            or not isinstance(request["runtime_options"], dict)):
+        rejected("unsupported_profile")
+        return 1
+    directory = Path(request["target"]["directory"])
+    directory.mkdir(parents=True, exist_ok=True)
+    with repository(directory, MAP_SIZE, create=True):
+        pass
+    remote = LocalEndpoint(directory, MAP_SIZE)
+    options = request["runtime_options"]
+
+    def has(kind, digest, size):
+        file = remote.scoped_files(kind).path(kind, digest)
+        if size is not None and file.exists() and file.stat().st_size != size:
+            # A valid object of another requested size is a negative probe;
+            # independently preserve LocalEndpoint's corrupt-object rejection.
+            remote.has(kind, digest, None)
+            return False
+        return remote.has(kind, digest, size)
+
+    # Runtime options deliberately do not participate in endpoint identity.
+    features = (["has_batch"] if options.get("batch", True) else [])
+    if options.get("list_heads", True):
+        features.append("list_heads")
+    reply({"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
+           "limits": {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
+                      "count_max": COUNT_MAX, "total_max": TOTAL_MAX, "batch_max": BATCH_MAX},
+           "features": features})
+    while True:
+        request = read_message()
+        try:
+            operation = request["op"]
+            if operation == "close":
+                fields(request)
+                reply(None)
+                return 0
+            if operation in ("has", "put", "get"):
+                fields(request, "kind", "digest", "size")
+                kind, digest, size = request["kind"], request["digest"], request["size"]
+                remote.scoped_files(kind).path(kind, digest)
+                if size is not None and (type(size) is not int or not 0 < size <= Files.limit(kind)):
+                    raise SyncError("invalid_bounds", "native fixture size")
+                if operation == "has":
+                    result = has(kind, digest, size)
+                elif operation == "put":
+                    remote.put(kind, digest, size, sys.stdin.buffer)
+                    result = None
+                else:
+                    if not remote.has(kind, digest, size):
+                        raise SyncError("not_found", "native fixture missing object")
+                    reply({"size": remote.scoped_files(kind).path(kind, digest).stat().st_size})
+                    remote.get(kind, digest, sys.stdout.buffer, size)
+                    sys.stdout.buffer.flush()
+                    continue
+            elif operation == "has_batch":
+                fields(request, "kind", "items")
+                items = request["items"]
+                if not isinstance(items, list) or not 0 < len(items) <= BATCH_MAX:
+                    raise SyncError("invalid_bounds", "native fixture batch")
+                for item in items:
+                    if not isinstance(item, dict) or item.keys() != {"digest", "size"}:
+                        raise SyncError("invalid_argument", "native fixture batch item")
+                result = [has(request["kind"], item["digest"], item["size"]) for item in items]
+            elif operation == "tip":
+                fields(request, "ref")
+                result = remote.tip(checked_name(request["ref"]))
+            elif operation == "list_heads":
+                fields(request)
+                result = remote.list_heads()
+            elif operation == "select":
+                fields(request, "ref", "root")
+                checked_id(request["root"])
+                result = remote.select(checked_name(request["ref"]), request["root"])
+            elif operation == "inventory":
+                fields(request, "manifest_sha256")
+                remote.inventory(checked_digest(request["manifest_sha256"]))
+                result = None
+            elif operation in ("publish", "lookup"):
+                fields(request, "intent")
+                intent = request["intent"]
+                if operation == "publish":
+                    # Recognize old exact receipts before checking today's head.
+                    # This cheap wire-level stale guard does not replace the
+                    # atomic native guard performed again by publish().
+                    try:
+                        result = remote.lookup(intent)
+                    except core.Error as error:
+                        if error.args[0] != "not_found":
+                            raise
+                        try:
+                            current = remote.tip(intent["ref"])
+                        except core.Error as absent:
+                            if absent.args[0] != "not_found":
+                                raise
+                            current = None
+                        if current != intent["expected"]:
+                            raise SyncError("invalid_state", "native fixture stale guard")
+                        result = remote.publish(intent)
+                else:
+                    result = remote.lookup(intent)
+            else:
+                raise SyncError("protocol_error", "native fixture operation")
+            reply(result)
+        except core.Error as error:
+            rejected(error.args[0])
+        except SyncError as error:
+            rejected(error.status)
+        except FileNotFoundError:
+            rejected("not_found")
+        except (KeyError, TypeError, ValueError):
+            rejected("invalid_argument")
+        except OSError:
+            rejected("storage_error")
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (EOFError, BrokenPipeError):
+        raise SystemExit(1)

@@ -1,0 +1,752 @@
+"""Destructive black-box dml-remote-adapter-v1 conformance (stdlib + daggerml).
+
+Use EMPTY, DISPOSABLE targets. Objects, heads and receipts are not removed.
+Layer A owns independent wire assertions; Layer B uses the installed client/core.
+No fixture layout, trace, SDK or cloud credentials are inspected by this runner.
+"""
+import argparse
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Timer
+
+PROTOCOL = "dml-remote-adapter-v1"
+EMPTY = {"profile": "dml-incremental-sync-v1", "inventory_scope": "typed-sha256",
+         "version": 1, "heads": {}, "receipts": {}}
+BINARY = b'\n\r\x00{"ok":"not a frame"}\n' + bytes(range(128, 256)) + bytes(range(128))
+DIGEST = sha256(BINARY).hexdigest()
+MISSING = sha256(b"missing conformance object").hexdigest()
+STATUS = {"invalid_argument", "invalid_bounds", "invalid_state", "not_found", "integrity_error",
+          "unsupported_profile", "protocol_error", "transport_error", "storage_error",
+          "outcome_unknown", "write_rejected", "conflict", "read_error", "out_of_memory",
+          "map_full", "invalid_encoding", "invalid_type", "invalid_id", "unsupported_version"}
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def pairs(rows):
+    value = {}
+    for key, item in rows:
+        check(key not in value, "duplicate JSON member")
+        value[key] = item
+    return value
+
+
+def decode(data):
+    return json.loads(data, object_pairs_hook=pairs,
+                      parse_constant=lambda value: fail("nonfinite JSON constant"))
+
+
+def fail(message):
+    raise AssertionError(message)
+
+
+def check(condition, message):
+    if not condition:
+        fail(message)
+
+
+def equal(actual, expected, message):
+    check(encode(actual) == encode(expected), f"{message}: expected {expected!r}, got {actual!r}")
+
+
+class Rejection(Exception):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(status)
+
+
+class Wire:
+    """Independent bounded framing, deadline and child lifecycle checker."""
+    def __init__(self, runner, target, handshake=True):
+        self.runner, self.target, self.closed = runner, target, False
+        self.process = subprocess.Popen([runner.executable], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, env=runner.child_env)
+        runner.children.append(self.process)
+        self.timed_out = False
+        def expire():
+            self.timed_out = True
+            self.process.kill()
+        self.timer = Timer(runner.args.timeout, expire)
+        self.timer.daemon = True
+        self.timer.start()
+        if handshake:
+            try:
+                self.caps = self.call("capabilities", protocol=PROTOCOL, backend=runner.args.backend,
+                                      target=target, runtime_options=runner.options)
+                capabilities(self.caps, runner.args.mode)
+            except BaseException:
+                self.cleanup()
+                raise
+
+    def call(self, op, payload=None, **fields):
+        frame = encode({"op": op, **fields})
+        limit = 65536 if op in ("has_batch", "head_batch") else 4096
+        check(len(frame) <= limit, "test request exceeds frame bound")
+        self.process.stdin.write(frame + b"\n")
+        if payload is not None:
+            for start in range(0, len(payload), 65536):
+                self.process.stdin.write(payload[start:start + 65536])
+        self.process.stdin.flush()
+        line = self.process.stdout.readline(limit + 2)
+        check(line.endswith(b"\n") and len(line) <= limit + 1, "truncated/oversized reply")
+        value = decode(line[:-1])
+        equal(line[:-1].decode("ascii"), encode(value).decode("ascii"), "noncanonical reply")
+        check(isinstance(value, dict), "reply is not an object")
+        if value.keys() == {"error"}:
+            check(isinstance(value["error"], str) and value["error"] in STATUS,
+                  "unknown error status")
+            raise Rejection(value["error"])
+        check(value.keys() == {"ok"}, "reply envelope fields")
+        return value["ok"]
+
+    def payload(self, size):
+        check(type(size) is int and 0 <= size <= (1 << 20), "unexpected test payload size")
+        data = bytearray()
+        while len(data) < size:
+            block = self.process.stdout.read(min(65536, size - len(data)))
+            check(block, "truncated payload")
+            data.extend(block)
+        return bytes(data)
+
+    def error(self, status, op, **fields):
+        try:
+            self.call(op, **fields)
+        except Rejection as error:
+            check(error.status in ((status,) if isinstance(status, str) else status),
+                  f"{op}: expected {status}, got {error.status}")
+        else:
+            fail(f"{op}: expected framed {status} rejection")
+
+    def close(self):
+        try:
+            equal(self.call("close"), None, "close reply")
+            self.process.stdin.close()
+            check(self.process.stdout.read(1) == b"", "stdout noise after close")
+            check(self.process.wait() == 0 and not self.timed_out, "nonzero close exit/deadline")
+        finally:
+            self.cleanup()
+
+    def finish_rejection(self):
+        """A rejected handshake permits close, or unpolluted EOF + nonzero exit."""
+        try:
+            try:
+                self.process.stdin.write(encode({"op": "close"}) + b"\n")
+                self.process.stdin.flush()
+            except BrokenPipeError:
+                pass
+            line = self.process.stdout.readline(4098)
+            if line:
+                equal(line.hex(), (encode({"ok": None}) + b"\n").hex(), "rejected-handshake close frame")
+                self.process.stdin.close()
+                check(self.process.stdout.read(1) == b"", "rejected-handshake stdout noise")
+                equal(self.process.wait(), 0, "rejected-handshake close exit")
+            else:
+                check(self.process.wait() > 0, "handshake rejection EOF must exit cleanly nonzero")
+            check(not self.timed_out, "handshake rejection exceeded deadline")
+        finally:
+            self.cleanup()
+
+    def cleanup(self):
+        if self.closed:
+            return
+        self.timer.cancel()
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+        self.timer.join()
+        for stream in (self.process.stdin, self.process.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        if kind:
+            self.cleanup()
+        else:
+            self.close()
+
+
+def capabilities(value, mode):
+    check(isinstance(value, dict), "capabilities object")
+    actual = value.get("mode")
+    check(actual in ("repository", "cas-store") and mode in ("auto", actual), "capability mode")
+    fields = {"protocol", "mode", "identity", "limits", "features"}
+    if actual == "cas-store":
+        fields.add("checksum")
+    check(value.keys() == fields and value["protocol"] == PROTOCOL, "capability schema/protocol")
+    check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
+          "capability identity")
+    features = value["features"]
+    known = {"has_batch", "list_heads"} if actual == "repository" else {"head_batch"}
+    check(isinstance(features, list) and all(isinstance(item, str) for item in features)
+          and len(set(features)) == len(features) and set(features) <= known, "capability features")
+    minima = ({"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
+               "count_max": 16777216, "total_max": 1 << 40} if actual == "repository" else
+              {"object_max": 2 << 30, "metadata_max": 1 << 20})
+    limits = value["limits"]
+    check(isinstance(limits, dict) and limits.keys() == {*minima, "batch_max"}, "capability limit fields")
+    check(all(type(limits[key]) is int and limits[key] >= minimum for key, minimum in minima.items()),
+          "capability minimum limits")
+    check(type(limits["batch_max"]) is int and 1 <= limits["batch_max"] <= 256, "batch_max bound")
+    if actual == "cas-store":
+        equal(value["checksum"], "sha256", "CAS checksum")
+
+
+class Runner:
+    def __init__(self, args, work, child_env, executable):
+        self.args, self.work, self.child_env, self.executable = args, work, child_env, executable
+        self.options, self.alt_options = options(args.runtime_option), options(args.alt_runtime_option)
+        self.target = object_json(args.target_json)
+        self.wire_target = object_json(args.wire_target_json) if args.wire_target_json else self.target
+        self.children = []
+        self.report = {"ok": False, "mode": None, "checks": [], "limits": {},
+                       "destructive": True, "wire_target_separate": args.wire_target_json is not None}
+
+    def case(self, name, function):
+        row = {"name": name, "status": "failed"}
+        self.report["checks"].append(row)
+        try:
+            function()
+            row["status"] = "passed"
+        except BaseException as error:
+            row["detail"] = str(error)
+            raise
+
+    def wire(self):
+        return Wire(self, self.wire_target)
+
+    def layer_a(self):
+        with self.wire() as wire:
+            self.caps = wire.caps
+        self.report.update(mode=self.caps["mode"], identity=self.caps["identity"], limits=self.caps["limits"],
+                           features=self.caps["features"],
+                           scalar_fallback=not any(name.endswith("batch") for name in self.caps["features"]))
+        def stable():
+            for runtime in (self.options, self.alt_options or self.options):
+                previous, self.options = self.options, runtime
+                try:
+                    with self.wire() as wire:
+                        equal(wire.caps["identity"], self.caps["identity"], "runtime-dependent identity")
+                finally:
+                    self.options = previous
+        self.case("wire.capabilities-and-stable-identity", stable)
+        for label, fields in (("wrong-protocol", {"op": "capabilities", "protocol": "dml-remote-adapter-v0",
+                                                  "backend": self.args.backend}),
+                              ("wrong-backend", {"op": "capabilities", "protocol": PROTOCOL,
+                                                 "backend": "conformance-wrong-backend"}),
+                              ("non-capabilities-first", {"op": "tip", "ref": "missing"})):
+            def negative(fields=fields):
+                with_session = Wire(self, self.wire_target, handshake=False)
+                try:
+                    fields = dict(fields)
+                    op = fields.pop("op")
+                    if op == "capabilities":
+                        fields.update(target=self.wire_target, runtime_options=self.options)
+                    with_session.error(("unsupported_profile", "protocol_error", "invalid_argument"), op, **fields)
+                    with_session.finish_rejection()
+                finally:
+                    with_session.cleanup()
+            self.case("wire." + label, negative)
+        def unknown():
+            with self.wire() as wire:
+                wire.error("protocol_error", "conformance_unknown")
+        self.case("wire.unknown-operation", unknown)
+        for key in ("../escape", "/abs"):
+            def invalid_key(key=key):
+                with self.wire() as wire:
+                    if self.caps["mode"] == "cas-store":
+                        wire.error(("invalid_argument", "invalid_bounds"), "head", key=key)
+                    else:
+                        wire.error(("invalid_argument", "invalid_bounds"), "has", kind=key, digest=DIGEST, size=None)
+            self.case("wire.invalid-key-" + key, invalid_key)
+        if self.caps["mode"] == "cas-store":
+            self.cas_wire()
+        else:
+            self.repo_wire()
+
+    def cas_wire(self):
+        key, missing = "pieces/" + DIGEST, "pieces/" + MISSING
+        def absent():
+            with self.wire() as wire:
+                equal(wire.call("get_metadata"), {"exists": False}, "empty metadata target required")
+                equal(wire.call("head", key=key), {"exists": False}, "empty object target required")
+                wire.error("not_found", "get", key=missing)
+        self.case("wire.cas.absence", absent)
+        def read(wire, expected=BINARY):
+            digest = sha256(expected).hexdigest()
+            equal(wire.call("head", key=key), {"exists": True, "size": len(expected), "sha256": digest}, "head checksum")
+            equal(wire.call("get", key=key), {"size": len(expected), "sha256": digest}, "get checksum header")
+            equal(wire.payload(len(expected)).hex(), expected.hex(), "binary payload")
+        def immutable():
+            with self.wire() as wire:
+                equal(wire.call("put_immutable", payload=BINARY, key=key, size=len(BINARY), sha256=DIGEST),
+                      {"created": True}, "create immutable")
+                read(wire)
+                for data in (BINARY, b"different valid bytes\n\x00"):
+                    equal(wire.call("put_immutable", payload=data, key=key, size=len(data), sha256=sha256(data).hexdigest()),
+                          {"created": False}, "immutable existing key")
+                    read(wire)
+                wire.error("integrity_error", "put_immutable", payload=BINARY, key=missing, size=len(BINARY), sha256=MISSING)
+            with self.wire() as wire:
+                equal(wire.call("head", key=missing), {"exists": False}, "bad digest did not create")
+        self.case("wire.cas.binary-checksum-immutable", immutable)
+        if "head_batch" in self.caps["features"]:
+            def batching():
+                with self.wire() as wire:
+                    keys = [key, missing, key, missing]
+                    expected = [{"exists": True, "size": len(BINARY), "sha256": DIGEST}, {"exists": False}]
+                    maximum = self.caps["limits"]["batch_max"]
+                    for length in (min(4, maximum), maximum):
+                        items = [keys[index % 4] for index in range(length)]
+                        equal(wire.call("head_batch", keys=items), [expected[index % 2] for index in range(length)], "head_batch order/length")
+                    if len(encode({"op": "head_batch", "keys": [key] * maximum})) <= 4096:
+                        self.report["batch_large_frame"] = "not possible at advertised batch_max"
+                    else:
+                        self.report["batch_large_frame"] = True
+                for invalid in ([], [key] * (maximum + 1)):
+                    with self.wire() as wire:
+                        wire.error("invalid_bounds", "head_batch", keys=invalid)
+            self.case("wire.cas.head-batch", batching)
+        self.case("wire.cas.metadata-conditional-write", self.metadata)
+
+    def metadata(self):
+        original, final = encode({"wire": "binary\n\r\u0000"}), encode(EMPTY)
+        def read(wire, data):
+            header = wire.call("get_metadata")
+            check(isinstance(header, dict) and header.keys() == {"exists", "etag", "size"}, "metadata header")
+            equal(header["exists"], True, "metadata exists")
+            equal(header["size"], len(data), "metadata size")
+            etag = header["etag"]
+            check(isinstance(etag, str) and 2 <= len(etag) <= 256 and etag[0] == etag[-1] == '"'
+                  and all(0x21 <= ord(ch) <= 0x7e and ch != '"' for ch in etag[1:-1]), "metadata ETag")
+            equal(wire.payload(len(data)).hex(), data.hex(), "metadata exact bytes")
+            return etag
+        with self.wire() as wire:
+            # This suite's conditional-store profile deliberately requires false
+            # for absence + nonnull expectation. The general wire contract also
+            # permits definite 4xx write_rejected; report that stricter gap rather
+            # than silently treating an external service as fully conformant.
+            equal(wire.call("cas_metadata", payload=original, expected_etag='"absent"', size=len(original)),
+                  {"published": False}, "absent nonnull expectation")
+            equal(wire.call("get_metadata"), {"exists": False}, "failed CAS leaves absence")
+            equal(wire.call("cas_metadata", payload=original, expected_etag=None, size=len(original)),
+                  {"published": True}, "metadata create")
+            etag = read(wire, original)
+            for stale in (None, '"wrong-etag"'):
+                equal(wire.call("cas_metadata", payload=final, expected_etag=stale, size=len(final)),
+                      {"published": False}, "stale metadata expectation")
+                equal(read(wire, original), etag, "failed CAS preserves ETag")
+            equal(wire.call("cas_metadata", payload=final, expected_etag=etag, size=len(final)),
+                  {"published": True}, "matching metadata update")
+            read(wire, final)
+
+    def repo_wire(self):
+        def absence():
+            with self.wire() as wire:
+                if "list_heads" in self.caps["features"]:
+                    equal(wire.call("list_heads"), {}, "empty repository target required")
+                equal(wire.call("has", kind="pieces", digest=MISSING, size=None), False, "absent has")
+            for op, fields in (("tip", {"ref": "conformance-absent"}),
+                               ("get", {"kind": "pieces", "digest": MISSING, "size": None}),
+                               ("select", {"ref": "conformance-absent", "root": "0" * 32})):
+                with self.wire() as wire:
+                    wire.error("not_found", op, **fields)
+            intent = {"profile": EMPTY["profile"], "action": "push", "target": {"backend": self.args.backend, **self.wire_target},
+                          "ref": "conformance-absent", "expected": "0" * 32, "root": "1" * 32,
+                          "stream_sha256": MISSING, "manifest_sha256": MISSING, "operation_id": "conformance-missing"}
+            with self.wire() as wire:
+                wire.error("not_found", "lookup", intent=intent)
+            with self.wire() as wire:
+                wire.error("invalid_state", "publish", intent=intent)
+        self.case("wire.repository.absence-and-stale-publish", absence)
+        def binary():
+            with self.wire() as wire:
+                equal(wire.call("put", payload=BINARY, kind="pieces", digest=DIGEST, size=len(BINARY)), None, "put")
+                for size, expected in ((len(BINARY), True), (None, True), (len(BINARY) + 1, False)):
+                    equal(wire.call("has", kind="pieces", digest=DIGEST, size=size), expected, "has exact size")
+                equal(wire.call("get", kind="pieces", digest=DIGEST, size=None), {"size": len(BINARY)}, "get size")
+                equal(wire.payload(len(BINARY)).hex(), BINARY.hex(), "binary payload")
+            for digest in (MISSING, DIGEST):
+                with self.wire() as wire:
+                    wire.error("integrity_error", "put", payload=b"bad bytes", kind="pieces", digest=digest, size=9)
+            with self.wire() as wire:
+                equal(wire.call("has", kind="pieces", digest=MISSING, size=None), False, "bad digest absent")
+                equal(wire.call("get", kind="pieces", digest=DIGEST, size=None), {"size": len(BINARY)}, "bad digest preserves valid object")
+                equal(wire.payload(len(BINARY)).hex(), BINARY.hex(), "preserved object bytes")
+        self.case("wire.repository.binary-checksum", binary)
+        if "has_batch" in self.caps["features"]:
+            def batching():
+                rows = [{"digest": DIGEST, "size": len(BINARY)}, {"digest": MISSING, "size": None},
+                        {"digest": DIGEST, "size": len(BINARY) + 1}, {"digest": DIGEST, "size": None}]
+                maximum = self.caps["limits"]["batch_max"]
+                with self.wire() as wire:
+                    for length in (min(4, maximum), maximum):
+                        items = [rows[index % 4] for index in range(length)]
+                        equal(wire.call("has_batch", kind="pieces", items=items),
+                              [[True, False, False, True][index % 4] for index in range(length)], "has_batch order/length")
+                    self.report["batch_large_frame"] = (True if len(encode({"op": "has_batch", "kind": "pieces", "items": rows * (maximum // 4)})) > 4096
+                                                        else "not possible at advertised batch_max")
+                for invalid in ([], [rows[0]] * (maximum + 1)):
+                    with self.wire() as wire:
+                        wire.error("invalid_bounds", "has_batch", kind="pieces", items=invalid)
+            self.case("wire.repository.has-batch", batching)
+
+    def worker(self, operation, expected_status="ok", **fields):
+        request = {"operation": operation, "backend": self.args.backend, "target": self.target,
+                   "runtime_options": self.alt_options or self.options, "timeout": self.args.timeout, **fields}
+        child = subprocess.run([sys.executable, "-B", str(Path(__file__).absolute()), "--_worker", encode(request).decode()],
+                               env=self.child_env, capture_output=True, timeout=self.args.timeout + 20)
+        check(child.returncode == 0, "client worker failed: " + child.stderr.decode(errors="replace"))
+        result = decode(child.stdout)
+        check(result["reaped"], "client adapter children not reaped")
+        if self.report["scalar_fallback"]:
+            check(not ({"has_batch", "head_batch"} & set(result["operations"])),
+                  "client used unadvertised batching instead of scalar fallback")
+        equal(result["status"], expected_status, f"client {operation} status")
+        if fields.get("no_payload"):
+            check(set(result["operations"]) <= {"capabilities", "lookup", "get_metadata", "close"},
+                  "historical receipt performed payload/HEAD I/O")
+        return result.get("value")
+
+    def layer_b(self):
+        from daggerml import core, incremental_sync as app
+        from daggerml._incremental_files import capture
+        from daggerml._sync_files import Files, repository
+        source, local = self.work / "source", self.work / "local"
+        ids, records, streams = seed(source)
+        initial = self.work / "initial"
+        changed = self.work / "changed"
+        later = self.work / "later"
+        target = {"backend": self.args.backend, **self.target}
+        def state(path, label, expected, operation, ref="review"):
+            path.mkdir()
+            manifest = capture(source, ids[label], Files(path / "data"), app.MAP_SIZE)
+            intent = {"profile": app.PROFILE, "action": "push", "target": target, "ref": ref,
+                      "expected": ids[expected].hex() if expected else None, "root": manifest.root,
+                      "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
+                      "operation_id": operation}
+            app.save_state(path, intent)
+            return intent
+        original = state(initial, "base", None, "conformance-initial")
+        state(changed, "merge", "base", "conformance-merge")
+        state(later, "next", "merge", "conformance-next")
+        mirror = self.work / "mirror"
+        state(mirror, "base", None, "conformance-mirror", "mirror")
+        same = self.work / "same"
+        state(same, "merge", "merge", "conformance-same")
+        stale = self.work / "stale"
+        state(stale, "next", "base", "conformance-stale")
+        divergent = self.work / "divergent"
+        state(divergent, "divergent", "merge", "conformance-divergent")
+        with repository(local, app.MAP_SIZE, create=True) as repo:
+            core.repo_import_commit_expected(repo, streams["side"], b"main", None)
+        def resume(path, status="ok", **extra):
+            return self.worker("resume", status, state=str(path), **extra)
+        def tip(root):
+            equal(self.worker("tip", ref="review"), ids[root].hex(), "remote tip")
+        def paused_push():
+            resume(initial, "paused", piece_budget=1, runtime_options=self.options)
+            source.rename(self.work / "retired-source")
+            equal(resume(initial), ids["base"].hex(), "new-process push resume")
+            tip("base")
+        self.case("client.paused-push-after-source-retirement", paused_push)
+        self.case("client.second-head", lambda: equal(resume(mirror), ids["base"].hex(), "mirror push"))
+        def listing():
+            if self.caps["mode"] == "repository" and "list_heads" not in self.caps["features"]:
+                self.worker("list_heads", "unsupported_profile")
+            else:
+                equal(self.worker("list_heads"), {"mirror": ids["base"].hex(), "review": ids["base"].hex()}, "head enumeration")
+        self.case("client.ls-remote", listing)
+        fetch = self.work / "fetch"
+        def fetched():
+            before = sha256((local / "data.mdb").read_bytes()).hexdigest()
+            self.worker("fetch", "paused", state=str(fetch), root=ids["base"].hex(), local=str(local),
+                        expected=None, piece_budget=1, runtime_options=self.options)
+            equal(sha256((local / "data.mdb").read_bytes()).hexdigest(), before, "paused fetch leaves native repository unchanged")
+            with repository(local, app.MAP_SIZE) as repo:
+                txn = core.txn_begin(repo, core.TXN_READ)
+                try:
+                    equal(core.txn_ref_get(txn, b"main").hex(), ids["side"].hex(), "paused fetch preserves local head")
+                    try:
+                        core.txn_tracking_ref_get(txn, b"upstream", b"review")
+                    except core.Error as error:
+                        equal(error.args[0], "not_found", "paused fetch tracking status")
+                    else:
+                        fail("paused fetch published tracking ref")
+                finally:
+                    core.txn_abort(txn)
+            equal(resume(fetch), ids["base"].hex(), "new-process fetch resume")
+            native_readback(local, ids, records, "base", ids["side"])
+        self.case("client.paused-fetch-and-independent-native-readback", fetched)
+        self.case("client.second-parent-fast-forward", lambda: equal(resume(changed), ids["merge"].hex(), "merge push"))
+        def stale_guard():
+            resume(stale, "invalid_state")
+            tip("merge")
+        self.case("client.stale-expected", stale_guard)
+        if self.args.opaque_repository:
+            check(self.caps["mode"] == "repository", "--opaque-repository requires repository mode")
+            self.report["checks"].append({"name": "client.divergent-non-fast-forward", "status": "skipped",
+                                           "detail": "explicit --opaque-repository; stub has no native ancestry authority"})
+        else:
+            def nonff():
+                resume(divergent, "invalid_state")
+                tip("merge")
+            self.case("client.divergent-non-fast-forward", nonff)
+        self.case("client.same-tip-new-operation", lambda: equal(resume(same), ids["merge"].hex(), "same-tip receipt"))
+        def wrong_root():
+            before = sha256((local / "data.mdb").read_bytes()).hexdigest()
+            self.worker("fetch", "invalid_state", state=str(self.work / "wrong-fetch"), root=ids["side"].hex(),
+                        local=str(local), expected=ids["base"].hex())
+            equal(sha256((local / "data.mdb").read_bytes()).hexdigest(), before, "wrong-root local repository unchanged")
+            tip("merge")
+        self.case("client.wrong-root-fetch", wrong_root)
+        def incremental_fetch():
+            self.worker("fetch", state=str(self.work / "changed-fetch"), root=ids["merge"].hex(),
+                        local=str(local), expected=ids["base"].hex())
+            native_readback(local, ids, records, "merge", ids["side"])
+            # Local apply has no adapter/network session.
+            with repository(local, app.MAP_SIZE) as repo:
+                core.repo_apply_tracking(repo, b"upstream", b"review", ids["merge"], b"main", ids["side"])
+            native_readback(local, ids, records, "merge", ids["merge"])
+        self.case("client.incremental-fetch-and-offline-apply", incremental_fetch)
+        self.case("client.advance-head", lambda: equal(resume(later), ids["next"].hex(), "advance"))
+        def historical():
+            shutil.rmtree(self.work / "retired-source")
+            shutil.rmtree(initial / "data")
+            equal(self.worker("lookup", state=str(initial), no_payload=True), ids["base"].hex(), "historical lookup without payload")
+            collision = self.work / "collision"
+            collision.mkdir()
+            app.save_state(collision, {**original, "stream_sha256": "0" * 64})
+            self.worker("lookup", "invalid_state", state=str(collision), no_payload=True)
+            unknown = self.work / "unknown"
+            unknown.mkdir()
+            app.save_state(unknown, {**original, "operation_id": "conformance-unknown"})
+            self.worker("lookup", "not_found", state=str(unknown), no_payload=True)
+            equal(resume(initial, no_payload=True), ids["base"].hex(), "historical idempotent resume")
+            tip("next")
+        self.case("client.historical-receipts-collision-and-idempotence", historical)
+        def secrets():
+            for path in self.work.rglob("*.json"):
+                if path.name not in ("intent.json", "seal.json", "binding.json"):
+                    continue
+                value = decode(path.read_bytes())
+                def keys(item):
+                    if isinstance(item, dict):
+                        check("runtime_options" not in item and not (set(item) & set(self.options))
+                              and not (set(item) & set(self.alt_options)), "runtime option in saved state")
+                        for nested in item.values():
+                            keys(nested)
+                    elif isinstance(item, list):
+                        for nested in item:
+                            keys(nested)
+                    elif isinstance(item, str):
+                        for supplied in (*self.options.values(), *self.alt_options.values()):
+                            if isinstance(supplied, str):
+                                check(supplied not in item, "runtime secret value in saved state")
+                keys(value)
+        self.case("client.runtime-options-not-persisted", secrets)
+
+
+def seed(source):
+    """Tiny native closure with distinct datums/nodes/DAGs/trees and a two-parent merge."""
+    from daggerml import core
+    from daggerml._sync_files import MAP_SIZE, repository
+    ids, records, streams = {}, {}, {}
+    with repository(source, MAP_SIZE, create=True) as repo:
+        txn = core.txn_begin(repo, core.TXN_WRITE)
+        try:
+            def put(kind, *args):
+                packed = core.object_encode(kind, *args)
+                identifier = core.txn_put_object(txn, kind, packed)
+                records[(kind, identifier)] = (packed, label)
+                return identifier
+            for label, value, parents in (("base", 1, ()), ("side", 2, ()), ("merge", 3, ("side", "base")),
+                                          ("next", 4, ("merge",)), ("divergent", 5, ())):
+                packed = core.datum_encode(core.DATUM_I64, value)
+                datum = core.txn_put_datum(txn, packed)
+                records[(core.REC_DATUM, datum)] = (packed, label)
+                node = put(core.REC_NODE, core.NODE_LITERAL, datum)
+                dag = put(core.REC_DAG, node)
+                tree = put(core.REC_TREE, b"snapshot", dag)
+                ids[label] = put(core.REC_COMMIT, tree, *(ids[parent] for parent in parents))
+                core.txn_ref_create(txn, label.encode(), ids[label])
+            core.txn_commit(txn)
+        finally:
+            core.txn_abort(txn)
+        for name, identifier in ids.items():
+            streams[name] = core.repo_export_commit(repo, identifier)
+    return ids, records, streams
+
+
+def native_readback(path, ids, records, selected, head):
+    from daggerml import core
+    from daggerml._sync_files import MAP_SIZE, repository
+    with repository(path, MAP_SIZE) as repo:
+        txn = core.txn_begin(repo, core.TXN_READ)
+        try:
+            equal(core.txn_ref_get(txn, b"main").hex(), head.hex(), "ordinary local head")
+            equal(core.txn_tracking_ref_get(txn, b"upstream", b"review").hex(), ids[selected].hex(), "tracking ref")
+            report = core.txn_check_integrity(txn)
+            check(all(report[key] == 0 for key in ("broken_refs", "invalid_entries", "invalid_objects", "broken_reachable_edges")), "native integrity")
+            # Independent public core reads, not successful import/status alone.
+            expected_labels = {"base"} if selected == "base" else {"base", "side", "merge"}
+            for (kind, identifier), (packed, label) in records.items():
+                if label not in expected_labels:
+                    continue
+                actual = (core.txn_get_datum(txn, identifier) if kind == core.REC_DATUM else
+                          core.txn_get_object(txn, kind, identifier))
+                equal(actual.hex(), packed.hex(), "native packed record/parent/tree/DAG/node/datum readback")
+        finally:
+            core.txn_abort(txn)
+
+
+def worker(request):
+    from daggerml import core, incremental_sync as app, remote_adapter
+    from daggerml._sync_files import SyncError
+    from types import SimpleNamespace
+    children, operations = [], []
+    original = remote_adapter.subprocess.Popen
+    original_write = remote_adapter.AdapterSession._write
+    def write(session, operation, fields):
+        operations.append(operation)
+        return original_write(session, operation, fields)
+    remote_adapter.AdapterSession._write = write
+    def spawn(*args, **kwargs):
+        child = original(*args, **kwargs)
+        children.append(child)
+        return child
+    remote_adapter.subprocess.Popen = spawn
+    args = SimpleNamespace(map_size=app.MAP_SIZE, piece_budget=request.get("piece_budget"),
+                           runtime_options=request["runtime_options"], timeout=request["timeout"], manifest_cache=None)
+    operation = request["operation"]
+    status, value = "ok", None
+    try:
+        if operation in ("resume", "lookup"):
+            value = app.resume(Path(request["state"]), args, lookup=operation == "lookup")
+        elif operation == "fetch":
+            from daggerml._sync_files import repository
+            path = Path(request["state"])
+            path.mkdir()
+            with remote_adapter.open_adapter(request["backend"], request["target"], args.runtime_options,
+                                             args.timeout, args.map_size) as endpoint:
+                caps = endpoint.capabilities()
+                selected = endpoint.select("review", request["root"])
+                intent = {"profile": app.PROFILE, "action": "fetch", "target": {"backend": request["backend"], **request["target"]},
+                          "ref": "review", "expected": request["expected"], **selected,
+                          "local_repository": request["local"], "remote_label": "upstream"}
+                app.save_state(path, intent)
+                local = app.LocalEndpoint(request["local"], args.map_size)
+                app.bind_state(path, intent, caps, local.capabilities()["identity"])
+            value = app.resume(path, args)
+        else:
+            with remote_adapter.open_adapter(request["backend"], request["target"], args.runtime_options,
+                                             args.timeout, args.map_size) as endpoint:
+                value = endpoint.tip(request["ref"]) if operation == "tip" else endpoint.list_heads()
+    except (core.Error, SyncError) as error:
+        status = error.status if isinstance(error, SyncError) else error.args[0]
+    finally:
+        remote_adapter.subprocess.Popen = original
+        remote_adapter.AdapterSession._write = original_write
+    print(encode({"status": status, "value": value, "operations": operations,
+                  "reaped": all(child.poll() is not None for child in children)}).decode())
+    return 0
+
+
+def object_json(text):
+    value = decode(text)
+    check(isinstance(value, dict) and "backend" not in value, "target JSON object must omit backend")
+    return value
+
+
+def options(rows):
+    result = {}
+    for row in rows:
+        key, separator, value = row.partition("=")
+        check(separator and key and key not in result, "runtime option must be unique KEY=JSON")
+        result[key] = decode(value)
+    return result
+
+
+@contextmanager
+def staged(args, work):
+    check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.backend), "invalid backend name")
+    env = dict(os.environ)
+    if args.executable:
+        source = Path(args.executable).absolute()
+        check(source.is_file(), "adapter executable not found")
+        directory = work / "bin"
+        directory.mkdir()
+        executable = directory / ("dml-remote-" + args.backend + (".exe" if os.name == "nt" else ""))
+        # A symlink preserves Python console-script trampolines and shell wrappers.
+        if os.name == "nt":
+            shutil.copy2(source, executable)
+        else:
+            executable.symlink_to(source)
+        env["PATH"] = str(directory) + os.pathsep + env.get("PATH", "")
+    else:
+        executable = shutil.which("dml-remote-" + args.backend)
+        check(executable is not None, "adapter not found on PATH")
+    yield env, str(executable)
+
+
+def main(argv=None):
+    if argv is None and len(sys.argv) == 3 and sys.argv[1] == "--_worker":
+        return worker(decode(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--executable", type=Path)
+    parser.add_argument("--backend", required=True)
+    parser.add_argument("--target-json", required=True, help="EMPTY disposable workflow target, without backend")
+    parser.add_argument("--wire-target-json", help="separate EMPTY disposable wire target")
+    parser.add_argument("--runtime-option", action="append", default=[], metavar="KEY=JSON")
+    parser.add_argument("--alt-runtime-option", action="append", default=[], metavar="KEY=JSON")
+    parser.add_argument("--mode", choices=("auto", "repository", "cas-store"), default="auto")
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--opaque-repository", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args(argv)
+    report = {"ok": False, "checks": []}
+    try:
+        check(math.isfinite(args.timeout) and args.timeout > 0, "timeout must be positive and finite")
+        with TemporaryDirectory(prefix="dml-adapter-check-") as temporary:
+            work = Path(temporary)
+            with staged(args, work) as (env, executable):
+                runner = Runner(args, work, env, executable)
+                report = runner.report
+                runner.layer_a()
+                runner.layer_b()
+                runner.case("wire.all-children-reaped", lambda: check(all(child.poll() is not None for child in runner.children), "unreaped child"))
+                report["ok"] = True
+    except (Exception, KeyboardInterrupt) as error:
+        report["error"] = f"{type(error).__name__}: {error}"
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_bytes(encode(report) + b"\n")
+    if args.json:
+        print(encode(report).decode())
+    else:
+        for row in report["checks"]:
+            print(f"{row['status'].upper()}: {row['name']}" + (": " + row["detail"] if "detail" in row else ""))
+        print("PASS" if report["ok"] else "FAIL: " + report.get("error", "unknown failure"))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
