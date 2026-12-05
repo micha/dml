@@ -17,6 +17,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Timer
+import time
+import traceback
 
 PROTOCOL = "dml-remote-adapter-v1"
 EMPTY = {"profile": "dml-incremental-sync-v1", "inventory_scope": "typed-sha256",
@@ -178,6 +180,10 @@ class Wire:
             except OSError:
                 pass
         self.closed = True
+        self.runner.report["wire_children"].append({
+            "pid": self.process.pid, "returncode": self.process.returncode,
+            "timed_out": self.timed_out,
+            "handle_released": os.name != "nt" or self.process._handle.closed})
 
     def __enter__(self):
         return self
@@ -222,7 +228,7 @@ class Runner:
         self.target = object_json(args.target_json)
         self.wire_target = object_json(args.wire_target_json) if args.wire_target_json else self.target
         self.children = []
-        self.report = {"ok": False, "mode": None, "checks": [], "limits": {},
+        self.report = {"ok": False, "mode": None, "checks": [], "limits": {}, "wire_children": [],
                        "destructive": True, "wire_target_separate": args.wire_target_json is not None}
 
     def case(self, name, function):
@@ -690,6 +696,28 @@ def options(rows):
     return result
 
 
+def remove_staged_executable(path, audit=None):
+    """Bounded Windows image-teardown/virus-scanner sharing violation retry.
+
+    Adapter processes have already been waited and their handles released. This
+    retries only deletion of our private copy, never an adapter operation, and
+    persistent lock errors still fail the check rather than leak staging files.
+    """
+    audit = {} if audit is None else audit
+    audit.update(permission_retries=0, removed=False)
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            path.unlink()
+            audit["removed"] = True
+            return
+        except PermissionError:
+            audit["permission_retries"] += 1
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 @contextmanager
 def staged(args, work):
     check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.backend), "invalid backend name")
@@ -709,7 +737,12 @@ def staged(args, work):
     else:
         executable = shutil.which("dml-remote-" + args.backend)
         check(executable is not None, "adapter not found on PATH")
-    yield env, str(executable)
+    cleanup_audit = {}
+    try:
+        yield env, str(executable), cleanup_audit
+    finally:
+        if args.executable and os.name == "nt":
+            remove_staged_executable(executable, cleanup_audit)
 
 
 def main(argv=None):
@@ -733,15 +766,21 @@ def main(argv=None):
         check(math.isfinite(args.timeout) and args.timeout > 0, "timeout must be positive and finite")
         with TemporaryDirectory(prefix="dml-adapter-check-") as temporary:
             work = Path(temporary)
-            with staged(args, work) as (env, executable):
+            with staged(args, work) as (env, executable, cleanup_audit):
                 runner = Runner(args, work, env, executable)
                 report = runner.report
+                report["staging_cleanup"] = cleanup_audit
+                report["phase"] = "wire.initial-capabilities-and-close"
                 runner.layer_a()
+                report["phase"] = "client.workflows"
                 runner.layer_b()
                 runner.case("wire.all-children-reaped", lambda: check(all(child.poll() is not None for child in runner.children), "unreaped child"))
                 report["ok"] = True
+                report["phase"] = "completed"
     except (Exception, KeyboardInterrupt) as error:
+        report["ok"] = False
         report["error"] = f"{type(error).__name__}: {error}"
+        report["error_trace"] = traceback.format_exc()
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_bytes(encode(report) + b"\n")
