@@ -15,6 +15,8 @@ HANDLE_STEPS = {
     "retain_result": Operation(("alias",)),
     "retained_refs": Operation(("alias",), "refs"),
     "retained_integrity": Operation(("alias",), "public_integrity"),
+    "retained_remote": Operation(("alias",), "remote"),
+    "retained_remotes": Operation(("alias",), "remotes"),
 }
 
 
@@ -160,6 +162,8 @@ class BindingHistory(CoreHistory):
         return self.retained[alias]
 
     retained_integrity = retained_refs
+    retained_remote = retained_refs
+    retained_remotes = retained_refs
 
     def invoke(self, op, spec, operands):
         on_owner = current_thread() is self.owner
@@ -180,7 +184,7 @@ class BindingHistory(CoreHistory):
             if not re.fullmatch(r"[\x20-\x21\x23-\x5b\x5d-\x7e]*", detail):
                 detail = "hex:" + detail.encode("utf-8").hex()
             return status, detail, NO_RESULT, facts
-        if op in ("txn_ref_list", "txn_tracking_ref_list", "txn_check_integrity"):
+        if op in ("txn_ref_list", "txn_tracking_ref_list", "txn_check_integrity", "txn_remote_get", "txn_remote_list"):
             self.last_result = result
         facts["resultTypes"] = result_types(result)
         return "ok", "", result, facts

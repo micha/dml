@@ -41,8 +41,8 @@ dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, const dml_pus
                                        dml_error *error);
 
 /* Visit the current transaction view in the required mode. Valid push receipts
- * are metadata and are not visited. Type is zero for an unrecognized key or
- * malformed receipt; otherwise suffix follows the object/ref prefix. Bytes
+ * and remote definitions are metadata and are not visited. Type is zero for an
+ * unrecognized key or malformed metadata; otherwise suffix follows the object/ref prefix. Bytes
  * are borrowed until the next update or transaction end, including after the
  * cursor closes. valid_ref_name applies only to ref rows and accounts for the
  * namespace. The visitor must not update the transaction. */

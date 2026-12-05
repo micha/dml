@@ -551,6 +551,9 @@ static dml_status visit_ref(void *context, dml_bytes name, const dml_object_id *
   return visit_tracking_ref(context, (dml_bytes){0}, name, id, error);
 }
 
+static dml_status visit_remote(void *context, dml_bytes name, dml_bytes backend,
+                                dml_bytes target, dml_error *error);
+
 static void check_bad_flags_listing(const char *path) {
   dml_repo *repo = NULL;
   dml_txn *txn = NULL;
@@ -559,6 +562,7 @@ static void check_bad_flags_listing(const char *path) {
   OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
   CHECK(dml_txn_ref_list(txn, visit_ref, &visits, NULL) == DML_INTEGRITY_ERROR);
   CHECK(dml_txn_tracking_ref_list(txn, NULL, visit_tracking_ref, &visits, NULL) == DML_INTEGRITY_ERROR);
+  CHECK(dml_txn_remote_list(txn, visit_remote, NULL, NULL) == DML_INTEGRITY_ERROR);
   CHECK(visits.count == 0);
   OK(dml_txn_commit(&txn, NULL));
   OK(dml_repo_close(&repo, NULL));
@@ -735,6 +739,321 @@ static void check_ref_inspection(const char *path) {
   }
 }
 
+typedef struct {
+  char names[8][DML_NAME_MAX_SIZE + 1];
+  size_t count;
+  dml_status stop;
+  bool allocate;
+} remote_visits;
+
+static dml_status visit_remote(void *context, dml_bytes name, dml_bytes backend,
+                                dml_bytes target, dml_error *error) {
+  remote_visits *visits = context;
+  CHECK(backend.len > 0 && target.len > 0);
+  if (visits->allocate) {
+    void *copy = dml_check_fault_malloc(1);
+    if (copy == NULL) {
+      if (error != NULL) *error = (dml_error){.code = DML_OUT_OF_MEMORY, .native_code = 123,
+                                             .detail = "remote visitor allocation failed"};
+      return DML_OUT_OF_MEMORY;
+    }
+    free(copy);
+  }
+  CHECK(visits->count < 8 && name.len <= DML_NAME_MAX_SIZE);
+  memcpy(visits->names[visits->count], name.data, name.len);
+  visits->names[visits->count++][name.len] = '\0';
+  if (visits->stop != DML_OK && error != NULL) {
+    *error = (dml_error){.code = visits->stop, .native_code = 321, .detail = "remote visitor stopped"};
+  }
+  return visits->stop;
+}
+
+static void remote_empty(dml_buffer backend, dml_buffer target) {
+  CHECK(backend.data == NULL && backend.len == 0 && target.data == NULL && target.len == 0);
+}
+
+static void check_remotes(const char *path) {
+  dml_repo *repo = NULL;
+  dml_txn *txn = NULL;
+  dml_error error = {0};
+  dml_bytes origin = bytes("origin"), backend = bytes("filesystem"), target = bytes("{\"path\":\"e\xcc\x81\"}");
+  dml_buffer b = {0}, t = {0};
+  remote_visits visits = {0};
+  OK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL));
+  CHECK(dml_txn_remote_create(NULL, origin, backend, target, NULL) == DML_INVALID_STATE);
+  CHECK(dml_txn_remote_delete_expected(NULL, origin, backend, target, NULL) == DML_INVALID_STATE);
+  CHECK(dml_txn_remote_get(NULL, origin, &b, &t, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_txn_remote_list(NULL, visit_remote, &visits, NULL) == DML_INVALID_ARGUMENT);
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_remote_create(txn, origin, backend, target, NULL) == DML_INVALID_STATE);
+  CHECK(dml_txn_remote_delete_expected(txn, origin, backend, target, NULL) == DML_INVALID_STATE);
+  dml_txn_abort(&txn);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  CHECK(dml_txn_remote_list(txn, NULL, &visits, NULL) == DML_INVALID_ARGUMENT);
+  OK(dml_txn_remote_list(txn, visit_remote, &visits, NULL));
+  CHECK(visits.count == 0);
+  CHECK(dml_txn_remote_get(txn, origin, &b, &t, NULL) == DML_NOT_FOUND);
+  remote_empty(b, t);
+  OK(dml_txn_remote_create(txn, bytes("z"), backend, target, NULL));
+  OK(dml_txn_remote_create(txn, origin, backend, target, NULL));
+  OK(dml_txn_remote_create(txn, bytes("origin2"), backend, target, NULL));
+  visits = (remote_visits){0};
+  OK(dml_txn_remote_list(txn, visit_remote, &visits, NULL));
+  CHECK(visits.count == 3 && strcmp(visits.names[0], "origin") == 0 &&
+        strcmp(visits.names[1], "origin2") == 0 && strcmp(visits.names[2], "z") == 0);
+  CHECK(dml_txn_remote_get(txn, origin, NULL, &t, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_txn_remote_get(txn, origin, &b, NULL, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_txn_remote_get(txn, origin, &b, &b, NULL) == DML_INVALID_ARGUMENT);
+  dml_buffer nonempty = {(uint8_t *)"sentinel", 8};
+  CHECK(dml_txn_remote_get(txn, origin, &nonempty, &t, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(nonempty.len == 8 && memcmp(nonempty.data, "sentinel", 8) == 0);
+  CHECK(dml_txn_remote_get(txn, origin, &b, &nonempty, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_txn_remote_get(txn, bytes("bad/name"), &b, &t, NULL) == DML_INVALID_ARGUMENT);
+  for (size_t fail = 1; fail <= 2; fail++) {
+    allocation_count = 0; allocation_limit = fail;
+    CHECK(dml_txn_remote_get(txn, origin, &b, &t, NULL) == DML_OUT_OF_MEMORY);
+    remote_empty(b, t);
+  }
+  allocation_limit = 0;
+  visits = (remote_visits){.stop = DML_NOT_FOUND};
+  CHECK(dml_txn_remote_list(txn, visit_remote, &visits, &error) == DML_NOT_FOUND);
+  CHECK(visits.count == 1 && error.native_code == 321 && strcmp(error.detail, "remote visitor stopped") == 0);
+  visits = (remote_visits){.allocate = true};
+  allocation_count = 0; allocation_limit = 1;
+  CHECK(dml_txn_remote_list(txn, visit_remote, &visits, &error) == DML_OUT_OF_MEMORY);
+  CHECK(visits.count == 0 && error.native_code == 123);
+  allocation_limit = 0;
+  cursor_open_error = MDB_READERS_FULL;
+  CHECK(dml_txn_remote_list(txn, visit_remote, &visits, &error) == DML_STORAGE_ERROR);
+  CHECK(error.native_code == MDB_READERS_FULL);
+  cursor_open_error = 0;
+  for (size_t fail = 1; fail <= 4; fail++) {
+    visits = (remote_visits){0};
+    cursor_get_count = 0; cursor_get_limit = fail;
+    CHECK(dml_txn_remote_list(txn, visit_remote, &visits, &error) == DML_STORAGE_ERROR);
+    CHECK(error.native_code == MDB_BAD_TXN && visits.count == fail - 1);
+  }
+  cursor_get_limit = 0;
+  OK(dml_txn_remote_get(txn, origin, &b, &t, NULL));
+  CHECK(b.len == backend.len && memcmp(b.data, backend.data, b.len) == 0);
+  CHECK(t.len == target.len && memcmp(t.data, target.data, t.len) == 0); /* No normalization. */
+  OK(dml_txn_commit(&txn, NULL)); /* All read failures above are nonpoisoning. */
+  OK(dml_repo_close(&repo, NULL));
+  CHECK(t.len == target.len && memcmp(t.data, target.data, t.len) == 0); /* Owned copies. */
+  dml_buffer_free(&b); dml_buffer_free(&t);
+
+  /* Public boundary sizes, UTF-8 and failed writes roll back earlier mutations. */
+  uint8_t long_name[DML_NAME_MAX_SIZE + 1], long_target[DML_REMOTE_TARGET_MAX_SIZE + 1];
+  memset(long_name, 'a', sizeof(long_name)); memset(long_target, 't', sizeof(long_target));
+  dml_bytes max_name = {long_name, DML_NAME_MAX_SIZE}, max_target = {long_target, DML_REMOTE_TARGET_MAX_SIZE};
+  OK(dml_repo_open(path, NULL, &repo, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_remote_create(txn, max_name, max_name, max_target, NULL));
+  OK(dml_txn_remote_get(txn, max_name, &b, &t, NULL));
+  CHECK(b.len == DML_NAME_MAX_SIZE && t.len == DML_REMOTE_TARGET_MAX_SIZE);
+  dml_buffer_free(&b); dml_buffer_free(&t);
+  OK(dml_txn_remote_delete_expected(txn, max_name, max_name, max_target, NULL));
+  OK(dml_txn_commit(&txn, NULL));
+  const dml_bytes bad_targets[] = {{0}, {(const uint8_t *)"", 0}, {(const uint8_t *)"a\0b", 3},
+    {(const uint8_t *)"\xc0\xaf", 2}, {(const uint8_t *)"\xed\xa0\x80", 3},
+    {(const uint8_t *)"\xf4\x90\x80\x80", 4}, {long_target, sizeof(long_target)}};
+  for (size_t fail = 0; fail < sizeof(bad_targets) / sizeof(*bad_targets) + 7; fail++) {
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    OK(dml_txn_remote_create(txn, bytes("rolled-back"), backend, target, NULL));
+    dml_status status;
+    if (fail < sizeof(bad_targets) / sizeof(*bad_targets)) {
+      status = dml_txn_remote_create(txn, bytes("invalid"), backend, bad_targets[fail], NULL);
+      CHECK(status == ((fail >= 3 && fail <= 5) ? DML_INVALID_UTF8 : DML_INVALID_ARGUMENT));
+    } else {
+      size_t which = fail - sizeof(bad_targets) / sizeof(*bad_targets);
+      if (which == 0) status = dml_txn_remote_create(txn, origin, backend, target, NULL);
+      else if (which == 1) status = dml_txn_remote_delete_expected(txn, bytes("missing"), backend, target, NULL);
+      else if (which == 2) status = dml_txn_remote_delete_expected(txn, origin, bytes("ssh"), target, NULL);
+      else if (which == 3) status = dml_txn_remote_delete_expected(txn, origin, backend, bytes("different"), NULL);
+      else if (which == 4) status = dml_txn_remote_create(txn, bytes("bad/name"), backend, target, NULL);
+      else if (which == 5) status = dml_txn_remote_create(txn, bytes("valid"), (dml_bytes){long_name, sizeof(long_name)}, target, NULL);
+      else status = dml_txn_remote_delete_expected(txn, origin, backend, bad_targets[3], NULL);
+      CHECK(status == (which == 1 ? DML_NOT_FOUND : which == 4 || which == 5 ? DML_INVALID_ARGUMENT :
+                       which == 6 ? DML_INVALID_UTF8 : DML_INVALID_STATE));
+    }
+    CHECK(dml_txn_remote_create(txn, bytes("poisoned"), backend, target, NULL) == DML_INVALID_STATE);
+    CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+  }
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_remote_get(txn, bytes("rolled-back"), &b, &t, NULL) == DML_NOT_FOUND);
+  dml_txn_abort(&txn);
+
+  /* Cursor and delete faults poison the batch; successful replacement is atomic. */
+  for (int fail = 0; fail < 5; fail++) {
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    OK(dml_txn_remote_create(txn, bytes("rolled-back"), backend, target, NULL));
+    if (fail < 2) cursor_open_error = MDB_READERS_FULL;
+    else if (fail < 4) { cursor_get_count = 0; cursor_get_limit = 1; }
+    else { delete_count = 0; delete_limit = 1; }
+    dml_status status = fail == 0 || fail == 2
+      ? dml_txn_remote_create(txn, bytes("new"), backend, target, NULL)
+      : dml_txn_remote_delete_expected(txn, origin, backend, target, NULL);
+    CHECK(status == (fail == 4 ? DML_MAP_FULL : DML_STORAGE_ERROR));
+    cursor_open_error = 0; cursor_get_limit = 0; delete_limit = 0;
+    CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+  }
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  (void)put_number(txn, 197);
+  size_t removed = 99;
+  OK(dml_txn_collect_garbage(txn, &removed, NULL));
+  CHECK(removed == 1); /* Metadata retains no objects and survives GC. */
+  OK(dml_txn_remote_delete_expected(txn, origin, backend, target, NULL));
+  OK(dml_txn_remote_create(txn, origin, bytes("ssh"), bytes("new-target"), NULL));
+  dml_txn_abort(&txn);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_remote_get(txn, origin, &b, &t, NULL));
+  CHECK(b.len == backend.len && memcmp(b.data, backend.data, b.len) == 0);
+  dml_buffer_free(&b); dml_buffer_free(&t);
+  OK(dml_txn_commit(&txn, NULL));
+  OK(dml_repo_close(&repo, NULL));
+
+  /* Any exact-namespace row blocks create/delete, not adjacent origin2. */
+  const char *tracking_keys[] = {"refs/remotes/origin/", "refs/remotes/origin/bad/name",
+                                  "refs/remotes/origin/dangling"};
+  dml_object_id missing = {0};
+  for (size_t i = 0; i < sizeof(tracking_keys) / sizeof(*tracking_keys); i++) {
+    dml_bytes raw_target = i == 2 ? (dml_bytes){missing.bytes, sizeof(missing.bytes)} : bytes("bad");
+    change_raw_ref(path, tracking_keys[i], &raw_target);
+    OK(dml_repo_open(path, NULL, &repo, NULL));
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    CHECK(dml_txn_remote_delete_expected(txn, origin, backend, target, NULL) == DML_INVALID_STATE);
+    CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    OK(dml_txn_remote_delete_expected(txn, bytes("origin2"), backend, target, NULL));
+    OK(dml_txn_remote_create(txn, bytes("origin2"), backend, target, NULL));
+    if (i == 2) { /* Explicitly pruning a dangling row enables replacement. */
+      OK(dml_txn_tracking_ref_delete_expected(txn, origin, bytes("dangling"), &missing, NULL));
+      OK(dml_txn_remote_delete_expected(txn, origin, backend, target, NULL));
+      OK(dml_txn_remote_create(txn, origin, backend, target, NULL));
+    }
+    dml_txn_abort(&txn);
+    OK(dml_repo_close(&repo, NULL));
+    change_raw_ref(path, "meta/remotes/origin", NULL);
+    OK(dml_repo_open(path, NULL, &repo, NULL));
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    CHECK(dml_txn_remote_create(txn, origin, backend, target, NULL) == DML_INVALID_STATE);
+    CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+    OK(dml_repo_close(&repo, NULL));
+    change_raw_ref(path, tracking_keys[i], NULL);
+    OK(dml_repo_open(path, NULL, &repo, NULL));
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    OK(dml_txn_remote_create(txn, origin, backend, target, NULL));
+    OK(dml_txn_commit(&txn, NULL));
+    OK(dml_repo_close(&repo, NULL));
+  }
+
+}
+
+static void check_remote_map_full(const char *path) {
+  /* Exercise the actual native create MAP_FULL path, not a mocked put. */
+  dml_repo *repo = NULL;
+  dml_txn *txn = NULL;
+  uint8_t data[DML_REMOTE_TARGET_MAX_SIZE];
+  memset(data, 'x', sizeof(data));
+  dml_bytes target = {data, sizeof(data)};
+  OK(dml_repo_open(path, &(dml_repo_options){.create = true, .map_size = 1048576}, &repo, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  bool full = false;
+  for (size_t i = 0; i < 1024; i++) {
+    char label[32];
+    (void)snprintf(label, sizeof(label), "fill-%zu", i);
+    dml_status status = dml_txn_remote_create(txn, bytes(label), bytes("plugin"), target, NULL);
+    if (status == DML_MAP_FULL) { full = true; break; }
+    CHECK(status == DML_OK);
+  }
+  CHECK(full && dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  dml_buffer b = {0}, t = {0};
+  CHECK(dml_txn_remote_get(txn, bytes("fill-0"), &b, &t, NULL) == DML_NOT_FOUND);
+  dml_txn_abort(&txn);
+  OK(dml_repo_close(&repo, NULL));
+}
+
+static void check_remote_damage(const char *path) {
+  dml_repo *repo = NULL;
+  dml_txn *txn = NULL;
+  dml_bytes name = bytes("origin"), backend = bytes("x"), target = bytes("y");
+  dml_buffer b = {0}, t = {0};
+  static const uint8_t valid[] = {'D', 'M', 'L', 'R', 1, 1, 1, 0, 'x', 'y'};
+  uint8_t data[8 + DML_NAME_MAX_SIZE + DML_REMOTE_TARGET_MAX_SIZE + 1];
+  OK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_remote_create(txn, name, backend, target, NULL));
+  OK(dml_txn_commit(&txn, NULL));
+  OK(dml_repo_close(&repo, NULL));
+  /* Verify persisted bytes directly, independent of the remote reader. */
+  MDB_env *env = NULL; MDB_txn *raw = NULL; MDB_dbi dbi;
+  CHECK(mdb_env_create(&env) == MDB_SUCCESS);
+  CHECK(mdb_env_open(env, path, 0, 0) == MDB_SUCCESS);
+  CHECK(mdb_txn_begin(env, NULL, MDB_RDONLY, &raw) == MDB_SUCCESS);
+  CHECK(mdb_dbi_open(raw, NULL, 0, &dbi) == MDB_SUCCESS);
+  MDB_val key = {strlen("meta/remotes/origin"), "meta/remotes/origin"}, value;
+  CHECK(mdb_get(raw, dbi, &key, &value) == MDB_SUCCESS);
+  CHECK(value.mv_size == sizeof(valid) && memcmp(value.mv_data, valid, sizeof(valid)) == 0);
+  mdb_txn_abort(raw); mdb_env_close(env);
+  for (size_t bad = 0; bad < 19; bad++) {
+    memcpy(data, valid, sizeof(valid));
+    size_t len = sizeof(valid);
+    const char *stored_key = "meta/remotes/origin";
+    switch (bad) {
+      case 0: len = 0; break;
+      case 1: len = 7; break;
+      case 2: data[0] = 'X'; break;
+      case 3: data[4] = 2; break;
+      case 4: data[5] = 0; break;
+      case 5: data[5] = 129; memset(data + 8, 'x', 130); len = 138; break;
+      case 6: data[8] = '/'; break;
+      case 7: data[8] = 0xff; break;
+      case 8: data[6] = 0; len = 9; break;
+      case 9: data[6] = 1; data[7] = 16; memset(data + 9, 'y', 4097); len = 4106; break;
+      case 10: data[9] = 0; break;
+      case 11: data[9] = 0xff; break;
+      case 12: len = 9; break;
+      case 13: data[10] = 'z'; len = 11; break;
+      case 14: stored_key = "meta/remotes/"; break;
+      case 15: stored_key = "meta/remotes/bad/name"; break;
+      case 16: stored_key = "meta/remotes/bad\xff"; break;
+      case 17: data[6] = 2; data[9] = 0xc0; data[10] = 0xaf; len = 11; break;
+      case 18: data[6] = 3; data[9] = 0xed; data[10] = 0xa0; data[11] = 0x80; len = 12; break;
+    }
+    dml_bytes stored = {data, len};
+    change_raw_ref(path, stored_key, &stored);
+    OK(dml_repo_open(path, NULL, &repo, NULL));
+    OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+    dml_repo_integrity report;
+    OK(dml_txn_check_integrity(txn, &report, NULL, NULL, NULL));
+    expect_report(report, (dml_repo_integrity){.invalid_entries = 1});
+    dml_txn_abort(&txn);
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    remote_visits visits = {0};
+    CHECK(dml_txn_remote_list(txn, visit_remote, &visits, NULL) == DML_INTEGRITY_ERROR);
+    if (bad < 14 || bad > 16) {
+      CHECK(dml_txn_remote_get(txn, name, &b, &t, NULL) == DML_INTEGRITY_ERROR);
+      remote_empty(b, t);
+    }
+    OK(dml_txn_commit(&txn, NULL)); /* Damage read errors do not poison. */
+    if (bad < 14 || bad > 16) {
+      for (int create = 0; create < 2; create++) {
+        OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+        CHECK((create ? dml_txn_remote_create(txn, name, backend, target, NULL)
+                      : dml_txn_remote_delete_expected(txn, name, backend, target, NULL)) == DML_INTEGRITY_ERROR);
+        CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+      }
+    }
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    size_t removed = 99;
+    CHECK(dml_txn_collect_garbage(txn, &removed, NULL) == DML_INTEGRITY_ERROR && removed == 99);
+    CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+    OK(dml_repo_close(&repo, NULL));
+    change_raw_ref(path, stored_key, NULL);
+  }
+}
+
 static void subpath(char out[4096], const char *root, const char *name) {
   int len = snprintf(out, 4096, "%s/%s", root, name);
   CHECK(len > 0 && len < 4096);
@@ -765,5 +1084,11 @@ int main(int argc, char **argv) {
   }
   subpath(path, argv[1], "ref-inspection");
   check_ref_inspection(path);
+  subpath(path, argv[1], "named-remotes");
+  check_remotes(path);
+  subpath(path, argv[1], "remote-damage");
+  check_remote_damage(path);
+  subpath(path, argv[1], "remote-map-full");
+  check_remote_map_full(path);
   return EXIT_SUCCESS;
 }

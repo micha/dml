@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include <lmdb.h>
+#include <utf8proc.h>
 
 #include "dml/repo.h"
 #include "encoding.h"
@@ -283,6 +284,9 @@ static const char *const object_prefixes[] = {
 };
 static const char head_prefix[] = "refs/heads/";
 static const char tracking_prefix[] = "refs/remotes/";
+static const char remote_prefix[] = "meta/remotes/";
+#define REMOTE_KEY_MAX (sizeof(remote_prefix) - 1 + DML_NAME_MAX_SIZE)
+#define REMOTE_VALUE_MAX (8 + DML_NAME_MAX_SIZE + DML_REMOTE_TARGET_MAX_SIZE)
 static const char push_receipt_prefix[] = "meta/push-receipts/";
 #define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1)
 #define PUSH_RECEIPT_KEY_MAX (sizeof(push_receipt_prefix) - 1 + DML_NAME_MAX_SIZE)
@@ -297,6 +301,200 @@ enum {
   PUSH_RECEIPT_HEAD = PUSH_RECEIPT_HASH + DML_SHA256_SIZE,
   PUSH_RECEIPT_VALUE_MAX = PUSH_RECEIPT_HEAD + DML_NAME_MAX_SIZE,
 };
+
+static dml_status validate_remote_target(dml_bytes target, dml_error *error) {
+  if (target.data == NULL || target.len == 0 || target.len > DML_REMOTE_TARGET_MAX_SIZE ||
+      memchr(target.data, '\0', target.len) != NULL) {
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "remote target must be nonempty NUL-free UTF-8 of at most 4096 bytes");
+  }
+  size_t offset = 0;
+  while (offset < target.len) {
+    utf8proc_int32_t codepoint;
+    utf8proc_ssize_t width = utf8proc_iterate(target.data + offset,
+      (utf8proc_ssize_t)(target.len - offset), &codepoint);
+    if (width <= 0) return dml_set_error(error, DML_INVALID_UTF8, 0, "remote target is not valid UTF-8");
+    offset += (size_t)width;
+  }
+  return DML_OK;
+}
+
+static bool decode_remote_value(const MDB_val *value, dml_bytes *backend, dml_bytes *target) {
+  const uint8_t *data = value->mv_data;
+  if (value->mv_size < 8 || memcmp(data, "DMLR", 4) != 0 || data[4] != 1) return false;
+  size_t backend_len = data[5];
+  size_t target_len = dml_read_u16_le(data + 6);
+  if (value->mv_size != 8 + backend_len + target_len) return false;
+  *backend = (dml_bytes){data + 8, backend_len};
+  *target = (dml_bytes){data + 8 + backend_len, target_len};
+  return dml_name_validate(*backend, NULL) == DML_OK && validate_remote_target(*target, NULL) == DML_OK;
+}
+
+static MDB_val remote_key(dml_bytes name, uint8_t key[REMOTE_KEY_MAX]) {
+  const size_t prefix_len = sizeof(remote_prefix) - 1;
+  memcpy(key, remote_prefix, prefix_len);
+  memcpy(key + prefix_len, name.data, name.len);
+  return (MDB_val){prefix_len + name.len, key};
+}
+
+static dml_status read_remote(dml_txn *txn, MDB_val *key, dml_bytes *backend,
+                              dml_bytes *target, dml_error *error) {
+  MDB_val value;
+  int code = mdb_get(txn->native, txn->repo->dbi, key, &value);
+  if (code == MDB_NOTFOUND) return dml_set_error(error, DML_NOT_FOUND, code, "remote was not found");
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading remote");
+  if (!decode_remote_value(&value, backend, target)) {
+    return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "malformed remote definition");
+  }
+  return DML_OK;
+}
+
+/* Presence alone blocks reuse, including malformed suffixes and target values. */
+static dml_status require_empty_tracking_namespace(dml_txn *txn, dml_bytes name, dml_error *error) {
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading remote database flags");
+  if (flags != 0) return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported remote database flags");
+  uint8_t prefix[sizeof(tracking_prefix) - 1 + DML_NAME_MAX_SIZE + 1];
+  size_t prefix_len = sizeof(tracking_prefix) - 1;
+  memcpy(prefix, tracking_prefix, prefix_len);
+  memcpy(prefix + prefix_len, name.data, name.len);
+  prefix_len += name.len;
+  prefix[prefix_len++] = '/';
+  MDB_cursor *cursor = NULL;
+  code = mdb_cursor_open(txn->native, txn->repo->dbi, &cursor);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "opening remote tracking guard cursor");
+  MDB_val key = {prefix_len, prefix}, value;
+  code = mdb_cursor_get(cursor, &key, &value, MDB_SET_RANGE);
+  bool exists = code == MDB_SUCCESS && key.mv_size >= prefix_len &&
+                memcmp(key.mv_data, prefix, prefix_len) == 0;
+  mdb_cursor_close(cursor);
+  if (code != MDB_SUCCESS && code != MDB_NOTFOUND) return storage_error(error, code, "checking remote tracking namespace");
+  return exists ? dml_set_error(error, DML_INVALID_STATE, 0, "remote tracking namespace is not empty") : DML_OK;
+}
+
+dml_status dml_txn_remote_create(dml_txn *txn, dml_bytes name, dml_bytes backend,
+                                  dml_bytes target, dml_error *error) {
+  if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
+    return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
+  }
+  dml_status status = dml_name_validate(name, error);
+  if (status == DML_OK) status = dml_name_validate(backend, error);
+  if (status == DML_OK) status = validate_remote_target(target, error);
+  uint8_t key_data[REMOTE_KEY_MAX];
+  MDB_val key;
+  if (status == DML_OK) {
+    key = remote_key(name, key_data);
+    dml_bytes old_backend, old_target;
+    status = read_remote(txn, &key, &old_backend, &old_target, error);
+    if (status == DML_OK) status = dml_set_error(error, DML_INVALID_STATE, 0, "remote already exists");
+    else if (status == DML_NOT_FOUND) status = require_empty_tracking_namespace(txn, name, error);
+  }
+  if (status == DML_OK) {
+    uint8_t value_data[REMOTE_VALUE_MAX];
+    memcpy(value_data, "DMLR", 4);
+    value_data[4] = 1;
+    value_data[5] = (uint8_t)backend.len;
+    value_data[6] = (uint8_t)target.len;
+    value_data[7] = (uint8_t)(target.len >> 8);
+    memcpy(value_data + 8, backend.data, backend.len);
+    memcpy(value_data + 8 + backend.len, target.data, target.len);
+    MDB_val value = {8 + backend.len + target.len, value_data};
+    int code = mdb_put(txn->native, txn->repo->dbi, &key, &value, MDB_NOOVERWRITE);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "creating remote");
+  }
+  if (status != DML_OK) txn->poisoned = 1;
+  else dml_error_clear(error);
+  return status;
+}
+
+dml_status dml_txn_remote_get(dml_txn *txn, dml_bytes name, dml_buffer *backend,
+                               dml_buffer *target, dml_error *error) {
+  if (txn == NULL || backend == NULL || target == NULL || backend == target ||
+      backend->data != NULL || backend->len != 0 || target->data != NULL || target->len != 0) {
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "remote get requires two distinct empty output buffers");
+  }
+  dml_status status = dml_name_validate(name, error);
+  if (status != DML_OK) return status;
+  uint8_t key_data[REMOTE_KEY_MAX];
+  MDB_val key = remote_key(name, key_data);
+  dml_bytes backend_view, target_view;
+  status = read_remote(txn, &key, &backend_view, &target_view, error);
+  if (status != DML_OK) return status;
+  uint8_t *backend_copy = malloc(backend_view.len);
+  uint8_t *target_copy = malloc(target_view.len);
+  if (backend_copy == NULL || target_copy == NULL) {
+    free(backend_copy);
+    free(target_copy);
+    return dml_set_error(error, DML_OUT_OF_MEMORY, 0, "copying remote definition");
+  }
+  memcpy(backend_copy, backend_view.data, backend_view.len);
+  memcpy(target_copy, target_view.data, target_view.len);
+  *backend = (dml_buffer){backend_copy, backend_view.len};
+  *target = (dml_buffer){target_copy, target_view.len};
+  dml_error_clear(error);
+  return DML_OK;
+}
+
+dml_status dml_txn_remote_list(dml_txn *txn, dml_remote_visitor visitor, void *context,
+                                dml_error *error) {
+  if (txn == NULL || visitor == NULL) return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid remote list arguments");
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading remote database flags");
+  if (flags != 0) return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported remote database flags");
+  MDB_cursor *cursor = NULL;
+  code = mdb_cursor_open(txn->native, txn->repo->dbi, &cursor);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "opening remote list cursor");
+  const size_t prefix_len = sizeof(remote_prefix) - 1;
+  MDB_val key = {prefix_len, (void *)remote_prefix}, value;
+  dml_status status = DML_OK;
+  for (code = mdb_cursor_get(cursor, &key, &value, MDB_SET_RANGE); code == MDB_SUCCESS;
+       code = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) {
+    if (key.mv_size < prefix_len || memcmp(key.mv_data, remote_prefix, prefix_len) != 0) break;
+    dml_bytes name = {(const uint8_t *)key.mv_data + prefix_len, key.mv_size - prefix_len};
+    dml_bytes backend, target;
+    if (dml_name_validate(name, NULL) != DML_OK || !decode_remote_value(&value, &backend, &target)) {
+      status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "malformed remote key or definition");
+      break;
+    }
+    status = visitor(context, name, backend, target, error);
+    if (status != DML_OK) break;
+  }
+  mdb_cursor_close(cursor);
+  if (status == DML_OK && code != MDB_SUCCESS && code != MDB_NOTFOUND) return storage_error(error, code, "listing remotes");
+  return status;
+}
+
+dml_status dml_txn_remote_delete_expected(dml_txn *txn, dml_bytes name,
+                                           dml_bytes expected_backend, dml_bytes expected_target,
+                                           dml_error *error) {
+  if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
+    return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
+  }
+  dml_status status = dml_name_validate(name, error);
+  if (status == DML_OK) status = dml_name_validate(expected_backend, error);
+  if (status == DML_OK) status = validate_remote_target(expected_target, error);
+  uint8_t key_data[REMOTE_KEY_MAX];
+  MDB_val key;
+  if (status == DML_OK) {
+    key = remote_key(name, key_data);
+    dml_bytes backend, target;
+    status = read_remote(txn, &key, &backend, &target, error);
+    if (status == DML_OK && (backend.len != expected_backend.len || target.len != expected_target.len ||
+        memcmp(backend.data, expected_backend.data, backend.len) != 0 ||
+        memcmp(target.data, expected_target.data, target.len) != 0)) {
+      status = dml_set_error(error, DML_INVALID_STATE, 0, "remote differs from expected definition");
+    }
+  }
+  if (status == DML_OK) status = require_empty_tracking_namespace(txn, name, error);
+  if (status == DML_OK) {
+    int code = mdb_del(txn->native, txn->repo->dbi, &key, NULL);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "deleting remote");
+  }
+  if (status != DML_OK) txn->poisoned = 1;
+  else dml_error_clear(error);
+  return status;
+}
 
 static MDB_val push_receipt_key(dml_bytes id, uint8_t key[PUSH_RECEIPT_KEY_MAX]) {
   const size_t prefix_len = sizeof(push_receipt_prefix) - 1;
@@ -415,6 +613,11 @@ dml_status dml_txn_scan_entries(dml_txn *txn, dml_txn_mode mode, dml_entry_visit
     /* Valid receipts carry no graph references; corrupt metadata is damage. */
     if (strip_prefix(&suffix, push_receipt_prefix, sizeof(push_receipt_prefix) - 1) &&
         dml_name_validate(suffix, NULL) == DML_OK && valid_push_receipt(&value)) continue;
+    suffix = (dml_bytes){key.mv_data, key.mv_size};
+    dml_bytes remote_backend, remote_target;
+    if (strip_prefix(&suffix, remote_prefix, sizeof(remote_prefix) - 1) &&
+        dml_name_validate(suffix, NULL) == DML_OK &&
+        decode_remote_value(&value, &remote_backend, &remote_target)) continue;
     suffix = (dml_bytes){key.mv_data, key.mv_size};
     bool valid_ref_name = false;
     dml_record_type type = classify_entry_key(&suffix, &valid_ref_name);

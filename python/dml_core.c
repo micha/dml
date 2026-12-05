@@ -665,6 +665,68 @@ static PyObject *txn_tracking_ref_list(PyObject *self, PyObject *args) {
   return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
 }
 
+static PyObject *remote_write(PyObject *self, PyObject *args, bool create) {
+  PyObject *capsule, *name_obj, *backend_obj, *target_obj;
+  if (!PyArg_ParseTuple(args, "OOOO", &capsule, &name_obj, &backend_obj, &target_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes name, backend, target;
+  if (handle == NULL || !read_bytes(name_obj, &name) || !read_bytes(backend_obj, &backend) ||
+      !read_bytes(target_obj, &target)) return NULL;
+  dml_error error = {0};
+  dml_status status = create ? dml_txn_remote_create(handle->txn, name, backend, target, &error)
+    : dml_txn_remote_delete_expected(handle->txn, name, backend, target, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
+static PyObject *txn_remote_create(PyObject *self, PyObject *args) {
+  return remote_write(self, args, true);
+}
+
+static PyObject *txn_remote_delete_expected(PyObject *self, PyObject *args) {
+  return remote_write(self, args, false);
+}
+
+static PyObject *txn_remote_get(PyObject *self, PyObject *args) {
+  PyObject *capsule, *name_obj;
+  if (!PyArg_ParseTuple(args, "OO:txn_remote_get", &capsule, &name_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes name;
+  if (handle == NULL || !read_bytes(name_obj, &name)) return NULL;
+  dml_buffer backend = {0}, target = {0};
+  dml_error error = {0};
+  dml_status status = dml_txn_remote_get(handle->txn, name, &backend, &target, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  PyObject *result = Py_BuildValue("(y#y#)", (const char *)backend.data, (Py_ssize_t)backend.len,
+                                  (const char *)target.data, (Py_ssize_t)target.len);
+  dml_buffer_free(&backend);
+  dml_buffer_free(&target);
+  return result;
+}
+
+static dml_status append_remote(void *context, dml_bytes name, dml_bytes backend,
+                                dml_bytes target, dml_error *error) {
+  (void)error;
+  PyObject *row = Py_BuildValue("(y#y#y#)", (const char *)name.data, (Py_ssize_t)name.len,
+    (const char *)backend.data, (Py_ssize_t)backend.len, (const char *)target.data, (Py_ssize_t)target.len);
+  if (row == NULL) return DML_OUT_OF_MEMORY;
+  int result = PyList_Append(context, row);
+  Py_DECREF(row);
+  return result == 0 ? DML_OK : DML_OUT_OF_MEMORY;
+}
+
+static PyObject *txn_remote_list(PyObject *self, PyObject *capsule) {
+  txn_handle *handle = get_txn(capsule);
+  if (handle == NULL) return NULL;
+  PyObject *rows = PyList_New(0);
+  if (rows == NULL) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_remote_list(handle->txn, append_remote, rows, &error);
+  if (status == DML_OK) return rows;
+  Py_DECREF(rows);
+  return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
+}
+
 static PyObject *object_decode(PyObject *self, PyObject *record) {
   dml_bytes packed;
   if (!read_bytes(record, &packed)) return NULL;
@@ -1188,6 +1250,10 @@ static PyMethodDef methods[] = {
   {"txn_ref_get", txn_ref_get, METH_VARARGS, NULL},
   {"txn_tracking_ref_get", txn_tracking_ref_get, METH_VARARGS, NULL},
   {"txn_ref_list", txn_ref_list, METH_O, NULL},
+  {"txn_remote_create", txn_remote_create, METH_VARARGS, NULL},
+  {"txn_remote_get", txn_remote_get, METH_VARARGS, NULL},
+  {"txn_remote_list", txn_remote_list, METH_O, NULL},
+  {"txn_remote_delete_expected", txn_remote_delete_expected, METH_VARARGS, NULL},
   {"txn_tracking_ref_list", txn_tracking_ref_list, METH_VARARGS, NULL},
   {"txn_tracking_ref_delete_expected", txn_tracking_ref_delete_expected, METH_VARARGS, NULL},
   {"object_decode", object_decode, METH_O, NULL},
@@ -1262,6 +1328,7 @@ PyMODINIT_FUNC MODULE_INIT(void) {
   module_state *state = PyModule_GetState(self);
   state->error = PyErr_NewException(MODULE_NAME ".Error", PyExc_RuntimeError, NULL);
   if (state->error == NULL || PyModule_AddObjectRef(self, "Error", state->error) < 0 ||
+      PyModule_AddIntConstant(self, "REMOTE_TARGET_MAX_SIZE", DML_REMOTE_TARGET_MAX_SIZE) < 0 ||
       PyModule_AddIntConstant(self, "TXN_READ", DML_TXN_READ) < 0 ||
       PyModule_AddIntConstant(self, "TXN_WRITE", DML_TXN_WRITE) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_NULL", DML_DATUM_NULL) < 0 ||

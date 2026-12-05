@@ -42,6 +42,10 @@ OPERATIONS = {
     "txn_get_datum": Operation(("txn", "id"), "packed"),
     "txn_put_object": Operation(("txn", "type", "packed"), "id"),
     "txn_get_object": Operation(("txn", "type", "id"), "packed"),
+    "txn_remote_create": Operation(("txn", "name", "name", "text")),
+    "txn_remote_get": Operation(("txn", "name"), "remote"),
+    "txn_remote_list": Operation(("txn",), "remotes"),
+    "txn_remote_delete_expected": Operation(("txn", "name", "name", "text")),
     "txn_ref_create": Operation(("txn", "name", "id")),
     "txn_ref_update": Operation(("txn", "name", "id")),
     "txn_ref_delete_expected": Operation(("txn", "name", "id")),
@@ -216,9 +220,12 @@ class CoreHistory:
             value = payload.hex()
         elif output == "count":
             count = result
-        elif output == "refs":
+        elif output in ("refs", "remotes"):
             count = len(result)
             items = [part.hex() for row in result for part in row]
+        elif output == "remote":
+            count = len(result)
+            items = [part.hex() for part in result]
         elif output == "info":
             record_type, count = result
             value = str(record_type)
