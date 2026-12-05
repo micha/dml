@@ -95,8 +95,15 @@ def replay_step(operations, directory, step, request):
     return attempt
 
 
-def replay_history(suite, directory, requests):
+def replay_history(suite, directory, requests, *, ref_inspection_fixture=False):
     directory.mkdir()
+    # Setup is outside the API request sequence. Every replay request below still
+    # invokes one public operation; the scanner never judges its observations.
+    if ref_inspection_fixture and any(request == {"op": "repo_open", "args": ["ref-damage", "existing"]}
+                                      for request in requests):
+        path = directory / "ref-damage"
+        path.mkdir()
+        subprocess.run([suite.scanner, "--seed-ref-inspection", path], check=True)
     with suite.history(directory) as replay:
         return {"attempts": [replay_step(replay.operations, directory, step, request)
                              for step, request in enumerate(requests, 1)]}
@@ -295,6 +302,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--init", action="append", help="history initializer (default: init)")
     parser.add_argument("--python-boundary", action="store_true", help="observe public Python types and errors")
+    parser.add_argument("--ref-inspection-fixture", action="store_true",
+                        help="externally seed ref-damage repository before applicable core histories")
     parser.add_argument("--quint-module", type=Path, action="append", default=[], help="local Quint rules import")
     add_quint_arguments(parser)
     parser.add_argument("binding", help="daggerml.core import or path to the private replay extension")
@@ -310,7 +319,8 @@ def main():
             suite = BindingSuite(args.binding, args.scanner)
         else:
             suite = Suite(args.binding, args.scanner)
-        observations = [replay_history(suite, directory / f"history-{index}", history)
+        observations = [replay_history(suite, directory / f"history-{index}", history,
+                                       ref_inspection_fixture=args.ref_inspection_fixture)
                         for index, history in enumerate(histories, 1)]
         state = evaluate(quint, args.rules, directory, observations, args.quint_module)
         check_verdicts(histories, observations, state)

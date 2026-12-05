@@ -12,6 +12,9 @@ HANDLE_STEPS = {
     "track_packed": Operation(("packed", "alias")),
     "link_view": Operation(("packed", "view")),
     "release": Operation(("alias", "alias")),
+    "retain_result": Operation(("alias",)),
+    "retained_refs": Operation(("alias",), "refs"),
+    "retained_integrity": Operation(("alias",), "public_integrity"),
 }
 
 
@@ -28,6 +31,8 @@ class BindingHistory(CoreHistory):
         self.owner = current_thread()
         self.worker = None
         self.finalized = []
+        self.retained = {}
+        self.last_result = None
 
     @staticmethod
     def operation(op, args):
@@ -39,10 +44,12 @@ class BindingHistory(CoreHistory):
             return Operation(("path", "create", "int"), "repo")
         if op == "datum_members":
             return Operation(("packed",), "members")
+        if op == "txn_check_integrity":
+            return Operation(("txn",) + ("bool",) * (len(args) - 1), "public_integrity")
         spec = CoreHistory.operation(op, args)
         if args and placement(args[0])[0]:
-            if not spec.ends:
-                raise ValueError(f"handle placement is not supported for {op}")
+            if placement(args[0])[0] == "keep" and not spec.ends:
+                raise ValueError(f"retaining a consumed handle is not supported for {op}")
             # Retain the exact Python object, even if the native handle ends.
             return replace(spec, ends="")
         return spec
@@ -66,6 +73,8 @@ class BindingHistory(CoreHistory):
         return super().operands(op, spec, args)
 
     def resolve(self, kind, arg):
+        if kind == "datum_kind":
+            return getattr(self.core, "DATUM_" + arg.upper())
         if kind == "alias":
             return placement(arg)[1]
         if kind in ("repo", "txn"):
@@ -112,6 +121,8 @@ class BindingHistory(CoreHistory):
                 return bytes.fromhex(text).decode("utf-8")
             if tag in ("int", "float"):
                 return {"int": int, "float": float}[tag](text)
+            if tag == "bool":
+                return {"true": True, "false": False}[text]
             raise ValueError(f"unknown Python operand {token!r}")
 
         try:
@@ -142,6 +153,14 @@ class BindingHistory(CoreHistory):
         if kind == "txn":
             del self.txn_repos[alias]
 
+    def retain_result(self, alias):
+        self.retained[alias] = self.last_result
+
+    def retained_refs(self, alias):
+        return self.retained[alias]
+
+    retained_integrity = retained_refs
+
     def invoke(self, op, spec, operands):
         on_owner = current_thread() is self.owner
         facts = dict(errorClass="", errorTypes=[], nativeCode=0, resultTypes=[], onOwner=on_owner)
@@ -161,6 +180,8 @@ class BindingHistory(CoreHistory):
             if not re.fullmatch(r"[\x20-\x21\x23-\x5b\x5d-\x7e]*", detail):
                 detail = "hex:" + detail.encode("utf-8").hex()
             return status, detail, NO_RESULT, facts
+        if op in ("txn_ref_list", "txn_tracking_ref_list", "txn_check_integrity"):
+            self.last_result = result
         facts["resultTypes"] = result_types(result)
         return "ok", "", result, facts
 
@@ -169,6 +190,12 @@ class BindingHistory(CoreHistory):
             members = [item.hex() for member in result for item in
                        (member if isinstance(member, tuple) else (member,))]
             return "", len(result), members
+        if output == "public_integrity":
+            report, unreachable = result if isinstance(result, tuple) else (result, [])
+            items = [str(part) for pair in report.items() for part in pair]
+            for tag, identifier in sorted(unreachable):
+                items.extend((str(tag), identifier.hex()))
+            return "", 0, items
         return super().observe_output(output, alias, status, result)
 
     def run(self, op, *args):
@@ -190,8 +217,10 @@ class BindingHistory(CoreHistory):
 
 
 def result_types(value):
-    if type(value) is tuple:
-        return [f"tuple:{len(value)}", *(kind for item in value for kind in result_types(item))]
+    if type(value) in (tuple, list):
+        return [f"{type(value).__name__}:{len(value)}", *(kind for item in value for kind in result_types(item))]
+    if type(value) is dict:
+        return [f"dict:{len(value)}", *(kind for pair in value.items() for item in pair for kind in result_types(item))]
     return [type(value).__name__]
 
 

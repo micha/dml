@@ -222,10 +222,36 @@ tracking ref.
 
 `dml_txn_tracking_ref_get()` reads the local tracking target in the caller's
 transaction, with the same target validation and result rules as `dml_txn_ref_get()`.
-It does not read the remote repository. Tracking refs are written only through
-[guarded tracking receive](transfer.md#guarded-tracking-receive). An explicit
+It does not read the remote repository. Tracking targets are written only through
+[guarded tracking receive](transfer.md#guarded-tracking-receive).
+`dml_txn_tracking_ref_delete_expected()` releases one `(remote, name)` tracking
+ref under the same raw-ID comparison, error and transaction-poisoning rules as
+`dml_txn_ref_delete_expected()`. It can remove a correctly sized dangling target;
+it does not change a local head or collect objects. An explicit
 [guarded local apply](transfer.md#guarded-local-apply) can use a tracking tip
 to advance a local head without changing the tracking ref.
+
+### Ref enumeration
+
+`dml_txn_ref_list()` visits local heads. `dml_txn_tracking_ref_list()` visits all
+tracking refs, or only one remote when given a non-null, valid remote-name filter.
+The filter selects the exact namespace: `origin` does not include `origin2`.
+Both operations accept read or write transactions, see earlier uncommitted changes
+in that transaction, and MUST NOT write or end it. They scan their selected key
+prefix in lexicographic storage-key order; unsupported database flags are rejected
+with `integrity_error`.
+
+Each selected row MUST have valid name components and a raw 16-byte target value.
+Malformed selected keys or widths return `integrity_error`. Enumeration does not
+load or validate target objects, so dangling refs remain visible. It is inspection,
+not an integrity scan or proof that a target can be read. Unselected namespaces are
+not checked.
+
+A non-null visitor is required. Names and target IDs are borrowed only for the
+callback; the visitor MUST NOT mutate the transaction. A non-`ok` visitor status
+stops the scan and propagates with its error unchanged. Failures may occur after
+earlier callbacks and do not undo their external effects. Enumeration failures,
+including visitor or filter failures, MUST NOT poison a write transaction.
 
 ### Retention roots
 

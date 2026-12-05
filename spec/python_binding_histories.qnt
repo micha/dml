@@ -76,7 +76,7 @@ module python_binding_histories {
       check("datum_members", List("py:short_packed:map"), nativeError("invalid_header", "record_type=unknown;detail=total_len")),
       check("datum_members", List("py:mutable_packed:map"), typeError),
       check("datum_encode", List("null", "none", "null"), bytesResult),
-      check("datum_members", List("null"), pythonError("ValueError", "datum members require a LIST or MAP"))))
+      check("datum_members", List("null"), pythonError("ValueError", "datum members require a LIST, SET or MAP"))))
 
   pure val badListShapes = List(List("iter:0"), List("set:1", lowBytes), List(lowBytes), List("tuple:1", mutableId))
     .mapList(operands => listEncode(operands, "bad", typeError)).append(
@@ -218,9 +218,127 @@ module python_binding_histories {
         nativeError("invalid_state", "transfer requires no active transactions"))))
     .concat(afterDrop).concat(List(check("repo_export_commit", List("source", "root", "bundle"), bytesResult), close("source")))
 
+  pure val remainingKinds = List(
+    typedEncode("bool", List("bool:false"), "false", bytesResult), decode("false", 2, "00"),
+    typedEncode("bool", List("bool:true"), "true", bytesResult), decode("true", 2, "01"),
+    typedEncode("bool", List("int:1"), "bad", pythonError("TypeError", "BOOL datum value must be a bool")),
+    typedEncode("f64", List("float:1.5"), "float", bytesResult), decode("float", 4, "000000000000f83f"),
+    typedEncode("f64", List("float:-0.0"), "zero", bytesResult), decode("zero", 4, "0000000000000000"),
+    typedEncode("f64", List("float:nan"), "nan", bytesResult), decode("nan", 4, "000000000000f87f"),
+    typedEncode("f64", List("float:inf"), "infinity", bytesResult), decode("infinity", 4, "000000000000f07f"),
+    typedEncode("f64", List("int:1"), "bad", pythonError("TypeError", "F64 datum value must be a float")),
+    typedEncode("f64", List("bool:true"), "bad", pythonError("TypeError", "F64 datum value must be a float")),
+    typedEncode("bytes", List("bytes:00ff80"), "binary", bytesResult), decode("binary", 5, "00ff80"),
+    typedEncode("bytes", List("bytes:"), "empty", bytesResult), decode("empty", 5, ""),
+    typedEncode("bytes", List("bytearray:00ff"), "bad", typeError),
+    typedEncode("bytes", List("str:62696e617279"), "bad", typeError),
+    { ...typedEncode("set", List("tuple:2", highBytes, lowBytes), "set", bytesResult), save: "set" },
+    members("set", List("tuple:2", "bytes", "bytes"), 2, List(Exact(low), Exact(high))),
+    typedEncode("set", List("list:2", lowBytes, highBytes), "set2", { ...bytesResult, value: SavedPacked("set") }),
+    typedEncode("set", List("tuple:0"), "emptySet", bytesResult), members("emptySet", List("tuple:0"), 0, List()),
+    typedEncode("set", List("tuple:2", lowBytes, lowBytes), "duplicate",
+      nativeError("invalid_payload", "record_type=datum;detail=set_not_strictly_sorted")),
+    typedEncode("set", List("set:1", lowBytes), "bad", typeError),
+    typedEncode("set", List("tuple:1", mutableId), "bad", typeError),
+    typedEncode("set", List("tuple:1", longId), "bad", idLength))
+
+  pure val uriNormalization = List(
+    check("uri_canonicalize", List("DML://SOURCE/a/../b/%7e?q=%41", "canonical"),
+      { ...bytesResult, value: Exact("646d6c3a2f2f736f757263652f622f7e3f713d41") }),
+    check("uri_canonicalize", List("py:str:646d6c3a78", "bad"), typeError),
+    check("uri_canonicalize", List("py:bytearray:646d6c3a78", "bad"), typeError),
+    check("uri_canonicalize", List("relative", "bad"), nativeError("invalid_payload", "record_type=datum;detail=uri_not_absolute")),
+    check("uri_canonicalize", List("py:bytes:646d6c3a00", "bad"), nativeError("invalid_payload", "record_type=datum;detail=uri_not_ascii")),
+    check("uri_canonicalize", List("py:bytes:646d6c3aff", "bad"), nativeError("invalid_payload", "record_type=datum;detail=uri_not_ascii")),
+    check("uri_canonicalize", List("dml:%zz", "bad"), nativeError("invalid_payload", "")))
+
+  pure val reportFields = List("refs", "broken_refs", "invalid_entries", "invalid_objects", "reachable_objects",
+    "broken_reachable_edges", "broken_unreachable_edges", "intact_unreachable_objects", "broken_unreachable_objects")
+  pure val reportShape = reportFields.foldl(List("dict:9"), (out, _) => out.concat(List("str", "int")))
+  pure def reportItems(counters: List[str]): List[Value] = range(0, reportFields.length()).foldl(List(), (out, i) =>
+    out.concat(List(Exact(reportFields[i]), Exact(counters[i]))))
+  pure def headRows(names: List[str]): Expected = { ...ok,
+    shape: names.foldl(List("list:2"), (out, _) => out.concat(List("tuple:2", "bytes", "bytes"))), count: 2,
+    items: names.foldl(List(), (out, name) => out.concat(List(Exact(name), Saved("root")))) }
+  pure val heads = headRows(List("6d61696e", "7a657461"))
+  pure val tracking = { ...ok, shape: List("list:3", "tuple:3", "bytes", "bytes", "bytes",
+      "tuple:3", "bytes", "bytes", "bytes", "tuple:3", "bytes", "bytes", "bytes"), count: 3,
+    items: List(Exact("6f726967696e"), Exact("61"), Saved("root"), Exact("6f726967696e"), Exact("7a"), Saved("root"),
+      Exact("6f726967696e32"), Exact("61"), Saved("root")) }
+  pure val filtered = { ...ok, shape: List("list:2", "tuple:3", "bytes", "bytes", "bytes",
+      "tuple:3", "bytes", "bytes", "bytes"), count: 2,
+    items: List(Exact("6f726967696e"), Exact("61"), Saved("root"), Exact("6f726967696e"), Exact("7a"), Saved("root")) }
+  pure val emptyRows = { ...ok, shape: List("list:0") }
+  pure val cleanCounters = List("5", "0", "0", "0", "2", "0", "0", "1", "0")
+  pure val fullReport = { ...ok,
+    shape: List("tuple:2").concat(reportShape).concat(List("list:1", "tuple:2", "int", "bytes")),
+    items: reportItems(cleanCounters).concat(List(Exact("2"), Saved("orphan"))) }
+  pure val inspection = writer("source").concat(List(
+    check("repo_schema", List("source"), { ...ok, shape: List("int"), count: 1 }),
+    check("txn_ref_list", List("txn"), emptyRows), check("txn_tracking_ref_list", List("txn"), emptyRows),
+    check("txn_check_integrity", List("txn"), nativeError("invalid_state", "transaction mode does not permit this repository scan"))))
+    .concat(putObject("tree", List(), "tree")).concat(putObject("commit", List("tree"), "root"))
+    .concat(putDatum("i64", List("42"), "orphan")).concat(List(
+      check("txn_ref_create", List("txn", "zeta", "root"), ok),
+      check("txn_ref_create", List("txn", "main", "root"), ok), check("txn_ref_list", List("txn"), heads), commit,
+      check("repo_export_commit", List("source", "root", "bundle"), bytesResult),
+      check("repo_import_commit_tracking", List("source", "bundle", "origin2", "a", "none", "fetched"), { ...bytesResult, writes: true }),
+      check("repo_import_commit_tracking", List("source", "bundle", "origin", "z", "none", "fetched"), { ...bytesResult, writes: true }),
+      check("repo_import_commit_tracking", List("source", "bundle", "origin", "a", "none", "fetched"), { ...bytesResult, writes: true }),
+      begin("source", "write"),
+      check("txn_tracking_ref_list", List("txn", "py:bytearray:6f726967696e"), typeError),
+      check("txn_tracking_ref_delete_expected", List("txn", "origin", "a", "py:short_id:root"), idLength),
+      check("txn_tracking_ref_delete_expected", List("txn", "origin", "a", "py:none"), typeError),
+      check("txn_tracking_ref_list", List("txn"), tracking),
+      check("txn_tracking_ref_delete_expected", List("txn", "origin", "a", "root"), ok), abort,
+      begin("source", "read"), check("txn_ref_list", List("txn"), heads),
+      check("retain_result", List("heads"), ok),
+      check("txn_tracking_ref_list", List("txn"), tracking), check("txn_tracking_ref_list", List("txn", "none"), tracking),
+      check("txn_tracking_ref_list", List("txn", "origin"), filtered),
+      check("retain_result", List("tracking"), ok),
+      check("txn_tracking_ref_list", List("txn", "absent"), emptyRows),
+      check("txn_check_integrity", List("txn"), { ...ok, shape: reportShape, items: reportItems(cleanCounters) }),
+      check("txn_check_integrity", List("txn", "false"), { ...ok, shape: reportShape, items: reportItems(cleanCounters) }),
+      check("txn_check_integrity", List("txn", "true"), fullReport),
+      check("retain_result", List("report"), ok),
+      check("txn_check_integrity", List("txn", "py:int:1"), pythonError("TypeError", "include_unreachable must be a bool")),
+      check("repo_schema", List("py:worker:source"), workerRejected),
+      check("txn_ref_list", List("py:worker:txn"), workerRejected),
+      check("txn_tracking_ref_list", List("py:worker:txn"), workerRejected),
+      check("txn_tracking_ref_delete_expected", List("py:worker:txn", "origin", "a", "root"), workerRejected),
+      check("txn_check_integrity", List("py:worker:txn"), workerRejected), abort,
+      check("repo_close", List("py:keep:source"), ok),
+      check("repo_schema", List("source"), nativeError("invalid_argument", "invalid schema arguments")), release("repo", "source"),
+      check("retained_refs", List("heads"), heads), check("retained_refs", List("tracking"), filtered),
+      check("retained_integrity", List("report"), fullReport)))
+
+  pure val bindingViews = List(
+    check("object_encode", List("node", "literal", low, "literal"), bytesResult),
+    check("object_decode", List("literal", "literalView"),
+      { ...ok, shape: List("tuple:3", "PyCapsule", "bytes", "int"), value: Exact(low) }),
+    check("object_view_info", List("literalView"), { ...ok, shape: List("tuple:2", "int", "int"), value: Exact("3"), count: 1 }),
+    check("object_encode", List("node", "subdag", high, "subdag"), bytesResult),
+    check("object_decode", List("subdag", "subdagView"),
+      { ...ok, shape: List("tuple:3", "PyCapsule", "bytes", "int"), value: Exact(high) }),
+    check("object_view_info", List("subdagView"), { ...ok, shape: List("tuple:2", "int", "int"), value: Exact("3"), count: 2 }),
+    check("object_encode", List("dag", low, "z", low, "a", high, "dag"), bytesResult),
+    check("object_decode", List("dag", "dagView"),
+      { ...ok, shape: List("tuple:3", "PyCapsule", "bytes", "int"), value: Exact(low), count: 2 }),
+    release("packed", "dag"),
+    check("object_view_info", List("dagView"), { ...ok, shape: List("tuple:2", "int", "int"), value: Exact("4") }),
+    check("object_view_binding", List("dagView", "0", "binding"),
+      { ...ok, shape: List("tuple:2", "bytes", "bytes"), value: Exact(high), items: List(Exact("61")) }),
+    check("object_view_binding", List("dagView", "1", "binding"),
+      { ...ok, shape: List("tuple:2", "bytes", "bytes"), value: Exact(low), items: List(Exact("7a")) }),
+    check("object_view_binding", List("dagView", "-1", "binding"), pythonError("ValueError", "DAG index must be nonnegative")),
+    check("object_view_binding", List("dagView", "2", "binding"), nativeError("invalid_argument", "invalid DAG binding access")),
+    check("object_view_binding", List("literalView", "0", "binding"), nativeError("invalid_argument", "invalid DAG binding access")),
+    check("object_view_info", List("py:bytes:"), pythonError("TypeError", "expected a daggerml.core.object_view handle")))
+
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
-    consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop)
+    consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
+    remainingKinds, uriNormalization, inspection, bindingViews)
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))
   action step = histories' = histories
