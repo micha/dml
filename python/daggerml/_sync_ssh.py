@@ -19,17 +19,17 @@ class _RemoteError(SyncError):
     pass
 
 
-def read_message(stream):
-    line = stream.readline(JSON_MAX + 2)
-    require(line.endswith(b"\n") and len(line) <= JSON_MAX + 1, "SSH frame", "protocol_error")
+def read_message(stream, maximum=JSON_MAX):
+    line = stream.readline(maximum + 2)
+    require(line.endswith(b"\n") and len(line) <= maximum + 1, "SSH frame", "protocol_error")
     value = decoded(line[:-1])
     require(isinstance(value, dict), "SSH frame", "protocol_error")
     return value
 
 
-def write_message(stream, value):
+def write_message(stream, value, maximum=JSON_MAX):
     data = encoded(value)
-    require(len(data) <= JSON_MAX, "SSH frame", "protocol_error")
+    require(len(data) <= maximum, "SSH frame", "protocol_error")
     stream.write(data + b"\n")
     stream.flush()
 

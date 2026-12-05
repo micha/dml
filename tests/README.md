@@ -505,7 +505,7 @@ strongly consistent reads, serialized ETag CAS, and immutable staging. First
 creation is covered by replay. Quint 0.34.0 with TLC explored 4,678 distinct
 states and reached all nine design observations.
 
-For the real SDK boundary, install the wheel with its `s3` extra in a clean
+For the legacy real SDK boundary, install the wheel and `boto3>=1.35.69,<2` in a clean
 virtual environment and run from outside the checkout with no `PYTHONPATH`:
 
 ```sh
@@ -556,7 +556,7 @@ the complementary [S3 CAS model](../spec/s3_remote_design.qnt); their bounded
 assumptions/results are recorded in [validation evidence](../docs/full-sync-validation.md).
 
 For **installed** Unix consumers with real private OpenSSH and Boto3 loopback,
-install the wheel plus `s3` extra, then run with a fresh persistent evidence path
+install the wheel and `boto3>=1.35.69,<2`, then run with a fresh persistent evidence path
 outside disposable `build/`:
 
 ```sh
@@ -603,8 +603,9 @@ and [incremental_s3_design.qnt](../spec/incremental_s3_design.qnt). See
 [the evidence record](../docs/incremental-sync-validation.md) for assumptions,
 negative controls and exact results.
 
-After installing the public wheel plus `s3` extra in a consumer environment,
-run from outside the source Python package with a fresh evidence directory:
+For the historical large consumer, install the public wheel, Boto3 for legacy
+loopbacks and the separately packaged `dml-remote-s3` executable on PATH, then
+run outside the source Python package with a fresh evidence directory:
 
 ```sh
 (cd /tmp && "$consumer_python" -EB "$source/tests/smoke_incremental_sync.py" /tmp/dml-incremental-evidence)
@@ -627,6 +628,67 @@ S3 no-repair/source-damage rejection and metadata-only historical lookup without
 source/payload. It does not exercise real AWS/IAM/TLS, remote GC, maximum profile
 size, Windows/32-bit large transfers, or constant total RSS. Evidence is retained
 outside disposable `build/`; no unrelated data is cleaned up.
+
+### Executable remote adapters
+
+[The normative adapter contract](../docs/spec-next/remote-adapters.md) separates
+repository mode from CAS-store IO. `remote-adapters` replays subprocess transport
+and shared native CAS workflows against test-only stdlib fixtures, with portable
+C launchers for executable discovery. Quint owns the behavior verdicts; Python
+reports status, repository changes, wire operations and child reaping.
+`remote_adapter_histories.qnt` owns the selected history set and
+`remote_adapter_rules.qnt` owns acceptance. Standalone SDK request/framing tests
+are independent of daggerml:
+
+```sh
+python3 -m unittest discover -s adapters/dml-remote-s3/tests -v
+```
+
+For the installed-wheel boundary, use the clean consumer setup above, run
+outside the checkout with no `PYTHONPATH`, and select the platform's launcher
+suffix (`.exe` on Windows):
+
+```sh
+"$consumer_python" -EB "$source/tests/run_remote_adapter.py" "$(command -v quint)" \
+  "$source/spec/remote_adapter_histories.qnt" "$source/spec/remote_adapter_rules.qnt" \
+  --testrepo-exe "$source/build/core-check-quint/dml-remote-testrepo" \
+  --testcas-exe "$source/build/core-check-quint/dml-remote-testcas"
+```
+
+The slice's local Linux/aarch64 validation passed all 59 adapter cases, 13
+standalone SDK/framing unit tests and the complete 58-test `scripts/check.sh
+--quint` gate. A clean installed CPython 3.13 wheel repeated public ref/binding
+replay and all 59 adapter cases outside the checkout; its METADATA contained no
+`Requires-Dist` entries. A supplementary installed CLI smoke covered generic
+`--backend`/`--target-json`, ephemeral runtime options and explicit pause/resume.
+macOS/Windows, real AWS/IAM/TLS and maximum-size payloads were not verified here.
+
+Before implementation both peers reviewed
+[`remote_adapter_design.qnt`](../spec/remote_adapter_design.qnt). Quint 0.33.1 /
+TLC / Java 21 checked 834 distinct states (1732 generated), depth 10, with no
+safety violation. Bounds: two modes, one head/candidate, two **complete** intent
+identities, batches 0–3 against bound 2; checksum/native validation is abstracted,
+and trusted immutable-store writers never delete/overwrite completed data.
+Each independently runnable negative control produced its intended invariant
+counterexample, including the extra batch bound:
+
+```sh
+quint verify spec/remote_adapter_design.qnt --backend=tlc --invariant=safety
+# Repeat for each action:invariant pair:
+# badHandshake:noMutationBeforeHandshake badAtomic:atomicPublishOrNoChange
+# badUnknown:postPublishCrashIsUnknown badFetch:fetchNeverCorruptsLocal
+# badReceipt:exactReceiptRecovery badBatch:boundedBatch
+quint verify spec/remote_adapter_design.qnt --backend=tlc \
+  --step=badHandshake --invariant=noMutationBeforeHandshake
+```
+
+EOF/crash/timeout/malformed/nonzero after sending publication remain ambiguous,
+including after an apparent acknowledgment; explicit exact receipt lookup uses
+a new negotiated session. These finite-model results are design evidence, not
+proof of the subprocess implementation or real AWS/IAM/TLS behavior. Fixtures
+and fault injection are not installed in daggerml or the standalone adapter.
+The LMDB diagram was reviewed: no persisted entity/key/retention or depicted
+native validation boundary changes in this slice.
 
 ### Recorded calls
 

@@ -36,7 +36,16 @@ endpoint targets through existing built-in schema validators, keeps credentials
 and runtime options external, and composes explicit tracking-tip pruning with
 native compare/delete/create in one transaction. It adds no remote discovery,
 network access, or implicit sync selection; existing explicit-target sync
-interfaces are unchanged. The [Quint ref and public binding suites](../tests/README.md)
+interfaces remain explicit. The incremental engine validates the same canonical
+targets and discovers non-filesystem/non-SSH backends through the
+[executable adapter protocol](spec-next/remote-adapters.md). `remote_adapter.py`
+owns binary framing, capability negotiation, deadline and child reaping, while
+`_object_store.py` owns repository validation, preflight, immutable readback,
+scratch native validation and exact metadata receipts for every CAS backend.
+The standalone `adapters/dml-remote-s3` package owns Boto3 and IO only; daggerml
+has zero third-party runtime dependencies. Built-in LocalEndpoint and OpenSSH
+remain stdlib-only. No adapter adds LMDB keys or holds a native write transaction
+over network IO. The [Quint ref and public binding suites](../tests/README.md)
 use that public module; the other core replay suites use a private build with
 additional test instrumentation. The installed [SSH transfer command](spec-next/ssh-transfer.md)
 frames requests and commit bundles around those calls. OpenSSH authenticates the

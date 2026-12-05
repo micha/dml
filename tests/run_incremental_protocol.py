@@ -17,11 +17,37 @@ from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_c
 
 MODES = ("lying-inventory", "missing-after-probe", "corrupt-after-probe", "typed-row", "thin-native",
          "second-parent", "divergent", "cache-filesystem-fetch",
-         "m1-capability", "m1-manifest", "inventory-ack", "inventory-bad-ack", "inventory-truncated", "inventory-nonzero")
+         "m1-capability", "m1-manifest", "inventory-ack", "inventory-bad-ack", "inventory-truncated", "inventory-nonzero", "ssh-features", "ssh-fallback")
 
 
 def relay(mode):
     request = read_message(sys.stdin.buffer)
+    if mode.startswith("ssh-"):
+        if request != {"op": "capabilities", "profile": app.PROFILE}:
+            return 8
+        caps = app.capabilities("44" * 32)
+        if mode == "ssh-features":
+            caps = {**caps, "features": ["has_batch", "list_heads"], "batch_max": 256}
+        write_message(sys.stdout.buffer, {"ok": caps})
+        if mode == "ssh-features":
+            batch = read_message(sys.stdin.buffer, 64 << 10)
+            if batch != {"op": "has_batch", "kind": "pieces", "items": [
+                    {"digest": "11" * 32, "size": 1}, {"digest": "22" * 32, "size": 2}]}:
+                return 8
+            write_message(sys.stdout.buffer, {"ok": [True, False]})
+            if read_message(sys.stdin.buffer) != {"op": "list_heads"}:
+                return 8
+            write_message(sys.stdout.buffer, {"ok": {"review": "33" * 16}})
+        else:
+            for digest, size, exists in (("11" * 32, 1, True), ("22" * 32, 2, False)):
+                if read_message(sys.stdin.buffer) != {"op": "has", "kind": "pieces", "digest": digest,
+                                                     "size": size, "scope": None}:
+                    return 8
+                write_message(sys.stdout.buffer, {"ok": exists})
+        if read_message(sys.stdin.buffer) != {"op": "close"}:
+            return 8
+        write_message(sys.stdout.buffer, {"ok": None})
+        return 0
     if mode == "inventory-truncated":
         sys.stdout.buffer.write(b'{"ok":')
         sys.stdout.buffer.flush()
@@ -39,16 +65,28 @@ def relay(mode):
 
 def observe(mode, directory, scanner):
     status = "ok"
+    batch, heads = [], []
     published, native_before, native_after = False, "", ""
     try:
-        if mode.startswith("inventory-"):
+        if mode.startswith("ssh-"):
+            with SSHEndpoint("fixture", None, 10, ssh_command=(sys.executable, "-B", str(Path(__file__).absolute()),
+                                                             "--relay", mode)) as peer:
+                app.check_capabilities(peer.capabilities())
+                batch = peer.has_batch("pieces", [("11" * 32, 1), ("22" * 32, 2)])
+                # Catch locally unsupported enumeration so the legacy session
+                # still performs the clean close exchange observed by relay.
+                try:
+                    heads = [name + ":" + tip for name, tip in peer.list_heads().items()]
+                except SyncError as error:
+                    status = error.status
+        elif mode.startswith("inventory-"):
             with SSHEndpoint("fixture", None, 10, ssh_command=(sys.executable, "-B", str(Path(__file__).absolute()),
                                                              "--relay", mode)) as peer:
                 peer.inventory("33" * 32)
-            return {"mode": mode, "status": status, "published": False, "unchanged": True}
-        if mode == "m1-capability":
+            return {"mode": mode, "status": status, "published": False, "unchanged": True, "batch": [], "heads": []}
+        elif mode == "m1-capability":
             app.check_capabilities(full_sync.capabilities("44" * 32))
-        else:
+        elif not mode.startswith("ssh-"):
             source, dest = directory / "source", directory / "dest"
             ids, base = seed(source)
             with repo(dest, True) as handle:
@@ -67,7 +105,7 @@ def observe(mode, directory, scanner):
                                        capture_output=True, text=True, timeout=30)
                 status = child.stderr.strip().split(": ")[-1]
                 return {"mode": mode, "status": status, "published": state.exists(),
-                        "unchanged": child.returncode == 1 and not child.stdout and not state.exists()}
+                        "unchanged": child.returncode == 1 and not child.stdout and not state.exists(), "batch": [], "heads": []}
             data = Files(directory / "capture")
             manifest = capture(source, ids["side"] if mode == "divergent" else ids["merge"], data, app.MAP_SIZE)
             intent = {"profile": app.PROFILE, "action": "push", "target": {"backend": "filesystem", "repository": str(dest)},
@@ -119,7 +157,8 @@ def observe(mode, directory, scanner):
     finally:
         if (directory / "dest" / "data.mdb").exists():
             native_after = subprocess.run([scanner, directory / "dest"], check=True, capture_output=True).stdout.hex()
-    return {"mode": mode, "status": status, "published": published, "unchanged": native_before == native_after}
+    return {"mode": mode, "status": status, "published": published, "unchanged": native_before == native_after,
+            "batch": batch, "heads": heads}
 
 
 def main():

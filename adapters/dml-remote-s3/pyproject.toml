@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dml-remote-s3"
+version = "0.1.0"
+description = "Standalone AWS S3 CAS-store adapter for dml-remote-adapter-v1"
+requires-python = ">=3.10"
+dependencies = ["boto3>=1.35.69,<2"]
+
+[project.scripts]
+dml-remote-s3 = "dml_remote_s3:main"
+
+[tool.setuptools]
+py-modules = ["dml_remote_s3"]

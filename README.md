@@ -191,7 +191,8 @@ For an application-level workflow, see [handing off a saved scale request](#hand
 
 ### Push and fetch directly with AWS S3
 
-Install `python -m pip install '.[s3]'` and follow the
+For this legacy full-bundle command, install `boto3>=1.35.69,<2` explicitly
+alongside daggerml (which has no third-party runtime dependencies) and follow the
 [S3 deployment guide](docs/spec-next/s3-transfer.md#deployment-and-limits).
 Use a dedicated prefix in an existing AWS general-purpose bucket with trusted
 writers. The following example **writes to S3**, including staged bundles that
@@ -279,8 +280,11 @@ python -m daggerml.incremental_sync lookup ./incremental-state
 ```
 
 SSH requires its own `dml-incremental-sync-v1` restricted endpoint/token. S3
-requires a new dedicated prefix and optional SDK, not an M1/legacy prefix.
-Optional global `--manifest-cache PATH` explicitly caches verified **S3
+requires a new dedicated prefix and separately installed `dml-remote-s3` adapter
+on PATH, not an M1/legacy prefix or a daggerml SDK dependency. See the
+[two-mode executable adapter contract](docs/spec-next/remote-adapters.md) for
+plugin targets/runtime options and installation. Optional global
+`--manifest-cache PATH` explicitly caches verified **CAS-store
 publication-control manifests** across operations. S3 checks all published
 heads/receipts before uploading; missing-only record payload is **not** constant
 or sublinear inventory/control work. Cold control-manifest downloads and all
