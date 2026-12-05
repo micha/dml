@@ -124,7 +124,7 @@ def aws_client(region):
         from botocore.config import Config
         client = boto3.client("s3", region_name=region, config=Config(
             retries={"mode": "standard", "total_max_attempts": 1}, connect_timeout=10, read_timeout=120,
-            ignore_configured_endpoint_urls=True))
+            ignore_configured_endpoint_urls=True, max_pool_connections=32))
         client.meta.events.register_first("needs-retry.s3", _reject_redirect)
         put = client.meta.service_model.operation_model("PutObject")
         head = client.meta.service_model.operation_model("HeadObject")

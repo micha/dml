@@ -272,6 +272,7 @@ class AdapterTests(unittest.TestCase):
             self.assertIs(app.aws_client(TARGET["region"]), client)
         self.assertEqual(captured["retries"], {"mode": "standard", "total_max_attempts": 1})
         self.assertTrue(captured["ignore_configured_endpoint_urls"])
+        self.assertEqual(captured["max_pool_connections"], 32)
         self.assertEqual(captured["event"], "needs-retry.s3")
         for status in (301, 302, 307, 308):
             self.assert_status("transport_error", lambda: captured["handler"]((SimpleNamespace(status_code=status), {})))

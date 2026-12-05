@@ -68,6 +68,10 @@ history remains covered by the passing gate.
 
 ## Installed large consumers and actual bodies
 
+The measurements in this section are the original M2 evidence, before executable
+adapters replaced the in-process S3 endpoint. See the [adapter follow-up](#installed-adapter-follow-up)
+for the repaired current harness and its separately installed adapter boundary.
+
 `tests/smoke_incremental_sync.py` ran against the **installed** package on
 filesystem, real restricted private OpenSSH, and actual Boto3 SigV4 over a
 conditional/checksum loopback HTTP store. Dummy credentials and an explicit SDK
@@ -192,4 +196,61 @@ belong to the final PR commit, not these local checks.
 
 No real AWS/IAM/TLS/provisioning/credentials, remote GC, named remotes, artifact
 management, scale-example expansion, merge/force/delete/multi-ref or automatic
-unrelated cleanup was added or claimed.
+unrelated cleanup was added or claimed by that milestone.
+
+## Installed adapter follow-up
+
+The former incremental consumer patched Boto3 in its own process; after executable
+adapters were introduced, that patch could not reach the adapter child. The
+current harness instead places a test-only wrapper on PATH and imports the
+installed adapter with the interpreter from its console-script shebang. The
+shared `tests/s3_loopback_support.py` owns loopback signing/checksum verification,
+conditional-store faults, race-free per-request body observations and deterministic
+HEAD overlap. Neither installed package has endpoint or fault-injection hooks.
+The main wheel still has no third-party runtime dependencies.
+
+The independent `tests/smoke_cli_loopback.py` exercises named remotes through the
+installed `dml` console script. Its SSH endpoint is real restricted OpenSSH running
+installed `dml serve`, with a test-only byte relay for wire counts and deliberate
+reply loss. Its S3 endpoint is the real installed adapter/SDK, not an in-process
+consumer patch. This fixture uses 64-KiB values; the separate incremental consumer
+retains the default 75-MiB case and its 1452-byte changed-record assertions.
+
+Both peers cross-reviewed the fixture, wrapper, CLI, substantive race/signature
+fixes and final evidence. The final Linux/aarch64
+`nix develop .#quint -c ./scripts/check.sh --quint` gate passed **60/60**, including
+five stdlib helper regressions; standalone adapter checks passed **13/13**.
+
+Final Linux/aarch64 CPython 3.13 wheels were installed in two fresh external venvs:
+A had only `daggerml`, no `Requires-Dist` and no Boto3; B had only the adapter and
+its Boto3 1.44.19 dependencies, with no `daggerml`. B's actual long, space-containing
+path forced pip's shell console-script trampoline. All installed runs started
+outside the checkout with `PYTHONPATH` unset and used that selected adapter.
+
+The default large incremental consumer passed filesystem, real OpenSSH and S3:
+**75,500,636 bytes / 45 frames**, then **75,502,088 bytes / 51 frames**, with
+**1452 changed frame bytes** sent on push and received on fetch, zero unchanged
+frame bodies, and S3's additional 1452-byte new-piece verification readback.
+Existing no-repair, lost-piece/final-ACK, unrelated CAS and cold/warm cache
+assertions passed unchanged. The CLI separately passed 27 SSH and 47 loopback S3
+commands plus its unexpected-command SSH negative. Actual gated HTTP HEAD peaks
+were **8 / 16 / 32 / 1**, including the default worker count; child stderr was
+empty on success, including no connection-pool warnings.
+
+A supplementary Floci run passed 22 positive CLI commands against an externally
+managed local Docker endpoint (`floci/floci`, image digest
+`sha256:8e4febf54c41f18b68d7970e81143fea68ed5f50c54688fae0f23a122587a7b5`).
+This checks that local service's positive storage interoperability only; it does
+not establish its signature enforcement, body counts, concurrency or injected
+fault behavior. The deterministic fixture remains the negative/fault authority.
+
+Reproduction, split-venv setup and exact scenario scope are maintained in
+[tests/README.md](../tests/README.md#installed-named-remote-cli-loopbacks-opt-in).
+Raw logs, final wheels/checksums, isolation checks, wrapper audits and per-backend
+summaries are preserved outside `build/` in
+`/home/micha.linux/dml-evidence/remotes-loopback-item1/`. Earlier failed fixture
+attempts are retained and are not counted as passing. The original M2 numerical
+tables above remain historical measurements, not inferred results for current
+CLI commands or a different SDK/service. This follow-up does not change the
+wire/storage contract, add a black-box adapter conformance suite, or claim real
+AWS/IAM/TLS, production concurrency or new platform coverage.
