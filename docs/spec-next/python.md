@@ -192,7 +192,9 @@ are rejected recursively, case-insensitively: `backend`, `runtime_options`,
 `private_key`, `tls`, `tls_verify`, `tls_ca`, and `endpoint_url`. Unknown plugin
 field semantics cannot be inferred from JSON; callers MUST NOT disguise secrets
 or runtime flags under other names. Plugin schema negotiation and adapter
-execution are not implemented here. No helper contacts an endpoint.
+execution belong to [remote adapters](remote-adapters.md), not these metadata
+helpers. No helper contacts an endpoint. Incremental sync applies the same
+canonical target validation before sealing intents or opening an adapter.
 
 | Helper | Result / behavior |
 | --- | --- |

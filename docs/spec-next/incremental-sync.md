@@ -4,7 +4,10 @@
 
 This document owns the installed `python -m daggerml.incremental_sync`
 application, typed inventory negotiation, versioned manifest, external staging,
-and filesystem/restricted SSH/direct S3 workflows. [Native transfer](transfer.md#disk-backed-full-closure-transfer)
+and filesystem/restricted SSH/executable-adapter workflows.
+[Remote adapters](remote-adapters.md) owns executable discovery, the two-mode
+wire protocol, process lifecycle and shared CAS-store validation.
+[Native transfer](transfer.md#disk-backed-full-closure-transfer)
 owns complete DMLL validation, bounded record export and atomic publication;
 [repositories](repository.md) owns native objects, retention and GC.
 [Full sync](full-sync.md) owns the separate, unchanged M1 exact-stream profile.
@@ -26,7 +29,7 @@ contract](full-sync.md#saved-state-and-explicit-resume), with these differences:
 - State requires the incremental profile and a DMLM **version 2** manifest.
   Full-sync state, capabilities, completion scopes and layouts are not migrated
   or reinterpreted. Unsupported capabilities/layouts reject before staging.
-- Filesystem/SSH push uses native **receipt profile 3**, isolated from legacy
+- Repository-mode push uses native **receipt profile 3**, isolated from legacy
   profile 1 and M1 profile 2. The receipt binds the original head, expectation,
   root and exact complete DMLL SHA-256; the sealed application intent additionally
   binds profile, canonical manifest digest and original endpoint.
@@ -86,8 +89,9 @@ is not a retention root. No native inventory index or pin is installed.
 Fetch materializes matching local native records in the same way, even with a
 fresh state and no old payload cache. Remaining frames are requested normally. Before local tracking publication,
 fetch also verifies availability/hash/size of the selected remote manifest and
-**every** selected frame, including locally reused frames. S3 uses checksum HEAD;
-filesystem/SSH sources rehash external files. Thus local reuse cannot conceal
+**every** selected frame, including locally reused frames. CAS stores use full-object
+checksum HEAD; filesystem/SSH sources rehash external files. Availability uses
+bounded ordered batches when negotiated, with scalar fallback. Local reuse cannot conceal
 missing/corrupt selected source staging. These are additional linear control
 checks, not unchanged-record body downloads. Later offline inspect/apply uses
 only the published local repository and needs no source or staging.
@@ -126,9 +130,12 @@ restrict,command="/opt/dml/venv/bin/python -I -m daggerml.incremental_sync serve
 
 `SSH_ORIGINAL_COMMAND` must equal the incremental token exactly. Requests/replies
 use the [bounded JSON/binary framing](full-sync.md#filesystem-and-restricted-ssh).
-The first `capabilities` request requires this exact profile. Its exact reply has
+The first `capabilities` request requires this exact profile. Its base reply has
 `profile`, `inventory_scope: typed-sha256`, `identity`, and the piece, manifest,
-count and total bounds. Unknown/missing/extra fields reject. The additional
+count and total bounds. New endpoints additionally advertise `features` containing
+`has_batch` and `list_heads`, and `batch_max:256`. New clients accept an older
+base-only reply and use scalar probes; unsupported head enumeration rejects
+without guessing. Unknown/missing/extra fields otherwise reject. The additional
 request is `{op: inventory, manifest_sha256: DIGEST}`, acknowledged with JSON
 `null` only after materialization and snapshot close. `has`/`put`/`get` retain
 kind/digest/size fields but require JSON **null** `scope` for both pieces and
@@ -136,10 +143,13 @@ manifests. The remaining select/tip/publish/lookup/close operations and conserva
 lost-final-reply classification are unchanged. Neither token downgrades to the
 other profile or to DMLB.
 
-## Direct S3 layout and integrity boundary
+## CAS-store layout and integrity boundary
 
-Use a dedicated initially empty prefix in an existing AWS S3 general-purpose
-bucket. The [legacy address and trusted-writer restrictions](s3-transfer.md#remote-and-layout)
+Incremental S3 dispatches through the separately installed `dml-remote-s3`, not
+an SDK dependency of daggerml. Other CAS adapters use the same
+[shared validator](remote-adapters.md#shared-repository-authority) and relative
+key layout below. For S3, use a dedicated initially empty prefix in an existing
+AWS S3 general-purpose bucket. The [legacy address and trusted-writer restrictions](s3-transfer.md#remote-and-layout)
 apply; this application conservatively retains M1's 877-byte prefix bound.
 Existing legacy/M1/unknown metadata rejects before any staging PUT.
 
@@ -150,8 +160,8 @@ Existing legacy/M1/unknown metadata rejects before any staging PUT.
 | `manifests/MANIFEST_SHA256` | Immutable canonical DMLM 2 manifest |
 
 Head pointers contain root, manifest SHA-256 and stream SHA-256. Receipts retain
-exact saved push intents. The [M1 conditional/checksum SDK and CAS rules](full-sync.md#aws-s3)
-apply, but keys are global and **all published history is protected before any
+exact saved push intents. The [adapter checksum and CAS rules](remote-adapters.md#cas-store-mode)
+apply; keys are global and **all published history is protected before any
 staging PUT**:
 
 1. Read bounded metadata and check the original destination guard.
@@ -187,7 +197,7 @@ and their rows, and HEAD-checks distinct published records before staging.
 Final destination/candidate checks add further HEADs. Retained receipts grow
 this control scope and the bounded metadata object; no pruning is provided.
 
-`--manifest-cache PATH` explicitly enables a durable **S3 publication-control**
+`--manifest-cache PATH` explicitly enables a durable **CAS publication-control**
 manifest cache shared across fresh operation states. Files are locally rehashed
 and remote checksum/size checked before use. Loss means reacquisition; corruption
 rejects, never authorizes validation. Without this flag, fresh states can GET
@@ -209,6 +219,12 @@ Use the [full-sync command operands and explicit remote selectors](full-sync.md#
 but invoke `python -m daggerml.incremental_sync`. The commands are `prepare`,
 `push`, `fetch`, `resume`, `lookup`, `tip`, and restricted `serve`. Global
 `--map-size`, `--ssh-config`, `--timeout`, and `--piece-budget` retain their
-meanings. Optional global `--manifest-cache PATH` applies only to S3; filesystem,
-SSH and `serve` reject it before mutation. No operation configures named remotes,
-merges, forces, deletes refs, publishes multiple refs or transfers URI artifacts.
+meanings. Optional global `--manifest-cache PATH` applies only to CAS stores;
+filesystem, SSH, repository adapters and `serve` reject it before mutation. Use
+`--backend NAME --target-json '{...}'` for plugin targets (without backend).
+The existing `--repository`, `--host`, `--bucket`, `--prefix`, `--region` selectors
+remain supported. Repeat global `--runtime-option KEY=JSON` for ephemeral adapter
+options; none are persisted or sealed. Target JSON and legacy selectors cannot
+be mixed. Targets use canonical remote-helper validation and credential/runtime
+exclusions. No operation configures named remotes, merges, forces, deletes refs,
+publishes multiple refs or transfers URI artifacts.

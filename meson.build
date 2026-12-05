@@ -182,6 +182,24 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
 
+  adapter_testrepo = executable('dml-remote-testrepo', 'tests/remote_adapter_launcher.c', install: false)
+  adapter_testcas = executable('dml-remote-testcas', 'tests/remote_adapter_launcher.c', install: false)
+  test(
+    'remote-adapters', python,
+    args: ['-B', files('tests/run_remote_adapter.py'), quint.full_path(),
+           files('spec/remote_adapter_histories.qnt', 'spec/remote_adapter_rules.qnt'),
+           '--testrepo-exe', adapter_testrepo, '--testcas-exe', adapter_testcas] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'standalone-s3-adapter', python,
+    args: ['-B', '-m', 'unittest', 'discover', '-s',
+           meson.project_source_root() / 'adapters/dml-remote-s3/tests', '-v'],
+    timeout: replay_timeout,
+  )
+
   test(
     'incremental-sync-s3', python,
     args: ['-B', files('tests/run_incremental_s3.py'), quint.full_path(),

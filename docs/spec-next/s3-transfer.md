@@ -130,9 +130,15 @@ conditional conflict rejects that submission, not prior attempts.
 
 ## Deployment and limits
 
-- Install the optional SDK with `python -m pip install '.[s3]'` from the project
-  checkout. The command uses Boto3's ordinary AWS credential provider chain
-  (an AWS profile or workload role, for example). Do not put credentials in
+- For this legacy command, install `boto3>=1.35.69,<2` explicitly alongside
+  daggerml; daggerml no longer declares an SDK extra or runtime dependency.
+  Incremental sync instead uses the separately installed
+  [dml-remote-s3 adapter](remote-adapters.md#standalone-aws-s3-adapter).
+  The legacy command uses Boto3's ordinary AWS credential provider chain
+  (an AWS profile or workload role, for example). Its unchanged missing-SDK
+  diagnostic still names the removed `daggerml[s3]` extra: install Boto3 in that
+  legacy command's environment instead (an adapter's separate environment does
+  not supply it). Do not put credentials in
   the repository or intent. Use the correct AWS region and normal TLS trust;
   S3 endpoint URL overrides and region redirect retries are not supported.
   The client uses a single SDK attempt per request, 10-second connect and

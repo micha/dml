@@ -1,0 +1,173 @@
+# Executable remote adapters
+
+## Authority boundary
+
+This document owns the installed `daggerml.remote_adapter` executable protocol,
+subprocess lifecycle, shared CAS-store validator, and standalone `dml-remote-s3`
+IO adapter. [Incremental sync](incremental-sync.md) owns manifests, saved intents,
+selection and native publication. [Repository metadata](repository.md#named-remotes)
+owns saved named remotes. Legacy [S3](s3-transfer.md) and [full sync](full-sync.md)
+commands are separate, unchanged protocols.
+
+## Discovery, targets and trust
+
+`filesystem` uses in-process `LocalEndpoint`; `ssh` uses stdlib OpenSSH. Every
+other incremental backend, **including `s3`**, MUST resolve with
+`shutil.which('dml-remote-' + backend)`. Backends MUST satisfy the native ASCII
+name grammar `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. The driver executes `[executable]`
+without a shell, arguments or a derived path. PATH and installed adapters are
+trusted code, not a sandbox. `daggerml` has no third-party runtime dependencies.
+
+A target is a bounded canonical JSON object. Backend is a separate selector;
+reserved runtime/credential fields are rejected recursively by the
+[remote helper](python.md). Built-in filesystem/SSH/S3 target schemas are checked
+offline; other schemas are checked by the adapter handshake. Credentials and
+runtime options MUST NOT be saved in remote definitions, intent seals or binding
+files. Runtime options MAY vary between explicitly resumed sessions; they MUST
+NOT change endpoint identity. Arbitrary plugin-specific secret field names
+cannot be inferred by the driver: adapter authors/callers own this boundary.
+The complete capability request (including target and runtime options) must fit
+the single-header bound. A target that fits the 4096-byte metadata storage bound
+can still be too large for that request; it fails cleanly before staging.
+
+## Framing and lifecycle (normative)
+
+Each session runs exactly one long-lived binary child with stdin/stdout pipes;
+stderr is diagnostic only. One deadline covers spawn-completed handshake,
+operations and clean close. Timeout kills the process. Every completion, framing
+error, transport error, interruption and timeout MUST close pipes and reap the
+child; failures MUST NOT trigger automatic publication retries.
+
+Requests are canonical sorted-key compact ASCII JSON objects followed by `\n`.
+Replies are exactly `{"ok":VALUE}` or `{"error":STATUS}`. Duplicate members,
+noncanonical encodings, unknown statuses/fields, stdout noise, overlong headers,
+truncation and unexpected process exits reject. Single-operation headers are at
+most 4096 bytes (excluding newline); `has_batch`/`head_batch` headers and replies
+are at most 64 KiB. Payloads are **exactly** the declared raw binary length,
+without delimiters; embedded newline/JSON/NUL bytes have no framing meaning.
+Payload transfers use at most 64-KiB copy blocks; whole manifests are not buffered.
+
+The first request MUST be:
+
+```text
+{op: capabilities, protocol: dml-remote-adapter-v1, backend: NAME,
+ target: OBJECT, runtime_options: OBJECT}
+```
+
+The capability reply MUST have precisely the fields below, the exact protocol,
+a lowercase 64-hex stable `identity`, unique known feature names and all required
+limits. Repository limits MUST support at least the incremental profile's native
+piece/manifest/count/total bounds; CAS limits MUST support at least a 2-GiB object
+and 1-MiB metadata. `batch_max` is an integer 1–256. No staging or publication is
+allowed before this validation.
+
+A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
+stdout EOF and child exit status zero. An operation acknowledgment is not final
+until this clean end. Before any publication request is sent, malformed framing,
+EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
+write of `publish` or `cas_metadata`, **any** protocol/transport/close/exit failure
+reports `outcome_unknown`, even after a plausible success or rejection reply.
+Recognized framed rejections are authoritative only after clean close. An
+unconfirmed/absent receipt does not establish that publication failed.
+
+## Repository mode
+
+Capabilities:
+
+```text
+{protocol, mode: repository, identity,
+ limits: {piece_max, manifest_max, count_max, total_max, batch_max},
+ features: [has_batch?, list_heads?]}
+```
+
+The repository/server owns native closure, all-parent fast-forward validation,
+atomic guarded publication and exact historical receipts. The adapter MUST
+implement these requests (field names are normative; braces below omit `op`):
+
+| Operation | Request fields | `ok` value |
+| --- | --- | --- |
+| `tip` | `ref` | lowercase commit ID |
+| `list_heads` (optional) | none | object mapping head names to commit IDs |
+| `select` | `ref, root` | `{root, manifest_sha256, stream_sha256}` |
+| `inventory` | `manifest_sha256` | `null` after read snapshot closes |
+| `has` | `kind, digest, size` | boolean |
+| `has_batch` (optional) | `kind, items:[{digest,size}]` | ordered boolean list |
+| `put` | `kind, digest, size`, then bytes | `null` |
+| `get` | `kind, digest, size` | `{size}`, then bytes |
+| `publish` | `intent` | exact intent root |
+| `lookup` | `intent` | exact historical root, or `not_found`/collision rejection |
+
+`kind` is `pieces` or `manifests`; `size` MAY be null for unknown read/probe size.
+Digest/ID checks and complete downloaded SHA-256 verification remain independent
+in the driver. `has_batch` uses at most `min(batch_max,256)` items, with exact
+reply count/type/order. Missing optional batching falls back to scalar `has`;
+missing `list_heads` reports `unsupported_profile`, never inferred heads.
+
+## CAS-store mode
+
+Capabilities:
+
+```text
+{protocol, mode: cas-store, identity, checksum: sha256,
+ limits: {object_max, metadata_max, batch_max}, features: [head_batch?]}
+```
+
+Keys are relative to the selected target; metadata verbs always address
+`metadata.json`. The driver uses `pieces/DIGEST` and `manifests/DIGEST`.
+
+| Operation | Request fields | `ok` value |
+| --- | --- | --- |
+| `head` | `key` | `{exists:false}` or `{exists:true,size,sha256}` |
+| `head_batch` (optional) | `keys` | ordered list of `head` values |
+| `get` | `key` | `{size,sha256}`, then bytes; absent is `not_found` |
+| `put_immutable` | `key,size,sha256`, then bytes | `{created:bool}` |
+| `get_metadata` | none | `{exists:false}` or `{exists:true,etag,size}`, then bytes |
+| `cas_metadata` | `expected_etag,size`, then bytes | `{published:bool}` |
+
+Immutable puts MUST be create-only (`If-None-Match:*`), never replacement.
+`created:false` requires independent exact full GET readback, just like creation.
+All checksum claims MUST describe full-object SHA-256, not multipart/composite
+checksums or opaque ETags. Batch bounds/order and scalar fallback match repository
+mode. Metadata GET returns one consistent body/ETag pair. The ETag is opaque,
+quoted printable ASCII, at most 256 bytes; null expectation means required
+absence. CAS MUST perform exactly one conditional write against the original
+ETag. `published:false` is a definite conditional conflict; `write_rejected` is a
+definite unretried recognized 4xx. Ambiguous writes report `outcome_unknown`.
+
+### Shared repository authority
+
+`_object_store.ObjectStoreEndpoint` owns the incremental metadata profile, strict
+JSON/ETag validation, target-bound exact receipts and head enumeration. Before
+any staging PUT it checks **all** published heads and historical receipts, using
+verified manifests and a disposable SQLite dedup index with a 1-MiB page cache.
+Distinct piece HEADs are issued in groups of at most 256 (scalar fallback allowed).
+The explicit manifest cache is rehashed locally and independently checked remotely.
+Every immutable PUT receives an independent full GET readback.
+
+Before metadata CAS the driver reconstructs complete old/candidate DMLL streams,
+checks remote availability/checksums even for locally reused records, and asks
+scratch native LMDB to validate closure, byte agreement and all-parent
+fast-forward. No native write transaction spans network I/O. One lost CAS permits
+one metadata reread for an exact historical receipt or stale-guard detection,
+never a hidden CAS retry. Lookup is metadata-only and requires the **entire** saved
+intent, even after head advancement or payload removal. These rules are shared by
+all CAS adapters, not reimplemented in cloud SDK packages.
+
+## Standalone AWS S3 adapter
+
+`adapters/dml-remote-s3` is separately packaged with console script
+`dml-remote-s3` and dependency `boto3>=1.35.69,<2`; it imports neither daggerml nor
+libdml. Install it in a separate environment and put its executable on trusted
+PATH. Target is exactly `{bucket,prefix,region}` with the incremental 877-byte
+prefix bound. Runtime option `head_workers` is an integer 1–32 (default 8).
+Credentials use Boto3's ordinary provider chain, external to target/state.
+
+The adapter uses bounded ordered `ThreadPoolExecutor` HEAD batches, seekable disk
+spools for exact streaming PUT/GET, full-object SHA-256, conditional IfNoneMatch /
+IfMatch, a single SDK attempt, 10-second connect and 120-second read timeouts.
+Configured endpoint URL overrides are ignored; region/HTTP redirects are rejected.
+Only definite `NoSuchKey` denotes GET absence; checksum HEAD additionally accepts
+S3's ordinary HTTP 404 / `404` code. `NoSuchBucket`, permission and transport
+errors do not mean an absent object. The [S3 trusted-writer, retention, IAM and deployment restrictions](s3-transfer.md#deployment-and-limits)
+apply. Metadata CAS is not a transaction across S3 keys. Hermetic tests do not
+establish real AWS, IAM, TLS, maximum-size or arbitrary-administrator safety.

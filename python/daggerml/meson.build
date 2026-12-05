@@ -13,6 +13,8 @@ package_incremental_sync = configure_file(input: 'incremental_sync.py', output: 
 package_incremental_files = configure_file(input: '_incremental_files.py', output: '_incremental_files.py', copy: true)
 package_incremental_ssh = configure_file(input: '_incremental_ssh.py', output: '_incremental_ssh.py', copy: true)
 package_incremental_s3 = configure_file(input: '_incremental_s3.py', output: '_incremental_s3.py', copy: true)
+package_object_store = configure_file(input: '_object_store.py', output: '_object_store.py', copy: true)
+package_remote_adapter = configure_file(input: 'remote_adapter.py', output: 'remote_adapter.py', copy: true)
 public_python_core = python.extension_module(
   'core', '../dml_core.c',
   dependencies: [python_dep, dml_dep],
@@ -26,5 +28,6 @@ if get_option('python_bindings')
                          package_sync_files, package_sync_ssh, package_sync_s3,
                          package_incremental_sync, package_incremental_files,
                          package_incremental_ssh, package_incremental_s3,
+                         package_object_store, package_remote_adapter,
                          subdir: 'daggerml', install_tag: 'python-runtime')
 endif

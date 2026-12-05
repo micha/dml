@@ -1,0 +1,391 @@
+"""Stdlib executable remote adapters (dml-remote-adapter-v1).
+
+One bounded, deadline-controlled binary subprocess per session. Repository
+invariants for dumb CAS stores remain in the shared ObjectStoreEndpoint.
+"""
+
+from contextlib import contextmanager
+import hashlib
+import json
+import shutil
+import subprocess
+from threading import Event, Timer
+
+from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, Files,
+                         SyncError, checked_digest, checked_id, checked_name,
+                         copy_bytes, decoded, encoded, require)
+
+PROTOCOL = "dml-remote-adapter-v1"
+JSON_MAX = 4096
+BATCH_JSON_MAX = 64 << 10
+BATCH_MAX = 256
+METADATA_MAX = 1 << 20
+from .ssh_transfer import _CORE_FAILURES
+_ERRORS = {value.decode("ascii") for value in _CORE_FAILURES} | {
+    "unsupported_profile", "protocol_error", "transport_error", "outcome_unknown",
+    "write_rejected", "conflict", "read_error"}
+
+
+class _RemoteError(SyncError):
+    """A framed rejection, authoritative only after a clean close and exit."""
+
+
+def _encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def _fields(value, names):
+    require(isinstance(value, dict) and value.keys() == set(names), "adapter fields", "protocol_error")
+
+
+def _integer(value, lower, upper):
+    require(type(value) is int and lower <= value <= upper, "adapter bound", "protocol_error")
+    return value
+
+
+class AdapterSession:
+    """Raw framed session. Construction performs and validates the handshake."""
+    def __init__(self, backend, target, runtime_options=None, timeout=120.0):
+        checked_name(backend)  # Never permit a path or a shell token.
+        require(isinstance(target, dict) and (runtime_options is None or isinstance(runtime_options, dict)),
+                "adapter handshake operands", "invalid_argument")
+        require(isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+                and 0 < timeout < float("inf"), "adapter deadline", "invalid_argument")
+        executable = shutil.which("dml-remote-" + backend)
+        require(executable is not None, "adapter executable", "transport_error")
+        self.publication_sent = False
+        self.closed = False
+        self.expired = Event()
+        # Allocate the timer before spawning, so even timer construction failure
+        # cannot leave an unowned child. Starting it is cleanup-protected below.
+        self.deadline = Timer(timeout, self._expire)
+        self.deadline.daemon = True
+        try:
+            self.process = subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        except OSError as error:
+            raise SyncError("transport_error", "adapter spawn") from error
+        try:
+            with self.guard():
+                self.deadline.start()
+                self.caps = self.request("capabilities", protocol=PROTOCOL, backend=backend,
+                                         target=target, runtime_options=runtime_options or {})
+                self._capabilities(self.caps)
+        except BaseException:
+            if not self.closed:
+                self._cleanup()
+            raise
+
+    def _expire(self):
+        self.expired.set()
+        try:
+            self.process.kill()
+        except ProcessLookupError:
+            pass
+
+    def _cleanup(self):
+        if self.closed:
+            return
+        self.deadline.cancel()
+        if self.process.poll() is None:
+            try:
+                self.process.kill()
+            except ProcessLookupError:
+                pass
+        self.process.wait()
+        if self.deadline.ident is not None:
+            self.deadline.join()
+        self.closed = True
+        for stream in (self.process.stdout, self.process.stdin):
+            try:
+                stream.close()
+            except OSError:
+                pass  # Cleanup must not mask the classified exchange failure.
+
+    def _failure(self):
+        return SyncError("outcome_unknown" if self.publication_sent else "transport_error", "adapter")
+
+    @contextmanager
+    def guard(self):
+        try:
+            require(not self.closed and not self.expired.is_set(), "adapter session", "transport_error")
+            yield
+        except _RemoteError:
+            raise
+        except (OSError, ValueError, TypeError, UnicodeError, RuntimeError, SyncError, KeyboardInterrupt) as error:
+            self._cleanup()
+            raise self._failure() from error
+
+    @staticmethod
+    def _capabilities(caps):
+        require(isinstance(caps, dict), "adapter capabilities", "unsupported_profile")
+        mode = caps.get("mode")
+        names = {"protocol", "mode", "identity", "limits", "features"}
+        if mode == "cas-store":
+            names.add("checksum")
+        _fields(caps, names)
+        require(caps["protocol"] == PROTOCOL and mode in ("repository", "cas-store"),
+                "adapter protocol/mode", "unsupported_profile")
+        checked_digest(caps["identity"])
+        features = caps["features"]
+        known = {"has_batch", "list_heads"} if mode == "repository" else {"head_batch"}
+        require(isinstance(features, list) and all(isinstance(item, str) for item in features)
+                and len(features) == len(set(features)) and set(features) <= known,
+                "adapter features", "unsupported_profile")
+        limits = caps["limits"]
+        expected = ({"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
+                     "count_max": COUNT_MAX, "total_max": TOTAL_MAX} if mode == "repository"
+                    else {"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX})
+        _fields(limits, {*expected, "batch_max"})
+        for key, minimum in expected.items():
+            require(type(limits[key]) is int and limits[key] >= minimum,
+                    "adapter limits", "unsupported_profile")
+        _integer(limits["batch_max"], 1, BATCH_MAX)
+        if mode == "cas-store":
+            require(caps["checksum"] == "sha256", "adapter checksum", "unsupported_profile")
+
+    def _write(self, operation, fields):
+        data = _encoded({"op": operation, **fields})
+        limit = BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
+        require(len(data) <= limit, "adapter header", "protocol_error")
+        # Conservative at the first write: a partial publication header is also
+        # ambiguous. The flag is sticky through close/EOF/exit validation.
+        if operation in ("publish", "cas_metadata"):
+            self.publication_sent = True
+        self.process.stdin.write(data + b"\n")
+        self.process.stdin.flush()
+
+    def _reply(self, operation):
+        limit = BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
+        line = self.process.stdout.readline(limit + 2)
+        require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
+        value = decoded(line[:-1])
+        require(isinstance(value, dict) and _encoded(value) == line[:-1], "adapter canonical JSON", "protocol_error")
+        if value.keys() == {"error"}:
+            require(isinstance(value["error"], str) and value["error"] in _ERRORS,
+                    "adapter error status", "protocol_error")
+            if self.publication_sent and value["error"] in {"protocol_error", "transport_error", "read_error"}:
+                raise self._failure()
+            raise _RemoteError(value["error"], "remote adapter")
+        _fields(value, {"ok"})
+        return value["ok"]
+
+    def request(self, operation, **fields):
+        with self.guard():
+            self._write(operation, fields)
+            return self._reply(operation)
+
+    def upload(self, operation, stream, size, **fields):
+        with self.guard():
+            self._write(operation, {**fields, "size": size})
+            copy_bytes(stream, self.process.stdin, size)
+            self.process.stdin.flush()
+            return self._reply(operation)
+
+    def download(self, operation, stream, limit, expected_size=None, expected_digest=None, **fields):
+        with self.guard():
+            result = self.request(operation, **fields)
+            _fields(result, {"size", "sha256"} if operation == "get" and "key" in fields else {"size"})
+            length = _integer(result["size"], 1, limit)
+            require(expected_size is None or length == expected_size, "adapter payload size", "protocol_error")
+            if "sha256" in result:
+                checked_digest(result["sha256"])
+            actual = hashlib.sha256()
+            copy_bytes(self.process.stdout, stream, length, actual)
+            require((expected_digest is None or actual.hexdigest() == expected_digest)
+                    and ("sha256" not in result or actual.hexdigest() == result["sha256"]),
+                    "adapter payload checksum", "protocol_error")
+            return result
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        if self.closed:
+            return False
+        try:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                if self.publication_sent:
+                    raise self._failure() from exc
+            else:
+                # A local definite conflict/rejection is authoritative only if
+                # the still-live adapter also completes its clean exit. In
+                # particular CAS false + nonzero close is outcome_unknown.
+                with self.guard():
+                    require(self.request("close") is None, "adapter close", "protocol_error")
+                    self.process.stdin.close()
+                    require(not self.process.stdout.read(1) and self.process.wait() == 0
+                            and not self.expired.is_set(), "adapter clean exit", "transport_error")
+        except _RemoteError as error:
+            raise self._failure() from error
+        finally:
+            if not self.closed:
+                self._cleanup()
+        return False
+
+
+class SubprocessRepoEndpoint:
+    def __init__(self, session):
+        require(session.caps["mode"] == "repository", "adapter mode", "unsupported_profile")
+        self.session = session
+        self.batch_max = session.caps["limits"]["batch_max"]
+
+    def capabilities(self):
+        from .incremental_sync import capabilities
+        return capabilities(self.session.caps["identity"])
+
+    def set_scope(self, digest):
+        checked_digest(digest)
+
+    def preflight(self, intent):
+        from .incremental_sync import validate_intent
+        validate_intent(intent)
+
+    def inventory(self, digest):
+        with self.session.guard():
+            require(self.session.request("inventory", manifest_sha256=checked_digest(digest)) is None,
+                    "adapter inventory", "protocol_error")
+
+    def has(self, kind, digest, size=None):
+        with self.session.guard():
+            result = self.session.request("has", kind=kind, digest=checked_digest(digest), size=size)
+            require(type(result) is bool, "adapter has", "protocol_error")
+            return result
+
+    def has_batch(self, kind, items):
+        require(0 < len(items) <= self.batch_max, "adapter batch bound", "invalid_bounds")
+        if "has_batch" not in self.session.caps["features"]:
+            return [self.has(kind, digest, size) for digest, size in items]
+        with self.session.guard():
+            result = self.session.request("has_batch", kind=kind,
+                                          items=[{"digest": checked_digest(digest), "size": size} for digest, size in items])
+            require(isinstance(result, list) and len(result) == len(items)
+                    and all(type(value) is bool for value in result), "adapter has_batch", "protocol_error")
+            return result
+
+    def put(self, kind, digest, size, stream):
+        with self.session.guard():
+            _integer(size, 1, Files.limit(kind))
+            require(self.session.upload("put", stream, size, kind=kind, digest=checked_digest(digest)) is None,
+                    "adapter put", "protocol_error")
+
+    def get(self, kind, digest, stream, size=None):
+        return self.session.download("get", stream, Files.limit(kind), size, checked_digest(digest),
+                                     kind=kind, digest=digest, size=size)["size"]
+
+    def select(self, ref, root):
+        with self.session.guard():
+            result = self.session.request("select", ref=checked_name(ref), root=root)
+            _fields(result, {"root", "manifest_sha256", "stream_sha256"})
+            require(result["root"] == root, "adapter selection", "protocol_error")
+            checked_id(result["root"])
+            checked_digest(result["manifest_sha256"])
+            checked_digest(result["stream_sha256"])
+            return result
+
+    def tip(self, ref):
+        with self.session.guard():
+            result = self.session.request("tip", ref=checked_name(ref))
+            checked_id(result)
+            return result
+
+    def list_heads(self):
+        require("list_heads" in self.session.caps["features"], "adapter list_heads", "unsupported_profile")
+        with self.session.guard():
+            result = self.session.request("list_heads")
+            require(isinstance(result, dict), "adapter list_heads", "protocol_error")
+            for name, tip in result.items():
+                checked_name(name)
+                checked_id(tip)
+            return dict(sorted(result.items()))
+
+    def _publication(self, operation, intent):
+        with self.session.guard():
+            result = self.session.request(operation, intent=intent)
+            require(result == intent["root"], "adapter publication root", "protocol_error")
+            return result
+
+    def publish(self, intent):
+        return self._publication("publish", intent)
+
+    def lookup(self, intent):
+        return self._publication("lookup", intent)
+
+
+class SubprocessBlobStore:
+    def __init__(self, session):
+        require(session.caps["mode"] == "cas-store", "adapter mode", "unsupported_profile")
+        self.session = session
+        self.identity = session.caps["identity"]
+        self.batch_max = session.caps["limits"]["batch_max"]
+
+    @staticmethod
+    def _head(result):
+        require(isinstance(result, dict) and type(result.get("exists")) is bool, "adapter HEAD", "protocol_error")
+        _fields(result, {"exists", "size", "sha256"} if result["exists"] else {"exists"})
+        if not result["exists"]:
+            return None
+        _integer(result["size"], 1, MANIFEST_MAX)
+        checked_digest(result["sha256"])
+        return {key: result[key] for key in ("size", "sha256")}
+
+    def head(self, key):
+        with self.session.guard():
+            return self._head(self.session.request("head", key=key))
+
+    def head_batch(self, keys):
+        require(0 < len(keys) <= self.batch_max, "adapter HEAD batch bound", "invalid_bounds")
+        if "head_batch" not in self.session.caps["features"]:
+            return [self.head(key) for key in keys]
+        with self.session.guard():
+            result = self.session.request("head_batch", keys=keys)
+            require(isinstance(result, list) and len(result) == len(keys), "adapter HEAD batch shape", "protocol_error")
+            return [self._head(value) for value in result]
+
+    def get(self, key, stream, limit):
+        return self.session.download("get", stream, limit, key=key)
+
+    def put_immutable(self, key, size, digest, stream):
+        with self.session.guard():
+            result = self.session.upload("put_immutable", stream, size, key=key, sha256=digest)
+            _fields(result, {"created"})
+            require(type(result["created"]) is bool, "adapter immutable put", "protocol_error")
+            return result["created"]
+
+    def get_metadata(self):
+        from io import BytesIO
+        with self.session.guard():
+            result = self.session.request("get_metadata")
+            require(isinstance(result, dict) and type(result.get("exists")) is bool,
+                    "adapter metadata", "protocol_error")
+            _fields(result, {"exists", "etag", "size"} if result["exists"] else {"exists"})
+            if not result["exists"]:
+                return None, None
+            length = _integer(result["size"], 1, METADATA_MAX)
+            require(isinstance(result["etag"], str), "adapter ETag", "protocol_error")
+            body = BytesIO()
+            copy_bytes(self.session.process.stdout, body, length)
+            return result["etag"], body.getvalue()
+
+    def cas_metadata(self, etag, data):
+        from io import BytesIO
+        with self.session.guard():
+            _integer(len(data), 1, METADATA_MAX)
+            result = self.session.upload("cas_metadata", BytesIO(data), len(data), expected_etag=etag)
+            _fields(result, {"published"})
+            require(type(result["published"]) is bool, "adapter metadata CAS", "protocol_error")
+            return result["published"]
+
+
+@contextmanager
+def open_adapter(backend, target, runtime_options=None, timeout=120.0, map_size=None,
+                 cache=None, manifest_cache=None):
+    from ._object_store import ObjectStoreEndpoint
+    from ._sync_files import MAP_SIZE
+    with AdapterSession(backend, target, runtime_options, timeout) as session:
+        if session.caps["mode"] == "repository":
+            require(manifest_cache is None, "manifest cache requires CAS store", "invalid_argument")
+            yield SubprocessRepoEndpoint(session)
+        else:
+            yield ObjectStoreEndpoint(SubprocessBlobStore(session), {"backend": backend, **target},
+                                      MAP_SIZE if map_size is None else map_size, cache, manifest_cache)

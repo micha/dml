@@ -1,4 +1,4 @@
-"""Typed missing-record repository sync (filesystem, restricted OpenSSH, AWS S3)."""
+"""Typed missing-record sync over filesystem, restricted SSH or executable adapters."""
 
 import argparse
 from contextlib import contextmanager
@@ -41,7 +41,17 @@ def validate_intent(intent):
 
 
 def validate_target(target):
-    require(isinstance(target, dict), "target", "invalid_argument")
+    require(isinstance(target, dict) and isinstance(target.get("backend"), str), "target", "invalid_argument")
+    from .remotes import canonical_target
+    backend = target["backend"]
+    try:
+        canonical_target(backend.encode("ascii"), {key: value for key, value in target.items() if key != "backend"})
+    except UnicodeError as error:
+        raise SyncError("invalid_argument", "backend") from error
+    return target
+
+
+def _validate_builtin_target(target):
     kind = target.get("backend")
     if kind == "filesystem":
         require(target.keys() == {"backend", "repository"} and isinstance(target["repository"], str)
@@ -110,8 +120,14 @@ class LocalEndpoint:
             pass
         return capabilities(receiver_identity(self.path))
 
+    batch_max = 256
+
     def has(self, kind, digest, size=None):
         return self.scoped_files(kind).has(kind, digest, size)
+
+    def has_batch(self, kind, items):
+        require(0 < len(items) <= self.batch_max, "inventory batch", "invalid_bounds")
+        return [self.has(kind, digest, size) for digest, size in items]
 
     def put(self, kind, digest, size, stream):
         self.scoped_files(kind).put(kind, digest, size, stream)
@@ -140,6 +156,14 @@ class LocalEndpoint:
             txn = core.txn_begin(repo, core.TXN_READ)
             try:
                 return core.txn_ref_get(txn, checked_name(ref).encode("ascii")).hex()
+            finally:
+                core.txn_abort(txn)
+
+    def list_heads(self):
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_READ)
+            try:
+                return {name.decode("ascii"): tip.hex() for name, tip in core.txn_ref_list(txn)}
             finally:
                 core.txn_abort(txn)
 
@@ -201,7 +225,8 @@ def bind_state(state, intent, caps, destination_identity=None):
 def endpoint(target, args, cache=None):
     validate_target(target)
     manifest_cache = getattr(args, "manifest_cache", None)
-    require(manifest_cache is None or target["backend"] == "s3", "manifest cache requires S3", "invalid_argument")
+    require(manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
+            "manifest cache requires CAS store", "invalid_argument")
     if target["backend"] == "filesystem":
         yield LocalEndpoint(target["repository"], args.map_size)
     elif target["backend"] == "ssh":
@@ -209,13 +234,11 @@ def endpoint(target, args, cache=None):
         with SSHEndpoint(target["host"], args.ssh_config, args.timeout) as remote:
             yield remote
     else:
-        from ._incremental_s3 import S3Endpoint
-        from .s3_transfer import S3Error
-        try:
-            yield S3Endpoint(target["bucket"], target["prefix"], target["region"], args.map_size, cache,
-                             manifest_cache=manifest_cache)
-        except S3Error as error:
-            raise SyncError(error.status, "S3") from error
+        from .remote_adapter import open_adapter
+        runtime_options = getattr(args, "runtime_options", {})
+        with open_adapter(target["backend"], {key: value for key, value in target.items() if key != "backend"},
+                          runtime_options, args.timeout, args.map_size, cache, manifest_cache) as remote:
+            yield remote
 
 
 def _manifest_from_remote(remote, digest, files):
@@ -232,6 +255,22 @@ def _manifest_from_remote(remote, digest, files):
     return Manifest(files.path("manifests", digest), digest)
 
 
+def batches(rows, maximum=256):
+    from itertools import islice
+    require(type(maximum) is int and 0 < maximum <= 256, "batch maximum", "invalid_bounds")
+    iterator = iter(rows)
+    while group := list(islice(iterator, maximum)):
+        yield group
+
+
+def has_batch(remote, kind, items):
+    method = getattr(remote, "has_batch", None)
+    results = method(kind, items) if method is not None else [remote.has(kind, digest, size) for digest, size in items]
+    require(isinstance(results, list) and len(results) == len(items)
+            and all(type(value) is bool for value in results), "availability batch shape", "protocol_error")
+    return results
+
+
 def _copy_push(remote, files, manifest, budget=None):
     remote.set_scope(manifest.stream_hash)
     # Manifest negotiation is bounded/disk-backed. Native inventory copies
@@ -241,15 +280,17 @@ def _copy_push(remote, files, manifest, budget=None):
             remote.put("manifests", manifest.digest, manifest.size, source)
     remote.inventory(manifest.digest)
     sent = 0
-    for digest, size in manifest.rows():
-        require(files.has("pieces", digest, size), "local capture")
-        if remote.has("pieces", digest, size):
-            continue
-        if budget is not None and sent >= budget:
-            raise SyncError("paused", "piece budget (resume with the same state)")
-        with files.path("pieces", digest).open("rb") as source:
-            remote.put("pieces", digest, size, source)
-        sent += 1
+    for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
+        available = has_batch(remote, "pieces", group)
+        for (digest, size), exists in zip(group, available):
+            require(files.has("pieces", digest, size), "local capture")
+            if exists:
+                continue
+            if budget is not None and sent >= budget:
+                raise SyncError("paused", "piece budget (resume with the same state)")
+            with files.path("pieces", digest).open("rb") as source:
+                remote.put("pieces", digest, size, source)
+            sent += 1
     if not remote.has("manifests", manifest.digest, manifest.size):
         with manifest.path.open("rb") as source:
             remote.put("manifests", manifest.digest, manifest.size, source)
@@ -310,8 +351,8 @@ def resume(state, args, lookup=False):
         # Native/local reuse must not conceal missing or corrupt selected
         # source staging. This is control/checksum I/O, never old body GETs.
         require(remote.has("manifests", manifest.digest, manifest.size), "missing selected source manifest")
-        for digest, size in manifest.rows():
-            require(remote.has("pieces", digest, size), "missing selected source piece")
+        for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
+            require(all(has_batch(remote, "pieces", group)), "missing selected source piece")
     # No network activity while the native destination write transaction exists.
     with TemporaryDirectory(prefix=".import-", dir=state) as tmp:
         stream = Path(tmp) / "input.dmll"
@@ -323,7 +364,8 @@ def resume(state, args, lookup=False):
 
 
 def target_arguments(command):
-    command.add_argument("--backend", choices=("filesystem", "ssh", "s3"), required=True)
+    command.add_argument("--backend", required=True, help="filesystem, ssh, or dml-remote-BACKEND on PATH")
+    command.add_argument("--target-json", help="JSON target object without backend or runtime options")
     command.add_argument("--repository", help="filesystem remote's existing repository")
     command.add_argument("--host", help="SSH alias; identity, port and user belong in trusted SSH configuration")
     command.add_argument("--bucket")
@@ -333,7 +375,14 @@ def target_arguments(command):
 
 def target_from_args(args):
     values = {name: getattr(args, name) for name in ("repository", "host", "bucket", "prefix", "region")}
-    used = {"filesystem": {"repository"}, "ssh": {"host"}, "s3": {"bucket", "prefix", "region"}}[args.backend]
+    if args.target_json is not None:
+        from ._sync_files import decoded
+        require(all(value is None for value in values.values()), "mixed target operands", "invalid_argument")
+        target = decoded(args.target_json.encode("ascii"))
+        require(isinstance(target, dict) and "backend" not in target, "target object", "invalid_argument")
+        return validate_target({"backend": args.backend, **target})
+    used = {"filesystem": {"repository"}, "ssh": {"host"}, "s3": {"bucket", "prefix", "region"}}.get(args.backend)
+    require(used is not None, "plugin requires --target-json", "invalid_argument")
     require(all((value is not None) == (name in used) for name, value in values.items()),
             "target fields", "invalid_argument")
     target = {"backend": args.backend, **{name: values[name] for name in used}}
@@ -367,7 +416,9 @@ def main(argv=None):
     from .ssh_transfer import _timeout
     parser.add_argument("--timeout", type=_timeout, default=120.0)
     parser.add_argument("--piece-budget", type=positive, help="pause after at most this many new payload pieces")
-    parser.add_argument("--manifest-cache", help="explicit S3-only verified control-manifest cache; not saved intent or authority")
+    parser.add_argument("--manifest-cache", help="explicit CAS-store verified control-manifest cache; never saved in intent")
+    parser.add_argument("--runtime-option", action="append", default=[], metavar="KEY=JSON",
+                        help="ephemeral adapter option (JSON value); never saved in intent")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare", help="capture immutable source and save exact push intent offline")
     prepare.add_argument("source")
@@ -394,6 +445,12 @@ def main(argv=None):
     serve.add_argument("repository")
     args = parser.parse_args(argv)
     try:
+        from ._sync_files import decoded
+        args.runtime_options = {}
+        for option in args.runtime_option:
+            key, separator, value = option.partition("=")
+            require(separator and key and key not in args.runtime_options, "runtime option", "invalid_argument")
+            args.runtime_options[key] = decoded(value.encode("ascii"))
         native_capability()
         if args.command == "serve":
             require(args.manifest_cache is None, "manifest cache requires S3", "invalid_argument")
@@ -402,7 +459,8 @@ def main(argv=None):
             return 0
         if args.command == "prepare":
             target = target_from_args(args)
-            require(args.manifest_cache is None or target["backend"] == "s3", "manifest cache requires S3", "invalid_argument")
+            require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
+                    "manifest cache requires CAS store", "invalid_argument")
             checked_name(args.ref)
             checked_name(args.operation_id)
             state = Path(args.state)
@@ -415,7 +473,8 @@ def main(argv=None):
             result = manifest.root
         elif args.command == "fetch":
             target = target_from_args(args)
-            require(args.manifest_cache is None or target["backend"] == "s3", "manifest cache requires S3", "invalid_argument")
+            require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
+                    "manifest cache requires CAS store", "invalid_argument")
             checked_name(args.ref)
             checked_name(args.remote_label)
             state = Path(args.state)

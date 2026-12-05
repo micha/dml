@@ -1,0 +1,312 @@
+"""Test-only stdlib repository/CAS wire fixture, NOT a repository implementation.
+
+Repository mode stores opaque already-selected DML snapshots. It exercises the
+subprocess transport, not remote native ancestry/integrity guarantees. CAS mode
+lets the real client's object-store policy/native scratch validation run.
+"""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sys
+import time
+from tempfile import NamedTemporaryFile
+
+PROTOCOL = "dml-remote-adapter-v1"
+PIECE_MAX = (16 << 20) + 24
+MANIFEST_MAX = 2 << 30
+METADATA_MAX = 1 << 20
+JSON_MAX = 4096
+BATCH_MAX = 256
+BLOCK = 64 << 10
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def reply(value, output=None):
+    output = sys.stdout.buffer if output is None else output
+    output.write(encoded({"ok": value}) + b"\n")
+    output.flush()
+
+
+def rejected(status):
+    sys.stdout.buffer.write(encoded({"error": status}) + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def read_message():
+    line = sys.stdin.buffer.readline((64 << 10) + 2)
+    if not line:
+        raise EOFError()
+    if not line.endswith(b"\n") or len(line) > (64 << 10) + 1:
+        raise ValueError("oversized fixture frame")
+    request = json.loads(line)
+    bound = (64 << 10) if request.get("op") in ("has_batch", "head_batch") else JSON_MAX
+    if len(line) > bound + 1 or encoded(request) + b"\n" != line:
+        raise ValueError("noncanonical fixture frame")
+    return request
+
+
+def copy_bytes(source, output, size, digest=None):
+    while size:
+        data = source.read(min(size, BLOCK))
+        if not data:
+            raise EOFError()
+        if output is not None:
+            output.write(data)
+        if digest is not None:
+            digest.update(data)
+        size -= len(data)
+
+
+def atomic_json(path, value):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        out.write(encoded(value))
+    os.replace(tmp, path)
+
+
+def main():
+    request = read_message()
+    if request.keys() != {"op", "protocol", "backend", "target", "runtime_options"} or request["op"] != "capabilities":
+        rejected("unsupported_profile")
+        return 1
+    backend = request["backend"]
+    mode = "cas-store" if backend == "testcas" else "repository"
+    options = request["runtime_options"]
+    fault = options.get("fault", "none")
+    directory = Path(request["target"]["directory"])
+    directory.mkdir(parents=True, exist_ok=True)
+    trace = directory / "trace.jsonl"
+    state_path = directory / "state.json"
+    state = json.loads(state_path.read_bytes()) if state_path.exists() else {"heads": {}, "receipts": {}}
+
+    def log(req):
+        with trace.open("ab") as out:
+            out.write(encoded({"pid": os.getpid(), **req}) + b"\n")
+    log(request)
+
+    def path(key):
+        if not isinstance(key, str) or any(part in ("", ".", "..") for part in key.split("/")):
+            raise ValueError("bad fixture object key")
+        return directory / "objects" / key
+
+    def metadata():
+        file = path("metadata.json")
+        return ('"' + sha256(file.read_bytes()).hexdigest() + '"', file) if file.exists() else (None, file)
+
+    def head(key):
+        file = path(key)
+        if not file.exists():
+            return {"exists": False}
+        digest = sha256(file.read_bytes()).hexdigest()
+        return {"exists": True, "size": file.stat().st_size,
+                "sha256": "0" * 64 if fault == "lying-head" else digest}
+
+    identity = sha256(encoded({"backend": backend, **request["target"]})).hexdigest()
+    features = (["head_batch"] if mode == "cas-store" else ["has_batch", "list_heads"])
+    if options.get("batch") is False:
+        features = [feature for feature in features if not feature.endswith("batch")]
+    if options.get("list_heads") is False:
+        features = [feature for feature in features if feature != "list_heads"]
+    limits = ({"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX, "batch_max": BATCH_MAX}
+              if mode == "cas-store" else {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
+                "count_max": 16777216, "total_max": 1 << 40, "batch_max": BATCH_MAX})
+    caps = {"protocol": PROTOCOL, "mode": mode, "identity": identity, "limits": limits, "features": features}
+    if mode == "cas-store":
+        caps["checksum"] = "sha256"
+    if fault == "timeout":
+        time.sleep(30)
+        return 7
+    if fault == "oversized":
+        sys.stdout.buffer.write(b'{"ok":"' + b'x' * 5000 + b'"}\n')
+        sys.stdout.buffer.flush()
+        return 0
+    if fault == "duplicate":
+        sys.stdout.buffer.write(b'{"ok":null,"ok":' + encoded(caps) + b'}\n')
+        sys.stdout.buffer.flush()
+        return 0
+    if fault == "badcap":
+        caps["limits"]["batch_max"] = 257
+    elif fault == "noise":
+        sys.stdout.buffer.write(b"unexpected banner\n")
+        sys.stdout.buffer.flush()
+        return 0
+    elif fault == "crash-before":
+        return 7
+    reply(caps)
+
+    while True:
+        request = read_message()
+        log(request)
+        op = request["op"]
+        if op == "close":
+            if fault == "close-error":
+                rejected("storage_error")
+                return 0
+            reply(None)
+            if fault == "close-noise":
+                sys.stdout.buffer.write(b"noise")
+                sys.stdout.buffer.flush()
+            return 7 if fault in ("close-nonzero", "publish-rejected-close-nonzero", "conflict-close-nonzero") else 0
+        if mode == "cas-store":
+            if op == "head":
+                reply(head(request["key"]))
+            elif op == "head_batch":
+                keys = request["keys"]
+                if not 0 < len(keys) <= BATCH_MAX:
+                    rejected("invalid_bounds")
+                    continue
+                result = [head(key) for key in keys]
+                reply(result[:-1] if fault == "short-batch" else result)
+            elif op in ("get", "get_metadata"):
+                is_metadata = op == "get_metadata"
+                file = path("metadata.json" if is_metadata else request["key"])
+                if not file.exists():
+                    if is_metadata:
+                        reply({"exists": False})
+                    else:
+                        rejected("not_found")
+                    continue
+                data = file.read_bytes()
+                header = ({"exists": True, "etag": metadata()[0], "size": len(data)} if is_metadata else
+                          {"size": len(data), "sha256": "0" * 64 if fault == "lying-get" else sha256(data).hexdigest()})
+                reply(header)
+                sys.stdout.buffer.write(data[:-1] if fault == "truncate" else data)
+                sys.stdout.buffer.flush()
+                if fault == "truncate":
+                    return 0
+            elif op in ("put_immutable", "cas_metadata"):
+                is_metadata = op == "cas_metadata"
+                key = "metadata.json" if is_metadata else request["key"]
+                file = path(key)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with NamedTemporaryFile(dir=file.parent, delete=False) as out:
+                    temporary = Path(out.name)
+                    digest = sha256()
+                    copy_bytes(sys.stdin.buffer, out, request["size"], digest)
+                if not is_metadata and digest.hexdigest() != request["sha256"]:
+                    temporary.unlink()
+                    rejected("integrity_error")
+                    continue
+                if is_metadata and fault == "crash-before-publish":
+                    temporary.unlink()
+                    return 7
+                if is_metadata and fault in ("write-rejected", "publish-rejected-close-nonzero"):
+                    temporary.unlink()
+                    rejected("write_rejected")
+                    continue
+                accepted = metadata()[0] == request["expected_etag"] if is_metadata else not file.exists()
+                if is_metadata and fault in ("cas-conflict", "conflict-close-nonzero"):
+                    accepted = False
+                if accepted:
+                    os.replace(temporary, file)
+                else:
+                    temporary.unlink()
+                if is_metadata and fault in ("crash-after-publish", "bad-publish-reply"):
+                    if fault == "bad-publish-reply":
+                        sys.stdout.buffer.write(b"invalid-json\n")
+                        sys.stdout.buffer.flush()
+                    return 7
+                if is_metadata and fault in ("publish-transport-error", "publish-protocol-error"):
+                    rejected("transport_error" if fault == "publish-transport-error" else "protocol_error")
+                    continue
+                reply({"published" if is_metadata else "created": accepted})
+            else:
+                rejected("protocol_error")
+        else:
+            if op in ("has", "get", "put"):
+                kind, digest = request["kind"], request["digest"]
+                file = path(f"{kind}/{digest}")
+                size = request.get("size")
+                if op == "has":
+                    reply(file.exists() and sha256(file.read_bytes()).hexdigest() == digest
+                          and (size is None or file.stat().st_size == size))
+                elif op == "put":
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    with file.open("wb") as out:
+                        actual = sha256()
+                        copy_bytes(sys.stdin.buffer, out, size, actual)
+                    if actual.hexdigest() != digest:
+                        file.unlink()
+                        rejected("integrity_error")
+                    else:
+                        reply(None)
+                else:
+                    if not file.exists():
+                        rejected("not_found")
+                        continue
+                    reply({"size": file.stat().st_size})
+                    data = file.read_bytes()
+                    if fault == "lying-get":
+                        data = bytes([data[0] ^ 1]) + data[1:]
+                    sys.stdout.buffer.write(data[:-1] if fault == "truncate" else data)
+                    sys.stdout.buffer.flush()
+                    if fault == "truncate":
+                        return 0
+            elif op == "has_batch":
+                items = request["items"]
+                if not 0 < len(items) <= BATCH_MAX:
+                    rejected("invalid_bounds")
+                    continue
+                result = []
+                for row in items:
+                    file = path(f'{request["kind"]}/{row["digest"]}')
+                    result.append(file.exists() and sha256(file.read_bytes()).hexdigest() == row["digest"]
+                                  and (row["size"] is None or file.stat().st_size == row["size"]))
+                reply(result[:-1] if fault == "short-batch" else result)
+            elif op == "inventory":
+                reply(None)
+            elif op == "tip":
+                pointer = state["heads"].get(request["ref"])
+                reply(pointer["root"]) if pointer is not None else rejected("not_found")
+            elif op == "list_heads":
+                reply({name: pointer["root"] for name, pointer in state["heads"].items()})
+            elif op == "select":
+                pointer = state["heads"].get(request["ref"])
+                if pointer is None:
+                    rejected("not_found")
+                elif pointer["root"] != request["root"]:
+                    rejected("invalid_state")
+                else:
+                    reply(pointer)
+            elif op in ("publish", "lookup"):
+                intent = request["intent"]
+                old_receipt = state["receipts"].get(intent["operation_id"])
+                if old_receipt is not None:
+                    reply(intent["root"]) if old_receipt == intent else rejected("invalid_state")
+                elif op == "lookup":
+                    rejected("not_found")
+                else:
+                    if fault == "crash-before-publish":
+                        return 7
+                    if fault in ("write-rejected", "publish-rejected-close-nonzero"):
+                        rejected("write_rejected")
+                        continue
+                    old = state["heads"].get(intent["ref"])
+                    if (old["root"] if old else None) != intent["expected"]:
+                        rejected("invalid_state")
+                        continue
+                    state["heads"][intent["ref"]] = {key: intent[key] for key in ("root", "manifest_sha256", "stream_sha256")}
+                    state["receipts"][intent["operation_id"]] = intent
+                    atomic_json(state_path, state)
+                    if fault in ("crash-after-publish", "bad-publish-reply"):
+                        if fault == "bad-publish-reply":
+                            sys.stdout.buffer.write(b"invalid-json\n")
+                            sys.stdout.buffer.flush()
+                        return 7
+                    if fault in ("publish-transport-error", "publish-protocol-error"):
+                        rejected("transport_error" if fault == "publish-transport-error" else "protocol_error")
+                        continue
+                    reply(intent["root"])
+            else:
+                rejected("protocol_error")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (EOFError, BrokenPipeError):
+        sys.exit(1)

@@ -13,12 +13,12 @@ import re
 
 from . import core
 from ._sync_files import SyncError, encoded
-from .incremental_sync import validate_target
+from .incremental_sync import _validate_builtin_target
 
 _NAME = re.compile(rb"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 # Reserved at every object nesting level, including plugin targets. Plugin-specific
 # secrets/options with other names remain forbidden by contract, not discoverable
-# from arbitrary JSON; adapter schema negotiation belongs to a later slice.
+# from arbitrary JSON; adapters validate their target schema during negotiation.
 _EXTERNAL = frozenset({
     "backend", "runtime_options", "credentials", "credential", "ssh_config", "timeout",
     "manifest_cache", "cache_directory", "cache_dir", "profile", "aws_profile",
@@ -86,7 +86,7 @@ def canonical_target(backend, target):
             _reject("target JSON object")
         _json_value(target)
         if backend in (b"filesystem", b"ssh", b"s3"):
-            validate_target({"backend": backend.decode("ascii"), **target})
+            _validate_builtin_target({"backend": backend.decode("ascii"), **target})
         data = encoded(target)
         if len(data) > core.REMOTE_TARGET_MAX_SIZE:
             _reject("target size", "invalid_bounds")
