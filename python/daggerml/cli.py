@@ -1,0 +1,586 @@
+"""Explicit repository administration and named-remote incremental sync."""
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+from importlib import metadata
+import json
+import math
+from pathlib import Path
+import re
+import struct
+import sys
+
+from . import core, incremental_sync as sync, remotes
+from ._incremental_files import capture
+from ._sync_files import Files, SyncError, encoded, read_json
+
+DEFAULT_MAP_SIZE = 64 << 20
+_UNSET = object()
+_TYPES = {getattr(core, 'REC_' + name.upper()): name
+          for name in ('datum', 'node', 'dag', 'tree', 'commit')}
+_KINDS = {getattr(core, 'DATUM_' + name.upper()): name
+          for name in ('null', 'bool', 'i64', 'f64', 'bytes', 'string', 'uri', 'list', 'set', 'map')}
+_DAMAGE = ('broken_refs', 'invalid_entries', 'invalid_objects', 'broken_reachable_edges',
+           'broken_unreachable_edges', 'broken_unreachable_objects')
+
+
+class UsageError(ValueError):
+    pass
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(2, f'{self.prog}: invalid_argument: {message}\n')
+
+
+def _name(text):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', text):
+        raise argparse.ArgumentTypeError('expected an ASCII name (1-128 letters, digits, . _ -)')
+    return text
+
+
+def _id(text):
+    if not re.fullmatch(r'[0-9a-fA-F]{32}', text):
+        raise argparse.ArgumentTypeError('expected a 32-digit hexadecimal ID')
+    return text.lower()
+
+
+def _expected(text):
+    return None if text == 'absent' else _id(text)
+
+
+def _positive(text):
+    try:
+        value = int(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('expected a positive integer') from error
+    if value <= 0:
+        raise argparse.ArgumentTypeError('expected a positive integer')
+    return value
+
+
+def _timeout(text):
+    try:
+        value = float(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('expected a finite positive timeout') from error
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError('expected a finite positive timeout')
+    return value
+
+
+def _raw(value):
+    return None if value is None else bytes.fromhex(value)
+
+
+@contextmanager
+def _repo(path, args, create=False):
+    repo = core.repo_open(path, create, args.map_size)
+    try:
+        yield repo
+    finally:
+        core.repo_close(repo)
+
+
+@contextmanager
+def _txn(repo, write=False):
+    txn = core.txn_begin(repo, core.TXN_WRITE if write else core.TXN_READ)
+    try:
+        yield txn
+        if write:
+            core.txn_commit(txn)
+    finally:
+        core.txn_abort(txn)
+
+
+def _failure(status, detail):
+    raise core.Error(status, 0, detail)
+
+
+def _heads(rows):
+    return [{'name': name.decode('ascii'), 'id': tip.hex()} for name, tip in rows]
+
+
+def _tracking(rows):
+    return [{'remote': remote.decode('ascii'), 'name': name.decode('ascii'), 'id': tip.hex()}
+            for remote, name, tip in rows]
+
+
+def _definition(name, backend, target):
+    return {'name': name, 'backend': backend.decode('ascii'), 'target': target}
+
+
+def _inspect(txn, kind, identifier):
+    raw = bytes.fromhex(identifier)
+    result = {'type': kind, 'id': identifier}
+    if kind == 'datum':
+        packed = core.txn_get_datum(txn, raw)
+        payload, tag = core.datum_decode(packed)
+        name = _KINDS[tag]
+        if name == 'null':
+            value = None
+        elif name == 'bool':
+            value = bool(payload[0])
+        elif name == 'i64':
+            value = struct.unpack('<q', payload)[0]
+        elif name == 'f64':
+            value = struct.unpack('<d', payload)[0]
+            if not math.isfinite(value):
+                value = 'nan' if math.isnan(value) else ('infinity' if value > 0 else '-infinity')
+        elif name == 'bytes':
+            value = {'hex': payload.hex()}
+        elif name in ('string', 'uri'):
+            value = payload.decode('utf-8')
+        elif name == 'map':
+            value = [[key.hex(), item.hex()] for key, item in core.datum_members(packed)]
+        else:
+            value = [item.hex() for item in core.datum_members(packed)]
+        return {**result, 'kind': name, 'payload_hex': payload.hex(), 'value': value}
+    tag = getattr(core, 'REC_' + kind.upper())
+    packed = core.txn_get_object(txn, tag, raw)
+    view, reference, count = core.object_decode(packed)
+    actual, node_kind = core.object_view_info(view)
+    if actual != tag:
+        _failure('integrity_error', 'object view type')
+    if kind == 'commit':
+        result.update(tree=reference.hex(), parents=[core.object_view_parent(view, i).hex() for i in range(count)])
+    elif kind == 'tree':
+        result['entries'] = [{'name': name.decode('ascii'), 'dag': dag.hex()}
+                             for dag, name in (core.object_view_entry(view, i) for i in range(count))]
+    elif kind == 'dag':
+        result.update(root=reference.hex(), bindings=[{'name': name.decode('ascii'), 'node': node.hex()}
+                      for node, name in (core.object_view_binding(view, i) for i in range(count))])
+    else:
+        literal = node_kind == core.NODE_LITERAL
+        result.update(kind='literal' if literal else 'subdag')
+        result['datum' if literal else 'dag'] = reference.hex()
+    return result
+
+
+def _log(txn, root, args):
+    # Iterative DFS: preserve stored parent order, deduplicate shared ancestors,
+    # reject a traversal back edge, and never recurse on attacker-controlled depth.
+    result, seen, active = [], set(), set()
+    pending = [(root, False)]
+    while pending and len(result) < args.max_count:
+        identifier, leaving = pending.pop()
+        if leaving:
+            active.remove(identifier)
+            continue
+        if identifier in active:
+            _failure('integrity_error', 'commit parent cycle')
+        if identifier in seen:
+            continue
+        record = _inspect(txn, 'commit', identifier)
+        result.append(record)
+        seen.add(identifier)
+        active.add(identifier)
+        pending.append((identifier, True))
+        parents = record['parents'] if args.all_parents else record['parents'][:1]
+        pending.extend((parent, False) for parent in reversed(parents))
+    return result
+
+
+def _target(args):
+    values = {name: getattr(args, name) for name in ('repository', 'host', 'bucket', 'prefix', 'region')}
+    if args.target_json is not None:
+        if any(value is not None for value in values.values()):
+            raise UsageError('--target-json cannot be mixed with target selectors')
+        target = args.target_json
+    else:
+        fields = {'filesystem': {'repository'}, 'ssh': {'host'}, 's3': {'bucket', 'prefix', 'region'}}.get(args.backend)
+        if fields is None or any((value is not None) != (key in fields) for key, value in values.items()):
+            raise UsageError('supply the exact backend target selectors or --target-json')
+        target = {key: values[key] for key in fields}
+        if args.backend == 'filesystem':
+            target['repository'] = str(Path(target['repository']).absolute())
+    try:
+        return json.loads(remotes.canonical_target(args.backend.encode('ascii'), target))
+    except SyncError as error:
+        raise UsageError(str(error)) from error
+
+
+def _prunes(args):
+    rows, seen = [], set()
+    for operand in args.prune_tracking:
+        name, separator, identifier = operand.partition('=')
+        try:
+            if not separator or name in seen:
+                raise ValueError('duplicate or missing prune guard')
+            rows.append((_name(name).encode('ascii'), bytes.fromhex(_id(identifier))))
+            seen.add(name)
+        except (ValueError, argparse.ArgumentTypeError) as error:
+            raise UsageError('--prune-tracking requires unique NAME=COMMIT_ID pairs') from error
+    return rows
+
+
+def _remote(repo, args):
+    action = args.remote_command
+    if action == 'list':
+        return [_definition(name.decode('ascii'), backend, target) for name, backend, target in remotes.list_remotes(repo)]
+    name = args.name.encode('ascii')
+    if action == 'show':
+        with _txn(repo) as txn:
+            backend, data = core.txn_remote_get(txn, name)
+            result = _definition(args.name, backend, remotes._decoded(backend, data))
+            result['tracking'] = _tracking(core.txn_tracking_ref_list(txn, name))
+            return result
+    if action == 'add':
+        remotes.add_remote(repo, name, args.backend.encode('ascii'), args.target)
+        return _definition(args.name, args.backend.encode('ascii'), args.target)
+    # Canonical validation is finished before acquiring the writer. The omitted
+    # expectation is read INSIDE this writer, never in a preceding read snapshot.
+    rows = _prunes(args)
+    previous = None
+    if args.expected_backend is not None:
+        try:
+            previous = (args.expected_backend.encode('ascii'),
+                        remotes.canonical_target(args.expected_backend.encode('ascii'), args.expected_target_json))
+        except SyncError as error:
+            raise UsageError(str(error)) from error
+    with _txn(repo, True) as txn:
+        if previous is None:
+            previous = core.txn_remote_get(txn, name)
+            remotes._decoded(*previous)  # Do not silently adopt corrupt helper metadata.
+        for tracking_name, identifier in rows:
+            core.txn_tracking_ref_delete_expected(txn, name, tracking_name, identifier)
+        core.txn_remote_delete_expected(txn, name, *previous)
+        if action == 'retarget':
+            backend = args.backend.encode('ascii')
+            core.txn_remote_create(txn, name, backend, remotes.canonical_target(backend, args.target))
+    return {'name': args.name} if action == 'remove' else _definition(args.name, backend, args.target)
+
+
+def _resolve(args):
+    with _repo(args.repo, args) as repo:
+        backend, target = remotes.get_remote(repo, args.remote.encode('ascii'))
+    return {'backend': backend.decode('ascii'), **target}
+
+
+def _cache_guard(target, args):
+    if args.manifest_cache is not None and target['backend'] in ('filesystem', 'ssh'):
+        raise UsageError('--manifest-cache requires a CAS-store backend')
+
+
+def _prepare(args, target):
+    state = Path(args.state)
+    state.mkdir()  # Never reuse an old intent or overwrite another operation.
+    manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size)
+    intent = {'profile': sync.PROFILE, 'action': 'push', 'target': target, 'ref': args.ref,
+              'expected': args.expected, 'root': manifest.root, 'stream_sha256': manifest.stream_hash,
+              'manifest_sha256': manifest.digest, 'operation_id': args.operation_id}
+    sync.save_state(state, intent)
+    return manifest.root
+
+
+def _lookup(args):
+    # incremental_sync.resume binds unbound states. Lookup instead validates any
+    # existing binding without creating one: no source/payload/local-repo access,
+    # no saved-state writes, no remote-definition reread and no publication.
+    intent = sync.load_state(args.state)
+    if intent['action'] != 'push':
+        raise UsageError('lookup requires a saved push intent')
+    _cache_guard(intent['target'], args)
+    with sync.endpoint(intent['target'], args) as remote:
+        caps = sync.check_capabilities(remote.capabilities())
+        binding = Path(args.state) / 'binding.json'
+        if binding.exists():
+            expected = {'intent_sha256': hashlib.sha256(encoded(intent)).hexdigest(),
+                        'receiver_identity': caps['identity'], 'destination_identity': None}
+            if read_json(binding) != expected:
+                _failure('invalid_state', 'resume identity/intent')
+        return {'id': remote.lookup(intent)}
+
+
+def _sync(args):
+    command = args.command
+    if command in ('resume', 'lookup') or command == 'push' and args.remote is None:
+        intent = sync.load_state(args.state)
+        _cache_guard(intent['target'], args)
+        if command == 'lookup':
+            return _lookup(args)
+        if command == 'push' and intent['action'] != 'push':
+            raise UsageError('push requires a saved push intent')
+        return {'id': sync.resume(args.state, args)}
+    target = _resolve(args)
+    _cache_guard(target, args)
+    sync.native_capability()
+    if command in ('tip', 'ls-remote'):
+        with sync.endpoint(target, args) as remote:
+            sync.check_capabilities(remote.capabilities())
+            if command == 'tip':
+                return {'id': remote.tip(args.ref)}
+            return [{'name': name, 'id': identifier} for name, identifier in sorted(remote.list_heads().items())]
+    if command in ('prepare', 'push'):
+        root = _prepare(args, target)
+        return {'id': root if command == 'prepare' else sync.resume(args.state, args)}
+    state = Path(args.state)
+    state.mkdir()
+    with sync.endpoint(target, args) as remote:
+        caps = sync.check_capabilities(remote.capabilities())
+        selection = remote.select(args.ref, args.source_id)
+        if selection['root'] != args.source_id:
+            _failure('invalid_state', 'source selection changed')
+        intent = {'profile': sync.PROFILE, 'action': 'fetch', 'target': target, 'ref': args.ref,
+                  'expected': args.expected, **selection,
+                  'local_repository': str(Path(args.repo).resolve(strict=True)), 'remote_label': args.remote}
+        sync.save_state(state, intent)
+        local = sync.LocalEndpoint(intent['local_repository'], args.map_size)
+        sync.bind_state(state, intent, caps, local.capabilities()['identity'])
+    return {'id': sync.resume(args.state, args)}
+
+
+def _execute(args):
+    command = args.command
+    if command == 'version':
+        try:
+            package = metadata.version('daggerml')
+        except metadata.PackageNotFoundError:
+            package = core.VERSION  # An uninstalled Meson build of the same sources.
+        return {'library': core.VERSION, 'package': package}, 0
+    if command == 'serve':
+        if args.manifest_cache is not None or args.json:
+            raise UsageError('serve does not accept --json or --manifest-cache')
+        from ._incremental_ssh import serve
+        serve(args.path, args.map_size)
+        return None, 0
+    if command in ('tip', 'ls-remote', 'prepare', 'push', 'fetch', 'resume', 'lookup'):
+        return _sync(args), 0
+    if command == 'init':
+        with _repo(args.path, args, True) as repo:
+            return {'path': str(Path(args.path).absolute()), 'schema': core.repo_schema(repo)}, 0
+    with _repo(args.repo, args) as repo:
+        if command == 'schema':
+            return {'schema': core.repo_schema(repo)}, 0
+        if command == 'remote':
+            return _remote(repo, args), 0
+        if command == 'apply':
+            core.repo_apply_tracking(repo, args.remote.encode('ascii'), args.tracking_ref.encode('ascii'),
+                                     _raw(args.inspected), args.head.encode('ascii'), _raw(args.expected))
+            return {'head': args.head, 'id': args.inspected}, 0
+        write = command == 'gc' or command == 'ref' and args.ref_command != 'get' or command == 'tracking' and args.tracking_command == 'delete'
+        with _txn(repo, write) as txn:
+            if command == 'check':
+                if args.unreachable:
+                    report, detached = core.txn_check_integrity(txn, True)
+                    result = {'report': report, 'unreachable': sorted(
+                        ({'type': _TYPES[tag], 'id': identifier.hex()} for tag, identifier in detached),
+                        key=lambda row: (row['type'], row['id']))}
+                else:
+                    report = core.txn_check_integrity(txn)
+                    result = {'report': report}
+                return result, int(any(report[key] for key in _DAMAGE))
+            if command == 'gc':
+                return {'removed': core.txn_collect_garbage(txn)}, 0
+            if command == 'heads':
+                return _heads(core.txn_ref_list(txn)), 0
+            if command == 'tracking':
+                remote = args.remote.encode('ascii') if args.remote is not None else None
+                if args.tracking_command == 'list':
+                    return _tracking(core.txn_tracking_ref_list(txn, remote)), 0
+                name = args.name.encode('ascii')
+                if args.tracking_command == 'get':
+                    identifier = core.txn_tracking_ref_get(txn, remote, name).hex()
+                else:
+                    identifier = args.expected
+                    core.txn_tracking_ref_delete_expected(txn, remote, name, _raw(identifier))
+                return {'remote': args.remote, 'name': args.name, 'id': identifier}, 0
+            if command == 'ref':
+                name = args.name.encode('ascii')
+                if args.ref_command == 'get':
+                    identifier = core.txn_ref_get(txn, name).hex()
+                elif args.ref_command == 'delete':
+                    identifier = args.expected
+                    core.txn_ref_delete_expected(txn, name, _raw(identifier))
+                else:
+                    identifier = args.id
+                    if args.ref_command == 'update':
+                        # Enumerate raw tips so an explicitly guarded dangling head
+                        # can be repaired; txn_ref_get would dereference its damage.
+                        tips = dict(core.txn_ref_list(txn))
+                        if name not in tips:
+                            _failure('not_found', 'head')
+                        if tips[name] != _raw(args.expected):
+                            _failure('invalid_state', 'head expectation')
+                        core.txn_ref_update(txn, name, _raw(identifier))
+                    else:
+                        core.txn_ref_create(txn, name, _raw(identifier))
+                return {'name': args.name, 'id': identifier}, 0
+            if command == 'inspect':
+                kind = args.inspect_command
+                if kind == 'head':
+                    identifier = core.txn_ref_get(txn, args.name.encode('ascii')).hex()
+                    return {**_inspect(txn, 'commit', identifier), 'name': args.name}, 0
+                if kind == 'tracking':
+                    identifier = core.txn_tracking_ref_get(txn, args.remote.encode('ascii'), args.name.encode('ascii')).hex()
+                    return {**_inspect(txn, 'commit', identifier), 'name': args.name, 'remote': args.remote}, 0
+                return _inspect(txn, kind, args.id), 0
+            if args.commit is not None:
+                root = args.commit
+            elif args.tracking is not None:
+                root = core.txn_tracking_ref_get(txn, *(value.encode('ascii') for value in args.tracking)).hex()
+            else:
+                root = core.txn_ref_get(txn, args.head.encode('ascii')).hex()
+            return _log(txn, root, args), 0
+
+
+def _parser():
+    parser = _ArgumentParser(prog='dml', description=__doc__)
+    parser.add_argument('-R', '--repo', default='.', metavar='PATH', help='exact local repository path (no parent search)')
+    parser.add_argument('--map-size', type=_positive, default=DEFAULT_MAP_SIZE, metavar='BYTES', help='explicit LMDB capacity; no auto-growth')
+    parser.add_argument('--json', action='store_true', help='deterministic JSON stdout')
+    parser.add_argument('--ssh-config', help='ephemeral trusted OpenSSH configuration')
+    parser.add_argument('--timeout', type=_timeout, default=120.0)
+    parser.add_argument('--piece-budget', type=_positive)
+    parser.add_argument('--manifest-cache', metavar='PATH')
+    parser.add_argument('--runtime-option', action='append', default=[], metavar='KEY=JSON')
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name in ('version', 'schema', 'heads', 'gc'):
+        commands.add_parser(name)
+    commands.add_parser('init').add_argument('path', metavar='PATH')
+    commands.add_parser('serve').add_argument('path', metavar='REPO_PATH')
+    commands.add_parser('check').add_argument('--unreachable', action='store_true')
+    ref = commands.add_parser('ref').add_subparsers(dest='ref_command', required=True)
+    for name in ('get', 'create', 'update', 'delete'):
+        command = ref.add_parser(name)
+        command.add_argument('name', type=_name)
+        if name in ('create', 'update'):
+            command.add_argument('id', type=_id, metavar='COMMIT_ID')
+        if name in ('update', 'delete'):
+            command.add_argument('--expected', type=_id, required=True, metavar='ID')
+    tracking = commands.add_parser('tracking').add_subparsers(dest='tracking_command', required=True)
+    for name in ('list', 'get', 'delete'):
+        command = tracking.add_parser(name)
+        command.add_argument('remote', type=_name, **({'nargs': '?'} if name == 'list' else {}))
+        if name != 'list':
+            command.add_argument('name', type=_name)
+        if name == 'delete':
+            command.add_argument('--expected', type=_id, required=True)
+    apply = commands.add_parser('apply')
+    apply.add_argument('remote', type=_name)
+    apply.add_argument('tracking_ref', type=_name)
+    apply.add_argument('--inspected', type=_id, required=True)
+    apply.add_argument('head', type=_name)
+    apply.add_argument('--expected', type=_expected, required=True)
+    log = commands.add_parser('log')
+    selection = log.add_mutually_exclusive_group(required=True)
+    selection.add_argument('head', nargs='?', type=_name)
+    selection.add_argument('--tracking', nargs=2, type=_name, metavar=('REMOTE', 'NAME'))
+    selection.add_argument('--commit', type=_id, metavar='ID')
+    log.add_argument('--all-parents', action='store_true')
+    log.add_argument('--max-count', type=_positive, default=100)
+    inspect = commands.add_parser('inspect').add_subparsers(dest='inspect_command', required=True)
+    for name in ('commit', 'tree', 'dag', 'node', 'datum', 'head', 'tracking'):
+        command = inspect.add_parser(name)
+        if name == 'tracking':
+            command.add_argument('remote', type=_name)
+        command.add_argument('name' if name in ('head', 'tracking') else 'id', type=_name if name in ('head', 'tracking') else _id)
+    remote = commands.add_parser('remote').add_subparsers(dest='remote_command', required=True)
+    for name in ('add', 'list', 'show', 'remove', 'retarget'):
+        command = remote.add_parser(name)
+        if name != 'list':
+            command.add_argument('name', type=_name)
+        if name in ('add', 'retarget'):
+            command.add_argument('--backend', type=_name, required=True)
+            for field in ('repository', 'host', 'bucket', 'prefix', 'region', 'target-json'):
+                command.add_argument('--' + field)
+        if name in ('remove', 'retarget'):
+            command.add_argument('--prune-tracking', action='append', default=[], metavar='REF=COMMIT_ID')
+            command.add_argument('--expected-backend', type=_name)
+            command.add_argument('--expected-target-json', metavar='JSON')
+    for name in ('tip', 'ls-remote', 'prepare', 'push', 'fetch'):
+        command = commands.add_parser(name)
+        command.add_argument('remote', type=_name, **({'nargs': '?'} if name == 'push' else {}))
+        if name != 'ls-remote':
+            command.add_argument('ref', type=_name, **({'nargs': '?'} if name == 'push' else {}))
+        if name in ('prepare', 'push', 'fetch'):
+            command.add_argument('--source-id', type=_id, required=name != 'push')
+            command.add_argument('--expected', type=_expected, required=name != 'push', default=_UNSET)
+            if name != 'fetch':
+                command.add_argument('--operation-id', type=_name, required=name != 'push')
+            command.add_argument('--state', required=True, metavar='DIR')
+    for name in ('resume', 'lookup'):
+        command = commands.add_parser(name)
+        command.add_argument('state_positional', nargs='?', metavar='DIR')
+        command.add_argument('--state', metavar='DIR')
+    return parser
+
+
+def _validate(args):
+    if not 1 << 20 <= args.map_size <= sys.maxsize:
+        raise UsageError('--map-size must be between 1048576 and the platform address-size limit')
+    args.runtime_options = {}
+    for option in args.runtime_option:
+        key, separator, value = option.partition('=')
+        if not separator or not key or key in args.runtime_options:
+            raise UsageError('--runtime-option requires unique KEY=JSON pairs')
+        try:
+            args.runtime_options[key] = json.loads(value, object_pairs_hook=remotes._pairs, parse_constant=remotes._constant)
+            # Reject non-JSON Unicode strings and overflows, including nested values.
+            json.dumps(args.runtime_options[key], allow_nan=False).encode('utf-8')
+        except (ValueError, UnicodeError, RecursionError) as error:
+            raise UsageError('--runtime-option requires a finite JSON value') from error
+    if args.command in ('resume', 'lookup'):
+        if (args.state is None) == (args.state_positional is None):
+            raise UsageError('supply exactly one state directory, positional or --state')
+        args.state = args.state or args.state_positional
+    if args.command == 'push':
+        if args.remote is None:
+            if args.expected is not _UNSET or any(value is not None for value in (args.ref, args.source_id, args.operation_id)):
+                raise UsageError('push --state cannot be mixed with one-shot operands')
+        elif args.ref is None or args.source_id is None or args.operation_id is None or args.expected is _UNSET:
+            raise UsageError('one-shot push requires REMOTE REF --source-id --expected --operation-id --state')
+    if args.command == 'remote':
+        if args.remote_command in ('add', 'retarget'):
+            args.target = _target(args)
+        if args.remote_command in ('remove', 'retarget'):
+            if (args.expected_backend is None) != (args.expected_target_json is None):
+                raise UsageError('--expected-backend and --expected-target-json must be supplied together')
+            _prunes(args)
+
+
+def _text(value):
+    if isinstance(value, list):
+        return '\n'.join(_text(item) for item in value)
+    if isinstance(value, dict) and set(value) <= {'name', 'remote', 'id'} and 'id' in value:
+        return ' '.join(str(value[key]) for key in ('remote', 'name', 'id') if key in value)
+    if isinstance(value, dict) and set(value) == {'id'}:
+        return value['id']
+    return json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False, indent=2)
+
+
+def main(argv=None):
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        _validate(args)
+        value, status = _execute(args)
+        if value is not None:
+            print(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False)
+                  if args.json else _text(value))
+        if status:
+            print('repository: integrity_error', file=sys.stderr)
+        return status
+    except UsageError as error:
+        parser.error(str(error))
+    except core.Error as error:
+        print(f'repository: {error.args[0]}', file=sys.stderr)
+        return 1
+    except SyncError as error:
+        print(f'sync: {error.status}', file=sys.stderr)
+        return 1
+    except (OSError, ValueError, UnicodeError) as error:
+        print(f'repository: {"not_found" if isinstance(error, FileNotFoundError) else "storage_error"}', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print('sync: interrupted', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

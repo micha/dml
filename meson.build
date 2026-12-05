@@ -184,6 +184,17 @@ if get_option('quint_tests')
 
   adapter_testrepo = executable('dml-remote-testrepo', 'tests/remote_adapter_launcher.c', install: false)
   adapter_testcas = executable('dml-remote-testcas', 'tests/remote_adapter_launcher.c', install: false)
+  cli_ssh = executable('cli-ssh', 'tests/cli_ssh_launcher.c', install: false)
+  test(
+    'cli-workflow', python,
+    args: ['-B', files('tests/run_cli_workflow.py'), quint.full_path(), lmdb_inventory,
+           files('spec/cli_workflow_histories.qnt', 'spec/cli_workflow_rules.qnt'),
+           '--testrepo-exe', adapter_testrepo, '--testcas-exe', adapter_testcas,
+           '--ssh-exe', cli_ssh] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
   test(
     'remote-adapters', python,
     args: ['-B', files('tests/run_remote_adapter.py'), quint.full_path(),

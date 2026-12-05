@@ -36,6 +36,32 @@ judges these observations against expected records, dependencies, ref values,
 and transaction outcomes. Dispatch errors, missing observations or verdicts,
 and insufficient history coverage fail the suite.
 
+## Unified CLI
+
+`cli-workflow` runs [`dml` commands](../docs/spec-next/cli.md) in separate
+processes. The [workflow histories](../spec/cli_workflow_histories.qnt) and
+[independent Quint rules](../spec/cli_workflow_rules.qnt) check deterministic
+JSON, exit/status discriminators, all datum/object decoder shapes, bounded
+ordered-parent history, explicit guards and transactional rollback. The runner
+observes native heads/tracking/remotes, independent LMDB inventories and data-file
+hashes rather than trusting CLI success output. Damaged fixtures and transport
+fault injection live only in tests.
+
+The transport matrix uses filesystem, the actual `dml serve` entry through a
+portable SSH pipe fixture, and the existing `dml-remote-testrepo` and
+`dml-remote-testcas` subprocess adapters. It covers saved and one-shot push,
+piece-budget pause/new-process resume, tracking-only fetch, separate offline
+apply, historical payload-free lookup and ambiguous-publication recovery. This
+does not establish real OpenSSH authentication, AWS/IAM/TLS, or maximum-scale
+behavior. Existing transport/conformance suites remain independent gates.
+
+The same runner accepts `--dml /absolute/venv/bin/dml` to exercise an installed
+console script. For an installed wheel, invoke it with that venv's Python and
+`PYTHONPATH` unset, supplying the built `lmdb_inventory`, `dml-remote-testrepo`,
+`dml-remote-testcas` and `cli-ssh` fixture paths as in the Meson test definition.
+The final gate is `scripts/check.sh --quint`; packaging additionally requires an
+isolated wheel build/install and checking that `Requires-Dist` is absent.
+
 ## Named remotes
 
 `quint-named-remotes` replays [core histories](../spec/named_remotes_histories.qnt)

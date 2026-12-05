@@ -53,5 +53,12 @@ connection and restricts the server command, while the receiving core owns
 validation and atomic publication. The [direct S3 transfer command](spec-next/s3-transfer.md)
 uses the core to validate full bundles and local tracking updates. For remote
 publication it uses conditional writes to one S3 metadata object, not LMDB
-transactions on S3. There is no general repository CLI or remote execution layer. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
+transactions on S3. The installed [`dml` CLI](spec-next/cli.md) is a stdlib-only
+application boundary in `daggerml.cli`: it selects exact local repository paths,
+composes guarded ref/remote transactions, decodes local history/objects, and
+resolves named remotes for incremental sync. Resume and read-only lookup use only
+sealed saved state, never current remote definitions; runtime options remain
+external. `dml serve` delegates to the fixed-repository incremental SSH endpoint.
+The CLI adds no native storage keys or general remote execution layer.
+The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 preserves the earlier implementations and evidence without defining current behavior.

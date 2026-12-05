@@ -10,7 +10,10 @@ historical context.
 
 **Status:** Initial public plumbing implemented. See the
 [Python core binding contract](spec-next/python.md). Broader plumbing and
-porcelain remain open.
+porcelain remain open. The installed [unified `dml` CLI](spec-next/cli.md)
+now provides explicit local administration and named-remote incremental sync as
+an application boundary, not new native repository semantics. Runtime transport
+options stay external; existing transfer module commands remain available.
 
 - **C core:** Owns repository semantics. A supported operation that creates a
   DML commit and moves a ref atomically belongs in the core, including its

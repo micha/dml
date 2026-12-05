@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "dml/dml.h"
 #include "dml/repo.h"
 #include "dml/transfer.h"
 
@@ -1328,6 +1329,7 @@ PyMODINIT_FUNC MODULE_INIT(void) {
   module_state *state = PyModule_GetState(self);
   state->error = PyErr_NewException(MODULE_NAME ".Error", PyExc_RuntimeError, NULL);
   if (state->error == NULL || PyModule_AddObjectRef(self, "Error", state->error) < 0 ||
+      PyModule_AddStringConstant(self, "VERSION", dml_version()) < 0 ||
       PyModule_AddIntConstant(self, "REMOTE_TARGET_MAX_SIZE", DML_REMOTE_TARGET_MAX_SIZE) < 0 ||
       PyModule_AddIntConstant(self, "TXN_READ", DML_TXN_READ) < 0 ||
       PyModule_AddIntConstant(self, "TXN_WRITE", DML_TXN_WRITE) < 0 ||

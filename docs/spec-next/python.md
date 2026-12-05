@@ -4,7 +4,9 @@
 
 This document owns the public `daggerml.core` module: its Python arguments,
 results, errors, and handle lifetime, plus the installed `daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
-own repository and encoding semantics. See [Build and validation](../../README.md#install-the-python-binding)
+own repository and encoding semantics. The [unified CLI](cli.md) owns the
+installed `dml` command and `python -m daggerml`; these compose the direct calls
+without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
 
 The binding targets GIL-enabled CPython 3.10 or newer in the main interpreter.
@@ -50,6 +52,8 @@ that records fixed calls through this binding.
   storage transaction; [C write failures](repository.md#transactions) still do.
 
 ## Public functions
+
+`core.VERSION` is the runtime C library's version string from `dml_version()`.
 
 Arguments are positional. Functions without a listed result return `None`.
 

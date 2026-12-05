@@ -1,0 +1,261 @@
+# Unified `dml` command
+
+Status: implemented; installed console script and `python -m daggerml`.
+
+## Authority boundary
+
+This document owns the unified CLI's command syntax, selection, output and exit
+contract. [Repositories](repository.md), [Python](python.md),
+[incremental sync](incremental-sync.md) and [remote adapters](remote-adapters.md)
+own native invariants, decoders, saved-state/transport semantics and executable
+protocols. The older `python -m daggerml.{ssh_transfer,s3_transfer,full_sync,incremental_sync}`
+entry points remain installed and unchanged.
+
+Normative sections describe implemented behavior. Examples are informative.
+
+## Global options and failures
+
+Global options MUST precede the first subcommand:
+
+```text
+dml [-R PATH|--repo PATH] [--map-size BYTES] [--json]
+    [--ssh-config FILE] [--timeout SECONDS] [--piece-budget N]
+    [--manifest-cache PATH] [--runtime-option KEY=JSON ...] COMMAND ...
+```
+
+- `--repo` defaults to `.` and selects that exact path. The command MUST NOT search
+  parent directories or select an implicit head or remote.
+- `--map-size` is explicit LMDB capacity in bytes, default 67108864 (64 MiB),
+  minimum 1048576. No command grows a map or automatically retries a transaction.
+  This also configures local sync/scratch opens; remote server capacity is its
+  own configuration. Coordinate capacities across concurrent openers.
+- Names use the native ASCII name profile. IDs accept exactly 32 hexadecimal
+  digits and are emitted lowercase. `absent` is permitted only where stated.
+- `--timeout` is finite positive seconds (default 120). Piece budgets are positive
+  integers; exhaustion reports `paused`, exits 1 and retains resumable state.
+- SSH configuration, deadline, piece budget, explicit CAS control-manifest cache
+  and repeatable unique `KEY=JSON` adapter options are ephemeral. They MUST NOT be
+  stored in LMDB remote definitions or sealed `intent.json`. Options MAY change
+  on explicit resume without changing the sealed endpoint or guards. Runtime JSON
+  rejects duplicate members and non-finite numbers. Credentials stay external.
+- Manifest cache applies only to CAS-store adapters; filesystem, SSH, repository
+  adapters and `serve` reject it. No hidden home cache is used.
+- Option abbreviations and ambiguous command variants are rejected.
+
+Exit status is **0** on success, **1** on repository, sync, transport or integrity
+failure, and **2** on usage error. A completed damaged `check` is failure even
+though the native scan itself succeeded. Native errors print
+`repository: STATUS` to stderr; sync/adapter errors print `sync: STATUS`, retaining
+such discriminators as `invalid_state`, `integrity_error`, `paused`,
+`transport_error` and `outcome_unknown`. Filesystem failures use `not_found` or
+`storage_error`; interruption uses `interrupted`. Usage diagnostics contain
+`invalid_argument`. No failed command emits a success result; damaged `check`
+emits its report and `repository: integrity_error`.
+
+Read-only commands MUST NOT start a write transaction or change repository
+contents. Opening LMDB still uses its ordinary lock file and is not a
+filesystem-read-only environment. Remote `tip` and `ls-remote` do not stage or
+publish. Lookup is read-only for saved state and receiver metadata. `serve` is a
+binary protocol endpoint, not ordinary JSON/text CLI output, and rejects `--json`.
+
+## Local administration
+
+```text
+version
+init PATH
+schema
+check [--unreachable]
+gc
+heads
+ref get NAME
+ref create NAME COMMIT_ID
+ref update NAME COMMIT_ID --expected ID
+ref delete NAME --expected ID
+tracking list [REMOTE]
+tracking get REMOTE NAME
+tracking delete REMOTE NAME --expected ID
+apply REMOTE TRACKING_REF --inspected COMMIT_ID HEAD --expected ID|absent
+```
+
+`version` reports library and package versions without opening a repository.
+`init` calls `repo_open(PATH, True)`; it is not recursive and never replaces an
+unrelated directory. `schema` reports `repo_schema`.
+
+`check` uses one read transaction and reports all nine native counters. With
+`--unreachable` it also emits each intact unreachable object's type and ID,
+sorted by textual type then ID. Nonzero `broken_refs`, `invalid_entries`,
+`invalid_objects`, `broken_reachable_edges`, `broken_unreachable_edges` or
+`broken_unreachable_objects` means exit 1. Intact unreachable objects alone are
+not damage. `gc` explicitly collects and commits in one write transaction; its
+removed count is emitted only after successful commit. It never compacts LMDB
+or deletes external files.
+
+`heads` and `tracking list` enumerate raw tips in lexicographic storage-key order,
+including correctly sized dangling targets. `get` validates its selected target.
+Ref create never overwrites. Update checks the raw current target against
+`--expected` and updates in the **same write transaction**; mismatch returns
+`invalid_state` with rollback. An explicitly guarded dangling head can be
+repaired. Deletes use native expected-ID deletion, including for dangling tips.
+Tracking refs have no create/update CLI: only guarded fetch receives them.
+`tracking` always requires an explicit unambiguous subcommand.
+
+`apply` delegates to `repo_apply_tracking`: the inspected tracking ID and expected
+local head are checked together with all-parent fast-forward validation. Fetch
+and inspection never implicitly apply; no force, merge or automatic retry exists.
+
+## History and object inspection
+
+```text
+log (HEAD | --tracking REMOTE NAME | --commit ID) [--all-parents] [--max-count N]
+inspect {commit,tree,dag,node,datum} ID
+inspect head NAME
+inspect tracking REMOTE NAME
+```
+
+Log uses one read snapshot, emits the selected commit first and walks first
+parents by default. `--all-parents` uses depth-first preorder in stored parent
+order, emitting shared ancestors once. Every item contains the ID, tree and
+**all ordered parents**, including in first-parent mode. The default bound is
+100 commits; `--max-count` is positive. Traversal is iterative and detects back
+edges encountered within the bound, rejecting damage rather than looping. The
+bound does not promise to diagnose unvisited history; use `check` for a complete
+scan. A selected missing/damaged record fails without partial stdout.
+
+Inspect uses the public decoders, including view info, ordered parent, binding
+and entry accessors and datum decode/members. It does not execute nodes, fetch
+URIs or recursively expand composite datums. Head/tracking inspection resolves
+the ref and emits that commit's fields, not a remote observation.
+
+## Named remotes
+
+```text
+remote add NAME --backend BACKEND TARGET
+remote list
+remote show NAME
+remote remove NAME [GUARDS]
+remote retarget NAME --backend BACKEND TARGET [GUARDS]
+
+TARGET = --repository PATH | --host ALIAS |
+         --bucket B --prefix P --region R | --target-json JSON
+GUARDS = [--prune-tracking REF=COMMIT_ID ...]
+         [--expected-backend B --expected-target-json JSON]
+```
+
+Legacy target selectors MUST match the backend exactly; plugin targets require
+`--target-json`. JSON is the target object **without backend**. Filesystem path
+selectors become absolute without requiring the endpoint to exist; explicit JSON
+must already satisfy its absolute-path schema. Targets are validated and sealed
+by `daggerml.remotes`: canonical sorted-key JSON, no reserved runtime/credential
+fields, no network access. See [target schemas](python.md#named-remote-helpers).
+
+List reports definitions in name order. Show reports the definition and its local
+tracking namespace from one read snapshot, without contacting the endpoint.
+Removing or retargeting MUST explicitly list every tracking tip to prune with a
+unique `REF=COMMIT_ID` guard. There is no blind pruning or force option. Missing,
+stale or omitted tips reject and leave definition and tracking namespace unchanged.
+
+Expected backend and target MUST be supplied together or neither. Supplied guards
+are canonicalized and byte-compared. If omitted, the current definition is read
+**inside the same write transaction** that prunes and deletes it. Retarget
+prunes, compare/deletes and creates the replacement atomically. This does not
+contact or authenticate the new endpoint. Adjacent remote names are independent.
+
+## Sync and saved state
+
+```text
+tip REMOTE REF
+ls-remote REMOTE
+prepare REMOTE REF --source-id ID --expected ID|absent --operation-id OP --state DIR
+push --state DIR
+push REMOTE REF --source-id ID --expected ID|absent --operation-id OP --state DIR
+fetch REMOTE REF --source-id ID --expected ID|absent --state DIR
+resume (--state DIR | DIR)
+lookup (--state DIR | DIR)
+serve REPO_PATH
+```
+
+A new operation resolves `REMOTE` from local `meta/remotes/<REMOTE>` and uses
+that same name as fetch's tracking namespace. No command accepts an ad hoc sync
+endpoint. `tip` observes one head, not a reservation. `ls-remote` requests
+`list_heads` through filesystem, restricted SSH, repository or CAS adapters;
+unsupported enumeration returns `unsupported_profile`, never guessed heads.
+
+Prepare captures the explicit immutable local source offline into a **new** state
+directory and seals the endpoint, selection, destination guard and operation ID.
+Push consumes saved push state; the one-shot form prepares then pushes while
+retaining that state. Both forms require explicit guards and never retry an
+ambiguous publication automatically. Partial preparation may leave external state
+for diagnosis; it is not silently overwritten or cleaned up.
+
+Fetch checks that the selected remote head still equals `--source-id`, seals the
+selection and expected local tracking tip, then receives only that guarded
+tracking ref. It never changes a local head. Resume uses only the sealed saved
+intent and receiver binding, **not current remote definitions**. Removing or
+retargeting a named remote cannot redirect an existing operation.
+
+Lookup requires saved push state. It validates the intent seal and any existing
+receiver binding without creating/changing binding files, loading local payload,
+opening the source repository or publishing. It is useful after `outcome_unknown`
+and remains possible after head advancement or payload removal. An absent receipt
+is not proof that the original publication failed. Resume is a separate explicit
+caller decision.
+
+`serve` delegates directly to `_incremental_ssh.serve` for a fixed repository and
+requires `SSH_ORIGINAL_COMMAND` to equal `dml-incremental-sync-v1` exactly. Deploy
+with the [restricted OpenSSH controls](ssh-transfer.md#deployment-informative),
+for example `restrict,command="/opt/dml/bin/dml serve /srv/dml/project"`. There is
+no shell command execution, repository selection or token downgrade in the protocol.
+The external staging, native validation and zero-dependency adapter boundaries
+are unchanged; no new LMDB storage family is introduced.
+
+## JSON output schema
+
+With global `--json`, each successful ordinary command emits exactly one ASCII
+JSON value and newline: sorted object keys, compact separators, no non-finite JSON
+numbers. Arrays preserve the orders above. Diagnostics remain on stderr. The
+following are the complete result shapes (angle names denote values, not literal
+strings):
+
+| Commands | Result |
+| --- | --- |
+| version | `{"library":<string>,"package":<string>}` |
+| init | `{"path":<absolute string>,"schema":<integer>}` |
+| schema | `{"schema":<integer>}` |
+| check | `{"report":<nine-counter object>}`; with flag also `"unreachable":[{"type":<type>,"id":<ID>},...]` |
+| gc | `{"removed":<integer>}` |
+| heads, ls-remote | `[{"name":<name>,"id":<ID>},...]` |
+| ref get/create/update/delete | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |
+| tracking list | `[{"remote":<name>,"name":<name>,"id":<ID>},...]` |
+| tracking get/delete | `{"remote":<name>,"name":<name>,"id":<ID>}` |
+| apply | `{"head":<name>,"id":<inspected ID>}` |
+| log | array of commit inspection objects |
+| remote list | array of definition objects |
+| remote add/retarget | `{"name":<name>,"backend":<name>,"target":<object>}` |
+| remote show | definition object plus `"tracking":` tracking-list array |
+| remote remove | `{"name":<name>}` |
+| tip/prepare/push/fetch/resume/lookup | `{"id":<ID>}` |
+
+The nine-counter object has exactly `refs`, `broken_refs`, `invalid_entries`,
+`invalid_objects`, `reachable_objects`, `broken_reachable_edges`,
+`broken_unreachable_edges`, `intact_unreachable_objects`,
+`broken_unreachable_objects`, all nonnegative integers.
+
+Inspection objects always have `id` and `type` (`commit`, `tree`, `dag`, `node`,
+`datum`), plus:
+
+| Type | Additional fields |
+| --- | --- |
+| commit | `tree`: ID; `parents`: ordered ID array |
+| tree | `entries`: array of `{"name":<name>,"dag":<ID>}` |
+| dag | `root`: node ID; `bindings`: array of `{"name":<name>,"node":<ID>}` |
+| node | `kind`: `literal` with `datum`: ID, or `subdag` with `dag`: ID |
+| datum | `kind`, `payload_hex` (canonical payload bytes), `value` as below |
+
+Head inspection adds `name`; tracking inspection adds `remote` and `name`.
+Datum kinds are lowercase `null`, `bool`, `i64`, `f64`, `bytes`, `string`, `uri`,
+`list`, `set`, `map`. Values are JSON null/Boolean/integer/finite number/string as
+applicable; nonfinite F64 values are strings `nan`, `infinity`, `-infinity`.
+BYTES uses `{"hex":<lowercase hex>}`. LIST/SET use ID arrays in native order;
+MAP uses arrays of `[key_ID,value_ID]` pairs in native key order. Arbitrary binary
+bytes never depend on terminal encoding. Text mode is readable line-based output,
+not a stable machine-parsing schema; use `--json` for automation.

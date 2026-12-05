@@ -8,6 +8,9 @@ dynamic = ["version"]
 description = "Low-level Python binding for the DML repository core"
 requires-python = ">=3.10"
 
+[project.scripts]
+dml = "daggerml.cli:main"
+
 [tool.meson-python.args]
 setup = ["-Dpython_bindings=true", "--wrap-mode=forcefallback"]
 install = ["--skip-subprojects", "--tags=python-runtime"]

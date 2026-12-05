@@ -17,6 +17,7 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Resumable full sync, stable pieces, manifests, external staging and versioned filesystem/SSH/S3 workflows | [Resumable full sync](full-sync.md) |
 | Incremental typed inventory, cross-snapshot/native record reuse, missing-record transport and S3 publication preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable two-mode remote adapters, subprocess lifecycle, shared CAS-store validator and standalone S3 IO adapter | [Remote adapters](remote-adapters.md) |
+| Unified installed `dml` commands, explicit local/named-remote selection, output schemas and exit status | [Unified CLI](cli.md) |
 | Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
 | Direct AWS S3 repository layout, guarded exchange, and receipt recovery | [Direct S3 push and fetch](s3-transfer.md) |
 | Exact scale request and result handoff, offline tracked publication, and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
@@ -59,6 +60,9 @@ I/O, and preserves complete-closure validation and guarded publication on all
 three backends. Incremental non-filesystem/non-SSH transports now use the
 [two-mode executable adapter seam](remote-adapters.md); the separately packaged
 S3 adapter owns its SDK dependency, leaving daggerml runtime dependency-free.
+The installed [unified `dml` CLI](cli.md) combines local administration,
+read-only history/object inspection, guarded refs, named remote lifecycle and
+explicit incremental sync without replacing the existing module entry points.
 The [public headers](../../include/dml/) define the API, and the
 [entity diagram](../lmdb-entity-diagram.html) shows the implemented storage layout.
 The [Python core binding](python.md) exposes a subset of the local C operations
