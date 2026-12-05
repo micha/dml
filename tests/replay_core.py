@@ -13,7 +13,8 @@ from trace_support import Replay, inventory_diff, scan_inventory
 
 
 RECORD_TYPES = {"datum": 2, "node": 3, "dag": 4, "tree": 5, "commit": 6}
-DATUM_KINDS = {"null": 1, "i64": 3, "string": 6, "uri": 7, "list": 8, "map": 10}
+DATUM_KINDS = {"null": 1, "bool": 2, "i64": 3, "f64": 4, "bytes": 5,
+               "string": 6, "uri": 7, "list": 8, "set": 9, "map": 10}
 NODE_KINDS = {"literal": 1, "subdag": 2}
 TXN_MODES = {"read": 1, "write": 2}
 BUNDLE_HEADER = struct.Struct("<4sI16sI")
@@ -32,6 +33,8 @@ class Operation:
 OPERATIONS = {
     "repo_open": Operation(("path", "create"), "repo"),
     "repo_close": Operation(("repo",), ends="repo"),
+    "repo_schema": Operation(("repo",), "count"),
+    "uri_canonicalize": Operation(("text",), "packed"),
     "txn_begin": Operation(("repo", "mode"), "txn"),
     "txn_commit": Operation(("txn",), ends="txn"),
     "txn_abort": Operation(("txn",), ends="txn"),
@@ -44,10 +47,15 @@ OPERATIONS = {
     "txn_ref_delete_expected": Operation(("txn", "name", "id")),
     "txn_ref_get": Operation(("txn", "name"), "id"),
     "txn_tracking_ref_get": Operation(("txn", "name", "name"), "id"),
+    "txn_ref_list": Operation(("txn",), "refs"),
+    "txn_tracking_ref_list": Operation(("txn",), "refs"),
+    "txn_tracking_ref_delete_expected": Operation(("txn", "name", "name", "id")),
     "txn_lookup_node": Operation(("txn", "id", "name"), "id"),
     "object_decode": Operation(("packed",), "view"),
     "object_view_parent": Operation(("view", "int"), "id"),
     "object_view_entry": Operation(("view", "int"), "entry"),
+    "object_view_binding": Operation(("view", "int"), "entry"),
+    "object_view_info": Operation(("view",), "info"),
     "datum_decode": Operation(("packed",), "datum"),
     "repo_export_commit": Operation(("repo", "id"), "bundle", observes_failure=True),
     "repo_export_ref": Operation(("repo", "name"), "bundle", observes_failure=True),
@@ -88,6 +96,8 @@ def object_operands(args):
 
 
 def operation_for(op, args):
+    if op == "txn_tracking_ref_list" and len(args) == 2:
+        return Operation(("txn", "optional_name"), "refs")
     if op == "object_encode":
         return Operation(object_operands(args), "packed")
     if op == "datum_encode":
@@ -97,9 +107,10 @@ def operation_for(op, args):
             if len(args) < 2 or len(args) % 2:
                 raise ValueError("map encoding needs key/value ID pairs and an output alias")
             return Operation(("datum_kind",) + ("id",) * (len(args) - 2), "packed")
-        if args[0] == "list":
+        if args[0] in ("list", "set"):
             return Operation(("datum_kind",) + ("id",) * (len(args) - 2), "packed")
-        scalar = {"null": "null", "i64": "int", "string": "text", "uri": "text"}
+        scalar = {"null": "null", "bool": "bool", "i64": "int", "f64": "float",
+                  "bytes": "text", "string": "text", "uri": "text"}
         return Operation(("datum_kind", scalar[args[0]]), "packed")
     return OPERATIONS[op]
 
@@ -146,6 +157,8 @@ class CoreHistory:
     def resolve(self, kind, arg):
         if kind == "optional_id":
             return None if arg == "none" else self.resolve("id", arg)
+        if kind == "optional_name":
+            return None if arg == "none" else self.resolve("name", arg)
         if kind == "digest":
             return bytes.fromhex(arg)
         if kind in ("packed", "id", "bundle") and arg.startswith("hex:"):
@@ -176,6 +189,10 @@ class CoreHistory:
             return arg.encode("utf-8")
         if kind == "int":
             return int(arg)
+        if kind == "float":
+            return float(arg)
+        if kind == "bool":
+            return {"true": True, "false": False}[arg]
         if kind == "null" and arg == "none":
             return None
         raise ValueError(f"unsupported argument kind {kind}")
@@ -199,9 +216,15 @@ class CoreHistory:
             value = payload.hex()
         elif output == "count":
             count = result
+        elif output == "refs":
+            count = len(result)
+            items = [part.hex() for row in result for part in row]
+        elif output == "info":
+            record_type, count = result
+            value = str(record_type)
         elif output == "integrity":
-            report, unreachable = result
-            items = [str(number) for number in report]
+            report, unreachable = result if isinstance(result, tuple) else (result, [])
+            items = [str(number) for number in (report.values() if isinstance(report, dict) else report)]
             for tag, identifier in sorted(unreachable):
                 items.extend((str(tag), identifier.hex()))
         if status == "ok" and output in self.values:
@@ -221,7 +244,7 @@ class CoreHistory:
         native_args = [self.resolve(kind, arg) for kind, arg in zip(spec.inputs, args)]
         if op == "datum_encode" and args[0] == "map":
             return [native_args[0], list(zip(native_args[1::2], native_args[2::2], strict=True))]
-        if op == "datum_encode" and args[0] == "list":
+        if op == "datum_encode" and args[0] in ("list", "set"):
             return [native_args[0], native_args[1:]]
         return native_args
 
@@ -350,6 +373,7 @@ class Suite:
     operations = (*OPERATIONS, "object_encode", "datum_encode")
 
     def __init__(self, binding, scanner):
+        self.status_results = binding != "daggerml.core"
         if binding == "daggerml.core":
             self.core = import_module(binding)
         else:
@@ -362,7 +386,7 @@ class Suite:
 
     @contextmanager
     def history(self, directory):
-        history = self.history_type(self.core, self.scanner, directory)
+        history = self.history_type(self.core, self.scanner, directory, status_results=self.status_results)
         try:
             yield Replay({op: partial(history.run, op) for op in self.operations})
             if history.values["repo"] or history.values["txn"]:

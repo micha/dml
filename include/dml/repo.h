@@ -35,6 +35,11 @@ typedef struct {
 
 typedef void (*dml_unreachable_visitor)(void *context, dml_record_type type,
                                        const dml_object_id *id);
+typedef dml_status (*dml_ref_visitor)(void *context, dml_bytes name,
+                                     const dml_object_id *target, dml_error *error);
+typedef dml_status (*dml_tracking_ref_visitor)(void *context, dml_bytes remote,
+                                              dml_bytes name, const dml_object_id *target,
+                                              dml_error *error);
 
 /* Calls using one repository and its transactions require external
  * synchronization. A transaction must be used and ended by its creating
@@ -83,6 +88,16 @@ dml_status dml_txn_ref_update(dml_txn *txn, dml_bytes name, const dml_object_id 
                                dml_error *error);
 dml_status dml_txn_ref_get(dml_txn *txn, dml_bytes name, dml_object_id *out,
                             dml_error *error);
+/* List refs in lexicographic storage-key order in a read or write transaction.
+ * The visitor is required; slices and IDs are borrowed for each callback only.
+ * It must not mutate the transaction. Non-OK visitor status stops and propagates.
+ * Names and target widths are checked, not target objects (dangling refs appear).
+ * Read failures do not poison writes. A null remote filter lists all remotes. */
+dml_status dml_txn_ref_list(dml_txn *txn, dml_ref_visitor visitor, void *context,
+                             dml_error *error);
+dml_status dml_txn_tracking_ref_list(dml_txn *txn, const dml_bytes *remote_filter,
+                                      dml_tracking_ref_visitor visitor, void *context,
+                                      dml_error *error);
 /* Read the local tracking tip for a (remote, head name) pair, in a separate
  * namespace from heads. Both components use dml_name_validate(). The read
  * uses the same target validation and output rules as dml_txn_ref_get(). */
@@ -92,6 +107,8 @@ dml_status dml_txn_tracking_ref_get(dml_txn *txn, dml_bytes remote, dml_bytes na
  * delete objects. Failure poisons a writable transaction, like create/update. */
 dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_object_id *expected,
                                        dml_error *error);
+dml_status dml_txn_tracking_ref_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+                                                const dml_object_id *expected, dml_error *error);
 /* Commit consumes the handle on success or failure; abort is null-safe. */
 dml_status dml_txn_commit(dml_txn **txn, dml_error *error);
 void dml_txn_abort(dml_txn **txn);

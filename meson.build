@@ -121,7 +121,8 @@ if get_option('quint_tests')
   test(
     'quint-refs', python,
     args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
-           files('spec/ref_histories.qnt', 'spec/ref_rules.qnt'), '--init', 'init', '--init', 'changedInit'] + quint_args,
+           files('spec/ref_histories.qnt', 'spec/ref_rules.qnt'), '--init', 'init', '--init', 'changedInit',
+           '--ref-inspection-fixture'] + quint_args,
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,
@@ -193,7 +194,8 @@ if get_option('quint_tests')
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_check_fault_malloc', '-Drealloc=dml_check_fault_realloc',
-             '-Dmdb_del=dml_check_fault_del'] + force_fault_header,
+             '-Dmdb_del=dml_check_fault_del', '-Dmdb_cursor_open=dml_check_fault_cursor_open',
+             '-Dmdb_cursor_get=dml_check_fault_cursor_get'] + force_fault_header,
   )
   repo_check = executable(
     'repo_check', 'tests/repo_check.c',

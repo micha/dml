@@ -26,7 +26,8 @@ module python_binding_rules {
     else if (expected.detail != "" and a.detail != expected.detail) "wrong_diagnostic"
     else if (a.resultTypes != expected.shape or a.count != expected.count or not(matches(saved, a.value, expected.value)))
       "wrong_result"
-    else if ((a.op == "datum_members" or a.op == "object_view_entry") and
+    else if ((Set("datum_members", "object_view_entry", "object_view_binding", "txn_ref_list",
+      "txn_tracking_ref_list", "txn_check_integrity", "retained_refs", "retained_integrity").contains(a.op)) and
       (a.items.length() != expected.items.length() or
         not(expected.items.indices().forall(i => matches(saved, a.items[i], expected.items[i]))))) "wrong_items"
     else if (a.onOwner != expected.onOwner) "wrong_thread"

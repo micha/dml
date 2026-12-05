@@ -775,6 +775,80 @@ dml_status dml_txn_tracking_ref_get(dml_txn *txn, dml_bytes remote, dml_bytes na
   return get_ref(txn, &remote, name, out, error);
 }
 
+static dml_status list_refs(dml_txn *txn, bool tracking, const dml_bytes *remote_filter,
+                              dml_ref_visitor head_visitor, dml_tracking_ref_visitor tracking_visitor,
+                              void *context, dml_error *error) {
+  if (txn == NULL || (tracking ? tracking_visitor == NULL : head_visitor == NULL)) {
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid ref list arguments");
+  }
+  char prefix[REF_KEY_MAX];
+  size_t prefix_len = tracking ? sizeof(tracking_prefix) - 1 : sizeof(head_prefix) - 1;
+  memcpy(prefix, tracking ? tracking_prefix : head_prefix, prefix_len);
+  if (remote_filter != NULL) {
+    dml_status status = dml_name_validate(*remote_filter, error);
+    if (status != DML_OK) return status;
+    memcpy(prefix + prefix_len, remote_filter->data, remote_filter->len);
+    prefix_len += remote_filter->len;
+    prefix[prefix_len++] = '/';
+  }
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading ref database flags");
+  if (flags != 0) {
+    return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported ref database flags");
+  }
+  MDB_cursor *cursor = NULL;
+  code = mdb_cursor_open(txn->native, txn->repo->dbi, &cursor);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "opening ref list cursor");
+  MDB_val key = {prefix_len, prefix}, value;
+  dml_status status = DML_OK;
+  for (code = mdb_cursor_get(cursor, &key, &value, MDB_SET_RANGE);
+       code == MDB_SUCCESS;
+       code = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) {
+    const uint8_t *data = key.mv_data;
+    if (key.mv_size < prefix_len || memcmp(data, prefix, prefix_len) != 0) break;
+    dml_bytes remote = {0};
+    dml_bytes name = {data + prefix_len, key.mv_size - prefix_len};
+    if (tracking) {
+      const size_t base = sizeof(tracking_prefix) - 1;
+      const uint8_t *separator = memchr(data + base, '/', key.mv_size - base);
+      if (separator == NULL) {
+        status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "invalid tracking ref key");
+        break;
+      }
+      remote = (dml_bytes){data + base, (size_t)(separator - data) - base};
+      name = (dml_bytes){separator + 1, key.mv_size - (size_t)(separator + 1 - data)};
+    }
+    if (dml_name_validate(name, NULL) != DML_OK ||
+        (tracking && dml_name_validate(remote, NULL) != DML_OK) ||
+        value.mv_size != DML_OBJECT_ID_SIZE) {
+      status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "invalid ref name or target size");
+      break;
+    }
+    dml_object_id target;
+    memcpy(target.bytes, value.mv_data, sizeof(target.bytes));
+    status = tracking ? tracking_visitor(context, remote, name, &target, error)
+                      : head_visitor(context, name, &target, error);
+    if (status != DML_OK) break;
+  }
+  if (status == DML_OK && code != MDB_SUCCESS && code != MDB_NOTFOUND) {
+    status = storage_error(error, code, "listing refs");
+  }
+  mdb_cursor_close(cursor);
+  return status;
+}
+
+dml_status dml_txn_ref_list(dml_txn *txn, dml_ref_visitor visitor, void *context,
+                             dml_error *error) {
+  return list_refs(txn, false, NULL, visitor, NULL, context, error);
+}
+
+dml_status dml_txn_tracking_ref_list(dml_txn *txn, const dml_bytes *remote_filter,
+                                      dml_tracking_ref_visitor visitor, void *context,
+                                      dml_error *error) {
+  return list_refs(txn, true, remote_filter, NULL, visitor, context, error);
+}
+
 dml_status dml_txn_write_ref(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
                               const dml_object_id *target, bool create, dml_error *error) {
   if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
@@ -814,15 +888,15 @@ dml_status dml_txn_ref_update(dml_txn *txn, dml_bytes name, const dml_object_id 
   return dml_txn_write_ref(txn, NULL, name, target, false, error);
 }
 
-dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_object_id *expected,
-                                       dml_error *error) {
+static dml_status delete_ref_expected(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
+                                        const dml_object_id *expected, dml_error *error) {
   if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
     return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
   }
   char bytes[REF_KEY_MAX];
   MDB_val key;
   dml_object_id actual;
-  dml_status status = ref_key(NULL, name, bytes, &key, error);
+  dml_status status = ref_key(remote, name, bytes, &key, error);
   if (status == DML_OK && expected == NULL) {
     status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected ref target is null");
   }
@@ -836,6 +910,16 @@ dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_o
   }
   if (status != DML_OK) txn->poisoned = 1;
   return status;
+}
+
+dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_object_id *expected,
+                                       dml_error *error) {
+  return delete_ref_expected(txn, NULL, name, expected, error);
+}
+
+dml_status dml_txn_tracking_ref_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+                                                const dml_object_id *expected, dml_error *error) {
+  return delete_ref_expected(txn, &remote, name, expected, error);
 }
 
 dml_status dml_txn_commit(dml_txn **txn_ptr, dml_error *error) {

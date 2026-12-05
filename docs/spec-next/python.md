@@ -57,6 +57,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | --- | --- |
 | `repo_open(path, create[, map_size])` | Path is `str`, `bytes`, or `os.PathLike`, converted using Python's filesystem encoding before calling C; `create` is `bool`. Returns a repository handle. Omitted or zero `map_size` uses the C default. |
 | `repo_close(repo)` | Consumes the repository handle on success. |
+| `repo_schema(repo)` | Repository schema version as an `int`; does not begin a transaction. |
 | `repo_export_commit(repo, root)` | [Bundle bytes](transfer.md#repository-behavior) for the specified commit ID. |
 | `repo_export_ref(repo, name)` | Bundle bytes for the head selected in the export snapshot. |
 | `repo_import_commit_staged(repo, bundle, name)` | Imported root commit ID. Accepts bundle `bytes` and [atomically creates](transfer.md#atomic-staging) the named head; does not replace an existing head. |
@@ -76,19 +77,26 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
 | `txn_collect_garbage(txn)` | Number of objects removed by [collection](repository.md#explicit-garbage-collection) in the caller's write transaction. The caller still needs to commit. |
+| `txn_check_integrity(txn[, include_unreachable])` | [Integrity findings](#integrity-results) in a live read transaction; omitted `include_unreachable` defaults to `False` and otherwise MUST be a `bool`. |
 | `txn_ref_create(txn, name, target)`, `txn_ref_update(txn, name, target)`, `txn_ref_delete_expected(txn, name, expected)` | Mutate a ref under the [C ref contract](repository.md#refs). |
 | `txn_ref_get(txn, name)` | Local head commit ID. |
+| `txn_ref_list(txn)` | List of `(name, target_id)` tuples in repository key order. |
 | `txn_tracking_ref_get(txn, remote, name)` | Local [tracking tip](repository.md#tracking-refs) commit ID. |
+| `txn_tracking_ref_list(txn[, remote])` | List of `(remote, name, target_id)` tuples in repository key order; omitted `remote` or `None` selects all remotes, and `bytes` selects exactly one remote label. |
+| `txn_tracking_ref_delete_expected(txn, remote, name, expected)` | Guarded tracking-ref deletion; `expected` MUST be a 16-byte ID, not `None`. See [tracking refs](repository.md#tracking-refs). |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
-| `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_I64` (signed 64-bit integer), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` (list or tuple of datum IDs), or `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples). |
+| `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), or `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples). |
+| `uri_canonicalize(value)` | Canonical absolute URI `bytes` from URI input `bytes`; no repository required. |
 | `datum_decode(packed)` | `(payload_bytes, kind)`; payload is canonical [packed bytes](records.md#packed-representation), not a converted Python value. |
-| `datum_members(packed)` | Tuple of copied member IDs in LIST order, or `(key_id, value_id)` pairs in native MAP key order. Other datum kinds raise `ValueError`; malformed packed bytes raise `core.Error`. |
+| `datum_members(packed)` | Tuple of copied member IDs in LIST order or native SET ID order, or `(key_id, value_id)` pairs in native MAP key order. Other datum kinds raise `ValueError`; malformed packed bytes raise `core.Error`. |
 | `object_encode(type, ...)` | Packed object; see operand shapes below. |
 | `object_decode(packed)` | `(view, reference_id, count)`; reference and count follow [`dml_object_view`](../../include/dml/object.h). |
 | `object_view_entry(view, index)` | `(dag_id, name)` for a tree; index is zero-based. |
+| `object_view_binding(view, index)` | `(node_id, name)` for a DAG binding in canonical name order; index is zero-based. |
+| `object_view_info(view)` | `(record_type, node_kind)` integers; `node_kind` is zero for non-node views. |
 | `object_view_parent(view, index)` | Parent commit ID for a commit; index is zero-based. |
 
 Disk-transfer paths accept `str`, `bytes` or `os.PathLike`, using the same
@@ -101,9 +109,18 @@ read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics.
 
-LIST members and both MAP IDs in each pair MUST be 16-byte `bytes`. The
-[C encoder](records.md#datum-model) preserves LIST order, sorts MAP keys, and
-rejects duplicate key IDs. `datum_encode`, `datum_decode`, and `datum_members`
+Ref lists work in live read or write transactions and contain copied `bytes`.
+They inspect ref names and raw target widths, not target objects or closure;
+a dangling 16-byte target remains visible. A malformed selected row rejects the
+whole Python result, with no partial list returned. Listing errors do not poison
+write transactions. See [ref enumeration](repository.md#ref-enumeration).
+
+BOOL accepts only `True` or `False`, not integers or general truthy objects.
+F64 accepts Python floats, not integer or general numeric coercions; native
+canonicalization maps negative zero to positive zero and all NaNs to one encoding.
+LIST/SET members and both MAP IDs in each pair MUST be 16-byte `bytes`. The
+[C encoder](records.md#datum-model) preserves LIST order, sorts SET IDs and MAP keys,
+and rejects duplicate SET members or MAP key IDs. `datum_encode`, `datum_decode`, and `datum_members`
 need no repository; `txn_put_datum` checks that each member ID resolves to a
 datum. For URI canonical-form rules, see [records](records.md#text-numbers-and-uris).
 
@@ -114,6 +131,23 @@ datum. For URI canonical-form rules, see [records](records.md#text-numbers-and-u
 - `REC_DAG`: `root`, followed by zero or more `name, node_id` pairs.
 - `REC_TREE`: zero or more `name, dag_id` pairs.
 - `REC_COMMIT`: `tree`, followed by zero or more parent commit IDs.
+
+## Integrity results
+
+`txn_check_integrity(txn)` returns a dict with these nine keys and integer counts:
+`refs`, `broken_refs`, `invalid_entries`, `invalid_objects`, `reachable_objects`,
+`broken_reachable_edges`, `broken_unreachable_edges`, `intact_unreachable_objects`,
+and `broken_unreachable_objects`. A completed scan returns findings even when
+there is damage; it is not a Boolean cleanliness check.
+
+`txn_check_integrity(txn, True)` returns `(report_dict, unreachable_list)` instead.
+Each list item is `(record_type, id)` for one intact unreachable object, with an
+integer type tag and copied 16-byte ID; list order is unspecified. No Python
+callback is accepted. The result owns all its data independently of the handles.
+The scan does not write or end the transaction and requires read mode, including
+when the caller omits unreachable objects. See the [native integrity
+contract](repository.md#snapshot-integrity-and-reachability) for counter meanings
+and snapshot qualifications.
 
 ## Informative example
 

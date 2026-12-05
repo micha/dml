@@ -226,6 +226,24 @@ static PyObject *repo_close(PyObject *self, PyObject *capsule) {
   Py_RETURN_NONE;
 }
 
+static PyObject *repo_schema(PyObject *self, PyObject *capsule) {
+  repo_handle *handle = get_repo(capsule);
+  if (handle == NULL) return NULL;
+  uint32_t schema;
+  dml_error error = {0};
+  dml_status status = dml_repo_schema(handle->repo, &schema, &error);
+  return status == DML_OK ? PyLong_FromUnsignedLong(schema) : raise_status(self, status, &error);
+}
+
+static PyObject *uri_canonicalize(PyObject *self, PyObject *value) {
+  dml_bytes bytes;
+  if (!read_bytes(value, &bytes)) return NULL;
+  dml_buffer canonical = {0};
+  dml_error error = {0};
+  dml_status status = dml_uri_canonicalize(bytes.data, bytes.len, &canonical, &error);
+  return status == DML_OK ? take_buffer(&canonical) : raise_status(self, status, &error);
+}
+
 static PyObject *txn_begin(PyObject *self, PyObject *args) {
   PyObject *owner;
   int mode;
@@ -305,7 +323,7 @@ static int read_map_input(PyObject *value, dml_map_array *map, void **allocated)
 static int read_list_input(PyObject *value, dml_id_array *list, void **allocated) {
   bool tuple = PyTuple_Check(value);
   if (!tuple && !PyList_Check(value)) {
-    PyErr_SetString(PyExc_TypeError, "list members must be a list or tuple");
+    PyErr_SetString(PyExc_TypeError, "collection members must be a list or tuple");
     return 0;
   }
   Py_ssize_t count = tuple ? PyTuple_GET_SIZE(value) : PyList_GET_SIZE(value);
@@ -335,13 +353,25 @@ static PyObject *datum_encode(PyObject *self, PyObject *args) {
       PyErr_SetString(PyExc_TypeError, "NULL datum value must be None");
       return NULL;
     }
+  } else if (kind == DML_DATUM_BOOL) {
+    if (!PyBool_Check(value)) {
+      PyErr_SetString(PyExc_TypeError, "BOOL datum value must be a bool");
+      return NULL;
+    }
+    input.value.boolean = value == Py_True;
   } else if (kind == DML_DATUM_I64) {
     long long number = PyLong_AsLongLong(value);
     if (number == -1 && PyErr_Occurred()) return NULL;
     input.value.i64 = (int64_t)number;
-  } else if (kind == DML_DATUM_STRING || kind == DML_DATUM_URI) {
+  } else if (kind == DML_DATUM_F64) {
+    if (!PyFloat_Check(value)) {
+      PyErr_SetString(PyExc_TypeError, "F64 datum value must be a float");
+      return NULL;
+    }
+    input.value.f64 = PyFloat_AS_DOUBLE(value);
+  } else if (kind == DML_DATUM_BYTES || kind == DML_DATUM_STRING || kind == DML_DATUM_URI) {
     if (!read_bytes(value, &input.value.bytes)) return NULL;
-  } else if (kind == DML_DATUM_LIST) {
+  } else if (kind == DML_DATUM_LIST || kind == DML_DATUM_SET) {
     if (!read_list_input(value, &input.value.ids, &allocated)) {
       PyMem_Free(allocated);
       return NULL;
@@ -567,6 +597,72 @@ static PyObject *txn_tracking_ref_get(PyObject *self, PyObject *args) {
   dml_error error = {0};
   dml_status status = dml_txn_tracking_ref_get(handle->txn, remote, name, &id, &error);
   return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
+}
+
+static PyObject *txn_tracking_ref_delete_expected(PyObject *self, PyObject *args) {
+  PyObject *capsule, *remote_obj, *name_obj, *expected_obj;
+  if (!PyArg_ParseTuple(args, "OOOO:txn_tracking_ref_delete_expected",
+                       &capsule, &remote_obj, &name_obj, &expected_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes remote, name;
+  dml_object_id expected;
+  if (handle == NULL || !read_bytes(remote_obj, &remote) || !read_bytes(name_obj, &name) ||
+      !read_id(expected_obj, &expected)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_tracking_ref_delete_expected(handle->txn, remote, name, &expected, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
+static dml_status append_ref(void *context, dml_bytes name, const dml_object_id *target,
+                             dml_error *error) {
+  (void)error;
+  PyObject *row = Py_BuildValue("(y#y#)", (const char *)name.data, (Py_ssize_t)name.len,
+                               (const char *)target->bytes, (Py_ssize_t)sizeof(target->bytes));
+  if (row == NULL) return DML_OUT_OF_MEMORY;
+  int result = PyList_Append(context, row);
+  Py_DECREF(row);
+  return result == 0 ? DML_OK : DML_OUT_OF_MEMORY;
+}
+
+static dml_status append_tracking_ref(void *context, dml_bytes remote, dml_bytes name,
+                                      const dml_object_id *target, dml_error *error) {
+  (void)error;
+  PyObject *row = Py_BuildValue("(y#y#y#)", (const char *)remote.data, (Py_ssize_t)remote.len,
+                               (const char *)name.data, (Py_ssize_t)name.len,
+                               (const char *)target->bytes, (Py_ssize_t)sizeof(target->bytes));
+  if (row == NULL) return DML_OUT_OF_MEMORY;
+  int result = PyList_Append(context, row);
+  Py_DECREF(row);
+  return result == 0 ? DML_OK : DML_OUT_OF_MEMORY;
+}
+
+static PyObject *txn_ref_list(PyObject *self, PyObject *capsule) {
+  txn_handle *handle = get_txn(capsule);
+  if (handle == NULL) return NULL;
+  PyObject *rows = PyList_New(0);
+  if (rows == NULL) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_ref_list(handle->txn, append_ref, rows, &error);
+  if (status == DML_OK) return rows;
+  Py_DECREF(rows);
+  return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
+}
+
+static PyObject *txn_tracking_ref_list(PyObject *self, PyObject *args) {
+  PyObject *capsule, *remote_obj = Py_None;
+  if (!PyArg_ParseTuple(args, "O|O:txn_tracking_ref_list", &capsule, &remote_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes remote;
+  if (handle == NULL || (remote_obj != Py_None && !read_bytes(remote_obj, &remote))) return NULL;
+  PyObject *rows = PyList_New(0);
+  if (rows == NULL) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_tracking_ref_list(handle->txn, remote_obj == Py_None ? NULL : &remote,
+                                               append_tracking_ref, rows, &error);
+  if (status == DML_OK) return rows;
+  Py_DECREF(rows);
+  return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
 }
 
 static PyObject *object_decode(PyObject *self, PyObject *record) {
@@ -916,7 +1012,7 @@ static PyObject *datum_decode(PyObject *self, PyObject *record) {
 
 static PyObject *datum_member(PyObject *self, const dml_datum_view *view, size_t index) {
   dml_error error = {0};
-  if (view->kind == DML_DATUM_LIST) {
+  if (view->kind == DML_DATUM_LIST || view->kind == DML_DATUM_SET) {
     dml_object_id id;
     dml_status status = dml_datum_view_id(view, index, &id, &error);
     return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
@@ -935,8 +1031,8 @@ static PyObject *datum_members(PyObject *self, PyObject *record) {
   dml_error error = {0};
   dml_status status = dml_datum_decode(packed.data, packed.len, &view, &error);
   if (status != DML_OK) return raise_status(self, status, &error);
-  if (view.kind != DML_DATUM_LIST && view.kind != DML_DATUM_MAP) {
-    PyErr_SetString(PyExc_ValueError, "datum members require a LIST or MAP");
+  if (view.kind != DML_DATUM_LIST && view.kind != DML_DATUM_SET && view.kind != DML_DATUM_MAP) {
+    PyErr_SetString(PyExc_ValueError, "datum members require a LIST, SET or MAP");
     return NULL;
   }
   /* Each validated member occupies bytes in the original Python bytes object. */
@@ -983,7 +1079,31 @@ static PyObject *object_view_entry(PyObject *self, PyObject *args) {
                        (const char *)entry.name.data, (Py_ssize_t)entry.name.len);
 }
 
-#ifdef DML_PRIVATE_REPLAY
+static PyObject *object_view_binding(PyObject *self, PyObject *args) {
+  PyObject *capsule;
+  Py_ssize_t index;
+  if (!PyArg_ParseTuple(args, "On:object_view_binding", &capsule, &index)) return NULL;
+  object_handle *handle = get_handle(capsule, VIEW_CAPSULE);
+  if (handle == NULL) return NULL;
+  if (index < 0) {
+    PyErr_SetString(PyExc_ValueError, "DAG index must be nonnegative");
+    return NULL;
+  }
+  dml_dag_binding binding;
+  dml_error error = {0};
+  dml_status status = dml_object_view_binding(&handle->view, (size_t)index, &binding, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  return Py_BuildValue("(y#y#)", (const char *)binding.node.bytes, (Py_ssize_t)sizeof(binding.node.bytes),
+                       (const char *)binding.name.data, (Py_ssize_t)binding.name.len);
+}
+
+static PyObject *object_view_info(PyObject *self, PyObject *capsule) {
+  (void)self;
+  object_handle *handle = get_handle(capsule, VIEW_CAPSULE);
+  if (handle == NULL) return NULL;
+  return Py_BuildValue("(iI)", (int)handle->view.type, (unsigned int)handle->view.node_kind);
+}
+
 typedef struct {
   PyObject *visited;
   bool failed;
@@ -997,18 +1117,33 @@ static void observe_unreachable(void *context, dml_record_type type, const dml_o
   Py_XDECREF(item);
 }
 
-static PyObject *txn_check_integrity(PyObject *self, PyObject *capsule) {
+static PyObject *txn_check_integrity(PyObject *self, PyObject *args) {
+  PyObject *capsule, *include = Py_False;
+  if (!PyArg_ParseTuple(args, "O|O:txn_check_integrity", &capsule, &include)) return NULL;
   txn_handle *handle = get_txn(capsule);
   if (handle == NULL) return NULL;
-  integrity_visitor visitor = {.visited = PyList_New(0)};
-  if (visitor.visited == NULL) return NULL;
+  if (!PyBool_Check(include)) {
+    PyErr_SetString(PyExc_TypeError, "include_unreachable must be a bool");
+    return NULL;
+  }
+#ifdef DML_PRIVATE_REPLAY
+  /* Preserve the private runner's original all-observations result. */
+  include = Py_True;
+#endif
+  integrity_visitor visitor = {0};
+  if (include == Py_True) {
+    visitor.visited = PyList_New(0);
+    if (visitor.visited == NULL) return NULL;
+  }
   dml_repo_integrity report;
   dml_error error = {0};
-  dml_status status = dml_txn_check_integrity(handle->txn, &report, observe_unreachable, &visitor, &error);
+  dml_status status = dml_txn_check_integrity(handle->txn, &report,
+    include == Py_True ? observe_unreachable : NULL, &visitor, &error);
   if (status != DML_OK || visitor.failed) {
-    Py_DECREF(visitor.visited);
+    Py_XDECREF(visitor.visited);
     return visitor.failed ? NULL : raise_status(self, status, &error);
   }
+#ifdef DML_PRIVATE_REPLAY
   return Py_BuildValue("((KKKKKKKKK)N)", (unsigned long long)report.refs,
                        (unsigned long long)report.broken_refs, (unsigned long long)report.invalid_entries,
                        (unsigned long long)report.invalid_objects, (unsigned long long)report.reachable_objects,
@@ -1016,12 +1151,30 @@ static PyObject *txn_check_integrity(PyObject *self, PyObject *capsule) {
                        (unsigned long long)report.broken_unreachable_edges,
                        (unsigned long long)report.intact_unreachable_objects,
                        (unsigned long long)report.broken_unreachable_objects, visitor.visited);
-}
+#else
+  PyObject *result = Py_BuildValue("{sK,sK,sK,sK,sK,sK,sK,sK,sK}",
+    "refs", (unsigned long long)report.refs,
+    "broken_refs", (unsigned long long)report.broken_refs,
+    "invalid_entries", (unsigned long long)report.invalid_entries,
+    "invalid_objects", (unsigned long long)report.invalid_objects,
+    "reachable_objects", (unsigned long long)report.reachable_objects,
+    "broken_reachable_edges", (unsigned long long)report.broken_reachable_edges,
+    "broken_unreachable_edges", (unsigned long long)report.broken_unreachable_edges,
+    "intact_unreachable_objects", (unsigned long long)report.intact_unreachable_objects,
+    "broken_unreachable_objects", (unsigned long long)report.broken_unreachable_objects);
+  if (result == NULL) {
+    Py_XDECREF(visitor.visited);
+    return NULL;
+  }
+  return include == Py_True ? Py_BuildValue("(NN)", result, visitor.visited) : result;
 #endif
+}
 
 static PyMethodDef methods[] = {
   {"repo_open", repo_open, METH_VARARGS, NULL},
   {"repo_close", repo_close, METH_O, NULL},
+  {"repo_schema", repo_schema, METH_O, NULL},
+  {"uri_canonicalize", uri_canonicalize, METH_O, NULL},
   {"txn_begin", txn_begin, METH_VARARGS, NULL},
   {"txn_commit", txn_commit, METH_O, NULL},
   {"txn_abort", txn_abort, METH_O, NULL},
@@ -1034,9 +1187,14 @@ static PyMethodDef methods[] = {
   {"txn_ref_update", txn_ref_update, METH_VARARGS, NULL},
   {"txn_ref_get", txn_ref_get, METH_VARARGS, NULL},
   {"txn_tracking_ref_get", txn_tracking_ref_get, METH_VARARGS, NULL},
+  {"txn_ref_list", txn_ref_list, METH_O, NULL},
+  {"txn_tracking_ref_list", txn_tracking_ref_list, METH_VARARGS, NULL},
+  {"txn_tracking_ref_delete_expected", txn_tracking_ref_delete_expected, METH_VARARGS, NULL},
   {"object_decode", object_decode, METH_O, NULL},
   {"object_view_parent", object_view_parent, METH_VARARGS, NULL},
   {"object_view_entry", object_view_entry, METH_VARARGS, NULL},
+  {"object_view_binding", object_view_binding, METH_VARARGS, NULL},
+  {"object_view_info", object_view_info, METH_O, NULL},
   {"txn_ref_delete_expected", txn_ref_delete_expected, METH_VARARGS, NULL},
   {"txn_get_datum", txn_get_datum, METH_VARARGS, NULL},
   {"datum_decode", datum_decode, METH_O, NULL},
@@ -1060,9 +1218,9 @@ static PyMethodDef methods[] = {
   {"repo_import_commit_tracking", repo_import_commit_tracking, METH_VARARGS, NULL},
   {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},
+  {"txn_check_integrity", txn_check_integrity, METH_VARARGS, NULL},
 #ifdef DML_PRIVATE_REPLAY
   {"repo_import_commit", repo_import_commit, METH_VARARGS, NULL},
-  {"txn_check_integrity", txn_check_integrity, METH_O, NULL},
 #endif
   {NULL, NULL, 0, NULL},
 };
@@ -1107,10 +1265,14 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       PyModule_AddIntConstant(self, "TXN_READ", DML_TXN_READ) < 0 ||
       PyModule_AddIntConstant(self, "TXN_WRITE", DML_TXN_WRITE) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_NULL", DML_DATUM_NULL) < 0 ||
+      PyModule_AddIntConstant(self, "DATUM_BOOL", DML_DATUM_BOOL) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_I64", DML_DATUM_I64) < 0 ||
+      PyModule_AddIntConstant(self, "DATUM_F64", DML_DATUM_F64) < 0 ||
+      PyModule_AddIntConstant(self, "DATUM_BYTES", DML_DATUM_BYTES) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_STRING", DML_DATUM_STRING) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_URI", DML_DATUM_URI) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_LIST", DML_DATUM_LIST) < 0 ||
+      PyModule_AddIntConstant(self, "DATUM_SET", DML_DATUM_SET) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_MAP", DML_DATUM_MAP) < 0 ||
       PyModule_AddIntConstant(self, "REC_DATUM", DML_REC_DATUM) < 0 ||
       PyModule_AddIntConstant(self, "REC_NODE", DML_REC_NODE) < 0 ||

@@ -72,7 +72,7 @@ executable for the platform (`lmdb_inventory.exe` on Windows).
 "$consumer_python" -EB "$source/tests/run_histories.py" "$(command -v quint)" \
   daggerml.core "$source/build/core-check-quint/lmdb_inventory" \
   "$source/spec/ref_histories.qnt" "$source/spec/ref_rules.qnt" \
-  --init init --init changedInit
+  --init init --init changedInit --ref-inspection-fixture
 "$consumer_python" -EB "$source/tests/run_histories.py" "$(command -v quint)" \
   daggerml.core "$source/build/core-check-quint/lmdb_inventory" \
   "$source/spec/python_binding_histories.qnt" "$source/spec/python_binding_rules.qnt" \
@@ -85,7 +85,10 @@ The [binding histories](../spec/python_binding_histories.qnt) pass exact Python 
 `py`, `tuple:2`, and its two operands on a `datum_encode` request. Single
 operands can use `py:` followed by one token, such as `py:float:1.5`. Quint
 checks exception class, native status and diagnostic, Python result shape and
-values, and committed effects.
+values, and committed effects. Public inspection cases cover schema reads,
+head/tracking lists and exact remote filters, guarded tracking deletion, both
+integrity result forms, URI canonicalization, all datum kinds (including SET
+members and F64 canonicalization), and DAG binding/view metadata access.
 
 For lifetime checks, the history can retain a capsule after close, commit,
 or abort (`py:keep:txn`) or dispatch one of those calls to the history's worker
@@ -93,15 +96,27 @@ thread (`py:worker:txn`). Binding-only steps create a tracked bytes subclass
 (`track_packed`), attach a view backreference (`link_view`), or drop the caller's
 reference (`release`, also with a worker operand). These steps do not invoke a
 core function; any automatic cleanup comes from the public binding's destructor.
-Quint checks finalizer observations, worker placement, and readback after the
-owner resumes.
+`retain_result` retains an inspection result, and `retained_refs` or
+`retained_integrity` observes that same Python object after the transaction and
+repository end. Quint checks copied list/ID ownership, finalizer observations,
+worker placement, and readback after the owner resumes.
 
 ## Exercised behavior
 
 - **Refs:** create-only refs, successful atomic snapshot publication, explicit
-  abort, poisoned rollback, and conditional publication. Quint's histories show
+  abort, poisoned rollback, and conditional publication. Enumeration covers empty
+  and ordered heads/tracking rows, exact remote filters, uncommitted changes,
+  rollback, and nonpoisoning filter errors. Guarded tracking release covers matching
+  deletion, stale/missing/invalid guards, isolation from local heads, and explicit
+  garbage collection after the final tracking root is released. Quint's histories show
   two callers reading the same tip, one moving it and the stale caller aborting.
   Readback closes and reopens the repository before resolving commits and parents.
+  With `--ref-inspection-fixture`, the scanner's explicit setup mode seeds a separate
+  `ref-damage` repository before applicable histories: canonical schema, dangling
+  head/tracking rows, and one wrong-width tracking row. This is external test
+  setup, not a replay API step or installed-library injection. Quint independently
+  declares the fixture bytes and checks raw-ID visibility/deletion, malformed-row
+  read failures, poisoning deletion failures, rollback, and head isolation.
 - **Transfer:** exact self-contained export, dependency ordering, deterministic
   re-export, independent input ordering, malformed and thin bundles, and
   explicit import, inspection and publication. The histories check datums at

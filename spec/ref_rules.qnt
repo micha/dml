@@ -104,7 +104,7 @@ module ref_rules {
     committed: Inventory, staged: Inventory,
     ids: str -> str, buffers: str -> str, views: str -> str
   }
-  type Prediction = { state: State, status: str, value: str, count: int, label: str }
+  type Prediction = { state: State, status: str, value: str, count: int, items: List[str], label: str }
 
   pure val initial: State = {
     repo: "", txn: "", mode: "", poisoned: false, committed: Map(), staged: Map(),
@@ -112,7 +112,7 @@ module ref_rules {
   }
 
   pure def predict(state: State, status: str, value: str, count: int, label: str): Prediction =
-    { state: state, status: status, value: value, count: count, label: label }
+    { state: state, status: status, value: value, count: count, items: List(), label: label }
 
   pure def success(state: State, label: str): Prediction = predict(state, "ok", "", 0, label)
   pure def unsupported(state: State): Prediction = predict(state, "", "", 0, "unsupported_request")
@@ -189,11 +189,93 @@ module ref_rules {
     }
   }
 
+  // Small finite namespace fixture, ordered by raw LMDB key bytes, not by observations.
+  pure val refRows = List(
+    { key: refKeys.get("candidate-1"), remote: "", name: "63616e6469646174652d31" },
+    { key: refKeys.get("main"), remote: "", name: "6d61696e" },
+    { key: refKeys.get("missing"), remote: "", name: "6d697373696e67" },
+    { key: refKeys.get("other"), remote: "", name: "6f74686572" },
+    { key: "726566732f72656d6f7465732f6f726967696e2f61", remote: "origin", name: "61" },
+    { key: "726566732f72656d6f7465732f6f726967696e2f7a", remote: "origin", name: "7a" },
+    { key: "726566732f72656d6f7465732f6f726967696e322f61", remote: "origin2", name: "61" },
+    { key: "726566732f68656164732f64616e676c696e67", remote: "", name: "64616e676c696e67" },
+    { key: "726566732f72656d6f7465732f62726f6b656e2f73686f7274", remote: "broken", name: "73686f7274" },
+    { key: "726566732f72656d6f7465732f6f726967696e2f64616e676c696e67", remote: "origin", name: "64616e676c696e67" }
+  )
+  pure val trackingKeys = Map(
+    ("origin", "a") -> refRows[4].key, ("origin", "z") -> refRows[5].key,
+    ("origin2", "a") -> refRows[6].key, ("origin", "missing") -> "726566732f72656d6f7465732f6f726967696e2f6d697373696e67",
+    ("broken", "short") -> refRows[8].key, ("origin", "dangling") -> refRows[9].key
+  )
+  pure val remoteHex = Map("origin" -> "6f726967696e", "origin2" -> "6f726967696e32", "broken" -> "62726f6b656e")
+  pure val missingId = "00000000000000000000000000000000"
+  pure val shortValue = "73686f7274"
+  pure val damagedFixture = Map(schemaKey -> schema, refRows[7].key -> missingId,
+    refRows[8].key -> shortValue, refRows[9].key -> missingId)
+  pure def operandId(state: State, alias: str): str =
+    if (alias == missingId or alias == literal.id) alias else state.ids.get(alias)
+  // Golden DMLB for B, its parent A, and the empty tree (same documented fixture as transfer).
+  pure val trackingBundle = "hex:444d4c4201000000964f70d29d2e06523c0fded8f1d945280300000005000000180000003d59a6a9e972e506439764c073478164444d4c3101000500180000000000000000000000000000000600000028000000d371ef52cac51307726f79c02f367a56444d4c31010006002800000000000000000000003d59a6a9e972e506439764c073478164000000000600000038000000964f70d29d2e06523c0fded8f1d94528444d4c31010006003800000000000000000000003d59a6a9e972e506439764c07347816401000000d371ef52cac51307726f79c02f367a56"
+
+  pure def listRefs(state: State, op: str, args: List[str]): Prediction = {
+    val tracking = op == "txn_tracking_ref_list"
+    val remoteFilter = if (args.length() == 1) "none" else args[1]
+    if (tracking and Set("bad/remote", "").contains(remoteFilter))
+      predict(state, "invalid_argument", "", 0, "list_rejected")
+    else {
+      val rows = refRows.select(row => state.staged.keys().contains(row.key) and
+        (if (tracking) row.remote != "" and (remoteFilter == "none" or remoteFilter == row.remote) else row.remote == ""))
+      val items = rows.foldl(List(), (out, row) => out.concat(
+        (if (tracking) List(remoteHex.get(row.remote)) else List()).concat(List(row.name, state.staged.get(row.key)))))
+      if (rows.select(row => state.staged.get(row.key) == shortValue).length() > 0)
+        predict(state, "integrity_error", "", 0, "list_malformed")
+      else { ...predict(state, "ok", "", rows.length(), if (tracking) "tracking_listed" else "heads_listed"), items: items }
+    }
+  }
+
+  pure def deleteTracking(state: State, args: List[str]): Prediction = {
+    if (state.mode != "write" or state.poisoned) predict(state, "invalid_state", "", 0, "delete_readonly")
+    else if (args[1] == "bad/remote" or args[2] == "bad/name")
+      predict({ ...state, poisoned: true }, "invalid_argument", "", 0, "delete_invalid")
+    else {
+      val key = trackingKeys.get((args[1], args[2]))
+      val current = lookup(state.staged, key)
+      if (current == "") predict({ ...state, poisoned: true }, "not_found", "", 0, "delete_missing")
+      else if (current == shortValue)
+        predict({ ...state, poisoned: true }, "integrity_error", "", 0, "delete_malformed")
+      else if (current != operandId(state, args[3]))
+        predict({ ...state, poisoned: true }, "invalid_state", "", 0, "delete_mismatch")
+      else success({ ...state, staged: state.staged.keys().exclude(Set(key)).mapBy(k => state.staged.get(k)) }, "tracking_deleted")
+    }
+  }
+
+  pure def collect(state: State): Prediction = {
+    val roots = refRows.select(row => state.staged.keys().contains(row.key)).foldl(Set(),
+      (out, row) => out.union(Set(state.staged.get(row.key))))
+    val reachable = records.foldl(roots, (seen, _) => records.select(record => seen.contains(record.id)).foldl(seen,
+      (out, record) => out.union(record.deps.foldl(Set(), (ids, id) => ids.union(Set(id))))))
+    val dead = records.select(record => state.staged.keys().contains(record.key) and not(reachable.contains(record.id)))
+    predict({ ...state, staged: state.staged.keys().exclude(dead.foldl(Set(), (out, record) => out.union(Set(record.key)))).mapBy(k => state.staged.get(k)) },
+      "ok", "", dead.length(), "collected")
+  }
+
   pure def txnCall(state: State, op: str, args: List[str]): Prediction =
     if (state.txn == "" or state.txn != args[0]) unsupported(state)
     else if (op == "txn_commit" or op == "txn_abort") finishTxn(state, op)
     else if (op == "txn_put_datum") store(state, "datum", args[1], args[2])
     else if (op == "txn_put_object") store(state, args[1], args[2], args[3])
+    else if (Set("txn_ref_list", "txn_tracking_ref_list").contains(op)) listRefs(state, op, args)
+    else if (op == "txn_tracking_ref_delete_expected") deleteTracking(state, args)
+    else if (op == "txn_ref_delete_expected" and args[1] == "dangling") {
+      val key = refRows[7].key
+      if (state.mode != "write" or state.poisoned) predict(state, "invalid_state", "", 0, "delete_readonly")
+      else if (lookup(state.staged, key) == "")
+        predict({ ...state, poisoned: true }, "not_found", "", 0, "delete_missing")
+      else if (lookup(state.staged, key) != operandId(state, args[2]))
+        predict({ ...state, poisoned: true }, "invalid_state", "", 0, "delete_mismatch")
+      else success({ ...state, staged: state.staged.keys().exclude(Set(key)).mapBy(k => state.staged.get(k)) }, "dangling_head_deleted")
+    }
+    else if (op == "txn_collect_garbage") collect(state)
     else if (op == "txn_ref_create" or op == "txn_ref_update")
       editRef(state, op, refKeys.get(args[1]), state.ids.get(args[2]))
     else if (op == "txn_ref_get") {
@@ -203,13 +285,16 @@ module ref_rules {
       else predict({ ...state, ids: state.ids.put(args[2], id) }, "ok", id, 0, label)
     } else if (op == "txn_get_object") {
       val record = byId.get(state.ids.get(args[2]))
-      if (record.kind != args[1] or not(state.staged.keys().contains(record.key))) unsupported(state)
+      if (record.kind != args[1]) unsupported(state)
+      else if (not(state.staged.keys().contains(record.key))) predict(state, "not_found", "", 0, "collected_absent")
       else predict({ ...state, buffers: state.buffers.put(args[3], record.packed) }, "ok", record.packed, 0, "ok")
     } else unsupported(state)
 
   pure def transition(state: State, op: str, args: List[str]): Prediction =
     if (op == "repo_open") {
       if (state.repo != "") unsupported(state)
+      else if (args == List("ref-damage", "existing") and state.committed == Map())
+        success({ ...state, repo: args[0], committed: damagedFixture }, "fixture_opened")
       else if (args[1] == "create" and state.committed == Map())
         success({ ...state, repo: args[0], committed: Map(schemaKey -> schema) }, "ok")
       else if (args[1] == "existing" and state.committed.keys().contains(schemaKey))
@@ -222,6 +307,14 @@ module ref_rules {
       if (state.repo != "" and state.repo == args[0] and state.txn == "" and Set("read", "write").contains(args[1]))
         success({ ...state, txn: args[2], mode: args[1], staged: state.committed }, "ok")
       else unsupported(state)
+    } else if (op == "repo_import_commit_tracking") {
+      if (state.repo != args[0] or state.txn != "" or args[1] != trackingBundle or args[4] != "none") unsupported(state)
+      else {
+        val key = trackingKeys.get((args[2], args[3]))
+        val imported = List(emptyTree, a, b).foldl(state.committed, (out, record) => out.put(record.key, record.packed))
+        predict({ ...state, committed: imported.put(key, b.id), ids: state.ids.put(args[5], b.id) },
+          "ok", b.id, 0, "tracking_received")
+      }
     } else if (Set("datum_encode", "object_encode").contains(op)) encodeRecord(state, op, args)
     else if (op == "object_decode") {
       val record = byPacked.get(state.buffers.get(args[0]))
@@ -239,7 +332,7 @@ module ref_rules {
     val changes = attempt.changes.foldl(Set(), (out, row) => out.union(Set(row)))
     if (predicted.label == "unsupported_request") predicted.label
     else if (attempt.status != predicted.status) "status"
-    else if (attempt.value != predicted.value or attempt.count != predicted.count or attempt.items != List()) "value"
+    else if (attempt.value != predicted.value or attempt.count != predicted.count or attempt.items != predicted.items) "value"
     else if (attempt.otherChanges != List() or changes != expected or attempt.changes.length() != expected.size()) "inventory"
     else predicted.label
   }
@@ -254,7 +347,9 @@ module ref_rules {
   pure def verdictAccepted(verdict: str): bool = Set(
     "ok", "reopened", "created", "duplicate_same", "duplicate_different", "updated", "missing_update",
     "missing_ref", "read", "read_for_write", "rolled_back", "discarded", "poisoned", "published", "moved",
-    "staged_tree", "staged_commit", "decoded", "parent"
+    "staged_tree", "staged_commit", "decoded", "parent", "heads_listed", "tracking_listed", "list_rejected",
+    "tracking_received", "tracking_deleted", "delete_readonly", "delete_invalid", "delete_missing", "delete_mismatch",
+    "collected", "collected_absent", "fixture_opened", "list_malformed", "delete_malformed", "dangling_head_deleted"
   ).contains(verdict)
 
   pure val rootReadback = List("reopened", "read", "decoded")
@@ -322,6 +417,12 @@ module ref_rules {
       and rows.forall(i => linkedReadbacks(evidence[i].attempts))
       and rows.exists(i => coversContenders(evidence[i], patterns[i], "B", "C"))
       and rows.exists(i => coversContenders(evidence[i], patterns[i], "C", "B"))
+      and Set("heads_listed", "tracking_listed", "list_rejected", "tracking_deleted", "delete_readonly",
+        "delete_invalid", "delete_missing", "delete_mismatch", "collected", "collected_absent",
+        "fixture_opened", "list_malformed", "delete_malformed", "dangling_head_deleted")
+        .subseteq(verdicts.foldl(Set(), (out, labels) => out.union(labels.foldl(Set(), (seen, label) => seen.union(Set(label))))))
+      and rows.exists(i => evidence[i].attempts.select(a => a.op == "txn_tracking_ref_list" and a.count == 3).length() >= 2)
+      and rows.exists(i => evidence[i].attempts.select(a => a.op == "txn_collect_garbage" and a.count > 0).length() >= 2)
   }
 
   pure val mainKey = refKeys.get("main")
@@ -338,7 +439,26 @@ module ref_rules {
   pure def checkControl(before: State, attempt: Attempt): str =
     stepVerdict(before, transition(before, attempt.op, attempt.args), attempt)
 
+  pure val listingState = { ...initial, txn: "inspect", mode: "write",
+    committed: Map(refRows[4].key -> b.id, refRows[6].key -> b.id),
+    staged: Map(refRows[4].key -> b.id, refRows[6].key -> b.id) }
+  pure val filteredList: Attempt = { ...publishCommit, op: "txn_tracking_ref_list", args: List("inspect", "origin"),
+    value: "", count: 1, items: List("6f726967696e", "61", b.id), changes: List() }
+  pure val damagedState = { ...initial, repo: "ref-damage", txn: "bad", mode: "write",
+    committed: damagedFixture, staged: damagedFixture }
+  pure val malformedDelete: Attempt = { ...publishCommit, op: "txn_tracking_ref_delete_expected",
+    args: List("bad", "broken", "short", missingId), status: "integrity_error", value: "", count: 0,
+    items: List(), changes: List() }
+  pure val afterMalformed = transition(damagedState, malformedDelete.op, malformedDelete.args).state
   pure val controlsPass = all {
+    checkControl(damagedState, malformedDelete) == "delete_malformed",
+    checkControl(damagedState, { ...malformedDelete, status: "ok" }) == "status",
+    checkControl(afterMalformed, { ...publishCommit, args: List("bad"), changes: List() }) == "status",
+    checkControl(listingState, filteredList) == "tracking_listed",
+    checkControl(listingState, { ...filteredList, count: 2,
+      items: filteredList.items.concat(List("6f726967696e32", "61", b.id)) }) == "value",
+    checkControl(listingState, { ...filteredList, items: List("6f726967696e", b.id, "61") }) == "value",
+    checkControl(listingState, { ...filteredList, changes: publishCommit.changes }) == "inventory",
     checkControl(modelBefore, publishCommit) == "published",
     checkControl(modelBefore, { ...publishCommit, changes: publishCommit.changes.slice(0, 1) }) == "inventory",
     checkControl(modelBefore, { ...publishCommit, changes: publishCommit.changes.append(publishCommit.changes[0]) })

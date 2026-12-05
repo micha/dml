@@ -13,9 +13,10 @@ persist immutable objects and atomically create, update, or release refs to comm
 - [record.h](../include/dml/record.h): datum codecs, buffers, and ID text conversion.
 - [object.h](../include/dml/object.h): object codecs, borrowed views, and name validation.
 - [repo.h](../include/dml/repo.h): repository and transaction handles, typed object
-  storage, scoped node lookup, refs, a read-only integrity checker, and explicit
-  transactional garbage collection. Checking and collection share the same typed
-  graph scan from ref roots.
+  storage, scoped node lookup, head/tracking ref inspection and guarded release,
+  a read-only integrity checker, and explicit transactional garbage collection.
+  Ref enumeration validates row shape without loading targets; checking and
+  collection instead share the same typed graph scan from ref roots.
 - [transfer.h](../include/dml/transfer.h): buffered commit export/import with an
   exact dependency closure, [atomic staging](spec-next/transfer.md#atomic-staging),
   and guarded receive for [push](spec-next/transfer.md#guarded-publication) and
