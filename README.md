@@ -2,7 +2,8 @@
 
 DML currently provides a C library for content-addressed data and history in a local
 transactional repository, with [binary commit transfer](docs/spec-next/transfer.md)
-and an optional [Python core binding](docs/spec-next/python.md).
+and an optional [Python core binding](docs/spec-next/python.md) with a
+[unified `dml` CLI](docs/spec-next/cli.md).
 See the [as-built specification](docs/spec-next/README.md)
 for the implemented contracts and [architecture](docs/architecture.md) for the module
 boundaries.
@@ -104,11 +105,40 @@ The wheel targets the CPython ABI and platform used to build it. It includes
 [implementation-bound call scopes](docs/implementation-bound-calls.md), the
 [SSH transfer command](#push-and-fetch-over-ssh), and the
 [direct AWS S3 command](#push-and-fetch-directly-with-aws-s3), and the additive
-[resumable full-sync command](#large-resumable-full-sync). It contains no C development
+[resumable full-sync command](#large-resumable-full-sync), and the
+[unified `dml` CLI](docs/spec-next/cli.md). Daggerml has zero third-party runtime
+dependencies; non-filesystem/non-SSH incremental backends are separately installed
+`dml-remote-BACKEND` executables on trusted PATH. The wheel contains no C development
 files or historical `daggerml` application modules. The
 standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
 [Python contract](docs/spec-next/python.md) for supported operations and an example.
+
+### Unified repository CLI
+
+The installed `dml` command (also `python -m daggerml`) provides local repository
+administration, guarded refs, object/history inspection, named remotes and
+incremental sync. Global flags precede the command; `-R` selects the exact path
+without parent-directory discovery. For example, with an existing recorded
+`./local` repository and an initialized peer:
+
+```sh
+dml init ./peer
+dml -R ./local --json heads
+dml -R ./local remote add origin --backend filesystem --repository ./peer
+dml -R ./local --json inspect head main
+# Supply the immutable ID actually inspected, plus an explicit receiver guard:
+dml -R ./local push origin review --source-id "$source_id" --expected absent \
+  --operation-id "$operation_id" --state ./push-state
+dml lookup --state ./push-state
+```
+
+Push retains state for explicit resume/lookup. Fetch updates only a local tracking
+ref; inspection and guarded `apply` are separate. Remote removal/retargeting never
+blindly prunes tracking refs. `check` is read-only and returns failure for damage;
+`gc` is explicit. See the [CLI contract](docs/spec-next/cli.md) for all commands,
+JSON schemas, exit codes, runtime options, map capacity and safety guards. Existing
+module entry points and the examples below remain available.
 
 ### Push and fetch between filesystem repositories
 

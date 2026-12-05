@@ -62,6 +62,7 @@ static int seed_inspection(const char *path, bool remote) {
   MDB_txn *txn = NULL;
   MDB_dbi dbi;
   int code = mdb_env_create(&env);
+  if (code == MDB_SUCCESS) code = mdb_env_set_mapsize(env, 64u * 1024u * 1024u);
   if (code == MDB_SUCCESS) code = mdb_env_open(env, path, 0, 0664);
   if (code == MDB_SUCCESS) code = mdb_txn_begin(env, NULL, 0, &txn);
   if (code == MDB_SUCCESS) code = mdb_dbi_open(txn, NULL, 0, &dbi);
