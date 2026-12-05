@@ -36,6 +36,64 @@ judges these observations against expected records, dependencies, ref values,
 and transaction outcomes. Dispatch errors, missing observations or verdicts,
 and insufficient history coverage fail the suite.
 
+## Named remotes
+
+`quint-named-remotes` replays [core histories](../spec/named_remotes_histories.qnt)
+against the public binding, one native API call per step. Independent
+[rules](../spec/named_remotes_rules.qnt) check exact requests, packed metadata
+bytes, owned get/list results, committed inventory, uncommitted reads, rollback,
+strict orphan/tracking guards, atomic prune/delete/recreate, and metadata-aware
+collection. A raw LMDB fixture supplies malformed metadata and a dangling orphan
+tracking row. Native `repo_check` additionally covers malformed key/value shapes,
+UTF-8/NUL/size boundaries, visitor stop/error propagation, allocation/cursor/delete
+faults, real map exhaustion, and transaction poisoning. Fault hooks instrument
+only test copies, never the installed library.
+
+`named-remotes-workflow` separately observes the installed
+[`daggerml.remotes`](../python/daggerml/remotes.py) helpers. Its
+[Quint rules](../spec/named_remotes_workflow_rules.qnt) check canonical built-in and
+plugin JSON, duplicate/non-object/runtime/credential rejection, atomic explicit-tip
+pruning/removal/retargeting, a fetch committed after inspection, unchanged adjacent
+namespaces, DMLB/DMLL bytes unchanged by definitions, no definitions on import,
+and collection with no remote retention roots. These workflows are not disguised
+core API steps. Public binding histories additionally check wrong types/handles,
+thread/consumed-handle misuse and copied remote results after deletion and close.
+
+The finite [ordering model](../spec/named_remotes_design.qnt) bounds two remotes,
+two endpoints and two tips per endpoint, with one tracking name each. Fetch in
+that model resolves a saved definition; explicit-label low-level imports are
+outside this workflow and orphan labels have their own transition. It checks
+`noMixedTrackingHistory`, `noDeleteWithTracking`, `noCreateOverOrphanTracking`,
+`remoteNeverRetainsObjects`, and `atomicRetargetOrRollback`. Four independently
+runnable bad transitions are negative controls. TypeScript simulation preceded
+implementation validation; a subsequent TLC check with Quint 0.33.1 and Java 21
+completed with 15,153 distinct states (13,877,441 generated, depth 11), no violation;
+each negative control produced a counterexample. These finite-model results are
+not exhaustive implementation evidence.
+
+```sh
+quint typecheck spec/named_remotes_design.qnt
+quint run spec/named_remotes_design.qnt --backend=typescript --invariant=safety \
+  --max-samples=1000 --max-steps=30 --seed=2
+quint verify spec/named_remotes_design.qnt --backend=tlc --invariant=safety
+# Each bad step must fail with a counterexample, not a tooling error:
+quint verify spec/named_remotes_design.qnt --backend=tlc --invariant=safety \
+  --init=controlInit --step=badRetarget
+```
+
+For an installed-wheel replay, use the outside-checkout setup below and also run:
+
+```sh
+"$consumer_python" -EB "$source/tests/run_histories.py" "$(command -v quint)" \
+  daggerml.core "$source/build/core-check-quint/lmdb_inventory" \
+  "$source/spec/named_remotes_histories.qnt" "$source/spec/named_remotes_rules.qnt" \
+  --remote-inspection-fixture --quint-module "$source/spec/ref_histories.qnt" \
+  --quint-module "$source/spec/ref_rules.qnt" \
+  --quint-module "$source/spec/named_remotes_histories.qnt"
+"$consumer_python" -EB "$source/tests/run_named_remotes.py" "$(command -v quint)" \
+  "$source/spec/named_remotes_workflow_rules.qnt"
+```
+
 ## Interpreter conformance
 
 `interpreter-conformance` checks the replay tooling itself. The

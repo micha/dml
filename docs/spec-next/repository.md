@@ -22,6 +22,7 @@ A repository is an LMDB environment using its main database, with:
 
 - `meta/schema`: metadata record containing schema version 1.
 - `meta/push-receipts/<operation-id>`: [guarded push receipt metadata](#push-receipt-metadata).
+- `meta/remotes/<name>`: repository-local [named remote definitions](#named-remotes).
 - `objects/datums/<id>`: immutable datum records.
 - `objects/nodes/<id>`, `objects/dags/<id>`, `objects/trees/<id>` and
   `objects/commits/<id>`: the corresponding immutable records.
@@ -44,9 +45,10 @@ NUL. Ref values are not record envelopes and do not have content identities.
 - Errors may leave newly created filesystem artifacts; initialization is not an
   atomic filesystem-directory operation.
 
-An older library can open a schema-1 repository containing tracking refs or
-push receipts it does not recognize, but treats those rows as unknown keys
-and refuses garbage collection. Do not downgrade after using these features.
+An older library can open a schema-1 repository containing tracking refs,
+push receipts or named remote definitions it does not recognize, but treats those
+rows as unknown keys and refuses garbage collection. Do not downgrade after using
+these features.
 
 The default map size is 64 MiB. A nonzero configured size below 1 MiB is rejected.
 The API exposes no automatic map-growth operation. On Windows, opening a normal
@@ -95,14 +97,84 @@ receipt expiry, pruning, deletion or overwrite API. Receipts survive head
 changes and explicit garbage collection; successful fresh IDs accumulate in
 the LMDB map. The existing map-size limit applies.
 
+## Named remotes
+
+A named remote associates one repository-local ASCII name with a backend name and
+an opaque endpoint target. Both names MUST satisfy the shared
+[name profile](objects.md#names-and-canonical-ordering). The value at
+`meta/remotes/<name>` is packed without padding or a record envelope:
+
+| Byte offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | ASCII `DMLR` |
+| 4 | 1 | Version `1` |
+| 5 | 1 | Backend name length `b`, 1–128 |
+| 6 | 2 | Target length `t`, 1–4096, unsigned little endian |
+| 8 | `b` | Backend name bytes, no terminator |
+| `8 + b` | `t` | Target bytes, no terminator |
+
+The total length MUST be exactly `8 + b + t`. The target MUST be nonempty,
+NUL-free valid UTF-8 of at most `DML_REMOTE_TARGET_MAX_SIZE` (4096) bytes. The core
+preserves those bytes without Unicode normalization or JSON/schema interpretation.
+Invalid names/backends and empty, NUL-containing or oversized input targets return
+`invalid_argument`; malformed input UTF-8 returns `invalid_utf8`. Stored malformed
+values always return `integrity_error` instead.
+The [Python helpers](python.md#named-remote-helpers) seal canonical target JSON;
+credentials and runtime options are external, not persisted target data.
+
+The four transactional operations are:
+
+- `dml_txn_remote_create()` requires a writable, nonpoisoned transaction. An
+  existing valid definition returns `invalid_state`; a corrupt definition returns
+  `integrity_error`. Creation also MUST reject **any** row under the exact prefix
+  `refs/remotes/<name>/`, including dangling refs and malformed suffixes or values.
+  This orphan-namespace guard returns `invalid_state`. `origin2` does not block
+  `origin`.
+- `dml_txn_remote_get()` reads in a read or write transaction. It requires two
+  distinct, non-null, initially empty `dml_buffer` outputs and returns owned copies
+  of backend and target. Outputs remain unchanged on failure. An absent row returns
+  `not_found`; a corrupt row returns `integrity_error`.
+- `dml_txn_remote_list()` visits definitions in lexicographic storage-key order,
+  using a prefix range scan, including earlier uncommitted changes. Every selected
+  suffix and value MUST be valid; a malformed row or unsupported database flags
+  returns `integrity_error`. A non-null visitor receives borrowed slices valid
+  only during its callback and MUST NOT mutate the transaction. A non-`ok` visitor
+  status stops the scan and propagates unchanged; earlier callbacks may have had
+  external effects. It neither writes nor ends the transaction.
+- `dml_txn_remote_delete_expected()` requires a writable, nonpoisoned transaction
+  and valid expected backend/target bytes. Absence returns `not_found`, stored
+  corruption `integrity_error`, and a bytewise expectation mismatch `invalid_state`.
+  **Any** row under the same exact tracking prefix blocks deletion with
+  `invalid_state`, even a dangling or malformed row.
+
+Every remote-create/delete failure poisons its write transaction. Remote get/list
+failures MUST NOT poison a write transaction. There is no overwrite/update API:
+retargeting explicitly prunes tracking refs, deletes the expected old definition,
+and creates its replacement in **one write transaction**. A stale expected tracking
+tip, an unlisted tracking row, or any later failure rolls back the entire batch.
+LMDB serializes writers; a fetch committed before that write transaction is visible
+to its guards, and another writer cannot interleave within it.
+
+Definitions are metadata, not refs, objects, or retention roots. Valid definitions
+survive collection, do not retain history, and MUST NOT appear in DMLB/DMLL bundles
+or native sync streams. A malformed key or value increments integrity
+`invalid_entries` and blocks collection. Repository schema remains 1; older
+schema-1 binaries that do not recognize this family treat it as unknown and refuse
+collection.
+
+The existing low-level tracking import/apply operations still accept explicit
+remote labels without a definition. Defining a remote does not authenticate an
+endpoint, contact a network, or enforce an endpoint identity on these low-level
+calls. Named-remote workflow callers must resolve and use the saved endpoint.
+
 ## Transactions
 
-`dml_txn_begin()` creates a read or write transaction. Object and ref operations
-occur inside that transaction; no public operation stores them outside one.
+`dml_txn_begin()` creates a read or write transaction. Object, ref and named-remote
+operations occur inside a transaction; no public operation stores them outside one.
 
 - Write commit makes the transaction's changes visible together through LMDB.
 - Abort discards its changes.
-- A failed object write, ref write or garbage collection poisons its write
+- A failed object write, ref write, remote-definition write or garbage collection poisons its write
   transaction. A subsequent commit MUST abort the entire batch, including earlier
   successful puts and ref changes.
 - Committing a read transaction is rejected and consumes/aborts the handle.
@@ -216,7 +288,9 @@ not impose ancestry/fast-forward policy or compare-and-swap semantics.
 
 A tracking ref records a locally fetched tip for a `(remote, name)` pair. Both
 components independently MUST satisfy the same ASCII name profile as heads. The
-remote is a caller-supplied local label, not a path, URL, or configured endpoint.
+remote is a caller-supplied local label, not a path or URL. A
+[named remote definition](#named-remotes) may associate that label with an endpoint,
+but low-level tracking operations do not require one.
 The two components MUST be supplied separately; a head name cannot address a
 tracking ref.
 
@@ -269,7 +343,7 @@ transaction. It MUST NOT write or end the transaction. `ok` means the scan
 completed, not that the repository is intact. If the scan fails (for example,
 because allocation fails), the report is unchanged and the visitor is not called.
 
-The scan checks known keys, schema, push receipt structure, ref names and widths,
+The scan checks known keys, schema, push receipt and named-remote structure, ref names and widths,
 and object encodings, types, and content IDs. It follows typed references from all valid ref targets,
 then checks the remaining locally valid objects. The report distinguishes:
 

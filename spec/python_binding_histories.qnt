@@ -335,10 +335,61 @@ module python_binding_histories {
     check("object_view_binding", List("literalView", "0", "binding"), nativeError("invalid_argument", "invalid DAG binding access")),
     check("object_view_info", List("py:bytes:"), pythonError("TypeError", "expected a daggerml.core.object_view handle")))
 
+  pure val remotePair = { ...ok, shape: List("tuple:2", "bytes", "bytes"), count: 2,
+    items: List(Exact("706c7567696e"), Exact("7b7d")) }
+  pure val remoteRows = { ...ok, shape: List("list:1", "tuple:3", "bytes", "bytes", "bytes"), count: 1,
+    items: List(Exact("6f726967696e"), Exact("706c7567696e"), Exact("7b7d")) }
+  pure val remoteWrongHandle = pythonError("TypeError", "expected a daggerml.core.txn handle")
+  pure val remoteBoundary = writer("source").concat(List(
+    check("txn_remote_create", List("txn", "py:str:6f726967696e", "plugin", "{}"), typeError),
+    check("txn_remote_create", List("txn", "origin", "py:bytearray:706c7567696e", "{}"), typeError),
+    check("txn_remote_create", List("txn", "origin", "plugin", "py:none"), typeError),
+    check("txn_remote_create", List("py:repo:source", "origin", "plugin", "{}"), remoteWrongHandle),
+    check("txn_remote_get", List("py:repo:source", "origin"), remoteWrongHandle),
+    check("txn_remote_list", List("py:repo:source"), remoteWrongHandle),
+    check("txn_remote_delete_expected", List("py:repo:source", "origin", "plugin", "{}"), remoteWrongHandle),
+    check("txn_remote_create", List("txn", "origin", "plugin", "{}"), ok),
+    check("txn_remote_get", List("txn", "py:bytearray:6f726967696e"), typeError),
+    check("txn_remote_delete_expected", List("txn", "origin", "py:str:706c7567696e", "{}"), typeError),
+    check("txn_remote_delete_expected", List("txn", "origin", "plugin", "py:bytearray:7b7d"), typeError),
+    check("txn_remote_create", List("py:worker:txn", "other", "plugin", "{}"), workerRejected),
+    check("txn_remote_get", List("py:worker:txn", "origin"), workerRejected),
+    check("txn_remote_list", List("py:worker:txn"), workerRejected),
+    check("txn_remote_delete_expected", List("py:worker:txn", "origin", "plugin", "{}"), workerRejected),
+    check("txn_remote_get", List("txn", "origin"), remotePair),
+    check("retain_result", List("pair"), ok),
+    check("txn_remote_list", List("txn"), remoteRows), check("retain_result", List("rows"), ok), commit,
+    begin("source", "read"),
+    check("txn_remote_create", List("txn", "other", "plugin", "{}"), nativeError("invalid_state", "transaction is not writable")),
+    check("txn_remote_delete_expected", List("txn", "origin", "plugin", "{}"), nativeError("invalid_state", "transaction is not writable")),
+    check("txn_remote_get", List("txn", "origin"), remotePair),
+    check("txn_abort", List("py:keep:txn"), ok),
+    check("txn_remote_get", List("txn", "origin"), nativeError("invalid_argument", "")),
+    check("txn_remote_list", List("txn"), nativeError("invalid_argument", "")),
+    check("txn_remote_create", List("txn", "other", "plugin", "{}"), nativeError("invalid_state", "transaction is not writable")),
+    check("txn_remote_delete_expected", List("txn", "origin", "plugin", "{}"), nativeError("invalid_state", "transaction is not writable")),
+    release("txn", "txn"), begin("source", "write"),
+    check("txn_remote_delete_expected", List("txn", "origin", "plugin", "{}"), ok), commit,
+    begin("source", "read"), check("txn_remote_get", List("txn", "origin"), nativeError("not_found", "remote was not found")),
+    check("txn_remote_list", List("txn"), emptyRows), abort, close("source"),
+    check("retained_remote", List("pair"), remotePair), check("retained_remotes", List("rows"), remoteRows)))
+
+  pure val remotePoison = writer("source").concat(List(
+    check("txn_remote_create", List("txn", "origin", "plugin", "{}"), ok),
+    check("txn_remote_create", List("txn", "invalid", "plugin", "py:bytes:ff"), nativeError("invalid_utf8", "")),
+    check("txn_commit", List("txn"), nativeError("invalid_state", "transaction cannot be committed")),
+    begin("source", "write"),
+    check("txn_remote_get", List("txn", "missing"), nativeError("not_found", "remote was not found")),
+    check("txn_remote_get", List("txn", "bad/name"), nativeError("invalid_argument", "")),
+    check("txn_remote_create", List("txn", "survives-reads", "plugin", "{}"), ok), commit,
+    begin("source", "read"), check("txn_remote_get", List("txn", "origin"), nativeError("not_found", "remote was not found")),
+    check("txn_remote_list", List("txn"), { ...remoteRows,
+      items: List(Exact("73757276697665732d7265616473"), Exact("706c7567696e"), Exact("7b7d")) }), abort, close("source")))
+
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
-    remainingKinds, uriNormalization, inspection, bindingViews)
+    remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison)
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))
   action step = histories' = histories

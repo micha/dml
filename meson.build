@@ -128,6 +128,26 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'quint-named-remotes', python,
+    args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
+           files('spec/named_remotes_histories.qnt', 'spec/named_remotes_rules.qnt'),
+           '--remote-inspection-fixture',
+           '--quint-module', files('spec/ref_histories.qnt'),
+           '--quint-module', files('spec/ref_rules.qnt'),
+           '--quint-module', files('spec/named_remotes_histories.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'named-remotes-workflow', python,
+    args: ['-B', files('tests/run_named_remotes.py'), quint.full_path(),
+           files('spec/named_remotes_workflow_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'quint-python-binding', python,
     args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
            files('spec/python_binding_histories.qnt', 'spec/python_binding_rules.qnt'), '--python-boundary',

@@ -7,16 +7,21 @@ This document owns the implemented module boundaries. The
 
 The C core implements datums, literal and sub-DAG-reference nodes, named rooted
 DAGs, trees, and commits with full-record content IDs. LMDB-backed transactions
-persist immutable objects and atomically create, update, or release refs to commits.
+persist immutable objects and atomically create, update, or release refs to commits,
+alongside repository-local metadata.
 
 - [error.h](../include/dml/error.h): status and error representation.
 - [record.h](../include/dml/record.h): datum codecs, buffers, and ID text conversion.
 - [object.h](../include/dml/object.h): object codecs, borrowed views, and name validation.
 - [repo.h](../include/dml/repo.h): repository and transaction handles, typed object
   storage, scoped node lookup, head/tracking ref inspection and guarded release,
-  a read-only integrity checker, and explicit transactional garbage collection.
-  Ref enumeration validates row shape without loading targets; checking and
-  collection instead share the same typed graph scan from ref roots.
+  [named remote metadata](spec-next/repository.md#named-remotes), a read-only
+  integrity checker, and explicit transactional garbage collection. Native remote
+  create/delete owns the atomic exact-tracking-namespace guard; targets are bounded
+  opaque UTF-8, not endpoint schemas. Ref enumeration validates row shape without
+  loading targets; checking and collection instead share the same typed graph scan
+  from ref roots. Valid remote definitions and push receipts are not roots or
+  bundle payloads; malformed metadata blocks collection.
 - [transfer.h](../include/dml/transfer.h): buffered commit export/import with an
   exact dependency closure, [atomic staging](spec-next/transfer.md#atomic-staging),
   and guarded receive for [push](spec-next/transfer.md#guarded-publication) and
@@ -26,7 +31,12 @@ xxHash, LMDB, utf8proc, and uriparser are private dependencies of the [C library
 The [LMDB entity diagram](lmdb-entity-diagram.html) shows the implemented storage model.
 
 The optional [Python core binding](spec-next/python.md) exposes direct calls to
-a subset of the C API. The [Quint ref and public binding suites](../tests/README.md)
+a subset of the C API. The installed `daggerml.remotes` helper seals canonical JSON
+endpoint targets through existing built-in schema validators, keeps credentials
+and runtime options external, and composes explicit tracking-tip pruning with
+native compare/delete/create in one transaction. It adds no remote discovery,
+network access, or implicit sync selection; existing explicit-target sync
+interfaces are unchanged. The [Quint ref and public binding suites](../tests/README.md)
 use that public module; the other core replay suites use a private build with
 additional test instrumentation. The installed [SSH transfer command](spec-next/ssh-transfer.md)
 frames requests and commit bundles around those calls. OpenSSH authenticates the

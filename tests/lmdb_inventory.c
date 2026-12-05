@@ -42,17 +42,21 @@ static bool scan(MDB_cursor *cursor) {
 }
 
 /* Explicit test setup only: no DML call, no installed-library fault state.
- * Quint independently declares these schema/ref bytes as its initial fixture. */
-static int seed_ref_inspection(const char *path) {
+ * Quint independently declares these raw bytes as its initial fixture. */
+static int seed_inspection(const char *path, bool remote) {
   static const unsigned char schema[] = {
     'D', 'M', 'L', '1', 1, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
   };
   static const unsigned char missing[16] = {0};
+  static const unsigned char definition[] = {'D', 'M', 'L', 'R', 1, 1, 1, 0, 'x', 'y'};
   struct { const char *key; const void *value; size_t size; } rows[] = {
     {"meta/schema", schema, sizeof(schema)},
-    {"refs/heads/dangling", missing, sizeof(missing)},
-    {"refs/remotes/origin/dangling", missing, sizeof(missing)},
-    {"refs/remotes/broken/short", "short", 5},
+    {remote ? "meta/remotes/corrupt" : "refs/heads/dangling", remote ? (const void *)"bad" : missing,
+      remote ? 3 : sizeof(missing)},
+    {remote ? "meta/remotes/bad/name" : "refs/remotes/origin/dangling", remote ? definition : missing,
+      remote ? sizeof(definition) : sizeof(missing)},
+    {remote ? "refs/remotes/orphan/dangling" : "refs/remotes/broken/short", remote ? (const void *)missing : "short",
+      remote ? sizeof(missing) : 5},
   };
   MDB_env *env = NULL;
   MDB_txn *txn = NULL;
@@ -69,14 +73,15 @@ static int seed_ref_inspection(const char *path) {
   if (code == MDB_SUCCESS) { code = mdb_txn_commit(txn); txn = NULL; }
   if (txn != NULL) mdb_txn_abort(txn);
   if (env != NULL) mdb_env_close(env);
-  if (code != MDB_SUCCESS) fprintf(stderr, "seeding ref inspection fixture: %s\n", mdb_strerror(code));
+  if (code != MDB_SUCCESS) fprintf(stderr, "seeding inspection fixture: %s\n", mdb_strerror(code));
   return code == MDB_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 int main(int argc, char **argv) {
-  if (argc == 3 && strcmp(argv[1], "--seed-ref-inspection") == 0) return seed_ref_inspection(argv[2]);
+  if (argc == 3 && strcmp(argv[1], "--seed-ref-inspection") == 0) return seed_inspection(argv[2], false);
+  if (argc == 3 && strcmp(argv[1], "--seed-remote-inspection") == 0) return seed_inspection(argv[2], true);
   if (argc != 2) {
-    fprintf(stderr, "usage: lmdb_inventory REPO | --seed-ref-inspection EMPTY_REPO\n");
+    fprintf(stderr, "usage: lmdb_inventory REPO | --seed-ref-inspection EMPTY_REPO | --seed-remote-inspection EMPTY_REPO\n");
     return EXIT_FAILURE;
   }
 

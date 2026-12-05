@@ -35,6 +35,8 @@ typedef struct {
 
 typedef void (*dml_unreachable_visitor)(void *context, dml_record_type type,
                                        const dml_object_id *id);
+typedef dml_status (*dml_remote_visitor)(void *context, dml_bytes name,
+                                        dml_bytes backend, dml_bytes target, dml_error *error);
 typedef dml_status (*dml_ref_visitor)(void *context, dml_bytes name,
                                      const dml_object_id *target, dml_error *error);
 typedef dml_status (*dml_tracking_ref_visitor)(void *context, dml_bytes remote,
@@ -46,6 +48,7 @@ typedef dml_status (*dml_tracking_ref_visitor)(void *context, dml_bytes remote,
  * thread. Separate processes may open the same repository. */
 
 #define DML_REPO_DEFAULT_MAP_SIZE (64u * 1024u * 1024u)
+#define DML_REMOTE_TARGET_MAX_SIZE 4096u
 
 /* Repository and transaction output slots must initially be null. */
 dml_status dml_repo_open(const char *path, const dml_repo_options *options,
@@ -109,6 +112,31 @@ dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_o
                                        dml_error *error);
 dml_status dml_txn_tracking_ref_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
                                                 const dml_object_id *expected, dml_error *error);
+/* Repository-local metadata, never object references or transfer payloads.
+ * Names and backends use dml_name_validate(); targets are nonempty, NUL-free
+ * UTF-8 of at most DML_REMOTE_TARGET_MAX_SIZE bytes, preserved without normalization.
+ * Create never overwrites. Create/delete reject ANY row in the exact tracking
+ * namespace refs/remotes/<name>/, even a malformed or dangling row. All write
+ * failures poison a writable transaction. Retarget by deleting then creating
+ * in one transaction, after explicitly pruning tracking refs. */
+dml_status dml_txn_remote_create(dml_txn *txn, dml_bytes name, dml_bytes backend,
+                                  dml_bytes target, dml_error *error);
+dml_status dml_txn_remote_delete_expected(dml_txn *txn, dml_bytes name,
+                                           dml_bytes expected_backend, dml_bytes expected_target,
+                                           dml_error *error);
+/* Read or write transactions. Both distinct output buffers are required and
+ * must initially be empty; on failure neither is changed. Returned bytes are
+ * owned by the caller. Missing rows return NOT_FOUND, corrupt rows INTEGRITY_ERROR.
+ * Read failures never poison writes. */
+dml_status dml_txn_remote_get(dml_txn *txn, dml_bytes name, dml_buffer *backend,
+                               dml_buffer *target, dml_error *error);
+/* Visit in lexicographic storage-key order, including uncommitted writes.
+ * Visitor is required; slices are borrowed only for the call, and it must not
+ * mutate the transaction. Non-OK status stops and propagates. A malformed row
+ * rejects the scan; earlier callbacks may already have run. Read failures never
+ * poison writes. */
+dml_status dml_txn_remote_list(dml_txn *txn, dml_remote_visitor visitor, void *context,
+                                dml_error *error);
 /* Commit consumes the handle on success or failure; abort is null-safe. */
 dml_status dml_txn_commit(dml_txn **txn, dml_error *error);
 void dml_txn_abort(dml_txn **txn);

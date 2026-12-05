@@ -3,7 +3,7 @@
 ## Authority boundary
 
 This document owns the public `daggerml.core` module: its Python arguments,
-results, errors, and handle lifetime. The [C core contracts](README.md#concept-ownership)
+results, errors, and handle lifetime, plus the installed `daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
 own repository and encoding semantics. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
 
@@ -84,6 +84,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_tracking_ref_get(txn, remote, name)` | Local [tracking tip](repository.md#tracking-refs) commit ID. |
 | `txn_tracking_ref_list(txn[, remote])` | List of `(remote, name, target_id)` tuples in repository key order; omitted `remote` or `None` selects all remotes, and `bytes` selects exactly one remote label. |
 | `txn_tracking_ref_delete_expected(txn, remote, name, expected)` | Guarded tracking-ref deletion; `expected` MUST be a 16-byte ID, not `None`. See [tracking refs](repository.md#tracking-refs). |
+| `txn_remote_create(txn, name, backend, target)` | Create a [named remote](repository.md#named-remotes); all three operands use `bytes`. |
+| `txn_remote_get(txn, name)` | Owned `(backend_bytes, target_bytes)` tuple. |
+| `txn_remote_list(txn)` | Owned list of `(name_bytes, backend_bytes, target_bytes)` tuples in storage-key order. |
+| `txn_remote_delete_expected(txn, name, backend, target)` | Compare/delete the saved definition; any tracking namespace row blocks deletion. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
@@ -114,6 +118,13 @@ They inspect ref names and raw target widths, not target objects or closure;
 a dangling 16-byte target remains visible. A malformed selected row rejects the
 whole Python result, with no partial list returned. Listing errors do not poison
 write transactions. See [ref enumeration](repository.md#ref-enumeration).
+
+Remote get/list accept live read or write transactions, see uncommitted changes,
+and return copied `bytes` independent of handle lifetime. A malformed selected row
+rejects the complete Python list, not a partial result. Native read failures do not
+poison write transactions. `REMOTE_TARGET_MAX_SIZE` is the integer constant 4096.
+The binding does not parse target JSON or enforce an endpoint schema; the
+[native contract](repository.md#named-remotes) owns byte validity and atomic guards.
 
 BOOL accepts only `True` or `False`, not integers or general truthy objects.
 F64 accepts Python floats, not integer or general numeric coercions; native
@@ -148,6 +159,74 @@ The scan does not write or end the transaction and requires read mode, including
 when the caller omits unreachable objects. See the [native integrity
 contract](repository.md#snapshot-integrity-and-reachability) for counter meanings
 and snapshot qualifications.
+
+## Named remote helpers
+
+`daggerml.remotes` is installed with zero third-party dependencies. It owns one
+transaction per helper call and MUST be given a repository with no active
+transaction. Names and backends are native name-profile `bytes`. Target inputs
+are a `dict`, JSON `str`, or JSON `bytes`; results contain independent decoded
+`dict` objects. Target inputs MUST be JSON objects, with no duplicate members at
+any nesting level, non-finite numbers, non-JSON values, NUL strings, or unpaired
+Unicode surrogates.
+
+Targets are persisted as compact, sorted-key, ASCII JSON using the same encoding
+as `_sync_files.encoded`, with no redundant `backend` member and at most 4096 bytes.
+Built-in target fields exactly match `incremental_sync.validate_target` after
+adding the separately stored backend (the JSON string restrictions above are
+additionally enforced):
+
+| Backend | Target object fields |
+| --- | --- |
+| `b"filesystem"` | `repository`: absolute path string; no existence check or path resolution |
+| `b"ssh"` | `host`: restricted ASCII hostname accepted by incremental sync |
+| `b"s3"` | `bucket`, `prefix`, `region`: validated incremental S3 scope; prefix at most 877 characters |
+
+Built-ins reject unknown fields. A plugin backend may use any canonical JSON
+object, but credentials and runtime options MUST remain external. Reserved fields
+are rejected recursively, case-insensitively: `backend`, `runtime_options`,
+`credentials`, `credential`, `ssh_config`, `timeout`, `manifest_cache`,
+`cache_directory`, `cache_dir`, `profile`, `aws_profile`, `access_key`,
+`access_key_id`, `secret_key`, `secret_access_key`, `session_token`,
+`aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`, `password`,
+`private_key`, `tls`, `tls_verify`, `tls_ca`, and `endpoint_url`. Unknown plugin
+field semantics cannot be inferred from JSON; callers MUST NOT disguise secrets
+or runtime flags under other names. Plugin schema negotiation and adapter
+execution are not implemented here. No helper contacts an endpoint.
+
+| Helper | Result / behavior |
+| --- | --- |
+| `add_remote(repo, name, backend, target)` | Create a definition; returns `None`. |
+| `get_remote(repo, name)` | `(backend_bytes, target_dict)` |
+| `list_remotes(repo)` | `[(name_bytes, backend_bytes, target_dict), ...]` in key order |
+| `remove_remote(repo, name, expected_backend, expected_target, *, expected_tracking=())` | Atomically prune selected tracking tips and delete the expected definition; returns `None`. |
+| `retarget_remote(repo, name, expected_backend, expected_target, backend, target, *, expected_tracking=())` | Atomically prune, delete the expected definition, and create its replacement; returns `None`. |
+
+`expected_tracking` is an iterable of unique `(tracking_name_bytes, expected_id_bytes)`
+pairs; each ID is exactly 16 bytes. The default prunes nothing. Every listed row
+is deleted by guarded raw-ID comparison in the **same write transaction** as the
+definition change; the native strict namespace guard then rejects any remaining
+row. Stale tips, an intervening fetch, omitted refs, a mismatched old definition,
+or another write failure leave both definition and tracking rows unchanged.
+There is no automatic namespace pruning or retry. Adjacent remote names are not
+affected. The comparison is value-based, not a generation/ABA guard.
+
+Expected targets are canonicalized before bytewise comparison. Reads reject a
+stored target that is noncanonical JSON or violates the helper schema with
+`_sync_files.SyncError` status `integrity_error`, even though the native opaque-byte
+API may accept it. Helper input errors raise `SyncError` with `invalid_argument`
+or `invalid_bounds`; native failures propagate `core.Error`. Validation before
+beginning a transaction does not alter the repository.
+
+Informative example (the empty tracking namespace is checked natively):
+
+```python
+from daggerml import remotes
+
+remotes.add_remote(repo, b"origin", b"ssh", {"host": "example.org"})
+remotes.retarget_remote(repo, b"origin", b"ssh", {"host": "example.org"},
+                        b"ssh", {"host": "other.example.org"})
+```
 
 ## Informative example
 
