@@ -629,13 +629,31 @@ and [incremental_s3_design.qnt](../spec/incremental_s3_design.qnt). See
 [the evidence record](../docs/incremental-sync-validation.md) for assumptions,
 negative controls and exact results.
 
-For the historical large consumer, install the public wheel, Boto3 for legacy
-loopbacks and the separately packaged `dml-remote-s3` executable on PATH, then
-run outside the source Python package with a fresh evidence directory:
+For the installed large consumer, build both wheels and install them in **separate
+clean virtual environments**. Environment A needs only `daggerml`; environment B
+needs `dml-remote-s3` and its declared Boto3 dependency. The main wheel has no
+`Requires-Dist` entries and A must not contain Boto3. For example, after building
+the wheels into an external `$wheels` directory:
 
 ```sh
-(cd /tmp && "$consumer_python" -EB "$source/tests/smoke_incremental_sync.py" /tmp/dml-incremental-evidence)
+python3 -m venv /tmp/dml-consumer-a
+python3 -m venv /tmp/dml-adapter-b
+/tmp/dml-consumer-a/bin/pip install "$wheels"/daggerml-*.whl
+/tmp/dml-adapter-b/bin/pip install "$wheels"/dml_remote_s3-*.whl
+(cd /tmp && env -u PYTHONPATH /tmp/dml-consumer-a/bin/python -B \
+  "$source/tests/smoke_incremental_sync.py" /tmp/dml-incremental-evidence \
+  --s3-adapter /tmp/dml-adapter-b/bin/dml-remote-s3)
 ```
+
+Use fresh evidence paths outside the checkout and disposable `build/`. The harness
+imports shared test helpers from `tests/`; its consumer and adapter children use
+`-IB` and installed packages. The test-only PATH wrapper selects B's interpreter
+from the console-script shebang (including pip's long-path shell trampoline),
+then imports the installed adapter. It does not assume A has the SDK. It patches
+the child SDK only: path-style loopback endpoint, dummy credentials, no proxies,
+nonloopback SDK egress rejection, and out-of-band assertions checked by the parent.
+No fault or endpoint override is installed in either wheel. `--s3-adapter` defaults
+to the installed executable found on PATH.
 
 The default first closure exceeds 64 MiB. A changed value adds six frames totaling
 1452 bytes to 45 shared frames. The installed filesystem/restricted OpenSSH/SigV4
@@ -654,6 +672,55 @@ S3 no-repair/source-damage rejection and metadata-only historical lookup without
 source/payload. It does not exercise real AWS/IAM/TLS, remote GC, maximum profile
 size, Windows/32-bit large transfers, or constant total RSS. Evidence is retained
 outside disposable `build/`; no unrelated data is cleaned up.
+
+#### Installed named-remote CLI loopbacks (opt-in)
+
+With the same split venvs, a normal unprivileged Unix account and working local
+OpenSSH prerequisites, run the installed `dml` console script end to end:
+
+```sh
+(cd /tmp && env -u PYTHONPATH /tmp/dml-consumer-a/bin/python -B \
+  "$source/tests/smoke_cli_loopback.py" /tmp/dml-cli-evidence \
+  --dml /tmp/dml-consumer-a/bin/dml \
+  --s3-adapter /tmp/dml-adapter-b/bin/dml-remote-s3 --sshd /usr/sbin/sshd)
+```
+
+`--backend {ssh,s3,all}` selects the transports (default `all`). SSH runs a real
+private `sshd` with generated host/client keys, pinned known-hosts, disabled
+forwarding and a forced command launching **installed `dml serve`**. A test-only
+byte relay records actual piece bodies and can discard a durable publication's
+reply; it does not monkeypatch the endpoint. Unknown host key, unauthorized client
+key and unexpected original command are negative checks. This temporary setup
+uses `StrictModes no`; it is not a production SSH configuration recipe.
+
+Both transports cover init and named remote add/list/show, offline prepare,
+paused push/resume after source retirement, tip/ls-remote, paused fetch/resume,
+tracking inspection, offline guarded apply, changed push/fetch with exactly
+**1452 new frame bytes**, and payload-free historical lookup. The CLI fixture uses
+nine 64-KiB values; the separate default incremental smoke above supplies the
+75-MiB evidence. S3 additionally compares cold/warm verified manifest caches,
+forces overlapping real HTTP HEADs at default 8 and explicit 16/32 workers, checks
+serial 1-worker operation, and rejects runtime-option persistence in saved intent
+and native remote metadata. Pool sizing supports all 32 allowed HEAD workers.
+The shared store checks SigV4 HMAC signing, conditional checksums, service checksum
+HEADs and actual request/response body counts. It injects redirect, unrelated CAS,
+explicit conditional 409, lost final ACK, stale guard and missing/corrupt old-piece
+failures; no-repair failures require zero PUTs. Faults remain strictly in `tests/`.
+The stdlib helper's own signature-tampering, atomic competing-writer, body-count,
+shebang and swallowed-egress-assertion regressions run in the Unix gate and can
+also be checked directly:
+
+```sh
+python3 -B tests/test_s3_loopback_support.py -v
+```
+
+Optional `--s3-endpoint-url http://127.0.0.1:PORT` repeats the positive CLI workflow
+against an extra externally managed local service, such as Floci. Precreate bucket
+`dml-full-fixture`; a unique prefix avoids collisions. The wrapper still restricts
+SDK requests to that exact loopback HTTP endpoint. This supplementary run does not
+infer/check that service's wire bodies, concurrency, signature enforcement or
+fault behavior. It is not real AWS/IAM/TLS coverage. All these loopbacks are opt-in,
+not part of the portable Quint gate or a black-box adapter conformance suite.
 
 ### Executable remote adapters
 

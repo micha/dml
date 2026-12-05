@@ -6,58 +6,15 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
 import sys
 
 from daggerml import core
 from daggerml._incremental_files import Manifest
 import smoke_full_sync as full
+from s3_loopback_support import s3_adapter_environment, s3_server, wire_snapshot
 
 MAP = full.MAP
-
-
-class Counter:
-    def __init__(self, stream):
-        self.stream, self.count = stream, 0
-    def read(self, size=-1):
-        value = self.stream.read(size)
-        self.count += len(value)
-        return value
-    def write(self, value):
-        count = self.stream.write(value)
-        self.count += count
-        return count
-    def __getattr__(self, key):
-        return getattr(self.stream, key)
-
-
-class CountedHandler(full.Handler):
-    def end_headers(self):
-        super().end_headers()
-        if isinstance(self.wfile, Counter):
-            self.header_bytes = self.wfile.count
-    def reply(self, status, *args, **kwargs):
-        if (self.command == "PUT" and "/pieces/" in self.path and status == 200
-                and self.server.fault == "piece_ack"):
-            self.server.fault = None
-            self.close_connection = True
-            self.connection.shutdown(socket.SHUT_RDWR)
-            self.connection.close()
-            return
-        return super().reply(status, *args, **kwargs)
-    def dispatch(self):
-        original_in, original_out = self.rfile, self.wfile
-        self.rfile, self.wfile = Counter(original_in), Counter(original_out)
-        self.header_bytes = 0
-        index = len(self.server.wire)
-        try:
-            super().dispatch()
-        finally:
-            self.server.wire[index].update(request_body_bytes=self.rfile.count,
-                                            response_body_bytes=self.wfile.count - self.header_bytes)
-            self.rfile, self.wfile = original_in, original_out
-    do_GET = do_HEAD = do_PUT = dispatch
 
 
 class Client:
@@ -81,7 +38,7 @@ class Client:
         observation = {"label": label, "code": child.returncode, "output": child.stdout.strip(),
                        "error": child.stderr.strip(), **json.loads(report.read_bytes())}
         if self.server:
-            wire = self.server.wire[start:]
+            wire = wire_snapshot(self.server, start)
             observation["wire"] = wire
             observation["requests"] = {method: sum(row["method"] == method for row in wire) for method in ("GET", "HEAD", "PUT")}
             observation["body_sent"] = sum(row["request_body_bytes"] for row in wire)
@@ -130,7 +87,7 @@ def manifest(state):
     return intent, Manifest(state / "data" / "manifests" / intent["manifest_sha256"])
 
 
-def exercise(work, backend, size):
+def exercise(work, backend, size, s3_adapter=None):
     work.mkdir()
     source, peer, local = (work / name for name in ("source", "peer", "local"))
     selected, commits = full.history(source, size)
@@ -163,14 +120,9 @@ raise SystemExit(incremental_sync.main''')
                 wrapper.write_text(text)
                 yield Client(work, config=config), ("--backend", "ssh", "--host", "dml-full-loopback"), marker, None
         elif backend == "s3":
-            original = full.Handler
-            full.Handler = CountedHandler
-            try:
-                with full.s3_server(work) as server:
-                    yield Client(work, {"DML_INCREMENTAL_SDK_URL": f"http://127.0.0.1:{server.server_port}"}, server=server), (
-                        "--backend", "s3", "--bucket", "dml-full-fixture", "--prefix", "repository", "--region", "us-east-1"), None, server
-            finally:
-                full.Handler = original
+            with s3_server(work) as server, s3_adapter_environment(work, server, adapter=s3_adapter) as env:
+                yield Client(work, env, server=server), (
+                    "--backend", "s3", "--bucket", "dml-full-fixture", "--prefix", "repository", "--region", "us-east-1"), None, server
         else:
             yield Client(work), ("--backend", "filesystem", "--repository", peer), None, None
 
@@ -402,10 +354,11 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--backend", choices=("filesystem", "ssh", "s3", "all"), default="all")
     parser.add_argument("--record-bytes", type=int, default=8 << 20)
+    parser.add_argument("--s3-adapter", type=Path, help="installed dml-remote-s3 executable (default: PATH)")
     args = parser.parse_args()
     args.work.mkdir()
     for backend in (("filesystem", "ssh", "s3") if args.backend == "all" else (args.backend,)):
-        exercise(args.work / backend, backend, args.record_bytes)
+        exercise(args.work / backend, backend, args.record_bytes, args.s3_adapter)
     print("Installed incremental consumers passed; real AWS/IAM/TLS not exercised.")
 
 

@@ -138,7 +138,10 @@ ref; inspection and guarded `apply` are separate. Remote removal/retargeting nev
 blindly prunes tracking refs. `check` is read-only and returns failure for damage;
 `gc` is explicit. See the [CLI contract](docs/spec-next/cli.md) for all commands,
 JSON schemas, exit codes, runtime options, map capacity and safety guards. Existing
-module entry points and the examples below remain available.
+module entry points and the examples below remain available. The opt-in
+[installed CLI loopbacks](tests/README.md#installed-named-remote-cli-loopbacks-opt-in)
+exercise real OpenSSH and the separately installed S3 adapter, including split-venv
+setup; they do not establish real AWS/IAM/TLS coverage.
 
 ### Push and fetch between filesystem repositories
 

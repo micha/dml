@@ -211,6 +211,16 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
 
+  # These test-only executable wrappers use Unix shell shebangs and symlinks;
+  # this does not claim Windows or real OpenSSH/SDK loopback coverage in CI.
+  if host_machine.system() != 'windows'
+    test(
+      's3-loopback-support', python,
+      args: ['-B', files('tests/test_s3_loopback_support.py')],
+      timeout: replay_timeout,
+    )
+  endif
+
   test(
     'incremental-sync-s3', python,
     args: ['-B', files('tests/run_incremental_s3.py'), quint.full_path(),

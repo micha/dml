@@ -7,28 +7,6 @@ from contextlib import contextmanager
 import tracemalloc
 
 tracemalloc.start()
-if os.environ.get("DML_INCREMENTAL_SDK_URL"):
-    import boto3
-    from botocore.config import Config
-    from botocore.httpsession import URLLib3Session
-    from urllib.parse import urlsplit
-    original_client, original_send = boto3.client, URLLib3Session.send
-    url = os.environ["DML_INCREMENTAL_SDK_URL"]
-    def local_client(service, **kwargs):
-        if service != "s3":
-            raise RuntimeError("fixture only permits S3")
-        config = kwargs.pop("config")
-        if not config.ignore_configured_endpoint_urls:
-            raise RuntimeError("configured endpoints must be disabled")
-        config = config.merge(Config(s3={"addressing_style": "path"}, proxies={}))
-        return original_client(service, **kwargs, config=config, endpoint_url=url,
-                               aws_access_key_id="fixture-key", aws_secret_access_key="fixture-secret")
-    def local_send(session, request):
-        if urlsplit(request.url).netloc != urlsplit(url).netloc:
-            raise RuntimeError("fixture forbids SDK egress")
-        return original_send(session, request)
-    boto3.client, URLLib3Session.send = local_client, local_send
-
 from daggerml import incremental_sync as app
 
 records = []
