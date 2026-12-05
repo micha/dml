@@ -184,6 +184,7 @@ if get_option('quint_tests')
 
   adapter_testrepo = executable('dml-remote-testrepo', 'tests/remote_adapter_launcher.c', install: false)
   adapter_testcas = executable('dml-remote-testcas', 'tests/remote_adapter_launcher.c', install: false)
+  adapter_testnative = executable('dml-remote-testnative', 'tests/remote_adapter_launcher.c', install: false)
   cli_ssh = executable('cli-ssh', 'tests/cli_ssh_launcher.c', install: false)
   test(
     'cli-workflow', python,
@@ -200,6 +201,27 @@ if get_option('quint_tests')
     args: ['-B', files('tests/run_remote_adapter.py'), quint.full_path(),
            files('spec/remote_adapter_histories.qnt', 'spec/remote_adapter_rules.qnt'),
            '--testrepo-exe', adapter_testrepo, '--testcas-exe', adapter_testcas] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'remote-adapter-fixtures', python,
+    args: ['-B', files('tests/test_remote_adapter_fixture.py')],
+    timeout: replay_timeout,
+  )
+  test(
+    'remote-adapter-black-box', python,
+    args: ['-B', files('tests/test_remote_adapter_conformance.py'),
+           '--testrepo-exe', adapter_testrepo, '--testcas-exe', adapter_testcas,
+           '--testnative-exe', adapter_testnative],
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'remote-adapter-black-box-controls', python,
+    args: ['-B', files('tests/test_check_remote_adapter.py'), '--testcas-exe', adapter_testcas],
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,

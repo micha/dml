@@ -70,7 +70,13 @@ def atomic_json(path, value):
 
 def main():
     request = read_message()
-    if request.keys() != {"op", "protocol", "backend", "target", "runtime_options"} or request["op"] != "capabilities":
+    if (not isinstance(request, dict)
+            or request.keys() != {"op", "protocol", "backend", "target", "runtime_options"}
+            or request["op"] != "capabilities" or request["protocol"] != PROTOCOL
+            or request["backend"] not in ("testrepo", "testcas")
+            or not isinstance(request["target"], dict) or request["target"].keys() != {"directory"}
+            or not isinstance(request["target"]["directory"], str)
+            or not isinstance(request["runtime_options"], dict)):
         rejected("unsupported_profile")
         return 1
     backend = request["backend"]
@@ -105,7 +111,8 @@ def main():
         return {"exists": True, "size": file.stat().st_size,
                 "sha256": "0" * 64 if fault == "lying-head" else digest}
 
-    identity = sha256(encoded({"backend": backend, **request["target"]})).hexdigest()
+    identity = sha256(encoded({"backend": backend, **request["target"],
+                              **({"options": options} if fault == "runtime-identity" else {})})).hexdigest()
     features = (["head_batch"] if mode == "cas-store" else ["has_batch", "list_heads"])
     if options.get("batch") is False:
         features = [feature for feature in features if not feature.endswith("batch")]
@@ -136,13 +143,42 @@ def main():
         return 0
     elif fault == "crash-before":
         return 7
-    reply(caps)
+    if fault == "noncanonical":
+        sys.stdout.buffer.write(json.dumps({"ok": caps}, sort_keys=True).encode("ascii") + b"\n")
+        sys.stdout.buffer.flush()
+    else:
+        reply(caps)
 
     while True:
         request = read_message()
         log(request)
         op = request["op"]
+        # Reject invalid names before any filesystem access or payload transfer.
+        # Errors stay framed so a conforming client can still close the session.
+        try:
+            if mode == "cas-store":
+                if op in ("head", "get", "put_immutable"):
+                    path(request["key"])
+                elif op == "head_batch":
+                    keys = request["keys"]
+                    if not isinstance(keys, list) or not 0 < len(keys) <= BATCH_MAX:
+                        rejected("invalid_bounds")
+                        continue
+                    for key in keys:
+                        path(key)
+            elif op in ("has", "get", "put", "has_batch"):
+                if request["kind"] not in ("pieces", "manifests"):
+                    raise ValueError("bad fixture object kind")
+                digests = [row["digest"] for row in request["items"]] if op == "has_batch" else [request["digest"]]
+                if any(not isinstance(digest, str) or len(digest) != 64
+                       or any(char not in "0123456789abcdef" for char in digest) for digest in digests):
+                    raise ValueError("bad fixture digest")
+        except (KeyError, TypeError, ValueError):
+            rejected("invalid_argument")
+            continue
         if op == "close":
+            if fault == "close-eof":
+                return 0
             if fault == "close-error":
                 rejected("storage_error")
                 return 0
@@ -160,6 +196,8 @@ def main():
                     rejected("invalid_bounds")
                     continue
                 result = [head(key) for key in keys]
+                if fault == "reversed-batch":
+                    result.reverse()
                 reply(result[:-1] if fault == "short-batch" else result)
             elif op in ("get", "get_metadata"):
                 is_metadata = op == "get_metadata"
@@ -183,10 +221,16 @@ def main():
                 key = "metadata.json" if is_metadata else request["key"]
                 file = path(key)
                 file.parent.mkdir(parents=True, exist_ok=True)
-                with NamedTemporaryFile(dir=file.parent, delete=False) as out:
-                    temporary = Path(out.name)
-                    digest = sha256()
-                    copy_bytes(sys.stdin.buffer, out, request["size"], digest)
+                temporary = None
+                try:
+                    with NamedTemporaryFile(dir=file.parent, delete=False) as out:
+                        temporary = Path(out.name)
+                        digest = sha256()
+                        copy_bytes(sys.stdin.buffer, out, request["size"], digest)
+                except BaseException:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+                    raise
                 if not is_metadata and digest.hexdigest() != request["sha256"]:
                     temporary.unlink()
                     rejected("integrity_error")
@@ -199,6 +243,8 @@ def main():
                     rejected("write_rejected")
                     continue
                 accepted = metadata()[0] == request["expected_etag"] if is_metadata else not file.exists()
+                if (is_metadata and fault == "broken-cas") or (not is_metadata and fault == "immutable-overwrite"):
+                    accepted = True
                 if is_metadata and fault in ("cas-conflict", "conflict-close-nonzero"):
                     accepted = False
                 if accepted:
@@ -226,14 +272,25 @@ def main():
                           and (size is None or file.stat().st_size == size))
                 elif op == "put":
                     file.parent.mkdir(parents=True, exist_ok=True)
-                    with file.open("wb") as out:
-                        actual = sha256()
-                        copy_bytes(sys.stdin.buffer, out, size, actual)
-                    if actual.hexdigest() != digest:
-                        file.unlink()
-                        rejected("integrity_error")
-                    else:
-                        reply(None)
+                    temporary = None
+                    try:
+                        with NamedTemporaryFile(dir=file.parent, delete=False) as out:
+                            temporary = Path(out.name)
+                            actual = sha256()
+                            copy_bytes(sys.stdin.buffer, out, size, actual)
+                        if actual.hexdigest() != digest:
+                            rejected("integrity_error")
+                        elif file.exists():
+                            if file.read_bytes() != temporary.read_bytes():
+                                rejected("integrity_error")
+                            else:
+                                reply(None)
+                        else:
+                            os.link(temporary, file)
+                            reply(None)
+                    finally:
+                        if temporary is not None:
+                            temporary.unlink(missing_ok=True)
                 else:
                     if not file.exists():
                         rejected("not_found")
