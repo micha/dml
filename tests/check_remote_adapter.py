@@ -166,6 +166,12 @@ class Wire:
             self.process.kill()
         self.process.wait()
         self.timer.join()
+        if os.name == "nt":
+            # Popen is retained for the reaping audit (and may be retained by a
+            # failure traceback). Windows keeps its executable image locked
+            # until the waited process HANDLE is released, not merely exited.
+            # Close() marks subprocess.Handle closed, so later GC is safe.
+            self.process._handle.Close()
         for stream in (self.process.stdin, self.process.stdout):
             try:
                 stream.close()
