@@ -233,6 +233,12 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
 
+  test(
+    'wheel-audit-controls', python,
+    args: ['-B', files('tests/test_check_packaging.py')],
+    timeout: replay_timeout,
+  )
+
   # These test-only executable wrappers use Unix shell shebangs and symlinks;
   # this does not claim Windows or real OpenSSH/SDK loopback coverage in CI.
   if host_machine.system() != 'windows'

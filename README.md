@@ -34,7 +34,9 @@ scripts/check.sh
 ```
 
 This configures and compiles a debug build in `build/core-check/` without running
-tests. The CI matrix uses `--quint` to build and run the checks below.
+tests. The CI matrix uses `--quint` to build and run the checks below, alongside
+a separate [installed-wheel Packaging job](tests/README.md#installed-wheel-packaging)
+on each of the same four runners.
 
 ### Quint behavior checks
 
@@ -86,8 +88,11 @@ result survives collection even when publication is stale, and that a rejected
 import leaves no new objects or refs. The collection suite checks ref ordering,
 rollback, and exact persisted removals. Native checks exercise damaged repositories,
 allocation failures, and deletion failures. These checks run in CI on Linux
-(x86-64 and ARM64), macOS (ARM64), and Windows (x86-64). CI does not measure
-coverage or build a Python wheel.
+(x86-64 and ARM64), macOS (ARM64), and Windows (x86-64). CI also builds/audits the
+core and S3 adapter wheels and checks their isolated installed consumers in the
+parallel Packaging matrix. Its real SDK S3 loopback runs on Unix only; Windows
+still runs installed protocol, CLI and native/CAS conformance checks. CI does not
+measure coverage or establish real AWS/IAM/TLS coverage.
 
 ### Install the Python binding
 
@@ -113,6 +118,18 @@ files or historical `daggerml` application modules. The
 standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
 [Python contract](docs/spec-next/python.md) for supported operations and an example.
+
+To reproduce CI's wheel verification, install pip, the build tools above and
+[Quint 0.33.1](#quint-behavior-checks), then run:
+
+```sh
+python -B tests/check_packaging.py
+```
+
+It creates and removes two clean venvs outside the checkout and retains wheels,
+logs and reports in a new `build/packaging-logs/` directory. See
+[packaging checks and prerequisites](tests/README.md#installed-wheel-packaging),
+including MSYS2's `--no-build-isolation` option.
 
 ### Unified repository CLI
 
