@@ -59,8 +59,66 @@ The same runner accepts `--dml /absolute/venv/bin/dml` to exercise an installed
 console script. For an installed wheel, invoke it with that venv's Python and
 `PYTHONPATH` unset, supplying the built `lmdb_inventory`, `dml-remote-testrepo`,
 `dml-remote-testcas` and `cli-ssh` fixture paths as in the Meson test definition.
-The final gate is `scripts/check.sh --quint`; packaging additionally requires an
-isolated wheel build/install and checking that `Requires-Dist` is absent.
+The final gate is `scripts/check.sh --quint`; the parallel
+[Packaging matrix](#installed-wheel-packaging) repeats this workflow against the
+installed wheel.
+
+## Installed wheel packaging
+
+[`check_packaging.py`](check_packaging.py) is the separate CI Packaging job on
+Linux x86-64/ARM64, macOS ARM64 and Windows x86-64. It does not rerun the full C
+core suite. With pip, a C compiler, Python development headers, Meson/Ninja and
+[Quint 0.33.1](../README.md#quint-behavior-checks) available:
+
+```sh
+python -B tests/check_packaging.py
+# Existing log directories are not overwritten; select a new one for a rerun:
+python -B tests/check_packaging.py --log-dir build/packaging-rerun-logs
+```
+
+The runner accepts `--quint /absolute/path/to/quint`, or `--quint /path/to/node
+--quint-script /path/to/cli.js`; `DML_QUINT_SCRIPT` supplies the latter by default.
+It configures `build/packaging-check/` with `quint_tests=true` but compiles only
+`lmdb_inventory`, `dml-remote-testrepo`, `dml-remote-testcas`,
+`dml-remote-testnative` and `cli-ssh`. Wheel builds use pip's isolated build
+backends by default. For MSYS2 UCRT64, install its toolchain, Python/pip,
+Meson/Ninja, meson-python, setuptools, wheel and Node packages as listed in
+[CI](../.github/workflows/ci.yml), then pass `--no-build-isolation` to use those
+backends instead. Boto3 and its dependencies are still installed into a clean
+adapter venv, not supplied by the host.
+
+Checks run outside the checkout with `PYTHONPATH` unset:
+
+- Build both wheels and audit ZIP metadata/payload with
+  [`packaging_audit.py`](packaging_audit.py): core has **no `Requires-Dist`
+  headers**, its `dml` entry point and native extension, and no headers, static
+  libraries or tests; adapter declares bounded Boto3, not daggerml, and includes
+  its module and console entry point. `wheel-audit-controls` in the Quint Meson
+  gate runs [`test_check_packaging.py`](test_check_packaging.py) with synthetic
+  positive/negative wheels, including marked dependencies and payload leaks.
+- Venv A installs only the core wheel with `--no-deps`; imports must originate
+  there, Boto3 must be absent, and installed `dml --json version` must match
+  canonical installed package/library versions.
+- Venv B installs only the adapter and its dependencies; both adapter/Boto3
+  imports must originate there and daggerml must be absent. On **every OS**, the
+  installed executable rejects arguments, bad handshakes and invalid targets,
+  returns canonical capabilities using offline dummy credentials, and closes
+  with the exact frame, EOF and successful exit.
+- On **every OS**, A runs the complete installed `run_cli_workflow.py --dml`
+  histories with Quint verdicts, then `check_remote_adapter.py` through the
+  native/CAS fixture driver (single/two-target, batching/scalar fallback and the
+  opaque repository fixture). SSH is a portable executable fixture, not OpenSSH.
+- On Unix, A runs [`smoke_adapter_conformance_s3.py`](smoke_adapter_conformance_s3.py)
+  against B's installed adapter and the SigV4 HTTP loopback, requiring **25/25**
+  passing checks for both two-target and single-target arrangements. Windows
+  explicitly skips this check because its test wrappers need Unix shebangs and
+  symlinks; it still runs all portable installed checks above.
+
+Temporary venvs/workspaces are removed; wheels, command/stdout/stderr logs, CLI
+observations and Unix S3 reports are retained in the selected log directory. CI
+uploads these plus helper Meson logs even on failure. This provides neither
+coverage measurement nor real AWS, IAM, TLS or OpenSSH authentication evidence;
+large consumers and installed named-remote CLI loopbacks below remain opt-in.
 
 ## Named remotes
 
@@ -826,7 +884,7 @@ For the real installed S3 adapter, reuse the clean split environments above:
   --work /tmp/dml-adapter-conformance-evidence)
 ```
 
-This opt-in driver runs both target arrangements against the SigV4 conditional
+This driver (also run by the Unix Packaging jobs) checks both target arrangements against the SigV4 conditional
 HTTP fixture using the unmodified installed adapter in environment B, with
 `head_workers=4` and alternate `head_workers=2`. Add
 `--s3-endpoint-url http://127.0.0.1:PORT` to repeat against an external loopback

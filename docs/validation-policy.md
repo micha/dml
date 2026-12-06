@@ -9,7 +9,10 @@ branch. [Build and validation](../README.md#build-and-validation) owns commands;
 ## Current gate
 
 Run `scripts/check.sh --quint` on the final relevant sources. CI runs this gate
-on Linux, macOS, and Windows and retains Meson logs. It covers ref creation,
+on Linux, macOS, and Windows and retains Meson logs. A separate, parallel
+Packaging job on the same four runners builds and checks installed wheels; see
+[installed wheel packaging](../tests/README.md#installed-wheel-packaging). The Quint
+gate covers ref creation,
 atomic snapshot publication and rollback, caller-side conditional publication,
 binary commit transfer and the staged result round trip, read-only integrity and
 reachability checks, and explicit transactional garbage collection. It also runs
@@ -33,11 +36,16 @@ calls, and implementation-bound reuse.
 
 Without `--quint`, the command only compiles the C core; that does not validate
 runtime behavior. See [Quint behavior checks](../README.md#quint-behavior-checks)
-for tooling. The CI gate does not measure coverage or build the Python wheel.
-Opt-in installed large full-sync consumers and real OpenSSH/Boto3 loopback
-evidence are described in [full-sync validation](full-sync-validation.md) and
-[incremental-sync validation](incremental-sync-validation.md); these do not
-establish real AWS, IAM or TLS coverage.
+for tooling. CI does not measure coverage. The Packaging job audits both wheel
+contracts, checks separate core-only and adapter-only installations, and runs the
+installed CLI's Quint workflow and native/CAS adapter conformance on every OS.
+Real SDK S3 conformance runs against a test-only SigV4 HTTP loopback on Unix;
+Windows explicitly skips that Unix-wrapper check, not the portable installed
+checks. Neither this nor the opt-in installed large full-sync and real OpenSSH
+checks described in [full-sync validation](full-sync-validation.md) and
+[incremental-sync validation](incremental-sync-validation.md) establishes real
+AWS, IAM or TLS coverage. Packaging changes require both the final Quint gate
+and `tests/check_packaging.py`.
 
 The suites and coverage reports described at
 [`feasibility-complete`](https://github.com/micha/dml/tree/feasibility-complete)

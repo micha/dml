@@ -1,0 +1,117 @@
+"""Test-only wheel contract audit; no installed package or build dependencies."""
+
+import configparser
+from email import policy
+from email.parser import BytesParser
+from pathlib import PurePosixPath
+import re
+from zipfile import BadZipFile, ZipFile
+
+
+CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py"}
+CORE_SOURCE = re.compile(r"daggerml/[a-zA-Z_][a-zA-Z_0-9]*\.py\Z")
+NATIVE_CORE = re.compile(r"daggerml/core\.[^/]+\.(?:so|pyd)\Z")
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def _header(message, name):
+    values = message.get_all(name, [])
+    _require(len(values) == 1 and str(values[0]).strip(),
+             f"expected exactly one nonempty {name} header")
+    return str(values[0]).strip()
+
+
+def _normalized_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _adapter_requirement(requirement):
+    # Compare the two declared bounds without importing packaging or boto3.
+    match = re.fullmatch(r"boto3\s*(?:\(([^()]*)\)|([^()]*))", requirement.strip(), re.I)
+    if match is None:
+        return False
+    bounds = re.sub(r"\s+", "", match.group(1) if match.group(1) is not None else match.group(2))
+    return len(bounds.split(",")) == 2 and set(bounds.split(",")) == {">=1.35.69", "<2"}
+
+
+def audit_wheel(path, kind):
+    """Audit a core/adapter wheel, raising ValueError on a contract violation.
+
+    Payload boundaries reject test launchers, headers, static archives and SDKs
+    without freezing the set of legitimate daggerml Python modules. Returned
+    data is JSON-serializable for the packaging runner's evidence log.
+    """
+    _require(kind in {"core", "adapter"}, f"unknown wheel kind: {kind}")
+    expected_name = "daggerml" if kind == "core" else "dml-remote-s3"
+    script = "dml" if kind == "core" else "dml-remote-s3"
+    entry = "daggerml.cli:main" if kind == "core" else "dml_remote_s3:main"
+    try:
+        with ZipFile(path) as wheel:
+            names = wheel.namelist()
+            _require(len(names) == len(set(names)), "duplicate wheel archive member")
+            for name in names:
+                parts = PurePosixPath(name).parts
+                _require(name and not name.startswith("/") and "\\" not in name
+                         and all(part not in {"", ".", ".."} and ":" not in part
+                                 for part in name.rstrip("/").split("/")),
+                         f"unsafe wheel archive member: {name}")
+                _require(not name.lower().endswith((".h", ".a", ".lib", "_test.py"))
+                         and not any(part.lower() in {"test", "tests", "check_packaging.py", "packaging_audit.py"}
+                                     or part.lower().lstrip("_").startswith(("test_", "fault_"))
+                                     or part.lower().endswith("_fixture.py") for part in parts),
+                         f"development/test file in wheel: {name}")
+            files = {name for name in names if not name.endswith("/")}
+            metadata_paths = [name for name in files if re.fullmatch(r"[^/]+\.dist-info/METADATA", name)]
+            _require(len(metadata_paths) == 1, "expected exactly one wheel METADATA")
+            dist_info = metadata_paths[0].rsplit("/", 1)[0]
+            for required in ("METADATA", "WHEEL", "RECORD", "entry_points.txt"):
+                _require(f"{dist_info}/{required}" in files, f"missing wheel {required}")
+            metadata = BytesParser(policy=policy.compat32).parsebytes(wheel.read(metadata_paths[0]))
+            _require(not metadata.defects, "malformed wheel METADATA")
+            name = _header(metadata, "Name")
+            version = _header(metadata, "Version")
+            _require(_normalized_name(name) == expected_name, f"unexpected project name: {name}")
+            _require(dist_info == f"{expected_name.replace('-', '_')}-{version}.dist-info",
+                     "dist-info directory disagrees with project name/version")
+            _require(_header(metadata, "Requires-Python") == ">=3.10", "unexpected Requires-Python")
+            requirements = [str(value).strip() for value in metadata.get_all("Requires-Dist", [])]
+            if kind == "core":
+                # Even conditional, optional or empty headers violate zero runtime deps.
+                _require(not requirements, "core wheel must have no Requires-Dist headers")
+            else:
+                _require(len(requirements) == 1 and _adapter_requirement(requirements[0]),
+                         "adapter must depend only on boto3>=1.35.69,<2")
+            wheel_metadata = BytesParser(policy=policy.compat32).parsebytes(wheel.read(f"{dist_info}/WHEEL"))
+            _require(not wheel_metadata.defects, "malformed WHEEL metadata")
+            _require(_header(wheel_metadata, "Wheel-Version") == "1.0", "unexpected Wheel-Version")
+            _require(_header(wheel_metadata, "Root-Is-Purelib").lower() == ("false" if kind == "core" else "true"),
+                     "incorrect Root-Is-Purelib")
+            entries = configparser.ConfigParser(interpolation=None, strict=True)
+            entries.optionxform = str
+            try:
+                entries.read_string(wheel.read(f"{dist_info}/entry_points.txt").decode("utf-8"))
+            except (UnicodeError, configparser.Error) as error:
+                raise ValueError(f"malformed entry_points.txt: {error}") from error
+            _require(entries.has_section("console_scripts")
+                     and dict(entries.items("console_scripts")) == {script: entry},
+                     f"expected console script {script} = {entry}")
+            payload = {member for member in files if not member.startswith(dist_info + "/")}
+            if kind == "core":
+                extensions = {member for member in payload if NATIVE_CORE.fullmatch(member)}
+                _require(len(extensions) == 1, "expected exactly one compiled daggerml/core.* native extension")
+                sources = {member for member in payload if CORE_SOURCE.fullmatch(member)}
+                _require(CORE_REQUIRED <= sources, f"missing core runtime sources: {sorted(CORE_REQUIRED - sources)}")
+                expected_payload = sources | extensions
+            else:
+                expected_payload = {"dml_remote_s3.py"}
+            _require(payload == expected_payload,
+                     f"unexpected wheel payload: missing={sorted(expected_payload - payload)}, "
+                     f"extra={sorted(payload - expected_payload)}")
+            return {"kind": kind, "name": name, "version": version,
+                    "requires_dist": requirements, "files": sorted(files)}
+    except (BadZipFile, OSError, KeyError) as error:
+        raise ValueError(f"cannot audit wheel {path}: {error}") from error

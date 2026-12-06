@@ -1,0 +1,272 @@
+"""Build/audit wheels and check isolated installed consumers (no cloud account).
+
+All consumer processes run outside the checkout with PYTHONPATH unset. The two
+venvs deliberately cannot import each other's package. S3's real SDK loopback
+uses Unix-only test wrappers; portable installed protocol checks run everywhere.
+"""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from packaging_audit import audit_wheel
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
+           "dml-remote-testnative", "cli-ssh")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True, allow_nan=False).encode("ascii")
+
+
+class Checks:
+    def __init__(self, logs, work):
+        self.logs, self.work, self.sequence = logs, work, 0
+        self.env = dict(os.environ)
+        self.env.pop("PYTHONPATH", None)
+        self.env.pop("PYTHONHOME", None)
+        self.env.pop("VIRTUAL_ENV", None)
+        # A caller's unrelated active environment must not affect pip's target.
+        for key in ("PIP_TARGET", "PIP_PREFIX", "PIP_USER", "PIP_REQUIRE_VIRTUALENV"):
+            self.env.pop(key, None)
+
+    def run(self, label, command, *, cwd=None, env=None, input=None, expected=0, timeout=600):
+        self.sequence += 1
+        stem = self.logs / f"{self.sequence:02d}-{label}"
+        command = [str(part) for part in command]
+        print(f"[{label}] {subprocess.list2cmdline(command)}", flush=True)
+        stem.with_suffix(".command.json").write_text(json.dumps(command) + "\n", encoding="utf-8")
+        try:
+            result = subprocess.run(command, cwd=cwd or self.work, env=env or self.env,
+                                    input=input, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            stem.with_suffix(".stdout").write_bytes(error.stdout or b"")
+            stem.with_suffix(".stderr").write_bytes(error.stderr or b"")
+            raise
+        stem.with_suffix(".stdout").write_bytes(result.stdout)
+        stem.with_suffix(".stderr").write_bytes(result.stderr)
+        print(result.stdout.decode("utf-8", errors="replace"), end="", flush=True)
+        if result.stderr:
+            print(result.stderr.decode("utf-8", errors="replace"), end="", file=sys.stderr, flush=True)
+        require(result.returncode == expected,
+                f"{label}: exit {result.returncode}, expected {expected}; see {stem}.*")
+        return result
+
+    def venv(self, name):
+        directory = self.work / name
+        # MSYS2 need not provide ensurepip. Host pip's --python can bootstrap a
+        # clean venv without relying on ensurepip or exposing system packages.
+        self.run(name + "-create", [sys.executable, "-I", "-m", "venv", "--without-pip", directory])
+        candidates = [directory / part / executable for part in ("bin", "Scripts")
+                      for executable in ("python", "python.exe")]
+        python = next((path for path in candidates if path.is_file()), None)
+        require(python is not None, f"cannot locate venv interpreter in {directory}")
+        self.run(name + "-pip", [sys.executable, "-I", "-m", "pip", "--python", python,
+                                "install", "--disable-pip-version-check", "pip"])
+        return python
+
+    def script(self, python, name):
+        result = self.run(name + "-scripts-path", [python, "-I", "-c",
+                          "import sysconfig; print(sysconfig.get_path('scripts'))"])
+        directory = Path(os.fsdecode(result.stdout).strip())
+        # CPython/MSYS2 may use bin rather than Scripts, with or without .exe.
+        candidates = [directory / (name + suffix) for suffix in (".exe", "")]
+        script = next((path for path in candidates if path.is_file()), None)
+        require(script is not None, f"installed console script {name} not found in {directory}")
+        return script
+
+
+PROVENANCE = r'''
+import importlib
+from importlib import metadata
+import json
+from pathlib import Path
+import sys
+root = Path(sys.prefix).resolve()
+for name in sys.argv[1].split(','):
+    module = importlib.import_module(name)
+    path = Path(module.__file__).resolve()
+    if not path.is_relative_to(root):
+        raise RuntimeError(f'{name} imported outside venv: {path}')
+    print(json.dumps({'module': name, 'file': str(path), 'venv': str(root)}))
+missing = sys.argv[2]
+try:
+    importlib.import_module(missing)
+except ModuleNotFoundError as error:
+    if error.name != missing:
+        raise
+else:
+    raise RuntimeError(f'{missing} unexpectedly importable')
+if sys.argv[3] == 'core':
+    from daggerml import core
+    print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
+                     sort_keys=True, separators=(',', ':')))
+'''
+
+
+def protocol(checks, executable):
+    result = checks.run("adapter-unexpected-argument", [executable, "unexpected"], expected=2)
+    require(not result.stdout, "adapter argument rejection polluted protocol stdout")
+    target = {"bucket": "dml-packaging-fixture", "prefix": "packaging", "region": "us-east-1"}
+    for label, profile, selected, status in (
+        ("bad-handshake", "not-the-protocol", target, "unsupported_profile"),
+        ("invalid-target", "dml-remote-adapter-v1", {}, "invalid_argument"),
+    ):
+        request = {"op": "capabilities", "protocol": profile, "backend": "s3",
+                   "target": selected, "runtime_options": {}}
+        result = checks.run("adapter-" + label, [executable],
+                            input=canonical(request) + b"\n" + canonical({"op": "close"}) + b"\n")
+        require(result.stdout == canonical({"error": status}) + b"\n" + b'{"ok":null}\n',
+                f"adapter {label}: expected canonical rejection, close, then EOF")
+    # Client construction/service-model validation needs no network call. Fixed
+    # test credentials disable profile/instance-metadata discovery on every OS.
+    env = dict(checks.env)
+    for key in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
+        env.pop(key, None)
+    env.update(AWS_ACCESS_KEY_ID="fixture-key", AWS_SECRET_ACCESS_KEY="fixture-secret",
+               AWS_EC2_METADATA_DISABLED="true", AWS_CONFIG_FILE=os.devnull,
+               AWS_SHARED_CREDENTIALS_FILE=os.devnull)
+    request = {"op": "capabilities", "protocol": "dml-remote-adapter-v1", "backend": "s3",
+               "target": target, "runtime_options": {}}
+    result = checks.run("adapter-capabilities", [executable], env=env,
+                        input=canonical(request) + b"\n" + canonical({"op": "close"}) + b"\n")
+    caps = {"protocol": "dml-remote-adapter-v1", "mode": "cas-store", "checksum": "sha256",
+            "identity": sha256(canonical({"backend": "s3", **target})).hexdigest(),
+            "limits": {"object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256},
+            "features": ["head_batch"]}
+    require(result.stdout == canonical({"ok": caps}) + b"\n" + b'{"ok":null}\n',
+            "adapter capabilities: expected canonical capabilities, close, then EOF")
+    print("Installed adapter protocol: argument/rejection/capabilities/close/EOF checks passed", flush=True)
+
+
+def report_ok(path, *, count=None):
+    report = json.loads(path.read_text(encoding="utf-8"))
+    require(report.get("ok") is True and report.get("checks"), f"empty/rejected report: {path}")
+    require(all(row.get("status") == "passed" for row in report["checks"]), f"non-passing check: {path}")
+    if count is not None:
+        require(len(report["checks"]) == count, f"expected {count} checks in {path}")
+    return len(report["checks"])
+
+
+def installed_checks(checks, args, wheels):
+    core_python, adapter_python = checks.venv("core-venv"), checks.venv("adapter-venv")
+    checks.run("install-core", [core_python, "-I", "-m", "pip", "install", "--no-deps", wheels["core"]])
+    checks.run("install-adapter", [adapter_python, "-I", "-m", "pip", "install", wheels["adapter"]])
+    provenance = checks.run("core-provenance", [core_python, "-I", "-c", PROVENANCE,
+                                               "daggerml,daggerml.core", "boto3", "core"])
+    checks.run("adapter-provenance", [adapter_python, "-I", "-c", PROVENANCE,
+                                      "dml_remote_s3,boto3", "daggerml", "adapter"])
+    dml = checks.script(core_python, "dml")
+    adapter = checks.script(adapter_python, "dml-remote-s3")
+    version = checks.run("installed-dml-version", [dml, "--json", "version"])
+    require(version.stdout == provenance.stdout.splitlines()[-1] + b"\n",
+            "installed dml version differs from canonical installed core/package versions")
+    protocol(checks, adapter)
+
+    suffix = ".exe" if os.name == "nt" else ""
+    helper = {name: args.build_dir / (name + suffix) for name in HELPERS}
+    for name, path in helper.items():
+        require(path.is_file(), f"missing compiled helper {name}: {path}")
+    quint = [args.quint]
+    extra = ["--quint-script", args.quint_script] if args.quint_script else []
+    checks.run("installed-cli-workflow", [core_python, "-EB", ROOT / "tests/run_cli_workflow.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/cli_workflow_histories.qnt",
+               ROOT / "spec/cli_workflow_rules.qnt", "--testrepo-exe", helper["dml-remote-testrepo"],
+               "--testcas-exe", helper["dml-remote-testcas"], "--ssh-exe", helper["cli-ssh"],
+               "--dml", dml, "--evidence", checks.logs / "cli-observations.json", *extra])
+    # This driver invokes check_remote_adapter.py from the core venv against
+    # native repository and CAS fixtures, single/two-target and scalar fallback.
+    checks.run("installed-native-cas-conformance", [core_python, "-EB",
+               ROOT / "tests/test_remote_adapter_conformance.py",
+               "--testrepo-exe", helper["dml-remote-testrepo"],
+               "--testcas-exe", helper["dml-remote-testcas"],
+               "--testnative-exe", helper["dml-remote-testnative"]])
+    if os.name == "nt":
+        print("SKIP real SDK S3 loopback: test wrappers require Unix shebangs/symlinks; "
+              "Windows installed adapter protocol, CLI and native/CAS checks ran above.", flush=True)
+        return {"s3_loopback": "skipped (Unix-only test wrappers)"}
+    evidence = checks.work / "s3-evidence"
+    try:
+        checks.run("installed-s3-loopback", [core_python, "-EB", ROOT / "tests/smoke_adapter_conformance_s3.py",
+                   "--s3-adapter", adapter, "--work", evidence], timeout=900)
+    finally:
+        if evidence.exists():
+            shutil.copytree(evidence, checks.logs / "s3-evidence", dirs_exist_ok=True)
+    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=25)
+              for label in ("two-target", "single-target")}
+    return {"s3_loopback": counts}
+
+
+def run(args, work):
+    require(not work.resolve().is_relative_to(ROOT), "consumer workspace must be outside checkout")
+    checks = Checks(args.log_dir, work)
+    quint_command = [args.quint, args.quint_script] if args.quint_script else [args.quint]
+    version = checks.run("quint-version", [*quint_command, "--version"])
+    require(version.stdout.strip() == b"0.33.1", "packaging verification requires Quint 0.33.1")
+    wheels_dir = args.log_dir / "wheels"
+    wheels_dir.mkdir()
+    wheels = {}
+    for kind, source, pattern in (("core", ROOT, "daggerml-*.whl"),
+                                  ("adapter", ROOT / "adapters/dml-remote-s3", "dml_remote_s3-*.whl")):
+        command = [sys.executable, "-I", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", wheels_dir]
+        if args.no_build_isolation:
+            command.append("--no-build-isolation")
+        checks.run("build-" + kind, [*command, source], timeout=900)
+        matches = list(wheels_dir.glob(pattern))
+        require(len(matches) == 1, f"expected exactly one {kind} wheel, found {matches}")
+        wheels[kind] = matches[0]
+    audits = {kind: audit_wheel(path, kind) for kind, path in wheels.items()}
+    (args.log_dir / "wheel-audits.json").write_text(json.dumps(audits, indent=2) + "\n", encoding="utf-8")
+    print("Both wheel audits passed", flush=True)
+
+    setup = ["meson", "setup", args.build_dir, ROOT, "--buildtype=debug", "-Dquint_tests=true"]
+    if (args.build_dir / "meson-private/coredata.dat").is_file():
+        setup.append("--reconfigure")
+    setup.append("-Dquint_script=" + (str(args.quint_script) if args.quint_script else ""))
+    helper_env = {**checks.env, "PATH": str(args.quint.parent) + os.pathsep + checks.env.get("PATH", "")}
+    checks.run("configure-helpers", setup, env=helper_env)
+    checks.run("compile-five-helpers", ["meson", "compile", "-C", args.build_dir, *HELPERS], env=helper_env)
+    results = installed_checks(checks, args, wheels)
+    (args.log_dir / "result.json").write_text(json.dumps({"ok": True, "platform": sys.platform, **results}, indent=2) + "\n",
+                                             encoding="utf-8")
+    print("Installed wheel packaging verification passed (no real AWS/IAM/TLS coverage).", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build/packaging-check")
+    parser.add_argument("--log-dir", type=Path, default=ROOT / "build/packaging-logs",
+                        help="new directory for wheels, subprocess logs and reports")
+    parser.add_argument("--quint", type=Path, help="Quint executable, or Node with --quint-script")
+    parser.add_argument("--quint-script", type=Path, default=os.environ.get("DML_QUINT_SCRIPT") or None)
+    parser.add_argument("--no-build-isolation", action="store_true", help="use preinstalled wheel build backends")
+    args = parser.parse_args()
+    if args.quint_script:
+        args.quint_script = args.quint_script.absolute()
+    if args.quint is None:
+        executable = shutil.which("node" if args.quint_script else "quint")
+        require(executable is not None, "install Quint 0.33.1 (or supply --quint/--quint-script)")
+        args.quint = Path(executable)
+    args.quint = args.quint.absolute()
+    args.build_dir, args.log_dir = args.build_dir.absolute(), args.log_dir.absolute()
+    args.log_dir.mkdir(parents=True, exist_ok=False)
+    # Even if TMPDIR points into this checkout, never consume from that tree.
+    with TemporaryDirectory(prefix="dml-installed-packaging-") as temporary:
+        run(args, Path(temporary))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
