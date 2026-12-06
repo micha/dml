@@ -157,6 +157,11 @@ class AdapterTests(unittest.TestCase):
         for status in (409, 412):
             self.client.error = ServiceError(status)
             self.assertEqual(self.remote.put("pieces/abc", len(body), digest, BytesIO(body)), {"created": False})
+        for code in ("NoSuchKey", "NoSuchBucket"):
+            self.client.error = ServiceError(404, code)
+            self.assert_status("transport_error",
+                               lambda: self.remote.put("pieces/abc", len(body), digest, BytesIO(body)))
+        self.client.error = None
         count = len(self.client.calls)
         self.assert_status("integrity_error", lambda: self.remote.put("pieces/abc", len(body), "0" * 64, BytesIO(body)))
         self.assert_status("integrity_error", lambda: self.remote.put("pieces/abc", len(body), digest, BytesIO(body[:-1])))
@@ -171,11 +176,22 @@ class AdapterTests(unittest.TestCase):
         for status in (409, 412):
             self.client.error = ServiceError(status)
             self.assertEqual(self.remote.put("metadata.json", 2, None, BytesIO(b"{}"), metadata=True), {"published": False})
-        for error, status in ((ServiceError(403), "write_rejected"), (ServiceError(500), "outcome_unknown"),
-                              (ServiceError(412, retries=1), "outcome_unknown"), (ConnectionResetError(), "outcome_unknown")):
+        self.client.error = ServiceError(404, "NoSuchKey")
+        self.assertEqual(self.remote.put("metadata.json", 2, None, BytesIO(b"{}"), '"old-version"', True), {"published": False})
+        for expected, error, status in (
+            (None, ServiceError(403), "write_rejected"),
+            (None, ServiceError(404, "NoSuchKey"), "write_rejected"),
+            (None, ServiceError(404, "NoSuchBucket"), "write_rejected"),
+            ('"old-version"', ServiceError(404, "NoSuchBucket"), "write_rejected"),
+            ('"old-version"', ServiceError(404, "Other"), "write_rejected"),
+            ('"old-version"', ServiceError(404, "NoSuchKey", retries=1), "outcome_unknown"),
+            (None, ServiceError(500), "outcome_unknown"),
+            (None, ServiceError(412, retries=1), "outcome_unknown"),
+            (None, ConnectionResetError(), "outcome_unknown"),
+        ):
             self.client.error = error
             before = len(self.client.calls)
-            self.assert_status(status, lambda: self.remote.put("metadata.json", 2, None, BytesIO(b"{}"), metadata=True))
+            self.assert_status(status, lambda: self.remote.put("metadata.json", 2, None, BytesIO(b"{}"), expected, True))
             self.assertEqual(len(self.client.calls), before + 1)
 
     def test_get_streaming_exact_bytes_metadata_etag(self):

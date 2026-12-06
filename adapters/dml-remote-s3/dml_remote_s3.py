@@ -256,8 +256,16 @@ class S3Store:
                     ChecksumSHA256=b64encode(actual.digest()).decode("ascii"), **condition)
             except (Exception, KeyboardInterrupt) as error:
                 response = getattr(error, "response", {})
-                if (_field(response, "ResponseMetadata", "HTTPStatusCode") in (409, 412)
-                        and _field(response, "ResponseMetadata", "RetryAttempts") in (None, 0)):
+                status = _field(response, "ResponseMetadata", "HTTPStatusCode")
+                retries = _field(response, "ResponseMetadata", "RetryAttempts")
+                # AWS S3 returns 404 NoSuchKey (not 412) when PutObject with
+                # If-Match targets an absent key; never conflate NoSuchBucket
+                # or IfNoneMatch 404s with a conditional conflict.
+                if retries in (None, 0) and (
+                    status in (409, 412)
+                    or (metadata and expected is not None and status == 404
+                        and _field(response, "Error", "Code") == "NoSuchKey")
+                ):
                     return {"published": False} if metadata else {"created": False}
                 raise failure(error, metadata) from error
             require(_field(response, "ResponseMetadata", "HTTPStatusCode") == 200

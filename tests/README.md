@@ -826,19 +826,18 @@ in either package, and this is not real AWS/IAM/TLS evidence.
 Local Linux/aarch64 validation used fresh CPython 3.13 split environments: A had
 only `daggerml` (no Boto3 or `Requires-Dist`), and B had `dml-remote-s3`/Boto3
 1.44.19 (no `daggerml`). Seven installed fixture arrangements, 12 rejection
-controls, four fixture regressions, 13 standalone adapter unit tests and the
-63-test `scripts/check.sh --quint` gate passed. Both real-adapter SigV4 loopback
-arrangements passed all 25 reported checks.
+controls, four fixture regressions, 13 standalone adapter unit tests, six
+loopback-support unit tests and the 63-test `scripts/check.sh --quint` gate
+passed. Both real-adapter SigV4 loopback arrangements passed all 25 reported
+checks, including AWS S3's HTTP 404 `NoSuchKey` response for `If-Match` against
+an absent `metadata.json`.
 
-Floci 2.6.0 was also run against both arrangements; neither passed this suite's
-strict conditional-store profile. At the absent-metadata/non-null-expectation
-probe it returned HTTP 404 `NoSuchKey` with zero retries, which the adapter
-correctly framed as `write_rejected`, rather than the profile's required
-`{"published":false}`. Actual failure reports were retained; the workflow layer
-and subsequent conformance cases were not exercised against Floci. Separate
-low-level probes observed successful required-absence creation and matching-ETag
-updates, plus HTTP 412 for stale existing-ETag and existing-key required-absence
-writes. Those observations do not turn the failed Floci suite into a pass.
+Floci 2.6.0 (`floci/floci@sha256:8e4febf54c41...`) also passed all 25 reported
+checks in both two-target and single-target arrangements after `dml-remote-s3`
+mapped unretried `404 NoSuchKey` on `IfMatch` metadata CAS writes to
+`{"published":false}`. This establishes end-to-end interoperability against that
+local emulator only, not emulator signature enforcement, wire byte accounting,
+fault injection or real AWS/IAM/TLS behavior.
 
 #### Earlier executable-adapter validation
 

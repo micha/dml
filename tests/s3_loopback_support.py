@@ -255,17 +255,28 @@ class Handler(BaseHTTPRequestHandler):
                         value = json.loads(path.read_bytes())
                         value["heads"]["unrelated"] = value["heads"]["review"]
                         replace_bytes(path, json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
-                    rejected = (self.wire["if_none"] == "*" and path.exists()) or (
-                        self.wire["if_match"] and (not path.exists() or
-                        self.wire["if_match"] != '"' + file_hash(path)[0] + '"'))
-                    status = 412 if rejected else 409 if metadata and take_fault("conflict") else 200
+                    if self.wire["if_match"] and not path.exists():
+                        status = 404
+                    elif (self.wire["if_none"] == "*" and path.exists()) or (
+                        self.wire["if_match"]
+                        and self.wire["if_match"] != '"' + file_hash(path)[0] + '"'
+                    ):
+                        status = 412
+                    elif metadata and take_fault("conflict"):
+                        status = 409
+                    else:
+                        status = 200
                     if status == 200:
                         temp.replace(path)
                         lost = (metadata and take_fault("lost_ack")) or (
                             "/pieces/" in key and take_fault("piece_ack"))
                 if status != 200:
-                    self.reply(status, (b"<Error><Code>PreconditionFailed</Code></Error>" if status == 412 else
-                                        b"<Error><Code>ConditionalRequestConflict</Code></Error>"))
+                    body = {
+                        404: b"<Error><Code>NoSuchKey</Code></Error>",
+                        412: b"<Error><Code>PreconditionFailed</Code></Error>",
+                        409: b"<Error><Code>ConditionalRequestConflict</Code></Error>",
+                    }[status]
+                    self.reply(status, body)
                 elif lost:
                     self.disconnect()
                 else:

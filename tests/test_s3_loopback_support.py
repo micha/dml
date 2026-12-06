@@ -141,6 +141,22 @@ class SupportTests(unittest.TestCase):
             self.assertEqual(fixture.wire_snapshot(server)[0]["status"], 412)
             self.assertFalse(list(stored.parent.glob(".winner-*")))
 
+    def test_if_match_on_absent_key_returns_404_nosuchkey(self):
+        with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
+            path = "/dml-full-fixture/repository/metadata.json"
+            body = b'{"absent":true}'
+            headers = signed_headers(server.server_port, path, body, omit=("if-none-match",),
+                                     changes={"If-Match": '"missing-etag"'})
+            headers.pop("If-None-Match")
+            status, payload = put(server, path, body, headers)
+            self.assertEqual(status, 404)
+            self.assertEqual(payload, b"<Error><Code>NoSuchKey</Code></Error>")
+            self.assertFalse((server.objects / "repository/metadata.json").exists())
+            row = fixture.wire_snapshot(server)[0]
+            self.assertEqual(row["status"], 404)
+            self.assertEqual(row["request_body_bytes"], len(body))
+            self.assertEqual(row["response_body_bytes"], len(payload))
+
     def test_wrapper_egress_violation_survives_caught_adapter_error(self):
         with TemporaryDirectory() as tmp:
             work = Path(tmp)
