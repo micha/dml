@@ -140,14 +140,18 @@ definite unretried recognized 4xx. Ambiguous writes report `outcome_unknown`.
 JSON/ETag validation, target-bound exact receipts and head enumeration. Before
 any staging PUT it checks **all** published heads and historical receipts, using
 verified manifests and a disposable SQLite dedup index with a 1-MiB page cache.
-Distinct piece HEADs are issued in groups of at most 256 (scalar fallback allowed).
+Distinct piece HEADs are issued in groups of at most `min(batch_max,256)`.
 The explicit manifest cache is rehashed locally and independently checked remotely.
 Every immutable PUT receives an independent full GET readback.
 
 Before metadata CAS the driver reconstructs complete old/candidate DMLL streams,
-checks remote availability/checksums even for locally reused records, and asks
-scratch native LMDB to validate closure, byte agreement and all-parent
-fast-forward. No native write transaction spans network I/O. One lost CAS permits
+then rechecks remote availability, exact size and full-object SHA-256 for every
+candidate and old-manifest piece, even for locally reused records. These final
+piece rechecks use `head_batch` in groups of at most `min(batch_max,256)`, with
+scalar HEAD fallback when batching is unavailable; manifest probes remain scalar.
+Missing or invalid published pieces MUST NOT be repaired by staging or publication.
+Scratch native LMDB validates closure, byte agreement and all-parent fast-forward.
+No native write transaction spans network I/O. One lost CAS permits
 one metadata reread for an exact historical receipt or stale-guard detection,
 never a hidden CAS retry. Lookup is metadata-only and requires the **entire** saved
 intent, even after head advancement or payload removal. These rules are shared by

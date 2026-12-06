@@ -22,9 +22,11 @@ from run_full_sync import seed
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 from s3_fixture import BUCKET, METADATA, PREFIX, REGION, ServiceError, Store
 
+LATE_MODES = tuple(f"publish-{closure}-{fault}" for closure in ("candidate", "old")
+                   for fault in ("missing", "corrupt", "wrong-size", "missing-checksum"))
 MODES = ("changed-shared", "same-tip", "missing-old", "corrupt-old", "missing-other-head", "missing-historical-manifest", "stale",
          "wrong-head-hash", "missing-head-checksum", "wrong-head-size", "metadata-race", "lost-ack",
-         "fetch-missing-source", "fetch-corrupt-source")
+         "fetch-missing-source", "fetch-corrupt-source", *LATE_MODES)
 
 
 class CountedBody(BytesIO):
@@ -49,6 +51,15 @@ class IncrementalStore(Store):
         self.preflight_sequence = 0
         self.head_requests = []
         self.manifest_reads = {}
+        self.batch_requests = []
+        self.scalar_piece_requests = []
+        self.injected = False
+        self.injected_key = ""
+        self.injected_snapshot = {}
+        self.injected_bodies = {}
+        self.injected_requests = 0
+        self.cached_rows = []
+        self.publish_payload_bytes = 0
 
     def path(self, key):
         if key == METADATA:
@@ -109,16 +120,86 @@ def observe(mode, directory):
     def endpoint(_target, _args, cache=None):
         remote = S3Endpoint(BUCKET, PREFIX, REGION, app.MAP_SIZE, cache, _client=store,
                             manifest_cache=directory / "manifest-cache")
-        original = remote.preflight
+        # Deliberately use multiple full groups and a short old-manifest tail.
+        remote.store.batch_max = 3
+        original_preflight, original_publish = remote.preflight, remote.publish
+        original_has, original_head, original_batch = remote.has, remote.store.head, remote.store.head_batch
+        publishing, manifest_probes, batch_depth = None, 0, 0
+
         def preflight(intent):
             store.preflight_sequence += 1
             before, store.phase = store.phase, f"preflight-{store.preflight_sequence}"
             try:
-                return original(intent)
+                return original_preflight(intent)
             finally:
                 store.phase = before
-        remote.preflight = preflight
-        yield remote
+
+        def publish(intent):
+            nonlocal publishing, manifest_probes
+            publishing, manifest_probes = intent, 0
+            before, store.phase = store.phase, "publish-load"
+            payload_before = sum(value for key, value in store.bodies.items() if not key.startswith("meta_"))
+            try:
+                return original_publish(intent)
+            finally:
+                if intent["operation_id"] == "changed":
+                    store.publish_payload_bytes = sum(value for key, value in store.bodies.items()
+                                                     if not key.startswith("meta_")) - payload_before
+                publishing, store.phase = None, before
+
+        def has(kind, digest, size=None):
+            nonlocal manifest_probes
+            if publishing is not None and kind == "manifests":
+                manifest_probes += 1
+                closure = "candidate" if manifest_probes == 1 else "old"
+                store.phase = f"publish-{publishing['operation_id']}-{closure}"
+                if publishing["operation_id"] == "changed" and mode.startswith(f"publish-{closure}-"):
+                    # _load has already assembled BOTH streams from warm local
+                    # bytes. Old-loop damage occurs after candidate rechecks.
+                    rows = list(manifest.rows()) if closure == "candidate" else list(old_manifest.rows())
+                    old_rows = dict(old_manifest.rows())
+                    fault_digest, _ = next(row for row in reversed(rows)
+                                           if closure == "old" or row[0] not in old_rows)
+                    key = f"{PREFIX}/pieces/{fault_digest}"
+                    fault = mode.removeprefix(f"publish-{closure}-")
+                    store.cached_rows = [piece for piece, length in manifest.rows()
+                                         if cache.has("pieces", piece, length)]
+                    if fault == "missing":
+                        store.path(key).unlink()
+                    elif fault == "corrupt":
+                        body = store.path(key).read_bytes()
+                        store.path(key).write_bytes(body[:-1] + bytes([body[-1] ^ 1]))
+                    else:
+                        store.head_faults[key] = {"wrong-size": "wrong-head-size",
+                                                  "missing-checksum": "missing-head-checksum"}[fault]
+                    store.injected, store.injected_key = True, key
+                    store.injected_snapshot = store.snapshot()
+                    store.injected_bodies = store.bodies.copy()
+                    store.injected_requests = len(store.requests)
+            return original_has(kind, digest, size)
+
+        def head(key):
+            if (publishing is not None and publishing["operation_id"] == "changed"
+                    and key.startswith("pieces/") and batch_depth == 0):
+                store.scalar_piece_requests.append(store.phase)
+            return original_head(key)
+
+        def head_batch(keys):
+            nonlocal batch_depth
+            store.batch_requests.append((store.phase, list(keys)))
+            batch_depth += 1
+            try:
+                return original_batch(keys)
+            finally:
+                batch_depth -= 1
+
+        remote.preflight, remote.publish, remote.has = preflight, publish, has
+        remote.store.head, remote.store.head_batch = head, head_batch
+        before_endpoint, store.phase = store.phase, "transfer"
+        try:
+            yield remote
+        finally:
+            store.phase = before_endpoint
 
     def state(name, selected, expected, operation, ref="review"):
         path = directory / name
@@ -197,7 +278,10 @@ def observe(mode, directory):
         before = store.snapshot()
         store.requests.clear()
         store.head_requests.clear()
+        store.batch_requests.clear()
+        store.scalar_piece_requests.clear()
         store.manifest_reads.clear()
+        store.publish_payload_bytes = 0
         store.bodies = dict.fromkeys(store.bodies, 0)
         status, root = invoke(lambda: app.resume(changed, args))
         native_unchanged = True
@@ -220,6 +304,9 @@ def observe(mode, directory):
                 preflights.setdefault(phase, []).append(key)
         preflight_duplicates = sum(len(keys) - len(set(keys)) for keys in preflights.values())
         preflight_heads = sum(len(keys) for keys in preflights.values())
+        candidate_batches = [keys for phase, keys in store.batch_requests if phase == "publish-changed-candidate"]
+        old_batches = [keys for phase, keys in store.batch_requests if phase == "publish-changed-old"]
+        post_injection = requests[store.injected_requests:] if store.injected else []
         metadata = json.loads(store.path(METADATA).read_bytes())
         pointer = metadata["heads"]["review"]["root"]
         lookup_status, lookup_payload = "", 0
@@ -250,7 +337,22 @@ def observe(mode, directory):
                 "heads": requests.count("head"), "preflightHeads": preflight_heads, "preflightDuplicates": preflight_duplicates,
                 "oldFrames": old_manifest.count, "newFrames": manifest.count,
                 "nestedStatus": nested_status, "lookupStatus": lookup_status, "lookupPayload": lookup_payload,
-                "tracking": tracking, "nativeUnchanged": native_unchanged}
+                "tracking": tracking, "nativeUnchanged": native_unchanged,
+                "candidateRows": [digest for digest, _ in manifest.rows()],
+                "oldRows": [digest for digest, _ in old_manifest.rows()],
+                "candidateBatches": [len(keys) for keys in candidate_batches],
+                "oldBatches": [len(keys) for keys in old_batches],
+                "candidateProbes": [key.rsplit("/", 1)[1] for keys in candidate_batches for key in keys],
+                "oldProbes": [key.rsplit("/", 1)[1] for keys in old_batches for key in keys],
+                "publishScalarPieces": len(store.scalar_piece_requests),
+                "publishPayloadBytes": store.publish_payload_bytes,
+                "injected": store.injected, "injectedDigest": store.injected_key.rsplit("/", 1)[-1],
+                "cachedRows": store.cached_rows,
+                "damagedUnchanged": not store.injected or store.injected_snapshot.get(store.path(store.injected_key).name)
+                                    == after.get(store.path(store.injected_key).name),
+                "postInjectionPuts": sum("_put_" in request for request in post_injection),
+                "postInjectionPayloadBytes": sum(body_counts[key] - store.injected_bodies[key]
+                                                 for key in body_counts if not key.startswith("meta_")) if store.injected else 0}
 
 
 def main():
