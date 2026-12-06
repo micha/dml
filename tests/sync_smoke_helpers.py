@@ -146,10 +146,10 @@ def publish(self,intent):
  if marker.exists(): marker.unlink();os._exit(0)
  return result
 incremental_sync.LocalEndpoint.publish=publish
-raise SystemExit(main(["serve",sys.argv[1]]))
+raise SystemExit(main(["--map-size",sys.argv[3],"serve",sys.argv[1]]))
 ''')
     import shlex
-    endpoint = shlex.join((sys.executable, "-IB", str(wrapper), str(peer), str(marker)))
+    endpoint = shlex.join((sys.executable, "-IB", str(wrapper), str(peer), str(marker), str(MAP)))
     authorized.write_text(f"restrict,command={ssh_quote(endpoint)} {member_pub}\n")
     server_config = work / "sshd_config"
     server_config.write_text(
