@@ -132,9 +132,11 @@ class ObjectStoreEndpoint:
                 # The disk index bounds resident memory. Adapters may parallelize
                 # these ordered bounded HEAD groups, never payload streams.
                 from .incremental_sync import batches
-                rows = index.execute("SELECT digest, size FROM pieces")
-                for group in batches(rows, self.batch_max):
-                    require(all(self.has_batch("pieces", group)), "missing published piece")
+                # A rejected partial scan must release its SQLite statement
+                # before closing/removing the index (including on Windows).
+                with closing(index.execute("SELECT digest, size FROM pieces")) as rows:
+                    for group in batches(rows, self.batch_max):
+                        require(all(self.has_batch("pieces", group)), "missing published piece")
 
     def inventory(self, digest):
         # S3 has no native receiver process. Its global immutable objects are
