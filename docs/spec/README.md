@@ -4,8 +4,11 @@
 
 This document owns navigation, implemented scope, and transfer entry-point
 compatibility policy. Technical contracts belong to the documents below.
+This `docs/spec/` suite is the canonical as-built specification.
 [Agreed direction](../design-decisions.md) and the
-[historical draft](../spec/overview.md) do not define implemented behavior.
+[historical archive](../archive/README.md), including the
+[earlier draft](../archive/spec/overview.md), do not define implemented behavior
+or current validation gates.
 
 ## Concept ownership
 
@@ -63,10 +66,11 @@ The embedded-client S3 replay bridge remains test-only and is not installed.
 
 The Gen1 `ssh_transfer`, `s3_transfer`, `_push_receipt`, Gen2 `full_sync`,
 `_sync_s3` and public `incremental_sync` module entry points are removed.
-DMLB APIs/formats, M1 whole-stream exports and native receipt profiles 1/2 are
-removed; complete DMLL imports, bounded record exports and profile-3 incremental
-receipts remain. Older saved state, remote layouts and receipt identities are
-not silently migrated. Start fresh operation state and use dedicated initialized
+DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
+imports, bounded record exports and DMLP version-1 incremental receipts remain.
+Only receipt format version 1 is accepted; no older development receipt format
+is a compatibility interface. Older saved state, remote layouts and receipt
+identities are not silently migrated. Start fresh operation state and use dedicated initialized
 repositories/empty authorized CAS prefixes; do not delete unrelated resources.
 
 ## Development policy

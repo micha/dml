@@ -4,7 +4,7 @@
 
 This document owns validation selection and reporting for the C consolidation
 branch. [Build and validation](../README.md#build-and-validation) owns commands;
-[the as-built specification](spec-next/README.md) owns technical contracts.
+[the as-built specification](spec/README.md) owns technical contracts.
 
 ## Current gate
 

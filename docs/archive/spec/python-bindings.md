@@ -11,11 +11,11 @@ Authority boundary:
 - This document is authoritative for Python API surface and Python-specific
   binding behavior.
 - For packed-record schemas, canonical encoding/hashing, keyspace, and
-  validation/error semantics, see `docs/spec/object-model.md`.
+  validation/error semantics, see `docs/archive/spec/object-model.md`.
 - For execution lifecycle and cache/retry behavior, see
-  `docs/spec/execution.md`.
-- For remote execution protocol, see `docs/spec/remotes.md`.
-- For CLI command contracts, see `docs/spec/cli.md`.
+  `docs/archive/spec/execution.md`.
+- For remote execution protocol, see `docs/archive/spec/remotes.md`.
+- For CLI command contracts, see `docs/archive/spec/cli.md`.
 
 ## 1. Scope
 
@@ -64,7 +64,7 @@ Implementation target:
 ## 3. Literal Lowering Rules
 
 - `dag.literal(<datum>)` lowers values into canonical datum/node structures per
-  `docs/spec/object-model.md` Section 7.2 and Section 7.3.
+  `docs/archive/spec/object-model.md` Section 7.2 and Section 7.3.
 - Passing an existing `NodeHandle` to `literal` is a no-op.
 - Collections lower recursively (post-order) through internal builtin
   constructors.
@@ -79,10 +79,10 @@ Lowering examples:
 ## 4. Async Call Semantics
 
 - `dag.call(...)` follows the execution lifecycle in
-  `docs/spec/execution.md` Section 1 and returns an
+  `docs/archive/spec/execution.md` Section 1 and returns an
   `ExecutionHandle`.
 - `wait()` yields a DAG id on success.
-- Success/failure record writes follow `docs/spec/object-model.md` Section 7.4.
+- Success/failure record writes follow `docs/archive/spec/object-model.md` Section 7.4.
 - On failure, bindings raise a Python exception.
 - Default behavior reuses exec pinned in active index commit.
 - `cache=False` forces a new attempt.

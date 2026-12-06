@@ -10,8 +10,8 @@ wire protocol, process lifecycle and shared CAS-store validation.
 [Native transfer](transfer.md#disk-backed-full-closure-transfer)
 owns complete DMLL validation, bounded record export and atomic publication;
 [repositories](repository.md) owns native objects, retention and GC.
-DMLB, whole-stream M1 export APIs and their remote commands/receipt profiles
-are not supported. There is no format or saved-state migration promise.
+DMLB, whole-stream M1 export APIs and their remote commands are not supported.
+There is no format or saved-state migration promise.
 The former private `_incremental_s3` embedded-client bridge is test-only, not an
 installed alternative to executable S3 adapters.
 
@@ -30,7 +30,8 @@ new-process resume and ambiguous acknowledgments:
 - State requires the incremental profile and a DMLM **version 2** manifest.
   Full-sync state, capabilities, completion scopes and layouts are not migrated
   or reinterpreted. Unsupported capabilities/layouts reject before staging.
-- Repository-mode push uses native **receipt profile 3**; profiles 1 and 2 reject. The receipt binds the original head, expectation,
+- Repository-mode push uses native **DMLP receipt version 1**; every other
+  version byte rejects. The receipt binds the original head, expectation,
   root and exact complete DMLL SHA-256; the sealed application intent additionally
   binds profile, canonical manifest digest and original endpoint.
 - Missing-record negotiation works across different selected streams and across

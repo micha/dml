@@ -30,8 +30,8 @@ for scratch, validation and resource rules shared by every variant.
 There is no native whole-closure exporter. Callers select a source snapshot,
 traverse dependencies, and assemble complete DMLL streams from individual
 [record exports](#native-incremental-inventory-and-receipt-isolation). DMLB and
-its buffer-based import/export APIs, the former M1 whole-stream exporters, and
-receipt profiles 1 and 2 are removed, not compatibility interfaces.
+its buffer-based import/export APIs and the former M1 whole-stream exporters
+are removed, not compatibility interfaces.
 
 ### Atomic staging
 
@@ -60,12 +60,12 @@ committed objects or refs; success changes only the named head and needed object
 ### Receipted guarded publication
 
 `dml_repo_import_incremental_file_expected_receipt()` adds a durable **DMLP
-profile-3** acknowledgment. The caller chooses a fresh repository-global
+version-1** acknowledgment. The caller chooses a fresh repository-global
 `operation_id` satisfying the ordinary name profile. This namespace is separate
 from refs and application-local recorded-scale receipts.
 
 - The receiver MUST validate the complete stream before its write transaction.
-  Intent binds profile 3, destination head, exact expected tip or absence,
+  Intent binds DMLP version 1, destination head, exact expected tip or absence,
   selected root ID, and SHA-256 of **all DMLL bytes**, including frame order.
 - For an unused ID, ordinary publication guards apply. Objects, head and receipt
   MUST commit atomically. An explicit valid same-tip push records only a receipt.
@@ -176,8 +176,10 @@ Successful close is not fsync durability or transfer completion. The application
 owns dependency traversal, strong-hash/size verification, durable staging and
 complete-stream assembly. Native storage has no inventory/progress table, thin
 importer or additional GC root. Tracking receive uses complete DMLL without receipts.
-Only profile 3 is accepted; retained profile-1/2 rows are malformed metadata, not
-migrated acknowledgments.
+Only DMLP version 1 is accepted. Any other version byte, including 0, 2 and 3,
+is malformed metadata, not a migrated acknowledgment. Lookup/import and
+collection reject it, while integrity checks report an invalid entry, as
+specified by [receipt metadata](repository.md#push-receipt-metadata).
 
 ### DMLL v1 format and limits
 

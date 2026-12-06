@@ -1,10 +1,10 @@
 # DML
 
 DML currently provides a C library for content-addressed data and history in a local
-transactional repository, with [binary commit transfer](docs/spec-next/transfer.md)
-and an optional [Python core binding](docs/spec-next/python.md) with a
-[unified `dml` CLI](docs/spec-next/cli.md).
-See the [as-built specification](docs/spec-next/README.md)
+transactional repository, with [binary commit transfer](docs/spec/transfer.md)
+and an optional [Python core binding](docs/spec/python.md) with a
+[unified `dml` CLI](docs/spec/cli.md).
+See the [as-built specification](docs/spec/README.md)
 for the implemented contracts and [architecture](docs/architecture.md) for the module
 boundaries.
 
@@ -76,9 +76,9 @@ Quint modules live in [`spec/`](spec/). The [shared trace interpreter](tests/REA
 replays one core function per native request. Ref and Python boundary replay use
 public `daggerml.core`; the other core replay suites use a private test binding.
 Quint checks observations against the contracts for
-[Python handles and errors](docs/spec-next/python.md#handles-and-errors),
-[refs](docs/spec-next/repository.md#refs), [transfer](docs/spec-next/transfer.md),
-and [garbage collection](docs/spec-next/repository.md#explicit-garbage-collection).
+[Python handles and errors](docs/spec/python.md#handles-and-errors),
+[refs](docs/spec/repository.md#refs), [transfer](docs/spec/transfer.md),
+and [garbage collection](docs/spec/repository.md#explicit-garbage-collection).
 Reopened read transactions and independent LMDB scans check snapshot publication,
 rollback, datum readback from imported history, and recording, transferring back,
 conditionally publishing a caller's result, and guarded staging-ref release.
@@ -108,14 +108,14 @@ python -c 'from daggerml import core; print(core.TXN_READ)'
 The wheel targets the CPython ABI and platform used to build it. It includes
 [fixed versioned built-ins](docs/internal-builtins.md) and
 [implementation-bound call scopes](docs/implementation-bound-calls.md), the
-[unified `dml` CLI](docs/spec-next/cli.md) for filesystem, restricted SSH and
+[unified `dml` CLI](docs/spec/cli.md) for filesystem, restricted SSH and
 executable-adapter incremental sync. Daggerml has zero third-party runtime
 dependencies; non-filesystem/non-SSH incremental backends are separately installed
 `dml-remote-BACKEND` executables on trusted PATH. The wheel contains no C development
 files or historical `daggerml` application modules. The
 standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
-[Python contract](docs/spec-next/python.md) for supported operations and an example.
+[Python contract](docs/spec/python.md) for supported operations and an example.
 
 To reproduce CI's wheel verification, install pip, the build tools above and
 [Quint 0.33.1](#quint-behavior-checks), then run:
@@ -151,7 +151,7 @@ dml lookup --state ./push-state
 Push retains state for explicit resume/lookup. Fetch updates only a local tracking
 ref; inspection and guarded `apply` are separate. Remote removal/retargeting never
 blindly prunes tracking refs. `check` is read-only and returns failure for damage;
-`gc` is explicit. See the [CLI contract](docs/spec-next/cli.md) for all commands,
+`gc` is explicit. See the [CLI contract](docs/spec/cli.md) for all commands,
 JSON schemas, exit codes, runtime options, map capacity and safety guards.
 `dml` is the sole public sync CLI; legacy transfer modules/formats are removed.
 The opt-in
@@ -181,15 +181,15 @@ dml -R ./receiver fetch origin review --source-id "$source_id" --expected absent
 `prepare` is offline. Keep state after `outcome_unknown`; use historical `lookup`,
 not a changed guard or new operation ID. A missing receipt does not prove failure.
 Use `--map-size BYTES` for sufficient local LMDB capacity; there is no automatic
-growth. The [incremental contract](docs/spec-next/incremental-sync.md) owns state,
+growth. The [incremental contract](docs/spec/incremental-sync.md) owns state,
 manifest bounds, resource qualifications and publication safety.
 
 For SSH, configure a remote with `--backend ssh --host dml-peer` and install the
-[restricted fixed-repository endpoint](docs/spec-next/incremental-sync.md#restricted-openssh-deployment-informative).
+[restricted fixed-repository endpoint](docs/spec/incremental-sync.md#restricted-openssh-deployment-informative).
 For S3, separately install `dml-remote-s3` on trusted PATH and configure a remote
 with `--backend s3 --bucket BUCKET --prefix PREFIX --region REGION`. Use only an
 authorized dedicated initially empty prefix in an existing general-purpose
-bucket. Follow the [S3 IAM/deployment rules](docs/spec-next/remote-adapters.md#s3-deployment-and-limits).
+bucket. Follow the [S3 IAM/deployment rules](docs/spec/remote-adapters.md#s3-deployment-and-limits).
 Daggerml has no SDK dependency. Optional `--manifest-cache PATH` caches verified
 CAS publication-control manifests. Missing-only record payload is not constant
 or sublinear inventory/control work. See [validation evidence](docs/incremental-sync-validation.md)
@@ -206,7 +206,7 @@ dml -R ./receiver apply origin review reviewed --inspected "$inspected" --expect
 ```
 
 A racing fetch/head update invalidates either expectation; apply never chooses
-a replacement or retries. See [guarded local apply](docs/spec-next/transfer.md#guarded-local-apply).
+a replacement or retries. See [guarded local apply](docs/spec/transfer.md#guarded-local-apply).
 
 ### Record two composed calls in Python
 
@@ -482,7 +482,7 @@ python examples/recorded_calls.py inspect ./path-origin
 ```
 
 The retry returns the same result ID without writing again. See the
-[tracked scale contract](docs/spec-next/recorded-scale-transfer.md) for the
+[tracked scale contract](docs/spec/recorded-scale-transfer.md) for the
 shared guards and how this differs from SSH and explicit bundle files.
 
 #### Hand off a saved scale request over SSH
@@ -490,7 +490,7 @@ shared guards and how this differs from SSH and explicit bundle files.
 Use the Python package built from this checkout and its
 `examples/recorded_calls.py` on both machines. On the worker, initialize a fresh
 repository from a local shell; use its absolute path when setting up the
-[restricted endpoint](docs/spec-next/incremental-sync.md#restricted-openssh-deployment-informative),
+[restricted endpoint](docs/spec/incremental-sync.md#restricted-openssh-deployment-informative),
 which needs read and write access to the repository:
 
 ```sh
@@ -547,7 +547,7 @@ Publication checks current `main` against the saved expectation and rechecks the
 exact plan, tracked tip, and lineage. Publication consumes
 `pending` and leaves tracking in place. A same-valued result for the other
 request version cannot substitute. See the
-[tracked scale contract](docs/spec-next/recorded-scale-transfer.md)
+[tracked scale contract](docs/spec/recorded-scale-transfer.md)
 for guards and retention, and the [loopback smoke](tests/README.md#installed-named-remote-cli-loopbacks-opt-in)
 for a private end-to-end test without deploying a service.
 
@@ -570,7 +570,7 @@ without writing, even if the plan pin has been reused and `main` and tracking
 have moved. It does not tell you what `main` currently points to. If the first
 attempt did not commit, the original guards still apply. This acknowledges
 local publication only, not an SSH push with an unknown outcome. See the
-[tracked receipt contract](docs/spec-next/recorded-scale-transfer.md#tracked-scale-publication-receipts).
+[tracked receipt contract](docs/spec/recorded-scale-transfer.md#tracked-scale-publication-receipts).
 
 #### Abandon a scale request without publishing
 
@@ -1068,8 +1068,8 @@ The archive includes the pinned vendor libraries. The
 [provenance handoff](examples/provenance_handoff.c) below uses only the installed
 public API; its caller-side helper assembles native record streams rather than
 using a whole-stream exporter. Diagnose without mutation using the
-[read-only integrity API](docs/spec-next/repository.md#snapshot-integrity-and-reachability);
-[garbage collection](docs/spec-next/repository.md#explicit-garbage-collection) is explicit.
+[read-only integrity API](docs/spec/repository.md#snapshot-integrity-and-reachability);
+[garbage collection](docs/spec/repository.md#explicit-garbage-collection) is explicit.
 
 ### Three-process provenance handoff
 
@@ -1119,7 +1119,7 @@ operation or changing refs:
 
 The source view reports why a staged result is blocked or whether it passes
 publication checks in the current snapshot. See the
-[inspection semantics](docs/spec-next/transfer.md#inspect-a-committed-checkpoint).
+[inspection semantics](docs/spec/transfer.md#inspect-a-committed-checkpoint).
 
 These are committed repository checkpoints, not arbitrary crash recovery or
 idempotent retries of the entire workflow. Bundle paths are regular binary files.

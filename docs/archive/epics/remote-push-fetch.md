@@ -2,7 +2,7 @@
 
 **Status: Historical Gen1 delivery record; those commands/APIs are removed.**
 This is not a current API or validation contract. Current workflows use
-[incremental sync](../spec-next/incremental-sync.md) and the [unified CLI](../spec-next/cli.md).
+[incremental sync](../../spec/incremental-sync.md) and the [unified CLI](../../spec/cli.md).
 The original [SSH contract](https://github.com/micha/dml/blob/bd62e40/docs/spec-next/ssh-transfer.md),
 [S3 contract](https://github.com/micha/dml/blob/bd62e40/docs/spec-next/s3-transfer.md), and
 [filesystem example](https://github.com/micha/dml/blob/bd62e40/README.md#push-and-fetch-between-filesystem-repositories)
@@ -36,7 +36,7 @@ conditional import and publication in one destination write transaction.
   no-op; it does not bypass the expectation check.
 - **Fetch:** Update only the tracking ref for the selected remote and ref. If
   the source ref is missing, report that without deleting local state.
-  The [tracking namespace](../spec-next/repository.md#tracking-refs) is separate
+  The [tracking namespace](../../spec/repository.md#tracking-refs) is separate
   from heads. A matching expectation permits remote rewinds and divergence.
 
 The receiving DML core owns repository checks and publication. Transport moves
@@ -46,13 +46,13 @@ its sender or transfer resources referenced by URI.
 
 ## Delivery and evidence
 
-1. **Model conditional receive (done).** Use [Quint/TLC](../validation-policy.md#design-with-tlc-validate-implementation-with-replay)
+1. **Model conditional receive (done).** Use [Quint/TLC](../../validation-policy.md#design-with-tlc-validate-implementation-with-replay)
    to model source selection, competing writers, rejected updates, and collection
    around the publication boundary. Include two divergent pushes with the same
    expected tip: at most one publishes, and the loser leaves no new objects.
 2. **Replay the filesystem round trip (done).** Core replay and native tests
    exercise atomic receive and malformed bundles. The separate
-   [filesystem workflow](../../tests/README.md#process-integration) covers create,
+   [filesystem workflow](../../../tests/README.md#process-integration) covers create,
    fast-forward through a non-first parent, same tip, divergence, rewind, stale
    expectations in both directions, and missing source refs. It reopens the
    receiver to verify unchanged local heads and that fetched history survives
@@ -62,7 +62,7 @@ its sender or transfer resources referenced by URI.
    request (no destination mutation) from a lost reply after publication (the
    client reports outcome unknown). Reading the current tip cannot establish
    whether that particular push committed.
-4. **Apply an inspected tip locally (done).** [Guarded local apply](../spec-next/transfer.md#guarded-local-apply)
+4. **Apply an inspected tip locally (done).** [Guarded local apply](../../spec/transfer.md#guarded-local-apply)
    checks both inspected IDs and advances only the named local head. The
    process workflow does not require the remote after fetch.
 5. **Publish bundles directly to AWS S3 (done).** The [S3 contract](https://github.com/micha/dml/blob/bd62e40/docs/spec-next/s3-transfer.md)
@@ -77,7 +77,7 @@ its sender or transfer resources referenced by URI.
 
 ## Design evidence
 
-The [Quint model](../../spec/remote_push_fetch_design.qnt) bounds the problem
+The [Quint model](../../../spec/remote_push_fetch_design.qnt) bounds the problem
 to two clients, one destination slot, a separate local head, and a four-commit
 source graph with divergent children and a two-parent descendant. It models
 fetch as compare-and-swap without an ancestry restriction, so a remote rewind
@@ -103,7 +103,7 @@ safety, not liveness.
 
 ### Exact fetch selection
 
-The [exact-fetch model](../../spec/exact_fetch_design.qnt) distinguishes a tip
+The [exact-fetch model](../../../spec/exact_fetch_design.qnt) distinguishes a tip
 observation, source snapshot capture, and local receive. It uses two intact
 commits and an absent source, with independent source and tracking writers.
 The model assumes native bundle validation and atomic tracking receive; it
@@ -121,7 +121,7 @@ mismatch before the source snapshot and success despite movement after it.
 
 ### SSH publication and reply ordering
 
-The [SSH Quint model](../../spec/ssh_sync_design.qnt) adds one push, one later
+The [SSH Quint model](../../../spec/ssh_sync_design.qnt) adds one push, one later
 tip read, and at most one independent writer. It assumes an authenticated
 channel that can fail in either direction but cannot forge a response. It
 abstracts the byte framing and reuses the atomic receive assumption from the
@@ -145,7 +145,7 @@ cross-platform replay gate does not start `sshd`.
 
 ### Guarded local apply ordering
 
-The [local apply model](../../spec/tracking_apply_design.qnt) bounds the problem
+The [local apply model](../../../spec/tracking_apply_design.qnt) bounds the problem
 to one inspected tracking ref, one destination head, a four-commit graph with
 two divergent branches and a second-parent path, and one applying caller.
 A fetch writer and a separate head writer can each move their ref repeatedly
@@ -163,8 +163,8 @@ mkdir -p build/tracking-apply-tlc
 TLC (Quint 0.34.0, Java 21) found no violation of the five invariants across
 5,065 distinct states and reached all 12 observations. Removing either guard
 or restricting ancestry to the first parent produced counterexamples. Separate
-[core and process replay](../../tests/README.md#exercised-behavior) cover the
-actual call and the [inspect/apply example](../../README.md#inspect-and-apply-a-fetched-tip).
+[core and process replay](../../../tests/README.md#exercised-behavior) cover the
+actual call and the [inspect/apply example](../../../README.md#inspect-and-apply-a-fetched-tip).
 
 Out of scope for this epic: automatic pull or merge, force push, pruning and
 ref deletion, atomic multi-ref updates, incremental transfer, and remote execution.

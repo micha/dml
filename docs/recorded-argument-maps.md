@@ -1,7 +1,7 @@
 # Recorded argument maps
 
 **Informative example.** [`recorded_argument_maps.py`](../examples/recorded_argument_maps.py)
-uses ordinary DAGs and commits through [`daggerml.core`](spec-next/python.md).
+uses ordinary DAGs and commits through [`daggerml.core`](spec/python.md).
 It does not change native records, add a general evaluator, or change the
 [scale example's exact-input policies](../README.md#share-selected-scale-results-across-implementations-of-one-intent).
 
@@ -83,4 +83,4 @@ source walk. Sources are inline I64 or STRING literals, or I64 returns from
 successful attempts in this profile; arbitrary DAG roots and legacy results
 are not sources. The fixed `add@1`, `double@1`, and `double@2` callables read
 I64 arguments and return I64. For canonical map values and their closure, see
-[records](spec-next/records.md#datum-model) and [transfer](spec-next/transfer.md).
+[records](spec/records.md#datum-model) and [transfer](spec/transfer.md).

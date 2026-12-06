@@ -2,15 +2,15 @@
 
 This document records agreed direction. It does not specify current behavior or
 approve a future API or release. See the [as-built
-specification](spec-next/README.md) for current contracts and the [design discussion
+specification](spec/README.md) for current contracts and the [design discussion
 archive](https://github.com/micha/dml/blob/archive/dml-design/discussion.md) for
 historical context.
 
 ## Python plumbing and porcelain
 
 **Status:** Initial public plumbing implemented. See the
-[Python core binding contract](spec-next/python.md). Broader plumbing and
-porcelain remain open. The installed [unified `dml` CLI](spec-next/cli.md)
+[Python core binding contract](spec/python.md). Broader plumbing and
+porcelain remain open. The installed [unified `dml` CLI](spec/cli.md)
 now provides explicit local administration and named-remote incremental sync as
 an application boundary, not new native repository semantics. Runtime transport
 options stay external; `dml` is the sole public sync CLI.
@@ -36,20 +36,20 @@ a promise of a new core function or signature.
 ## Remote push and fetch
 
 **Status:** Implemented: native record-stream handoff and
-[typed incremental sync](spec-next/incremental-sync.md) over filesystem/restricted
+[typed incremental sync](spec/incremental-sync.md) over filesystem/restricted
 SSH/executable CAS adapters,
-[LMDB named remotes](spec-next/repository.md#named-remotes),
-[two-mode executable adapters](spec-next/remote-adapters.md), and the
-[unified `dml` CLI](spec-next/cli.md). Incremental S3 uses the separately packaged
+[LMDB named remotes](spec/repository.md#named-remotes),
+[two-mode executable adapters](spec/remote-adapters.md), and the
+[unified `dml` CLI](spec/cli.md). Incremental S3 uses the separately packaged
 `dml-remote-s3`; `daggerml` has no third-party runtime dependencies or S3 extra.
 DMLB and older bundle/M1 commands have been removed under the
-[entry-point lifecycle policy](spec-next/README.md#transfer-entry-points-and-compatibility).
+[entry-point lifecycle policy](spec/README.md#transfer-entry-points-and-compatibility).
 
 Still deferred: additional remote adapters; remote/CAS GC and external staging
 cleanup; receipt expiry/pruning; remote ref deletion, force push, atomic multi-ref
 updates and automatic pull/merge; and the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
-[repository/sync delivery record](repo-sync-tool-design.md#delivery-slices).
-The [remote push and fetch epic](epics/remote-push-fetch.md) records the earlier
+[repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).
+The [remote push and fetch epic](archive/epics/remote-push-fetch.md) records the earlier
 bundle scope and evidence, not the complete current interface. The
-[as-built ownership map](spec-next/README.md#concept-ownership) owns current contracts.
+[as-built ownership map](spec/README.md#concept-ownership) owns current contracts.

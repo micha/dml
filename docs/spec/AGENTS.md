@@ -7,15 +7,16 @@ Read the shared [glossary](glossary.md) for terminology.
 
 ## Scope
 
-- This directory describes functionality actually implemented for the evolving
-  new direction. It is not an approval to implement the rest of the design.
+- This directory is the canonical as-built specification for functionality
+  actually implemented. It is not an approval to implement the rest of the design.
 - Documented functionality defines the implemented scope. Do not maintain a
   separate missing-feature inventory or future-feature roadmap in this spec.
 - Inspect sources, public headers and relevant tests before changing a technical
   contract. Enum constants, old draft specs and design notes alone are insufficient
   evidence of implementation.
-- Keep the existing `docs/spec/` suite untouched unless separately authorized.
-  Its future layers are not automatically requirements for this specification.
+- The historical drafts and completed delivery records in `docs/archive/` are
+  non-normative context, not requirements for this specification. Preserve their
+  historical text unless separately authorized; repair paths when moving files.
 - Record agreed direction outside this specification in
   [design decisions](../design-decisions.md). The
   [design archive](https://github.com/micha/dml/tree/archive/dml-design) preserves

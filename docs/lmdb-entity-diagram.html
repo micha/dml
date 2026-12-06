@@ -98,7 +98,7 @@
 <noscript><p>Enable JavaScript to render the entity cards and use the interactive diagram.</p></noscript>
 <script>
 'use strict';
-// Informative projection of native storage and docs/spec-next/{repository,objects,records,transfer}.md.
+// Informative projection of native storage and docs/spec/{repository,objects,records,transfer}.md.
 // Entries/bindings/parents are packed fields, not secondary databases or indexes.
 const entities = [
   { id: 'ref', hashedFields: false, title: 'Ref', category: 'mutable', x: 60, y: 130,
@@ -124,9 +124,9 @@ const entities = [
     links: ['No object references. One schema record per initialized repository.'], source: 'repository.md#repository-contents-and-initialization' },
   { id: 'push-receipt', hashedFields: false, title: 'Guarded push receipt', category: 'meta', x: 60, y: 760,
     key: 'meta/push-receipts/<operation-id>', size: '71–198 bytes · no envelope',
-    fields: ['DMLP profile 3 / incremental DMLL + expected tip', 'selected ID + stream digest', 'destination head name'],
+    fields: ['DMLP version 1 / incremental DMLL + expected tip', 'selected ID + stream digest', 'destination head name'],
     summary: 'Receiver-local acknowledgment of one historically accepted guarded push, not the current head.',
-    rules: ['A caller-selected ASCII operation ID is unique per repository, separate from ref names.', 'First acceptance creates the receipt in the publication transaction. Retry and read-only lookup match the original intent, including the profile and SHA-256 fingerprint of the complete DMLL stream bytes. Lookup reads only the keyed receipt, not refs or objects.', 'Retained as metadata; integrity checks validate its structure and collection does not prune it.'],
+    rules: ['A caller-selected ASCII operation ID is unique per repository, separate from ref names.', 'First acceptance creates the receipt in the publication transaction. Retry and read-only lookup match the original intent, including the format version and SHA-256 fingerprint of the complete DMLL stream bytes. Lookup reads only the keyed receipt, not refs or objects.', 'Retained as metadata; integrity checks validate its structure and collection does not prune it.'],
     links: ['No object references. Listed IDs are literals and do not retain history.'], source: 'repository.md#push-receipt-metadata' },
   { id: 'remote', hashedFields: false, title: 'Remote definition', category: 'meta', x: 60, y: 1060,
     key: 'meta/remotes/<name>', size: '10–4232 bytes · no envelope',
@@ -206,11 +206,11 @@ const bodyLayouts = {
   ref: [layoutField(0, 16, 'target commit ID', 'reference', 'raw ID', ['commit'])],
   schema: [layoutField(20, 4, 'schema version', 'kind', 'u32 · 1')],
   'push-receipt': [layoutField(0, 4, 'magic', 'kind', 'ASCII · DMLP'),
-    layoutField(4, 1, 'profile version', 'kind', '3 · incremental DMLL; guarded head / SHA-256; no other profile accepted'),
+    layoutField(4, 1, 'format version', 'kind', '1 · incremental DMLL; guarded head / SHA-256; every other version, including 0/2/3, rejects'),
     layoutField(5, 1, 'expectation tag', 'kind', '0 = absent, 1 = commit ID'),
     layoutField(6, 16, 'expected commit', 'data', 'literal ID · zeros if absent'),
     layoutField(22, 16, 'selected commit', 'data', 'literal ID · not a retention reference'),
-    layoutField(38, 32, 'stream fingerprint', 'data', 'SHA-256 over all received bytes in the selected profile'),
+    layoutField(38, 32, 'stream fingerprint', 'data', 'SHA-256 over all received DMLL stream bytes'),
     layoutField(70, '1…128', 'destination head name', 'name', 'ASCII · no terminator')],
   remote: [layoutField(0, 4, 'magic', 'kind', 'ASCII · DMLR'),
     layoutField(4, 1, 'format version', 'kind', 'u8 · 1'),
@@ -338,7 +338,7 @@ function renderEntityLayout(entity) {
   }
   if (entity.id === 'remote') details.append(paragraph(entity.summary),
     heading('Boundaries & lifecycle'), list(entity.rules), list(entity.links));
-  const source = document.createElement('a'); source.href = `spec-next/${entity.source}`; source.textContent = 'Layout & rules specification →'; details.append(source);
+  const source = document.createElement('a'); source.href = `spec/${entity.source}`; source.textContent = 'Layout & rules specification →'; details.append(source);
 }
 function select(id = '') {
   const entity = entities.find(item => item.id === id);

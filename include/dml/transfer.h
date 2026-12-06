@@ -53,7 +53,8 @@ dml_status dml_repo_import_file_expected(dml_repo *repo, const char *path, const
 dml_status dml_repo_import_file_tracking(dml_repo *repo, const char *path, const char *scratch_path,
                                          dml_bytes remote, dml_bytes name, const dml_object_id *expected,
                                          dml_object_id *out, dml_error *error);
-/* Profile-3 guarded publication. operation_id is a repository-wide valid name.
+/* DMLP version-1 guarded publication. operation_id is a repository-wide valid name.
+ * Other receipt versions are malformed metadata (INTEGRITY_ERROR).
  * First success stores a durable receipt atomically with publication (or alone
  * for same-tip). A matching retry returns the historical root without resolving
  * current refs/objects or writing. Different intent returns INVALID_STATE.

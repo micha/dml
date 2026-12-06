@@ -12,7 +12,7 @@ Each history is an ordered list of `{ op: str, args: List[str] }` requests.
 Each native request names **one DML core function**, without the `dml_` prefix.
 The [shared adapter](replay_core.py) resolves handles, object IDs and buffers,
 then calls the matching [Python binding](../python/dml_core.c) once. Ref and
-Python boundary replay import the same [public module](../docs/spec-next/python.md)
+Python boundary replay import the same [public module](../docs/spec/python.md)
 that ships in the wheel. The transfer, staged-import, and collection suites
 use a private build with extra output-slot instrumentation, even where a public
 wrapper exists. Neither layer implicitly begins, commits or aborts transactions
@@ -38,7 +38,7 @@ and insufficient history coverage fail the suite.
 
 ## Unified CLI
 
-`cli-workflow` runs [`dml` commands](../docs/spec-next/cli.md) in separate
+`cli-workflow` runs [`dml` commands](../docs/spec/cli.md) in separate
 processes. The [workflow histories](../spec/cli_workflow_histories.qnt) and
 [independent Quint rules](../spec/cli_workflow_rules.qnt) check deterministic
 JSON, exit/status discriminators, all datum/object decoder shapes, bounded
@@ -266,7 +266,7 @@ worker placement, and readback after the owner resumes.
   same-tip retry, stale expectations, non-first-parent fast-forward and rewind
   rejection. Tracking receives permit rewind without changing heads. Local apply
   checks both inspected guards, head creation, no-op and exact inventory changes.
-  Typed record exports and profile-3 receipts have separate replay and native
+  Typed record exports and version-1 DMLP receipts have separate replay and native
   checks. The [provenance example](../examples/provenance_handoff.c) retains
   request/result execution, return, inspection and guarded publication as a
   separate process workflow, not composite core replay steps.
@@ -434,11 +434,13 @@ mkdir -p build/recorded-tracked-scale-receipt-tlc
 - `native-file-transfer-boundaries`: framing/ID errors, map exhaustion after
   forced dirty-page spill, rollback/reopen/retry, and old-history no-repair.
 - `quint-incremental-native`: typed record export, no-clobber/mode/type rejection,
-  exact profile-3 metadata bytes, intent collisions and historical lookup/replay
+  exact version-1 DMLP metadata bytes, intent collisions and historical lookup/replay
   after collection. Quint owns the inventory and contract verdicts.
 - `native-incremental-transfer-boundaries`: byte-exact typed frames, old-reader
   snapshot after concurrent collection, external file survival, oversized records,
-  record-local export despite missing/oversized children, and corrupt requested IDs.
+  record-local export despite missing/oversized children, corrupt requested IDs,
+  exact version-1 receipt layout, and rejection of receipt versions 0, 2, 3 and 4
+  by lookup/import, integrity reporting and garbage collection.
 - `native-transfer-faults`: allocation failures during file staging and local apply,
   receiver object/ref/receipt write and commit failures, complete rollback, and
   write-free matching receipt/same-tip apply retries. Faults are test-only.
@@ -449,7 +451,7 @@ calling a removed exporter. DMLB and M1 compatibility suites are removed.
 
 ### Incremental repository sync
 
-The current [incremental contract](../docs/spec-next/incremental-sync.md) is covered by:
+The current [incremental contract](../docs/spec/incremental-sync.md) is covered by:
 
 - `incremental-sync-filesystem`: new CLI processes, actual frame-body counters,
   cold native inventory after deleting fixture-owned external cache, changed
@@ -474,7 +476,7 @@ The current [incremental contract](../docs/spec-next/incremental-sync.md) is cov
   not part of either wheel; production S3 sessions use `dml-remote-s3`.
 
 The native single-C-call and boundary suites listed above cover the bounded
-record exporter and isolated profile-3 receipts. Quint judges replay observations;
+record exporter and version-1 DMLP receipts. Quint judges replay observations;
 application histories do not replace native API replay. Preimplementation finite
 TLC checks are [incremental_sync_design.qnt](../spec/incremental_sync_design.qnt)
 and [incremental_s3_design.qnt](../spec/incremental_s3_design.qnt). See
@@ -577,7 +579,7 @@ is described [below](#standalone-black-box-adapter-conformance).
 
 ### Executable remote adapters
 
-[The normative adapter contract](../docs/spec-next/remote-adapters.md) separates
+[The normative adapter contract](../docs/spec/remote-adapters.md) separates
 repository mode from CAS-store IO. `remote-adapters` replays subprocess transport
 and shared native CAS workflows against test-only stdlib fixtures, with portable
 C launchers for executable discovery. Quint owns the behavior verdicts; Python
@@ -641,7 +643,7 @@ framed rejections and clean close. CAS mode additionally checks absent/current/
 stale metadata conditions. Its strict conditional-store profile intentionally
 requires `{"published":false}` for a non-null expectation against absent metadata,
 followed by independent proof of continued absence. This is stronger than the
-[wire contract](../docs/spec-next/remote-adapters.md#cas-store-mode), which also
+[wire contract](../docs/spec/remote-adapters.md#cas-store-mode), which also
 permits `write_rejected` for a definite unretried recognized 4xx. Such a rejection
 fails this suite's stricter profile; it does not alone establish a wire-protocol
 violation. The workflow layer uses fresh consumer processes for
