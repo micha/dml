@@ -167,8 +167,12 @@ spools for exact streaming PUT/GET, full-object SHA-256, conditional IfNoneMatch
 IfMatch, a single SDK attempt, 10-second connect and 120-second read timeouts.
 Configured endpoint URL overrides are ignored; region/HTTP redirects are rejected.
 Only definite `NoSuchKey` denotes GET absence; checksum HEAD additionally accepts
-S3's ordinary HTTP 404 / `404` code. `NoSuchBucket`, permission and transport
-errors do not mean an absent object. The [S3 trusted-writer, retention, IAM and deployment restrictions](s3-transfer.md#deployment-and-limits)
+S3's ordinary HTTP 404 / `404` code. On conditional `IfMatch` metadata CAS
+writes, unretried HTTP 404 `NoSuchKey` also denotes a definite conditional
+mismatch (`published: false`), matching AWS S3's missing-target `If-Match`
+behavior; `NoSuchBucket`, other 4xx errors, and 404s on `IfNoneMatch` remain
+rejections, and retried errors remain `outcome_unknown`. `NoSuchBucket`,
+permission and transport errors do not mean an absent object. The [S3 trusted-writer, retention, IAM and deployment restrictions](s3-transfer.md#deployment-and-limits)
 apply. Metadata CAS is not a transaction across S3 keys. Hermetic tests do not
 establish real AWS, IAM, TLS, maximum-size or arbitrary-administrator safety.
 
