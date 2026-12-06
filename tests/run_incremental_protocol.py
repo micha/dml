@@ -8,12 +8,13 @@ import sys
 import subprocess
 from tempfile import TemporaryDirectory
 
-from daggerml import core, incremental_sync as app, full_sync
+from daggerml import core, _incremental_sync as app
+from native_stream_helpers import export_commit, import_expected
 from daggerml._incremental_files import Manifest, capture
 from daggerml._sync_files import Files, SyncError, HEADER, encoded, repository
 from daggerml._incremental_ssh import SSHEndpoint
 from daggerml._sync_ssh import read_message, write_message
-from run_full_sync import seed, repo
+from sync_test_helpers import seed, repo
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 MODES = ("lying-inventory", "missing-after-probe", "corrupt-after-probe", "typed-row", "thin-native",
@@ -195,21 +196,21 @@ def observe(mode, directory, scanner):
                 peer.inventory("33" * 32)
             return {"mode": mode, "status": status, "published": False, "unchanged": True, "batch": [], "heads": []}
         elif mode == "m1-capability":
-            app.check_capabilities(full_sync.capabilities("44" * 32))
+            app.check_capabilities({**app.capabilities("44" * 32), "profile": "dml-full-sync-v1", "inventory_scope": "whole-stream"})
         elif not mode.startswith("ssh-"):
             source, dest = directory / "source", directory / "dest"
             ids, base = seed(source)
             with repo(dest, True) as handle:
                 if mode == "thin-native":
                     with repo(source) as handle_source:
-                        closure = core.repo_export_commit(handle_source, ids["merge"])
-                    core.repo_import_commit_expected(handle, closure, b"private", None)
+                        closure = export_commit(handle_source, ids["merge"])
+                    import_expected(handle, closure, b"private", None)
                 else:
-                    core.repo_import_commit_expected(handle, base, b"private", None)
+                    import_expected(handle, base, b"private", None)
             native_before = subprocess.run([scanner, dest], check=True, capture_output=True).stdout.hex()
             if mode == "cache-filesystem-fetch":
                 state = directory / "invalid-cache-state"
-                child = subprocess.run([sys.executable, "-B", "-m", "daggerml.incremental_sync", "--manifest-cache",
+                child = subprocess.run([sys.executable, "-B", "-m", "daggerml._incremental_sync", "--manifest-cache",
                                         str(directory / "cache"), "fetch", str(state), ids["merge"].hex(), str(dest),
                                         "upstream", "private", "absent", "--backend", "filesystem", "--repository", str(source)],
                                        capture_output=True, text=True, timeout=30)

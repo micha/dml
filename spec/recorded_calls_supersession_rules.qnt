@@ -91,9 +91,9 @@ module recorded_calls_supersession_rules {
     else if (s.want == "native_ok") {
       val verdict = r::rejectionNativeVerdict(a, req, "ok")
       if (verdict != "native_ok") verdict
-      else if (op == "repo_export_commit" and (ids(s.value) == "" or a.nativeItems.length() == 0 or a.nativeItems[0] != ids(s.value)))
+      else if (op == "stream_export" and (ids(s.value) == "" or a.nativeItems.length() == 0 or a.nativeItems[0] != ids(s.value)))
         "wrong_bundle_root"
-      else if (Set("txn_ref_get", "repo_import_commit_staged").contains(op) and (ids(s.value) == "" or a.nativeValue != ids(s.value)))
+      else if (Set("txn_ref_get", "stream_stage").contains(op) and (ids(s.value) == "" or a.nativeValue != ids(s.value)))
         "wrong_native_id"
       else if (op == "object_decode" and args[1] == "empty-tree-view" and a.nativeCount != 0) "evidence_not_empty"
       else if (op == "object_decode" and args[1] == "declaration-view") {

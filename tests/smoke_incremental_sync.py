@@ -11,7 +11,7 @@ import sys
 
 from daggerml import core
 from daggerml._incremental_files import Manifest
-import smoke_full_sync as full
+import sync_smoke_helpers as full
 from s3_loopback_support import s3_adapter_environment, s3_server, wire_snapshot
 
 MAP = full.MAP
@@ -94,21 +94,14 @@ def exercise(work, backend, size, s3_adapter=None):
     expected = {key: (value, size) for key, value in commits.items()}
     replacement = full.seed(peer, "private", 99, 1024)
     local_head = full.seed(local, "main", 100, 1024)
-    with full.core_repo(source) as repo:
-        try:
-            core.repo_export_commit(repo, selected)
-        except core.Error as error:
-            assert error.args[0] == "invalid_bounds" if size * 9 > 64 << 20 else False
-        else:
-            assert size * 9 < 64 << 20
 
     @contextmanager
     def transport():
         if backend == "ssh":
-            with full.ssh_server(work, peer, module="incremental_sync") as (config, marker):
+            with full.ssh_server(work, peer) as (config, marker):
                 wrapper = work / "forced.py"
                 text = wrapper.read_text()
-                text = text.replace('raise SystemExit(incremental_sync.main', '''original_put=incremental_sync.LocalEndpoint.put
+                text = text.replace('raise SystemExit(main', '''original_put=incremental_sync.LocalEndpoint.put
 def put(self,kind,digest,size,stream):
  result=original_put(self,kind,digest,size,stream)
  marker=Path(sys.argv[2]).with_name("drop-piece")
@@ -116,7 +109,7 @@ def put(self,kind,digest,size,stream):
   marker.unlink();os._exit(0)
  return result
 incremental_sync.LocalEndpoint.put=put
-raise SystemExit(incremental_sync.main''')
+raise SystemExit(main''')
                 wrapper.write_text(text)
                 yield Client(work, config=config), ("--backend", "ssh", "--host", "dml-full-loopback"), marker, None
         elif backend == "s3":

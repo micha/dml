@@ -20,9 +20,9 @@ from uuid import uuid4
 
 from daggerml import core
 from daggerml._incremental_files import Manifest
-import smoke_full_sync as full
+import sync_smoke_helpers as full
 from smoke_incremental_sync import verify
-from smoke_ssh_loopback import keygen, ssh_quote
+from sync_smoke_helpers import keygen, ssh_quote
 from s3_loopback_support import head_concurrency, s3_adapter_environment, s3_server, wire_snapshot
 
 # Test-only byte relay: the child is the unmodified installed dml serve. It logs

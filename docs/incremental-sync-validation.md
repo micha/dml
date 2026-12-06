@@ -6,6 +6,10 @@ This is an informative evidence/review record. [Incremental sync](spec-next/incr
 owns behavior; [native transfer](spec-next/transfer.md#native-incremental-inventory-and-receipt-isolation)
 owns the C API; [validation policy](validation-policy.md) owns the gate.
 
+This records an earlier milestone, not evidence for the later legacy-removal
+change. DMLB/M1 APIs and receipt profiles 1/2 mentioned below have since been
+removed; current entry points are described in the [as-built map](spec-next/README.md).
+
 ## Scope and independent review
 
 Implemented additively from fresh `origin/master` **1f8d1bb** in an isolated

@@ -14,11 +14,12 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daggerml import core, incremental_sync as app
+from daggerml import core, _incremental_sync as app
+from native_stream_helpers import export_commit, import_expected
 from daggerml._incremental_files import capture
 from daggerml._sync_files import Files, SyncError, encoded, file_hash, repository
 from incremental_s3_bridge import S3Endpoint
-from run_full_sync import seed
+from sync_test_helpers import seed
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 from s3_fixture import BUCKET, METADATA, PREFIX, REGION, ServiceError, Store
 
@@ -256,9 +257,9 @@ def observe(mode, directory):
         if fetching:
             local = directory / "local"
             with repository(source, app.MAP_SIZE) as handle:
-                base = core.repo_export_commit(handle, ids["base"])
+                base = export_commit(handle, ids["base"])
             with repository(local, app.MAP_SIZE, create=True) as handle:
-                core.repo_import_commit_expected(handle, base, b"private", None)
+                import_expected(handle, base, b"private", None)
             native_before = file_hash(local / "data.mdb", 1 << 40)[0]
             changed = directory / "fresh-fetch"
             changed.mkdir()

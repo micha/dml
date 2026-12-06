@@ -6,8 +6,7 @@ This document owns the installed `daggerml.remote_adapter` executable protocol,
 subprocess lifecycle, shared CAS-store validator, and standalone `dml-remote-s3`
 IO adapter. [Incremental sync](incremental-sync.md) owns manifests, saved intents,
 selection and native publication. [Repository metadata](repository.md#named-remotes)
-owns saved named remotes. Legacy [S3](s3-transfer.md) and [full sync](full-sync.md)
-commands are separate, unchanged protocols.
+owns saved named remotes. The unified [`dml` CLI](cli.md) is the public sync entry point.
 
 ## Discovery, targets and trust
 
@@ -183,9 +182,46 @@ writes, unretried HTTP 404 `NoSuchKey` also denotes a definite conditional
 mismatch (`published: false`), matching AWS S3's missing-target `If-Match`
 behavior; `NoSuchBucket`, other 4xx errors, and 404s on `IfNoneMatch` remain
 rejections, and retried errors remain `outcome_unknown`. `NoSuchBucket`,
-permission and transport errors do not mean an absent object. The [S3 trusted-writer, retention, IAM and deployment restrictions](s3-transfer.md#deployment-and-limits)
-apply. Metadata CAS is not a transaction across S3 keys. Hermetic tests do not
-establish real AWS, IAM, TLS, maximum-size or arbitrary-administrator safety.
+permission and transport errors do not mean an absent object. Metadata CAS is
+not a transaction across S3 keys. Hermetic tests do not establish real AWS, IAM,
+TLS, maximum-size or arbitrary-administrator safety.
+
+### S3 deployment and limits
+
+Use a dedicated initially empty prefix in an existing AWS S3 general-purpose
+bucket. Target fields are exactly `bucket`, `prefix`, and `region`: bucket names
+use ordinary lowercase DNS syntax (not IP addresses, reserved prefixes/suffixes,
+access points, directory buckets or aliases); prefix components use DML ASCII
+names and the complete prefix is at most 877 bytes. Use the correct AWS region
+and normal TLS trust. Credentials belong in the adapter environment's ordinary
+AWS provider chain (profile or workload role), never in repositories or saved
+intents. Installing the adapter in a separate environment does not add any SDK
+runtime dependency to daggerml.
+
+The adapter uses `HeadObject`, `GetObject` and conditional `PutObject`, not
+listing, multipart, copying, deletion or version-specific calls. Grant
+`s3:GetObject` on `metadata.json`, `pieces/*` and `manifests/*`, and trusted
+publishers `s3:PutObject` there. To recognize absence, AWS must return `NoSuchKey`
+rather than `403`; AWS ties that disclosure to `s3:ListBucket` on the bucket.
+Use a dedicated bucket if disclosing other keys is unacceptable. SSE-KMS also
+requires the corresponding KMS permissions. See the AWS
+[GetObject permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+and [conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
+
+Trust every writer, bucket administrator, credential configuration and path to
+the bucket. Do not delete, overwrite out of protocol, expire, archive out of
+immediate access, or restore live data/metadata to older state. Protect the
+bucket/prefix accordingly; do not configure lifecycle expiry on repository keys.
+Receipt loss or metadata rollback invalidates recovery and may be indistinguishable
+from an uninitialized prefix. Versioning is not a recovery protocol.
+
+Metadata is bounded to 1 MiB before parsing and replacement. Immutable objects
+follow the [incremental manifest bounds](incremental-sync.md#manifest-and-bounded-inventory).
+These are encoded-size limits, not peak-memory or scratch-storage bounds.
+Publishers contend on and rewrite the entire metadata object. Receipts have no
+expiration/pruning and publication fails closed at capacity. There is no remote
+GC (including orphan cleanup), force-push, ref deletion, atomic multi-ref
+operation, untrusted-writer policy or execution service.
 
 ## Black-box validation (informative)
 

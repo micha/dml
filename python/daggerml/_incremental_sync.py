@@ -1,4 +1,4 @@
-"""Opt-in bounded, resumable full repository sync (filesystem, OpenSSH, AWS S3)."""
+"""Typed missing-record sync over filesystem, restricted SSH or executable adapters."""
 
 import argparse
 from contextlib import contextmanager
@@ -10,11 +10,12 @@ import sys
 from tempfile import TemporaryDirectory
 
 from daggerml import core
-from ._sync_files import (PROFILE, COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
-                         Files, Manifest, SyncError, capture, checked_digest, checked_id,
+from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
+                         Files, SyncError, checked_digest, checked_id,
                          checked_name, encoded, file_hash, read_json, repository, require, save_json)
+from ._incremental_files import PROFILE, Manifest, capture, materialize
 
-COMMAND = "dml-full-sync-v1"
+COMMAND = PROFILE
 
 
 def validate_intent(intent):
@@ -40,7 +41,17 @@ def validate_intent(intent):
 
 
 def validate_target(target):
-    require(isinstance(target, dict), "target", "invalid_argument")
+    require(isinstance(target, dict) and isinstance(target.get("backend"), str), "target", "invalid_argument")
+    from .remotes import canonical_target
+    backend = target["backend"]
+    try:
+        canonical_target(backend.encode("ascii"), {key: value for key, value in target.items() if key != "backend"})
+    except UnicodeError as error:
+        raise SyncError("invalid_argument", "backend") from error
+    return target
+
+
+def _validate_builtin_target(target):
     kind = target.get("backend")
     if kind == "filesystem":
         require(target.keys() == {"backend", "repository"} and isinstance(target["repository"], str)
@@ -50,14 +61,16 @@ def validate_target(target):
                 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}", target["host"]),
                 "SSH target", "invalid_argument")
     elif kind == "s3":
-        from .s3_transfer import _target
         require(target.keys() == {"backend", "bucket", "prefix", "region"}, "S3 target", "invalid_argument")
-        from .s3_transfer import S3Error
-        try:
-            _target(target["bucket"], target["prefix"], target["region"])
-            require(len(target["prefix"]) <= 877, "S3 scoped key prefix", "invalid_argument")
-        except S3Error as error:
-            raise SyncError(error.status, "S3 target") from error
+        bucket, prefix, region = (target[name] for name in ("bucket", "prefix", "region"))
+        require(isinstance(bucket, str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket)
+                and ".." not in bucket and not re.fullmatch(r"(?:[0-9]+\.){3}[0-9]+", bucket)
+                and not bucket.startswith(("xn--", "sthree-", "amzn-s3-demo-"))
+                and not bucket.endswith(("-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"))
+                and isinstance(prefix, str) and 1 <= len(prefix) <= 877
+                and all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", part) for part in prefix.split("/"))
+                and isinstance(region, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", region),
+                "S3 target", "invalid_argument")
     else:
         raise SyncError("unsupported_profile", "target")
     return target
@@ -65,12 +78,13 @@ def validate_target(target):
 
 def native_capability():
     require(all(hasattr(core, name) for name in (
-        "repo_export_commit_file", "repo_export_ref_file", "repo_import_file_expected_receipt",
-        "repo_import_file_tracking", "repo_lookup_file_push_receipt")), "native capability", "unsupported_profile")
+        "repo_import_file_tracking", "txn_export_record_file",
+        "repo_import_incremental_file_expected_receipt", "repo_lookup_incremental_file_push_receipt")),
+            "native capability", "unsupported_profile")
 
 
 def capabilities(identity):
-    return {"profile": PROFILE, "progress_scope": "stream-sha256", "identity": identity, "piece_max": PIECE_MAX,
+    return {"profile": PROFILE, "inventory_scope": "typed-sha256", "identity": identity, "piece_max": PIECE_MAX,
             "manifest_max": MANIFEST_MAX, "count_max": COUNT_MAX, "total_max": TOTAL_MAX}
 
 
@@ -91,7 +105,7 @@ class LocalEndpoint:
     def __init__(self, path, map_size=MAP_SIZE):
         self.path = Path(path).resolve(strict=True)
         self.map_size = map_size
-        self.files = Files(self.path / ".dml-full-sync-v1")
+        self.files = Files(self.path / ".dml-incremental-sync-v1")
         self.scope = None
 
     def set_scope(self, stream_hash):
@@ -99,9 +113,7 @@ class LocalEndpoint:
 
     def scoped_files(self, kind):
         require(kind in ("pieces", "manifests"), "file kind", "invalid_argument")
-        if kind == "manifests":
-            return self.files
-        return Files(self.files.directory / "snapshots" / checked_digest(self.scope))
+        return self.files
 
     def capabilities(self):
         native_capability()
@@ -109,8 +121,14 @@ class LocalEndpoint:
             pass
         return capabilities(receiver_identity(self.path))
 
+    batch_max = 256
+
     def has(self, kind, digest, size=None):
         return self.scoped_files(kind).has(kind, digest, size)
+
+    def has_batch(self, kind, items):
+        require(0 < len(items) <= self.batch_max, "inventory batch", "invalid_bounds")
+        return [self.has(kind, digest, size) for digest, size in items]
 
     def put(self, kind, digest, size, stream):
         self.scoped_files(kind).put(kind, digest, size, stream)
@@ -122,21 +140,17 @@ class LocalEndpoint:
         checked_name(ref)
         manifest = capture(self.path, checked_id(root), self.files, self.map_size, ref)
         self.set_scope(manifest.stream_hash)
-        # Source-local content-addressed capture files may be disk-linked, but
-        # network availability is exposed ONLY in the exact stream namespace.
-        scoped = self.scoped_files("pieces")
-        for digest, size in manifest.rows():
-            path = scoped.path("pieces", digest)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            require(self.files.has("pieces", digest, size), "captured source piece")
-            try:
-                os.link(self.files.path("pieces", digest), path)
-            except FileExistsError:
-                require(scoped.has("pieces", digest, size), "captured immutable piece")
-        from ._sync_files import sync_directory
-        sync_directory(scoped.directory / "pieces")
         return {"manifest_sha256": manifest.digest, "root": manifest.root,
                 "stream_sha256": manifest.stream_hash}
+
+    def preflight(self, intent):
+        # External staging cannot repair native published rows; final native
+        # publication validates that old closure before any object insertion.
+        validate_intent(intent)
+
+    def inventory(self, digest):
+        manifest = Manifest(self.files.path("manifests", digest), digest)
+        materialize(self.path, self.files, manifest, self.map_size)
 
     def tip(self, ref):
         with repository(self.path, self.map_size) as repo:
@@ -146,11 +160,19 @@ class LocalEndpoint:
             finally:
                 core.txn_abort(txn)
 
+    def list_heads(self):
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_READ)
+            try:
+                return {name.decode("ascii"): tip.hex() for name, tip in core.txn_ref_list(txn)}
+            finally:
+                core.txn_abort(txn)
+
     def lookup(self, intent):
         validate_intent(intent)
         require(intent["action"] == "push", "lookup action", "invalid_argument")
         with repository(self.path, self.map_size) as repo:
-            return core.repo_lookup_file_push_receipt(
+            return core.repo_lookup_incremental_file_push_receipt(
                 repo, intent["operation_id"].encode("ascii"), intent["ref"].encode("ascii"),
                 checked_id(intent["expected"], absent=True), checked_id(intent["root"]),
                 bytes.fromhex(intent["stream_sha256"])).hex()
@@ -171,7 +193,7 @@ class LocalEndpoint:
             self.set_scope(intent["stream_sha256"])
             manifest.assemble(self.scoped_files("pieces"), stream)
             with repository(self.path, self.map_size) as repo:
-                return core.repo_import_file_expected_receipt(
+                return core.repo_import_incremental_file_expected_receipt(
                     repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
                     checked_id(intent["expected"], absent=True), intent["operation_id"].encode("ascii")).hex()
 
@@ -203,19 +225,22 @@ def bind_state(state, intent, caps, destination_identity=None):
 @contextmanager
 def endpoint(target, args, cache=None):
     validate_target(target)
+    manifest_cache = getattr(args, "manifest_cache", None)
+    require(manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
+            "manifest cache requires CAS store", "invalid_argument")
     if target["backend"] == "filesystem":
         yield LocalEndpoint(target["repository"], args.map_size)
     elif target["backend"] == "ssh":
-        from ._sync_ssh import SSHEndpoint
-        with SSHEndpoint(target["host"], args.ssh_config, args.timeout) as remote:
+        from ._incremental_ssh import SSHEndpoint
+        with SSHEndpoint(target["host"], args.ssh_config, args.timeout,
+                         ssh_command=getattr(args, "ssh_command", ("ssh",))) as remote:
             yield remote
     else:
-        from ._sync_s3 import S3Endpoint
-        from .s3_transfer import S3Error
-        try:
-            yield S3Endpoint(target["bucket"], target["prefix"], target["region"], args.map_size, cache)
-        except S3Error as error:
-            raise SyncError(error.status, "S3") from error
+        from .remote_adapter import open_adapter
+        runtime_options = getattr(args, "runtime_options", {})
+        with open_adapter(target["backend"], {key: value for key, value in target.items() if key != "backend"},
+                          runtime_options, args.timeout, args.map_size, cache, manifest_cache) as remote:
+            yield remote
 
 
 def _manifest_from_remote(remote, digest, files):
@@ -232,18 +257,42 @@ def _manifest_from_remote(remote, digest, files):
     return Manifest(files.path("manifests", digest), digest)
 
 
+def batches(rows, maximum=256):
+    from itertools import islice
+    require(type(maximum) is int and 0 < maximum <= 256, "batch maximum", "invalid_bounds")
+    iterator = iter(rows)
+    while group := list(islice(iterator, maximum)):
+        yield group
+
+
+def has_batch(remote, kind, items):
+    method = getattr(remote, "has_batch", None)
+    results = method(kind, items) if method is not None else [remote.has(kind, digest, size) for digest, size in items]
+    require(isinstance(results, list) and len(results) == len(items)
+            and all(type(value) is bool for value in results), "availability batch shape", "protocol_error")
+    return results
+
+
 def _copy_push(remote, files, manifest, budget=None):
     remote.set_scope(manifest.stream_hash)
+    # Manifest negotiation is bounded/disk-backed. Native inventory copies
+    # durable verified frames and ends its read snapshot BEFORE this reply.
+    if not remote.has("manifests", manifest.digest, manifest.size):
+        with manifest.path.open("rb") as source:
+            remote.put("manifests", manifest.digest, manifest.size, source)
+    remote.inventory(manifest.digest)
     sent = 0
-    for digest, size in manifest.rows():
-        require(files.has("pieces", digest, size), "local capture")
-        if remote.has("pieces", digest, size):
-            continue
-        if budget is not None and sent >= budget:
-            raise SyncError("paused", "piece budget (resume with the same state)")
-        with files.path("pieces", digest).open("rb") as source:
-            remote.put("pieces", digest, size, source)
-        sent += 1
+    for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
+        available = has_batch(remote, "pieces", group)
+        for (digest, size), exists in zip(group, available):
+            require(files.has("pieces", digest, size), "local capture")
+            if exists:
+                continue
+            if budget is not None and sent >= budget:
+                raise SyncError("paused", "piece budget (resume with the same state)")
+            with files.path("pieces", digest).open("rb") as source:
+                remote.put("pieces", digest, size, source)
+            sent += 1
     if not remote.has("manifests", manifest.digest, manifest.size):
         with manifest.path.open("rb") as source:
             remote.put("manifests", manifest.digest, manifest.size, source)
@@ -294,11 +343,18 @@ def resume(state, args, lookup=False):
                     raise
             manifest = Manifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
             manifest.check_intent(intent)
+            remote.preflight(intent)
             _copy_push(remote, files, manifest, args.piece_budget)
             return remote.publish(intent)
         manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
         manifest.check_intent(intent)
+        materialize(intent["local_repository"], files, manifest, args.map_size)
         _copy_fetch(remote, files, manifest, args.piece_budget)
+        # Native/local reuse must not conceal missing or corrupt selected
+        # source staging. This is control/checksum I/O, never old body GETs.
+        require(remote.has("manifests", manifest.digest, manifest.size), "missing selected source manifest")
+        for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
+            require(all(has_batch(remote, "pieces", group)), "missing selected source piece")
     # No network activity while the native destination write transaction exists.
     with TemporaryDirectory(prefix=".import-", dir=state) as tmp:
         stream = Path(tmp) / "input.dmll"
@@ -310,7 +366,8 @@ def resume(state, args, lookup=False):
 
 
 def target_arguments(command):
-    command.add_argument("--backend", choices=("filesystem", "ssh", "s3"), required=True)
+    command.add_argument("--backend", required=True, help="filesystem, ssh, or dml-remote-BACKEND on PATH")
+    command.add_argument("--target-json", help="JSON target object without backend or runtime options")
     command.add_argument("--repository", help="filesystem remote's existing repository")
     command.add_argument("--host", help="SSH alias; identity, port and user belong in trusted SSH configuration")
     command.add_argument("--bucket")
@@ -320,7 +377,14 @@ def target_arguments(command):
 
 def target_from_args(args):
     values = {name: getattr(args, name) for name in ("repository", "host", "bucket", "prefix", "region")}
-    used = {"filesystem": {"repository"}, "ssh": {"host"}, "s3": {"bucket", "prefix", "region"}}[args.backend]
+    if args.target_json is not None:
+        from ._sync_files import decoded
+        require(all(value is None for value in values.values()), "mixed target operands", "invalid_argument")
+        target = decoded(args.target_json.encode("ascii"))
+        require(isinstance(target, dict) and "backend" not in target, "target object", "invalid_argument")
+        return validate_target({"backend": args.backend, **target})
+    used = {"filesystem": {"repository"}, "ssh": {"host"}, "s3": {"bucket", "prefix", "region"}}.get(args.backend)
+    require(used is not None, "plugin requires --target-json", "invalid_argument")
     require(all((value is not None) == (name in used) for name, value in values.items()),
             "target fields", "invalid_argument")
     target = {"backend": args.backend, **{name: values[name] for name in used}}
@@ -351,9 +415,12 @@ def main(argv=None):
     parser.add_argument("--map-size", type=positive, default=MAP_SIZE,
                         help=f"explicit local LMDB map capacity in bytes (default {MAP_SIZE}; no auto-growth)")
     parser.add_argument("--ssh-config", help="trusted runtime OpenSSH config; never copied into saved intent")
-    from .ssh_transfer import _timeout
-    parser.add_argument("--timeout", type=_timeout, default=120.0)
+    from ._sync_files import timeout
+    parser.add_argument("--timeout", type=timeout, default=120.0)
     parser.add_argument("--piece-budget", type=positive, help="pause after at most this many new payload pieces")
+    parser.add_argument("--manifest-cache", help="explicit CAS-store verified control-manifest cache; never saved in intent")
+    parser.add_argument("--runtime-option", action="append", default=[], metavar="KEY=JSON",
+                        help="ephemeral adapter option (JSON value); never saved in intent")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare", help="capture immutable source and save exact push intent offline")
     prepare.add_argument("source")
@@ -376,17 +443,26 @@ def main(argv=None):
     tip = commands.add_parser("tip", help="observe a remote head ID, not a reservation or closure scan")
     tip.add_argument("ref")
     target_arguments(tip)
-    serve = commands.add_parser("serve", help="restricted fixed-repository full-sync-v1 SSH endpoint")
+    serve = commands.add_parser("serve", help="restricted fixed-repository incremental-sync-v1 SSH endpoint")
     serve.add_argument("repository")
     args = parser.parse_args(argv)
     try:
+        from ._sync_files import decoded
+        args.runtime_options = {}
+        for option in args.runtime_option:
+            key, separator, value = option.partition("=")
+            require(separator and key and key not in args.runtime_options, "runtime option", "invalid_argument")
+            args.runtime_options[key] = decoded(value.encode("ascii"))
         native_capability()
         if args.command == "serve":
-            from ._sync_ssh import serve
+            require(args.manifest_cache is None, "manifest cache requires S3", "invalid_argument")
+            from ._incremental_ssh import serve
             serve(args.repository, args.map_size)
             return 0
         if args.command == "prepare":
             target = target_from_args(args)
+            require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
+                    "manifest cache requires CAS store", "invalid_argument")
             checked_name(args.ref)
             checked_name(args.operation_id)
             state = Path(args.state)
@@ -399,6 +475,8 @@ def main(argv=None):
             result = manifest.root
         elif args.command == "fetch":
             target = target_from_args(args)
+            require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
+                    "manifest cache requires CAS store", "invalid_argument")
             checked_name(args.ref)
             checked_name(args.remote_label)
             state = Path(args.state)

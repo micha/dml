@@ -11,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from daggerml import core
+from native_stream_helpers import export_commit, import_staged
 
 from replay_core import WORKFLOW_NATIVE_DEFAULTS, WorkflowNative
 from run_histories import (
@@ -136,14 +137,14 @@ class History:
         commit = bytes.fromhex(self.receipts[receipt])
         source = core.repo_open(self.directory / "source", False)
         try:
-            bundle = core.repo_export_commit(source, commit)
+            bundle = export_commit(source, commit)
         finally:
             core.repo_close(source)
         repo = self.directory / role
         before = self.inventory(repo)
         destination = core.repo_open(repo, True)
         try:
-            imported = core.repo_import_commit_staged(destination, bundle, pin.encode("ascii"))
+            imported = import_staged(destination, bundle, pin.encode("ascii"))
         finally:
             core.repo_close(destination)
         return self.evidence("replicate", (role, receipt, pin), imported.hex(), 0, "", before, self.inventory(repo))

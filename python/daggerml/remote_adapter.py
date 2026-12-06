@@ -21,7 +21,7 @@ BATCH_JSON_MAX = 64 << 10
 BATCH_MAX = 256
 METADATA_MAX = 1 << 20
 HEADS_JSON_MAX = 10 << 20
-from .ssh_transfer import _CORE_FAILURES
+from ._sync_files import CORE_FAILURES as _CORE_FAILURES
 _ERRORS = {value.decode("ascii") for value in _CORE_FAILURES} | {
     "unsupported_profile", "protocol_error", "transport_error", "outcome_unknown",
     "write_rejected", "conflict", "read_error"}
@@ -233,14 +233,14 @@ class SubprocessRepoEndpoint:
         self.batch_max = session.caps["limits"]["batch_max"]
 
     def capabilities(self):
-        from .incremental_sync import capabilities
+        from ._incremental_sync import capabilities
         return capabilities(self.session.caps["identity"])
 
     def set_scope(self, digest):
         checked_digest(digest)
 
     def preflight(self, intent):
-        from .incremental_sync import validate_intent
+        from ._incremental_sync import validate_intent
         validate_intent(intent)
 
     def inventory(self, digest):

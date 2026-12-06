@@ -6,14 +6,14 @@ from tempfile import TemporaryDirectory
 
 from daggerml import core
 from ._sync_files import (COUNT_MAX, TOTAL_MAX, RECORD_MAX, PIECE_MAX, MANIFEST_MAX,
-                         HEADER, FRAME, HEX, ID, DECIMAL, Files, Manifest as FullManifest,
+                         HEADER, FRAME, HEX, ID, DECIMAL, Files, StreamManifest,
                          checked_id, checked_digest, copy_bytes, file_hash, read_exact,
                          repository, require)
 
 PROFILE = "dml-incremental-sync-v1"
 
 
-class Manifest(FullManifest):
+class Manifest(StreamManifest):
     def __init__(self, path, digest=None):
         self.path = Path(path)
         self.digest, self.size = file_hash(path, MANIFEST_MAX)
@@ -106,10 +106,8 @@ def capture(path, root, files, map_size, ref=None):
     with TemporaryDirectory(prefix=".capture-", dir=files.directory) as tmp:
         stream = Path(tmp) / "capture.dmll"
         with repository(path, map_size) as repo:
-            if ref is None:
-                selected = core.repo_export_commit_file(repo, root, stream, Path(tmp) / "scratch")
-            else:
-                selected = core.repo_export_ref_file(repo, ref.encode("ascii"), stream, Path(tmp) / "scratch")
+            from ._record_stream import export_stream
+            selected = export_stream(repo, root, stream, ref.encode("ascii") if ref is not None else None)
         require(selected == root, "source", "invalid_state")
         manifest = split_stream(stream, files, Path(tmp) / "manifest")
         return Manifest(files.path("manifests", manifest.digest), manifest.digest)

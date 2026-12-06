@@ -212,7 +212,9 @@ class BindingHistory(CoreHistory):
             row = super().run(op, *args, include_error_detail=True)
         finalized = self.finalized[:]
         self.finalized.clear()
-        return {**row, "finalized": finalized, "paths": sorted(path.name for path in self.directory.iterdir())}
+        # Golden input files are replay setup, not paths created by the API.
+        return {**row, "finalized": finalized, "paths": sorted(path.name for path in self.directory.iterdir()
+                                                               if not path.name.startswith("fixture-"))}
 
     def close(self):
         if self.worker is not None:

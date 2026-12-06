@@ -4,60 +4,23 @@
 #include <string.h>
 
 #include "handoff_request.h"
+#include "transfer_stream.h"
 
 static const dml_bytes request_pin = {(const uint8_t *)"request-pin", sizeof("request-pin") - 1};
 static const dml_bytes incoming = {(const uint8_t *)"incoming", sizeof("incoming") - 1};
 static const dml_bytes result_pin = {(const uint8_t *)"result-pin", sizeof("result-pin") - 1};
 static const dml_bytes returned = {(const uint8_t *)"returned", sizeof("returned") - 1};
 
-/* Regular binary files only. Bound the read by the bundle format's size limit. */
-static bool read_bundle(const char *path, dml_buffer *out) {
-  FILE *file = fopen(path, "rb");
-  if (file == NULL) {
-    perror(path);
-    return false;
-  }
-  long size;
-  bool ok = fseek(file, 0, SEEK_END) == 0 && (size = ftell(file)) > 0 &&
-            size <= 64L * 1024 * 1024 && fseek(file, 0, SEEK_SET) == 0;
-  if (ok) {
-    out->len = (size_t)size;
-    out->data = malloc(out->len);
-    ok = out->data != NULL && fread(out->data, 1, out->len, file) == out->len &&
-         fgetc(file) == EOF && !ferror(file);
-  }
-  if (fclose(file) != 0) ok = false;
-  if (!ok) fprintf(stderr, "cannot read nonempty bundle of at most 64 MiB: %s\n", path);
-  return ok;
-}
-
-static bool write_bundle(const char *path, const dml_buffer *bundle) {
-  FILE *file = fopen(path, "wbx");
-  if (file == NULL) {
-    perror(path);
-    return false;
-  }
-  bool ok = fwrite(bundle->data, 1, bundle->len, file) == bundle->len;
-  if (fclose(file) != 0) ok = false;
-  if (!ok) fprintf(stderr, "failed to write bundle; discard incomplete file: %s\n", path);
-  return ok;
-}
-
 static bool export_file(dml_repo *repo, const dml_object_id *root, const char *path, dml_error *error) {
-  dml_buffer bundle = {0};
-  bool ok = check(dml_repo_export_commit(repo, root, &bundle, error), "export pinned commit", error) &&
-            write_bundle(path, &bundle);
-  dml_buffer_free(&bundle);
-  return ok;
+  return check(example_export_stream(repo, root, path, error), "assemble pinned DMLL stream", error);
 }
 
 static bool stage_file(dml_repo *repo, const char *path, dml_bytes ref, dml_object_id *root,
                        dml_error *error) {
-  dml_buffer bundle = {0};
-  bool ok = read_bundle(path, &bundle) &&
-            check(dml_repo_import_commit_staged(repo, (dml_bytes){bundle.data, bundle.len},
-                                                ref, root, error), "stage bundle", error);
-  dml_buffer_free(&bundle);
+  char *scratch = example_scratch(path);
+  if (scratch == NULL) return false;
+  bool ok = check(dml_repo_import_file_staged(repo, path, scratch, ref, root, error), "stage DMLL stream", error);
+  free(scratch);
   return ok;
 }
 

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import tracemalloc
 
 tracemalloc.start()
-from daggerml import incremental_sync as app
+from daggerml import _incremental_sync as app
 
 records = []
 class Counted:

@@ -20,12 +20,12 @@ module recorded_calls_outbound_histories {
     expectTransfer(source("checkpoint_file", List("origin")), "file_observed", "")
   )).concat(nativeTransfer(openNative("read").concat(snapshotAt("sum:decoy", "origin-decoy-commit", "origin-decoy-tree", "origin-decoy-dag", ""))
     .concat(viewObject("dag", "origin-decoy-dag", "origin-decoy-root")).concat(closeNative("txn_abort")))).concat(List(
-    expectTransfer(source("export_sum", List("producer", "native:stored-sum-commit", "selected.dmlb")), "exported", "selected-export"),
-    expectTransfer(worker("stage_input", List("incoming", "selected.dmlb")), "staged", "selected-stage"),
-    expectTransfer(coreRequest("unlink_bundle", List("selected.dmlb")), "file_observed", ""),
-    expectTransfer(source("export_sum", List("decoy", "decoy", "decoy.dmlb")), "exported", "decoy-export"),
-    expectTransfer(worker("stage_input", List("discard", "decoy.dmlb")), "staged", "decoy-stage"),
-    expectTransfer(coreRequest("unlink_bundle", List("decoy.dmlb")), "file_observed", ""),
+    expectTransfer(source("export_sum", List("producer", "native:stored-sum-commit", "selected.dmll")), "exported", "selected-export"),
+    expectTransfer(worker("stage_input", List("incoming", "selected.dmll")), "staged", "selected-stage"),
+    expectTransfer(coreRequest("unlink_bundle", List("selected.dmll")), "file_observed", ""),
+    expectTransfer(source("export_sum", List("decoy", "decoy", "decoy.dmll")), "exported", "decoy-export"),
+    expectTransfer(worker("stage_input", List("discard", "decoy.dmll")), "staged", "decoy-stage"),
+    expectTransfer(coreRequest("unlink_bundle", List("decoy.dmll")), "file_observed", ""),
     expectTransfer(worker("record_scale", List("incoming", "native:stored-sum-commit", "main", "6")), "recorded", "scaled"),
     expectTransfer(worker("release_input", List("incoming", "native:stored-sum-commit", "main")), "released", "released")
   )).concat(nativeTransfer(openRepo("worker", "existing", "write"))).append(absentNative(refRead("incoming", "released-incoming")))
@@ -47,18 +47,18 @@ module recorded_calls_outbound_histories {
   pure val outboundGuards = List(
     expectTransfer(source("record_sum", List("producer", "7", "5")), "recorded", "producer"),
     expectTransfer(source("record_sum", List("decoy", "9", "3")), "recorded", "decoy"),
-    expectTransfer(source("export_sum", List("decoy", "producer", "selected.dmlb")), "rejected", "wrong-export-pin"),
-    expectTransfer(source("export_sum", List("producer", "producer", "selected.dmlb")), "exported", "selected-export"),
-    expectTransfer(source("export_sum", List("decoy", "decoy", "decoy.dmlb")), "exported", "decoy-export"),
-    expectTransfer(source("export_sum", List("decoy", "decoy", "selected.dmlb")), "rejected", "no-clobber"),
-    expectTransfer(worker("stage_input", List("incoming", "decoy.dmlb")), "staged", "decoy-stage"),
-    expectTransfer(worker("stage_input", List("incoming", "decoy.dmlb")), "rejected", "same-occupied"),
-    expectTransfer(worker("stage_input", List("incoming", "selected.dmlb")), "rejected", "other-occupied"),
+    expectTransfer(source("export_sum", List("decoy", "producer", "selected.dmll")), "rejected", "wrong-export-pin"),
+    expectTransfer(source("export_sum", List("producer", "producer", "selected.dmll")), "exported", "selected-export"),
+    expectTransfer(source("export_sum", List("decoy", "decoy", "decoy.dmll")), "exported", "decoy-export"),
+    expectTransfer(source("export_sum", List("decoy", "decoy", "selected.dmll")), "rejected", "no-clobber"),
+    expectTransfer(worker("stage_input", List("incoming", "decoy.dmll")), "staged", "decoy-stage"),
+    expectTransfer(worker("stage_input", List("incoming", "decoy.dmll")), "rejected", "same-occupied"),
+    expectTransfer(worker("stage_input", List("incoming", "selected.dmll")), "rejected", "other-occupied"),
     expectTransfer(worker("record_scale", List("incoming", "producer", "main", "3")), "rejected", "stale-scale"),
     expectTransfer(worker("record_scale", List("incoming", "decoy", "other", "3")), "recorded", "decoy-scale")
   ).concat(nativeTransfer(openRepo("worker", "existing", "write"))).append(absentNative(refRead("main", "missing-result")))
     .concat(nativeTransfer(List(drop("incoming", "sum:decoy")).concat(closeRepo("worker", "txn_commit")))).concat(List(
-      expectTransfer(worker("stage_input", List("incoming", "selected.dmlb")), "staged", "selected-stage"),
+      expectTransfer(worker("stage_input", List("incoming", "selected.dmll")), "staged", "selected-stage"),
       expectTransfer(worker("release_input", List("incoming", "producer", "main")), "rejected", "missing-result"),
       expectTransfer(worker("release_input", List("incoming", "producer", "other")), "rejected", "wrong-parent"),
       expectTransfer(worker("record_scale", List("incoming", "producer", "main", "3")), "recorded", "scaled")
@@ -97,13 +97,13 @@ module recorded_calls_outbound_histories {
       )))).concat(nativeTransfer(closeRepo("worker", "txn_abort")))
 
   pure val outboundTruncation = nativeTransfer(storedSum("source", "producer", "example.sum@1")).concat(List(
-    expectTransfer(source("export_sum", List("producer", "native:stored-sum-commit", "selected.dmlb")), "exported", "selected-export"),
-    expectTransfer(coreRequest("truncate_bundle", List("selected.dmlb", "truncated.dmlb", "1")), "file_observed", "truncated-copy"),
-    expectTransfer(worker("stage_input", List("incoming", "truncated.dmlb")), "rejected", "fresh-truncated")
+    expectTransfer(source("export_sum", List("producer", "native:stored-sum-commit", "selected.dmll")), "exported", "selected-export"),
+    expectTransfer(coreRequest("truncate_bundle", List("selected.dmll", "truncated.dmll", "1")), "file_observed", "truncated-copy"),
+    expectTransfer(worker("stage_input", List("incoming", "truncated.dmll")), "rejected", "fresh-truncated")
   )).concat(absentImport).append(
-    expectTransfer(worker("stage_input", List("incoming", "truncated.dmlb")), "rejected", "existing-truncated")
+    expectTransfer(worker("stage_input", List("incoming", "truncated.dmll")), "rejected", "existing-truncated")
   ).concat(absentImport).append(
-    expectTransfer(worker("stage_input", List("incoming", "selected.dmlb")), "staged", "selected-stage")
+    expectTransfer(worker("stage_input", List("incoming", "selected.dmll")), "staged", "selected-stage")
   ).concat(nativeTransfer(openRepo("worker", "existing", "read")))
     .append(observeNative(refRead("incoming", "intact-incoming"), "intact-pin"))
     .concat(nativeTransfer(snapshotAt("intact-incoming", "intact-sum-commit", "intact-sum-tree", "intact-sum-dag", "")))

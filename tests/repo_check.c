@@ -6,6 +6,7 @@
 
 #include "dml/repo.h"
 #include "dml/transfer.h"
+#include "../examples/transfer_stream.h"
 
 #define CHECK(condition) do { \
   if (!(condition)) { \
@@ -606,12 +607,13 @@ static void check_ref_inspection(const char *path) {
   CHECK(visits.count == 3 && strcmp(visits.name[0], "a") == 0 &&
         strcmp(visits.name[1], "main") == 0 && strcmp(visits.name[2], "z") == 0);
   OK(dml_txn_commit(&txn, NULL));
-  dml_buffer bundle = {0};
-  OK(dml_repo_export_commit(repo, &b, &bundle, NULL));
-  OK(dml_repo_import_commit_tracking(repo, (dml_bytes){bundle.data, bundle.len}, origin, bytes("z"), NULL, &actual, NULL));
-  OK(dml_repo_import_commit_tracking(repo, (dml_bytes){bundle.data, bundle.len}, origin, bytes("a"), NULL, &actual, NULL));
-  OK(dml_repo_import_commit_tracking(repo, (dml_bytes){bundle.data, bundle.len}, bytes("origin2"), bytes("a"), NULL, &actual, NULL));
-  dml_buffer_free(&bundle);
+  char *wire = example_scratch(path), *scratch = wire == NULL ? NULL : example_scratch(wire);
+  CHECK(wire != NULL && scratch != NULL);
+  OK(example_export_stream(repo, &b, wire, NULL));
+  OK(dml_repo_import_file_tracking(repo, wire, scratch, origin, bytes("z"), NULL, &actual, NULL));
+  OK(dml_repo_import_file_tracking(repo, wire, scratch, origin, bytes("a"), NULL, &actual, NULL));
+  OK(dml_repo_import_file_tracking(repo, wire, scratch, bytes("origin2"), bytes("a"), NULL, &actual, NULL));
+  CHECK(remove(wire) == 0); free(wire); free(scratch);
   OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
   visits = (ref_visits){0};
   OK(dml_txn_tracking_ref_list(txn, NULL, visit_tracking_ref, &visits, NULL));

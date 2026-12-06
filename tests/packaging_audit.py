@@ -9,6 +9,8 @@ from zipfile import BadZipFile, ZipFile
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py"}
+CORE_REMOVED = {f"daggerml/{name}.py" for name in
+                ("ssh_transfer", "s3_transfer", "_push_receipt", "full_sync", "_sync_s3", "incremental_sync")}
 CORE_TEST_BRIDGES = {"daggerml/_incremental_s3.py", "daggerml/incremental_s3_bridge.py"}
 CORE_SOURCE = re.compile(r"daggerml/[a-zA-Z_][a-zA-Z_0-9]*\.py\Z")
 NATIVE_CORE = re.compile(r"daggerml/core\.[^/]+\.(?:so|pyd)\Z")
@@ -104,6 +106,7 @@ def audit_wheel(path, kind):
                      f"expected console script {script} = {entry}")
             payload = {member for member in files if not member.startswith(dist_info + "/")}
             if kind == "core":
+                _require(not payload & CORE_REMOVED, "removed legacy sync module must not be installed")
                 _require(not payload & CORE_TEST_BRIDGES,
                          "test-only incremental S3 bridge must not be installed")
                 extensions = {member for member in payload if NATIVE_CORE.fullmatch(member)}

@@ -88,8 +88,8 @@ module recorded_calls_supersession_cases {
     .concat(read("source", absent(List("slot-v2")))).append(aliasedEvidence)
 
   pure def copy(id: str, sourcePin: str, bundle: str, destPin: str, imported: str): List[Step] = List(
-    step(coreRequest("repo_export_commit", List("source", sourcePin, bundle)), "native_ok", id),
-    step(coreRequest("repo_import_commit_staged", List("replica", bundle, destPin, imported)), "native_ok", id))
+    step(coreRequest("stream_export", List("source", sourcePin, bundle)), "native_ok", id),
+    step(coreRequest("stream_stage", List("replica", bundle, destPin, imported)), "native_ok", id))
   pure def decisionReads(d: DecisionPath): List[Request] =
     viewObject("commit", d.pinAlias, d.commit).append(objectParent(d.commit, "0", d.planId))
       .append(objectParent(d.commit, "1", d.intentId)).concat(viewObject("commit", d.planId, d.planView))

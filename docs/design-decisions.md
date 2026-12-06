@@ -13,7 +13,7 @@ historical context.
 porcelain remain open. The installed [unified `dml` CLI](spec-next/cli.md)
 now provides explicit local administration and named-remote incremental sync as
 an application boundary, not new native repository semantics. Runtime transport
-options stay external; existing transfer module commands remain available.
+options stay external; `dml` is the sole public sync CLI.
 
 - **C core:** Owns repository semantics. A supported operation that creates a
   DML commit and moves a ref atomically belongs in the core, including its
@@ -35,14 +35,14 @@ a promise of a new core function or signature.
 
 ## Remote push and fetch
 
-**Status:** Implemented: bundle transfer over filesystem/restricted SSH/direct
-AWS S3, [resumable full sync](spec-next/full-sync.md),
-[typed incremental sync](spec-next/incremental-sync.md),
+**Status:** Implemented: native record-stream handoff and
+[typed incremental sync](spec-next/incremental-sync.md) over filesystem/restricted
+SSH/executable CAS adapters,
 [LMDB named remotes](spec-next/repository.md#named-remotes),
 [two-mode executable adapters](spec-next/remote-adapters.md), and the
 [unified `dml` CLI](spec-next/cli.md). Incremental S3 uses the separately packaged
 `dml-remote-s3`; `daggerml` has no third-party runtime dependencies or S3 extra.
-The older bundle and M1 commands are frozen transitional compatibility under the
+DMLB and older bundle/M1 commands have been removed under the
 [entry-point lifecycle policy](spec-next/README.md#transfer-entry-points-and-compatibility).
 
 Still deferred: additional remote adapters; remote/CAS GC and external staging

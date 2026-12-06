@@ -11,10 +11,6 @@ REGION = "us-east-1"
 METADATA = f"{PREFIX}/metadata.json"
 
 
-def blob_key(digest):
-    return f"{PREFIX}/bundles/{digest}.dmlb"
-
-
 def checksum(body):
     return b64encode(sha256(body).digest()).decode("ascii")
 
@@ -38,8 +34,7 @@ class Store:
         self.read_faults = {}
 
     def path(self, key):
-        if not (key == METADATA or (key.startswith(f"{PREFIX}/bundles/") and
-                len(key.split("/")) == 4 and key.endswith(".dmlb"))):
+        if key != METADATA:
             raise ValueError(f"unexpected S3 key {key!r}")
         return self.directory / key.rsplit("/", 1)[1]
 

@@ -17,6 +17,7 @@ from threading import Lock
 from time import monotonic
 
 from daggerml import core
+from native_stream_helpers import export_commit, import_staged
 
 from replay_core import CoreHistory, OPERATIONS, operation_for
 from run_histories import (
@@ -146,6 +147,7 @@ class ProcessHistory:
         self.fixture_lock = fixture_lock
         self.native = CoreHistory(core, None, directory, status_results=False)
         self.file_checkpoints = {}
+        self.streams = {}
         self.sum_receipts = {}
         self.scale_receipts = {}
         self.plan_receipts = {}
@@ -161,7 +163,7 @@ class ProcessHistory:
             "python_call": self.python_call, "inspect": self.inspect, "export_sum": self.export_sum, "stage_input": self.stage_input,
             "release_input": self.release_input, "collect": self.collect,
             "unlink_bundle": self.unlink_bundle, "truncate_bundle": self.truncate_bundle,
-            "write_bundle": self.write_bundle,
+            "write_bundle": self.write_bundle, "stream_export": self.stream_export, "stream_stage": self.stream_stage,
             "checkpoint_file": self.checkpoint_file, "compare_file": self.compare_file,
             "export_scale": self.export_scale, "publish_scale": self.publish_scale,
             "request_scale": self.request_scale, "export_request": self.export_request,
@@ -181,10 +183,25 @@ class ProcessHistory:
             "update_scale_intent_reuse_table": self.update_scale_intent_reuse_table,
             "request_intent_table_scale": self.request_intent_table_scale,
             **{op: partial(self.native_step, op) for op in (*OPERATIONS, "datum_encode", "object_encode")
-               if op in ("repo_export_commit", "repo_import_commit_staged")
-               or op not in OPERATIONS or not OPERATIONS[op].observes_failure
+               if op not in OPERATIONS or not OPERATIONS[op].observes_failure
                if hasattr(core, op)},
         }
+
+    def stream_export(self, repository, identifier, output):
+        # Application-level fixture composition, never a core replay operation.
+        root = self.native.resolve("id", identifier)
+        stream = export_commit(self.native.resolve("repo", repository), root)
+        self.streams[output] = stream
+        return {**evidence("stream_export", (repository, identifier, output), code=0, stderr="", unchanged=False),
+                "nativeStatus": "ok", "nativeDetail": "", "nativeValue": stream.hex(),
+                "nativeCount": 0, "nativeItems": [root.hex()]}
+
+    def stream_stage(self, repository, stream, pin, output):
+        root = import_staged(self.native.resolve("repo", repository), self.streams[stream], pin.encode("ascii"))
+        self.native.values["id"][output] = root
+        return {**evidence("stream_stage", (repository, stream, pin, output), code=0, stderr="", unchanged=False),
+                "nativeStatus": "ok", "nativeDetail": "", "nativeValue": root.hex(),
+                "nativeCount": 0, "nativeItems": []}
 
     def receipt_id(self, alias, receipts, role=None):
         if alias.startswith("native:"):
@@ -539,12 +556,12 @@ class ProcessHistory:
         with self.fixture_lock:
             source = core.repo_open(path, False)
             try:
-                bundle = core.repo_export_commit(source, bytes.fromhex(commit))
+                bundle = export_commit(source, bytes.fromhex(commit))
             finally:
                 core.repo_close(source)
             replica = core.repo_open(self.repos["replica"], True)
             try:
-                root = core.repo_import_commit_staged(replica, bundle, pin.encode("ascii"))
+                root = import_staged(replica, bundle, pin.encode("ascii"))
             finally:
                 core.repo_close(replica)
         row = evidence("replicate_decision", (role, decision_receipt, pin), code=0, stderr="",
@@ -621,7 +638,7 @@ class ProcessHistory:
                         bundle_present=path.exists(), bundle_size=path.stat().st_size if path.is_file() else -1)
 
     def write_bundle(self, alias, filename):
-        data = self.native.resolve("bundle", alias)
+        data = self.streams[alias]
         path = self.directory / filename
         with path.open("xb") as file:
             file.write(data)

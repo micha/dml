@@ -1,5 +1,5 @@
 module recorded_scale_ssh_histories {
-  import filesystem_sync_histories as f from "./filesystem_sync_histories"
+  import recorded_transport_histories as f from "./recorded_transport_histories"
 
   pure val requester = "sender"
   pure val worker = "receiver"

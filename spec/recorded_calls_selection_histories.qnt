@@ -81,9 +81,9 @@ module recorded_calls_selection_histories {
     .concat(native(openNative("read"))).concat(List(object("plan:plan", false), object("sum:main", false),
       object("result-id", true), object("request-id", true)))
     .concat(native(List(coreRequest("txn_abort", List("snapshot")),
-      coreRequest("repo_export_commit", List("source", "choice-id", "choice-bundle")), coreRequest("repo_close", List("source")))))
-    .append(stepFor(coreRequest("write_bundle", List("choice-bundle", "choice.dmlb")), "file_observed", "", ""))
-    .append(cli("worker", "stage_input", List("imported", "choice.dmlb"), "staged", "", "choice"))
+      coreRequest("stream_export", List("source", "choice-id", "choice-bundle")), coreRequest("repo_close", List("source")))))
+    .append(stepFor(coreRequest("write_bundle", List("choice-bundle", "choice.dmll")), "file_observed", "", ""))
+    .append(cli("worker", "stage_input", List("imported", "choice.dmll"), "staged", "", "choice"))
     .concat(read("worker", List(ref("imported", "imported-id", "choice"), absent("plan"), absent("returned"), absent("main"),
       object("plan:plan", false), object("sum:main", false))))
     .append(cli("worker", "inspect", List("imported"), "inspected", "imported-report", ""))

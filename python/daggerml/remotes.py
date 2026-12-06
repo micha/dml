@@ -13,7 +13,7 @@ import re
 
 from . import core
 from ._sync_files import SyncError, encoded
-from .incremental_sync import _validate_builtin_target
+from ._incremental_sync import _validate_builtin_target
 
 _NAME = re.compile(rb"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 # Reserved at every object nesting level, including plugin targets. Plugin-specific

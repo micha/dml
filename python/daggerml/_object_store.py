@@ -10,7 +10,7 @@ from daggerml import core
 from ._sync_files import (Files, SyncError, checked_digest, checked_id,
                          copy_bytes, decoded, encoded, file_hash, repository, require)
 from ._incremental_files import PROFILE, Manifest
-from .incremental_sync import capabilities, native_capability, validate_intent, validate_target
+from ._incremental_sync import capabilities, native_capability, validate_intent, validate_target
 
 METADATA_MAX = 1 << 20
 
@@ -74,7 +74,7 @@ class ObjectStoreEndpoint:
         return capabilities(self.store.identity)
 
     def _manifest(self, pointer, files):
-        from .incremental_sync import _manifest_from_remote
+        from ._incremental_sync import _manifest_from_remote
         digest = pointer["manifest_sha256"]
         if not files.has("manifests", digest) and self.manifest_cache is not None and self.manifest_cache.has("manifests", digest):
             path = self.manifest_cache.path("manifests", digest)
@@ -131,7 +131,7 @@ class ObjectStoreEndpoint:
                             continue
                 # The disk index bounds resident memory. Adapters may parallelize
                 # these ordered bounded HEAD groups, never payload streams.
-                from .incremental_sync import batches
+                from ._incremental_sync import batches
                 # A rejected partial scan must release its SQLite statement
                 # before closing/removing the index (including on Windows).
                 with closing(index.execute("SELECT digest, size FROM pieces")) as rows:
@@ -230,7 +230,7 @@ class ObjectStoreEndpoint:
         return old
 
     def _load(self, pointer, files, work, label):
-        from .incremental_sync import _copy_fetch
+        from ._incremental_sync import _copy_fetch
         manifest = self._manifest(pointer, files)
         _copy_fetch(self, files, manifest)
         path = Path(work) / f"{label}.dmll"
@@ -255,7 +255,7 @@ class ObjectStoreEndpoint:
             manifest = Manifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
             self.set_scope(intent["stream_sha256"])
             require(self.has("manifests", manifest.digest, manifest.size), "S3 missing manifest")
-            from .incremental_sync import batches
+            from ._incremental_sync import batches
             for group in batches(manifest.rows(), self.batch_max):
                 require(all(self.has_batch("pieces", group)), "S3 missing candidate piece")
             if old is not None:

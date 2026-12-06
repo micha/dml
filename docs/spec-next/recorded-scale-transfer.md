@@ -4,9 +4,9 @@
 
 This document owns the tracked scale handoff in `examples/recorded_calls.py`,
 including offline inspection and publication and optional local receipts.
-[Commit transfer](transfer.md) owns bundles and atomic receive rules;
-[SSH push and fetch](ssh-transfer.md) owns the authenticated exchange and its
-failure semantics. [Repository and transactions](repository.md) owns the head
+[Commit transfer](transfer.md) owns native record streams and atomic receive;
+[incremental sync](incremental-sync.md) owns filesystem/SSH exchange and failure
+semantics. [Repository and transactions](repository.md) owns the head
 and tracking namespaces.
 
 ## Exact request and result transfer
@@ -25,10 +25,10 @@ an explicitly pinned request. Transfer does not execute or dispatch work.
   `main` edge. Neither the plan pin nor the worker staging head can be `main`.
   The receiver applies [guarded fast-forward publication](transfer.md#guarded-publication)
   to the worker staging head.
-- Fetch exports the selected worker head in one source read snapshot and
-  checks the bundle's root against `RESULT_COMMIT`. A mismatch rejects before
-  opening the receiving repository or attempting import. The core validates
-  the full bundle and applies [guarded tracking receive](transfer.md#guarded-tracking-receive).
+- Fetch captures the selected worker head in one source read snapshot and
+  checks its root against `RESULT_COMMIT`. A mismatch rejects before opening
+  the receiving repository or attempting import. The core validates the full
+  DMLL stream and applies [guarded tracking receive](transfer.md#guarded-tracking-receive).
   Only the named tracking ref `(REMOTE_LABEL, RESULT_HEAD)` and imported
   objects can change. No local head moves, even one with the same name.
 - `EXPECTED` is `absent` or the exact 32-digit hexadecimal destination tip:
@@ -37,14 +37,18 @@ an explicitly pinned request. Transfer does not execute or dispatch work.
   stale guards leave committed objects and refs unchanged; neither operation
   re-resolves or retries on failure. Success prints the transferred ID.
 
-The path commands pass the same bundle bytes in memory and do not require a
-bundle file. `WORKER_REPO` is a filesystem path, not a `file://` URL, and
+Both transports use the current incremental profile, native record capture,
+verified typed manifests and complete DMLL assembly, with temporary caller-owned
+operation state. SSH talks to the restricted `dml serve` endpoint. Path commands
+use the same local incremental endpoint; neither requires a user-managed stream
+file. Push uses a fresh incremental receipt operation ID; these temporary
+example states do not provide the CLI's durable recovery workflow. `WORKER_REPO` is a filesystem path, not a `file://` URL, and
 `REMOTE_LABEL` names a local tracking namespace, not a configured endpoint.
 No SSH session, authentication, deadline, or wire acknowledgment is involved;
 SSH's `outcome_unknown` status does not apply to the direct path operation.
 Neither path command initializes a repository, deletes a ref, or collects
 objects. Generic filesystem push and fetch do not perform this workflow's
-exact plan and result selection. The separate [explicit bundle-file workflow](../../README.md#save-a-scale-request-before-sending-it)
+exact plan and result selection. The separate [explicit record-stream-file workflow](../../README.md#save-a-scale-request-before-sending-it)
 uses its own local staging and publication commands.
 
 See the walkthroughs for [filesystem paths](../../README.md#hand-off-a-saved-scale-request-by-filesystem-path)
@@ -95,6 +99,6 @@ named plan, result, or saved history.
 
 This is a source-local example convention, not a selection, proof of execution,
 or provenance record. It trusts the source repository and does not authenticate
-its author. The request and result bundles do not carry it, and a bundle-file
+its author. The request and result streams do not carry it, and a stream-file
 `publish-requested-scale` receipt is a different kind. Neither publication nor
 retry connects to the worker or resolves the outcome of any earlier transfer.

@@ -92,6 +92,8 @@ module python_binding_histories {
       check("txn_get_object", List("txn", "node", "node", "absent-node"), nativeError("not_found", "")),
       abort, close("source")))
 
+  // Golden empty-tree/first-commit DMLL, independent of native export/codec.
+  pure val simpleStream = "444d4c4c01000000d371ef52cac51307726f79c02f367a56020000000000000005000000180000003d59a6a9e972e506439764c073478164444d4c3101000500180000000000000000000000000000000600000028000000d371ef52cac51307726f79c02f367a56444d4c31010006002800000000000000000000003d59a6a9e972e506439764c07347816400000000"
   pure val futureUri = "dml://source/future/v99"
   pure val futureUriBytes = "646d6c3a2f2f736f757263652f6675747572652f763939"
   pure val nestedTransfer = writer("source").concat(putDatum("string", List("py:bytes:636166c3a9"), "key")).concat(List(
@@ -105,12 +107,9 @@ module python_binding_histories {
     .concat(putObject("node", List("literal", "outer"), "literal"))
     .concat(putObject("dag", List("literal", "arguments", "literal"), "dag"))
     .concat(putObject("tree", List("snapshot", "dag"), "tree")).concat(putObject("commit", List("tree"), "root"))
-    .concat(List(check("txn_ref_create", List("txn", "main", "root"), ok), commit,
-      check("repo_export_commit", List("source", "root", "bundle"), bytesResult), close("source"),
-      check("repo_open", List("replica", "create"), { ...handle, writes: true, creates: "replica" }),
-      check("repo_import_commit_staged", List("replica", "bundle", "staged", "imported"),
-        { ...bytesResult, writes: true, value: Saved("root") }), begin("replica", "read"),
-      check("txn_ref_get", List("txn", "staged", "staged"), { ...bytesResult, value: Saved("root") }),
+    .concat(List(check("txn_ref_create", List("txn", "main", "root"), ok), commit, begin("source", "read"),
+      check("txn_export_record_file", List("txn", "datum", "outer", "outer-frame"), { ...ok, creates: "outer-frame" }),
+      check("txn_ref_get", List("txn", "main", "staged"), { ...bytesResult, value: Saved("root") }),
       check("txn_lookup_node", List("txn", "dag", "arguments", "found"), { ...bytesResult, value: Saved("literal") }),
       readDatum("outer"), members("read", List("tuple:1", "tuple:2", "bytes", "bytes"), 1, List(Saved("key"), Saved("inner"))),
       readDatum("inner"), members("read", List("tuple:1", "tuple:2", "bytes", "bytes"), 1, List(Saved("key"), Saved("listing"))),
@@ -118,24 +117,23 @@ module python_binding_histories {
       members("read", List("tuple:3", "bytes", "bytes", "bytes"), 3, List(Saved("value"), Saved("null"), Saved("uri"))),
       readDatum("uri"), decode("read", 7, futureUriBytes), readDatum("null"), decode("read", 1, ""),
       readDatum("key"), decode("read", 6, "636166c3a9"), readDatum("value"), decode("read", 3, "2a00000000000000"),
-      abort, close("replica")))
+      abort, close("source")))
 
   pure val bundleBoundary = writer("source").concat(putObject("tree", List(), "tree"))
     .concat(putObject("commit", List("tree"), "root")).concat(List(commit,
-      check("repo_export_commit", List("source", "py:text_id:root", "invalid"), idLength),
-      check("repo_import_commit_staged", List("source", "py:bytearray:", "incoming", "invalid"), typeError),
-      save("repo_export_commit", List("source", "root", "bundle"), bytesResult, "bundle"),
+      check("repo_import_file_staged", List("source", "py:bytearray:", "scratch", "incoming", "invalid"), typeError),
       begin("source", "read"),
-      check("repo_export_commit", List("source", "root", "invalid"), nativeError("invalid_state", "transfer requires no active transactions")),
-      check("repo_import_commit_staged", List("source", "bundle", "incoming", "invalid"), nativeError("invalid_state", "transfer requires no active transactions")),
+      check("txn_export_record_file", List("txn", "commit", "py:text_id:root", "invalid"), idLength),
+      check("txn_export_record_file", List("txn", "commit", "root", "commit-frame"), { ...ok, creates: "commit-frame" }),
+      check("repo_import_file_staged", List("source", simpleStream, "scratch", "incoming", "invalid"),
+        nativeError("invalid_state", "transfer requires no active transactions")),
       check("txn_collect_garbage", List("txn"), nativeError("invalid_state", "transaction is not writable")), abort,
-      check("repo_import_commit_staged", List("source", "hex:", "incoming", "invalid"), nativeError("invalid_bounds", "invalid bundle size")),
-      check("repo_import_commit_staged", List("source", "bundle", "incoming", "imported"),
+      check("repo_import_file_staged", List("source", "file:00", "scratch", "incoming", "invalid"), nativeError("invalid_bounds", "truncated transfer file")),
+      check("repo_import_file_staged", List("source", simpleStream, "scratch", "incoming", "imported"),
         { ...bytesResult, value: Saved("root"), writes: true }),
-      check("repo_import_commit_staged", List("source", "bundle", "incoming", "invalid"), nativeError("invalid_state", "ref already exists")),
+      check("repo_import_file_staged", List("source", simpleStream, "scratch", "incoming", "invalid"), nativeError("invalid_state", "ref already exists")),
       begin("source", "write"), check("txn_ref_delete_expected", List("txn", "incoming", "imported"), ok),
       check("txn_collect_garbage", List("txn"), { ...ok, count: 2, shape: List("int") }), abort,
-      check("repo_export_commit", List("source", "imported", "restored"), { ...bytesResult, value: Saved("bundle") }),
       begin("source", "read"), check("txn_ref_get", List("txn", "incoming", "restored-ref"),
         { ...bytesResult, value: Saved("root") }), abort, close("source")))
 
@@ -144,8 +142,7 @@ module python_binding_histories {
       check("repo_apply_tracking", List("source", "origin", "main", "py:none", "main", "none"), typeError),
       check("repo_apply_tracking", List("source", "origin", "main", "py:short_id:root", "main", "none"), idLength),
       check("repo_apply_tracking", List("source", "origin", "main", "root", "main", "py:text_id:root"), idLength),
-      check("repo_export_commit", List("source", "root", "bundle"), bytesResult),
-      check("repo_import_commit_tracking", List("source", "bundle", "origin", "main", "none", "fetched"),
+      check("repo_import_file_tracking", List("source", simpleStream, "scratch", "origin", "main", "none", "fetched"),
         { ...bytesResult, value: Saved("root"), writes: true }),
       begin("source", "read"),
       check("repo_apply_tracking", List("source", "origin", "main", "root", "main", "none"),
@@ -213,10 +210,10 @@ module python_binding_histories {
       check("txn_abort", List("py:worker:txn"), workerRejected),
       check("txn_commit", List("py:worker:txn"), workerRejected),
       readDatum("datum"), check("release", List("txn", "py:worker:txn"), { ...ok, onOwner: false }),
-      // Export does not reap: the abandoned native writer must still be live before the owner begins again.
-      check("repo_export_commit", List("source", "root", "blocked"),
+      // Transfer does not reap: the abandoned writer remains live until owner begin.
+      check("repo_import_file", List("source", simpleStream, "scratch", "blocked"),
         nativeError("invalid_state", "transfer requires no active transactions"))))
-    .concat(afterDrop).concat(List(check("repo_export_commit", List("source", "root", "bundle"), bytesResult), close("source")))
+    .concat(afterDrop).concat(List(check("repo_import_file", List("source", simpleStream, "scratch", "restored"), bytesResult), close("source")))
 
   pure val remainingKinds = List(
     typedEncode("bool", List("bool:false"), "false", bytesResult), decode("false", 2, "00"),
@@ -281,10 +278,9 @@ module python_binding_histories {
     .concat(putDatum("i64", List("42"), "orphan")).concat(List(
       check("txn_ref_create", List("txn", "zeta", "root"), ok),
       check("txn_ref_create", List("txn", "main", "root"), ok), check("txn_ref_list", List("txn"), heads), commit,
-      check("repo_export_commit", List("source", "root", "bundle"), bytesResult),
-      check("repo_import_commit_tracking", List("source", "bundle", "origin2", "a", "none", "fetched"), { ...bytesResult, writes: true }),
-      check("repo_import_commit_tracking", List("source", "bundle", "origin", "z", "none", "fetched"), { ...bytesResult, writes: true }),
-      check("repo_import_commit_tracking", List("source", "bundle", "origin", "a", "none", "fetched"), { ...bytesResult, writes: true }),
+      check("repo_import_file_tracking", List("source", simpleStream, "scratch", "origin2", "a", "none", "fetched"), { ...bytesResult, writes: true }),
+      check("repo_import_file_tracking", List("source", simpleStream, "scratch", "origin", "z", "none", "fetched"), { ...bytesResult, writes: true }),
+      check("repo_import_file_tracking", List("source", simpleStream, "scratch", "origin", "a", "none", "fetched"), { ...bytesResult, writes: true }),
       begin("source", "write"),
       check("txn_tracking_ref_list", List("txn", "py:bytearray:6f726967696e"), typeError),
       check("txn_tracking_ref_delete_expected", List("txn", "origin", "a", "py:short_id:root"), idLength),

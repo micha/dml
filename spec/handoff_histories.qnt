@@ -213,7 +213,7 @@ module handoff_histories {
       .append(inspectWorker(worker, pinned, notFound, details, "request-staged", ""))
       .concat(orphanCycle(worker, "stagedOrphan")).concat(List(
         request("write_file", List(resultFile, "do not overwrite")),
-        reject(handoff(List("work", worker, resultFile)), resultFile),
+        reject(handoff(List("work", worker, resultFile)), "assemble pinned DMLL stream"),
         fileContents(resultFile, "646f206e6f74206f7665727772697465"),
         observeResult(worker, "result-pin", result),
         inspectPinnedWorker(worker, pinned, choice, retained(result), "result-pinned")
@@ -318,7 +318,7 @@ module handoff_histories {
     val staged = saved("result")
     val competitor = saved("competitor")
     { name: "stale-tip", steps: List(seedSource, request("write_file", List(occupied, "already here")),
-      reject(createRequest(source, occupied, addition), occupied), fileContents(occupied, "616c72656164792068657265"),
+      reject(createRequest(source, occupied, addition), "assemble pinned DMLL stream"), fileContents(occupied, "616c72656164792068657265"),
       differ(observeRequest(source, "request-pin", capture("request"), "input", capture("inputDatum"), addition),
         "input", "request"),
       differ(one(List("compete", source), capture("competitor")), "input", "competitor")

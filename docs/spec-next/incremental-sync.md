@@ -2,17 +2,16 @@
 
 ## Authority boundary
 
-This document owns the installed `python -m daggerml.incremental_sync`
-application, typed inventory negotiation, versioned manifest, external staging,
+This document owns the private incremental sync implementation behind the
+public [`dml` CLI](cli.md), typed inventory negotiation, versioned manifest, external staging,
 and filesystem/restricted SSH/executable-adapter workflows.
 [Remote adapters](remote-adapters.md) owns executable discovery, the two-mode
 wire protocol, process lifecycle and shared CAS-store validation.
 [Native transfer](transfer.md#disk-backed-full-closure-transfer)
 owns complete DMLL validation, bounded record export and atomic publication;
 [repositories](repository.md) owns native objects, retention and GC.
-[Full sync](full-sync.md) owns the separate, unchanged M1 exact-stream profile.
-Legacy DMLB commands and receipt identities are unchanged; their entry points
-follow the [compatibility policy](README.md#transfer-entry-points-and-compatibility).
+DMLB, whole-stream M1 export APIs and their remote commands/receipt profiles
+are not supported. There is no format or saved-state migration promise.
 The former private `_incremental_s3` embedded-client bridge is test-only, not an
 installed alternative to executable S3 adapters.
 
@@ -24,16 +23,14 @@ parents**. Inventory determines which complete record frames need transport;
 it is never a closure-validity or publication authority. The final input is
 still a complete self-contained DMLL v1 stream, not a native thin import.
 
-Preparation, captured fetch selection, exact saved intent/seal/binding, receiver
-identity, explicit new-process resume, operation IDs, ambiguous acknowledgments,
-and source/payload-independent receipt lookup follow the [full-sync state
-contract](full-sync.md#saved-state-and-explicit-resume), with these differences:
+Preparation captures an immutable source offline; fetch captures the explicitly
+selected remote head. Saved state binds the exact original operation across
+new-process resume and ambiguous acknowledgments:
 
 - State requires the incremental profile and a DMLM **version 2** manifest.
   Full-sync state, capabilities, completion scopes and layouts are not migrated
   or reinterpreted. Unsupported capabilities/layouts reject before staging.
-- Repository-mode push uses native **receipt profile 3**, isolated from legacy
-  profile 1 and M1 profile 2. The receipt binds the original head, expectation,
+- Repository-mode push uses native **receipt profile 3**; profiles 1 and 2 reject. The receipt binds the original head, expectation,
   root and exact complete DMLL SHA-256; the sealed application intent additionally
   binds profile, canonical manifest digest and original endpoint.
 - Missing-record negotiation works across different selected streams and across
@@ -56,6 +53,39 @@ payload, graph or current-head access. Publication is not automatically retried
 after an ambiguous final response. Inspection and [guarded local apply](transfer.md#guarded-local-apply)
 are separate offline operations.
 
+## Saved state and explicit resume
+
+A caller-owned fresh state directory contains `intent.json` (profile, action,
+canonical target, selected root, destination ref, original expectation, stream
+and manifest digests; push operation ID or fetch local repository/tracking label),
+`seal.json` (canonical intent SHA-256), `binding.json` (intent hash and observed
+receiver identity, plus receiving-local identity for fetch), and verified
+`data/pieces`/`data/manifests` files. Binding precedes payload mutation. Changed
+identity/profile/intent rejects before mutation; editing trusted state files is
+not a supported operation change. Only completed capture plus intent/seal is a
+resumable checkpoint; incomplete initial capture may require fresh state and the
+original selected source.
+
+Filesystem/SSH identity hashes canonical repository path and `data.mdb`
+device/inode. It detects ordinary path replacement, not inode reuse or hostile
+administrators. CAS identity binds the canonical target, not a bucket/prefix
+incarnation. Credentials and SSH configuration stay external. These are trusted
+endpoints, not protection against authorized malicious writers.
+
+Completed files are fsynced, exclusively installed without replacement and
+rehashed before reuse. Directory fsync is used where supported; power loss can
+lose names elsewhere. Missing completion requires revalidation/retransmission,
+never early publication; corrupt completion rejects. Temporary names are not
+completion evidence. `--piece-budget N` pauses after at most N new payload pieces
+before publication if work remains. A new process resumes the exact same state.
+
+`lookup STATE` reads only the original push receipt, without selecting a head,
+reading graph objects or requiring source/pieces. Receipt success is historical,
+not a current-head or retention promise. `not_found` is not proof of failure:
+an earlier in-flight request may still finish. Explicit retry keeps the same
+operation ID, target, selection, stream and original guard; never silently
+regenerate or resubmit an ambiguous final publication.
+
 ## Manifest and bounded inventory
 
 A canonical ASCII manifest starts with:
@@ -72,7 +102,7 @@ KIND OBJECT_ID PIECE_SHA256 SIZE\n
 
 `KIND` is the decimal native record tag 2–6; `OBJECT_ID` is 32 lowercase hex
 digits; hashes are 64 lowercase hex digits. Other fields, canonical decimal
-syntax, DMLL reconstruction and limits are the [M1 manifest bounds](full-sync.md#pieces-and-manifest):
+syntax and DMLL reconstruction obey these bounds:
 16-MiB packed record, 16-MiB+24-byte frame, 16,777,216 frames, 1-TiB stream,
 2-GiB manifest, 256-byte lines, 4096-byte control JSON and 64-KiB payload blocks.
 A frame's SHA-256 includes its complete typed 24-byte header and packed record.
@@ -104,10 +134,27 @@ again. A stale or lying availability reply, or deletion/corruption after probing
 cannot authorize early refs or a partial import. Explicit caller repair of a
 fixture-owned damaged file is not automatic protocol repair.
 
+Source capture uses one native read snapshot. A private SQLite disk index
+tracks pending/visited typed records; native `txn_export_record_file` validates
+each record's encoding, key/content ID and 16-MiB bound. Caller-side traversal
+follows datum collection members, literal/sub-DAG nodes, DAG roots/bindings,
+tree entries and every commit parent in dependency-first order. It never calls
+a whole-stream native exporter. Cycles, missing dependencies and corrupt records
+reject; a ref-selected missing closure reports integrity failure. No source
+transaction spans network I/O.
+
 Payload/manifest traversal is streamed; native and application indices use disk.
-The map capacities, scratch/stream copies, record-bounded buffers, allocation
-qualifications and nonconstant mapped-page/SDK RSS caveats are the [full-sync
-resource contract](full-sync.md#pieces-and-manifest). External pieces grow with
+Traversal buffers and dependency lists are bounded by one packed record, not the
+closure. Temporary full streams, native validated spools and scratch indices use
+disk; capture/reassembly/import may need multiple complete copies plus destination
+LMDB growth. Space exhaustion fails closed, without deleting unrelated data.
+Killed processes may leave temporary files. Local/scratch maps default to 4 GiB
+on 64-bit POSIX, or 256 MiB on Windows/32-bit (Windows can extend files to map
+size). `--map-size BYTES` selects capacity; SSH administrators choose endpoint
+capacity. There is no automatic growth. `map_full` requires explicit reopening
+with sufficient capacity. Encoded limits, bounded buffers and virtual map size
+are not constant total RSS guarantees: mapped pages, LMDB spill bookkeeping,
+allocator/SDK state and OS cache are separate. External pieces grow with
 distinct staged/captured records, manifests with captured streams, native LMDB
 with retained objects and receipts. There is no cache expiry, staging cleanup,
 remote GC or automatic unrelated deletion.
@@ -122,18 +169,42 @@ Both require an initialized native repository. Only this profile uses:
 ```
 
 These immutable files are external staging, not LMDB entities or retention refs.
-M1's `.dml-full-sync-v1/snapshots/...` availability is not queried or migrated.
+Older staging layouts are not queried or migrated.
 
-The restricted endpoint uses the [existing OpenSSH deployment restrictions](ssh-transfer.md#deployment-informative),
-but a dedicated forced command such as:
+### Restricted OpenSSH deployment (informative)
+
+Use a dedicated service account and a forced command fixed to one initialized
+repository, for example one administrator-controlled `authorized_keys` line:
 
 ```text
-restrict,command="/opt/dml/venv/bin/python -I -m daggerml.incremental_sync serve /srv/dml/project" ssh-ed25519 <key>
+restrict,command="/opt/dml/venv/bin/dml serve /srv/dml/project" ssh-ed25519 <key>
 ```
 
-`SSH_ORIGINAL_COMMAND` must equal the incremental token exactly. Requests/replies
-use the [JSON/binary framing](full-sync.md#filesystem-and-restricted-ssh), with
-incremental-only bounds: ordinary requests and replies are at most 4096 bytes;
+Install the package for that executable and grant LMDB locking/read/write
+access. Keep executable, package, key configuration and repository path under
+administrator control; never derive them from `SSH_ORIGINAL_COMMAND`. The server
+requires that variable to equal `dml-incremental-sync-v1` exactly, never executes
+its contents, never initializes a repository, and accepts no remote server path.
+Restrict every account authentication path: disable password/keyboard-interactive
+login, unrestricted credentials/subsystems and client-controlled environment or
+startup configuration. Keep `PermitTunnel no`; with `ForceCommand`, separately
+disable forwarding, PTY and user RC scripts. Verify host keys out of band and
+provision known-hosts before connecting. A permitted identity can read/push any
+head and query receipts; there is no per-ref authorization. Isolate trust domains
+and apply normal SSH session/resource limits. Content IDs are not authentication.
+The client uses strict host-key checking and batch authentication and disables
+sharing, forwarding and PTY allocation; identity/user/port belong in trusted
+runtime SSH configuration.
+
+### SSH framing
+
+Requests/replies are canonical compact ASCII JSON objects plus newline; duplicate
+members, noise, unknown fields, truncation or oversized frames reject. Payloads
+follow their declared byte length without delimiters, using 64-KiB copy blocks.
+An acknowledgment is authoritative only after clean close, stdout EOF and exit
+zero. After attempted publication, framing/timeout/exit failure is
+`outcome_unknown`; no automatic publication retry occurs. Before publication it
+is `transport_error`. One deadline covers the SSH session. Bounds are: ordinary requests and replies are at most 4096 bytes;
 `has_batch` requests and replies are at most 64 KiB; only the `list_heads`
 reply may be at most 10 MiB (10,485,760 bytes). Each bound includes the JSON
 envelope and excludes the newline. `list_heads` requests retain the ordinary
@@ -141,7 +212,7 @@ envelope and excludes the newline. `list_heads` requests retain the ordinary
 10 MiB, the server sends a bounded terminal `invalid_bounds` error and exits
 cleanly, without partial heads. A client rejects an oversized peer reply as a
 transport failure and reaps the subprocess. These exceptions do not change
-full-sync framing or the separate 1-MiB CAS `metadata.json` limit.
+the separate 1-MiB CAS `metadata.json` limit.
 
 The first `capabilities` request requires this exact profile. Its base reply has
 `profile`, `inventory_scope: typed-sha256`, `identity`, and the piece, manifest,
@@ -153,8 +224,8 @@ request is `{op: inventory, manifest_sha256: DIGEST}`, acknowledged with JSON
 `null` only after materialization and snapshot close. `has`/`put`/`get` retain
 kind/digest/size fields but require JSON **null** `scope` for both pieces and
 manifests. The remaining select/tip/publish/lookup/close operations and conservative
-lost-final-reply classification are unchanged. Neither token downgrades to the
-other profile or to DMLB.
+lost-final-reply classification follow these same rules. Unsupported profiles
+reject without downgrade.
 
 ## CAS-store layout and integrity boundary
 
@@ -162,9 +233,9 @@ Incremental S3 dispatches through the separately installed `dml-remote-s3`, not
 an SDK dependency of daggerml. Other CAS adapters use the same
 [shared validator](remote-adapters.md#shared-repository-authority) and relative
 key layout below. For S3, use a dedicated initially empty prefix in an existing
-AWS S3 general-purpose bucket. The [legacy address and trusted-writer restrictions](s3-transfer.md#remote-and-layout)
-apply; this application conservatively retains M1's 877-byte prefix bound.
-Existing legacy/M1/unknown metadata rejects before any staging PUT.
+AWS S3 general-purpose bucket. The [S3 deployment restrictions](remote-adapters.md#s3-deployment-and-limits)
+apply, including the 877-byte prefix bound. Unknown/older metadata rejects before
+any staging PUT.
 
 | Key relative to prefix | Content |
 | --- | --- |
@@ -219,7 +290,7 @@ captured into its own saved state. There are no hidden home-cache writes,
 credentials in cache/state, or automatic cleanup. Changing the runtime cache path
 cannot change a saved selection, guard, endpoint identity or receipt intent.
 
-As in the [existing S3 trust boundary](s3-transfer.md#deployment-and-limits),
+Under the [S3 trust boundary](remote-adapters.md#s3-deployment-and-limits),
 completed objects are immutable and retained: protocol writers do not delete,
 overwrite, expire or roll back them. Arbitrary administrator deletion after a
 checksum check is not supported. Metadata CAS is **not a cross-object transaction**.
@@ -228,16 +299,12 @@ removed out of protocol. No real AWS/IAM/TLS result follows from loopback tests.
 
 ## Commands
 
-Use the [full-sync command operands and explicit remote selectors](full-sync.md#commands),
-but invoke `python -m daggerml.incremental_sync`. The commands are `prepare`,
-`push`, `fetch`, `resume`, `lookup`, `tip`, and restricted `serve`. Global
-`--map-size`, `--ssh-config`, `--timeout`, and `--piece-budget` retain their
-meanings. Optional global `--manifest-cache PATH` applies only to CAS stores;
-filesystem, SSH, repository adapters and `serve` reject it before mutation. Use
-`--backend NAME --target-json '{...}'` for plugin targets (without backend).
-The existing `--repository`, `--host`, `--bucket`, `--prefix`, `--region` selectors
-remain supported. Repeat global `--runtime-option KEY=JSON` for ephemeral adapter
-options; none are persisted or sealed. Target JSON and legacy selectors cannot
-be mixed. Targets use canonical remote-helper validation and credential/runtime
-exclusions. No operation configures named remotes, merges, forces, deletes refs,
-publishes multiple refs or transfers URI artifacts.
+Use [`dml` commands and operands](cli.md#sync-and-saved-state): `prepare`, `push`,
+`fetch`, `resume`, `lookup`, `tip`, `ls-remote`, and restricted `serve`.
+`daggerml._incremental_sync` is private implementation/test plumbing, not a public
+CLI. Global `--map-size`, `--ssh-config`, `--timeout`, `--piece-budget`,
+`--manifest-cache`, and `--runtime-option KEY=JSON` are runtime controls, not saved
+credentials or changed intent. Manifest caches apply only to CAS stores; other
+endpoints reject them before mutation. Named remote definitions are resolved and
+sealed by the CLI. Sync does not merge, force, delete refs, publish multiple refs
+or transfer URI artifacts.

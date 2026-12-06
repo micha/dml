@@ -1,5 +1,5 @@
 module recorded_scale_path_histories {
-  import filesystem_sync_histories as f from "./filesystem_sync_histories"
+  import recorded_transport_histories as f from "./recorded_transport_histories"
   import recorded_scale_ssh_histories as h from "./recorded_scale_ssh_histories"
 
   pure val local = h::requester
@@ -39,7 +39,8 @@ module recorded_scale_path_histories {
       List(pushCommand, "worker staging head must differ from main")),
     f::receive("portable-request", push("pending", "plan", "scale-stage", "absent"), "request", "changed"),
     h::reject("stale-staging", push("pending", "plan", "scale-stage", "absent"), List(pushCommand, "invalid_state")),
-    f::receive("same-staging", push("pending", "plan", "scale-stage", "request"), "request", "same"),
+    // Incremental same-tip push atomically adds its fresh historical receipt.
+    f::receive("same-staging", push("pending", "plan", "scale-stage", "request"), "request", "changed"),
     ref(local, "pending", "plan"), ref(worker, "main", "worker-main"), ref(worker, "scale-stage", "request"),
     h::missing("no-plan-ref", "ref", List(worker, "pending", "")),
     missingCommit("no-plan-object", worker, "plan"), missingCommit("no-private-main", worker, "private"),

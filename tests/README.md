@@ -97,10 +97,9 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   its module and console entry point. `wheel-audit-controls` in the Quint Meson
   gate runs [`test_check_packaging.py`](test_check_packaging.py) with synthetic
   positive/negative wheels, including marked dependencies and payload leaks.
-- Venv A installs only the core wheel with `--no-deps`; current incremental and
-  retained legacy command modules (including full sync's private `_sync_s3`)
-  must import from that venv without Boto3. Boto3 and `daggerml._incremental_s3`
-  must be absent, and installed `dml --json version` must match canonical
+- Venv A installs only the core wheel with `--no-deps`; current private
+  incremental helpers must import without Boto3. Removed Gen1/Gen2/public
+  incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the
@@ -141,7 +140,7 @@ only test copies, never the installed library.
 [Quint rules](../spec/named_remotes_workflow_rules.qnt) check canonical built-in and
 plugin JSON, duplicate/non-object/runtime/credential rejection, atomic explicit-tip
 pruning/removal/retargeting, a fetch committed after inspection, unchanged adjacent
-namespaces, DMLB/DMLL bytes unchanged by definitions, no definitions on import,
+namespaces, DMLL bytes unchanged by definitions, no definitions on import,
 and collection with no remote retention roots. These workflows are not disguised
 core API steps. Public binding histories additionally check wrong types/handles,
 thread/consumed-handle misuse and copied remote results after deletion and close.
@@ -262,30 +261,21 @@ worker placement, and readback after the owner resumes.
   setup, not a replay API step or installed-library injection. Quint independently
   declares the fixture bytes and checks raw-ID visibility/deletion, malformed-row
   read failures, poisoning deletion failures, rollback, and head isolation.
-- **Transfer:** exact self-contained export, dependency ordering, deterministic
-  re-export, independent input ordering, malformed and thin bundles, and
-  explicit import, inspection and publication. The histories check datums at
-  the selected and parent snapshots. The guarded receive history exports by
-  ref, moves that ref and collects the exported commit on the source, then
-  publishes the already captured bundle to a destination ref. It exercises
-  absence, same-tip retry, stale expectation, divergence, and a fast-forward
-  through the second parent. Reopen and collection checks cover both the
-  published snapshot and an unchanged destination head. Local apply histories
-  check both guards (even when both current tips are equal), non-first-parent
-  advancement, explicit head creation, rewind and divergence rejection, and
-  exact inventory changes. See the [complementary TLC models](../docs/epics/remote-push-fetch.md#design-evidence).
-  A separate history records and pins a
-  result through individual writes, rejects a distinct duplicate pin, returns
-  the result, conditionally publishes it, and releases the staging ref with an
-  expected target. Integrity reports and exact typed IDs show what the remaining
-  refs retain. The [installed example](../examples/transfer_history.c) separately
-  demonstrates invoking an actual caller function.
+- **Transfer:** golden complete DMLL streams, dependency ordering, malformed
+  and thin inputs even over existing objects, unpinned/staged import, absence,
+  same-tip retry, stale expectations, non-first-parent fast-forward and rewind
+  rejection. Tracking receives permit rewind without changing heads. Local apply
+  checks both inspected guards, head creation, no-op and exact inventory changes.
+  Typed record exports and profile-3 receipts have separate replay and native
+  checks. The [provenance example](../examples/provenance_handoff.c) retains
+  request/result execution, return, inspection and guarded publication as a
+  separate process workflow, not composite core replay steps.
 - **Staged import and collection:** import with or without a retention ref, exact
   rollback of distinct staged results on duplicate refs, stale publication,
   and last-root collection. The histories exercise ref edits before and after
   collection, partial and full sweeps, explicit abort and poisoned commit.
 - **Native boundary checks:** separate focused tests exercise raw LMDB corruption,
-  map exhaustion, bundle limits and dirty export buffers. They inject allocation,
+  map exhaustion, DMLL bounds and exclusive typed-frame output. They inject allocation,
   ref write, commit and deletion failures. These aren't replay requests and do not emulate core
   operations in the adapter.
 
@@ -343,37 +333,11 @@ python3 -B tests/run_provenance_handoff.py "$(command -v quint)" \
   spec/handoff_histories.qnt spec/handoff_rules.qnt
 ```
 
-### Filesystem push, fetch and local apply
+### Recorded transport workflows
 
-`filesystem-sync` runs the [example command](../README.md#push-and-fetch-between-filesystem-repositories)
-against initialized filesystem repositories. The [workflow histories](../spec/filesystem_sync_histories.qnt)
-cover same-tip, stale and divergent pushes, a second-parent fast-forward,
-tracking isolated by remote and source ref, divergence and rewind on fetch,
-and missing source refs. Exact push and fetch cases distinguish an immutable
-source selection from a moving head and check that a wrong source or stale
-tracking expectation leaves no residue. The `tip` checks read the exact current
-head before and after a move and reject a missing ref or uninitialized path.
-They compare committed bytes as well as the inventory. A separate history runs local
-inspect and apply with both head and fetch writers between the commands. It checks explicit
-creation, same-tip no-op, rewind rejection, and fast-forward through a second
-parent after the sender is moved off its original path. The runner then
-collects and reads back the receiver's refs and history.
-
-The [runner](run_filesystem_sync.py) captures process outputs, compares complete
-LMDB key/value inventories on both sides, and reopens the receiver to read ref
-tips, parents, and snapshot values independently of the CLI output. The
-[Quint rules](../spec/filesystem_sync_rules.qnt) check that rejected commands
-leave no residue, fetch leaves the local head unchanged, and the published
-closures still resolve after collection.
-
-To run the workflow against the installed wheel, use the same setup as the
-[public binding replay](#replay-the-public-binding-against-the-installed-wheel):
-
-```sh
-"$consumer_python" -EB "$source/tests/run_filesystem_sync.py" "$(command -v quint)" \
-  "$source/examples/filesystem_sync.py" "$source/build/core-check-quint/lmdb_inventory" \
-  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
-```
+Path and SSH request/result handoff use DMLL capture and the current incremental
+transport. Generic repository push/fetch/apply are exercised by the unified CLI
+and incremental workflow suites, not separate compatibility commands.
 
 #### Recorded scale request by filesystem path
 
@@ -395,7 +359,7 @@ To replay against the installed wheel, use the
 "$consumer_python" -EB "$source/tests/run_recorded_scale_ssh.py" "$(command -v quint)" \
   "$source/examples/recorded_calls.py" "$source/build/core-check-quint/lmdb_inventory" \
   "$source/spec/recorded_scale_path_histories.qnt" "$source/spec/recorded_scale_path_rules.qnt" \
-  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt" \
+  "$source/spec/recorded_transport_histories.qnt" "$source/spec/recorded_transport_rules.qnt" \
   "$source/spec/recorded_scale_ssh_histories.qnt" "$source/spec/recorded_scale_ssh_rules.qnt"
 ```
 
@@ -411,79 +375,10 @@ mkdir -p build/recorded-scale-path-tlc
   ../../spec/recorded_scale_path_design.qnt --backend=tlc --search-observations)
 ```
 
-### SSH push and fetch
-
-`ssh-sync` starts the [transfer module](../docs/spec-next/ssh-transfer.md) as
-separate client and restricted server processes. A test-only pipe relay records and
-can cut or corrupt bytes between them; it does not run OpenSSH or stand in for
-an authentication check. The [runner](run_ssh_sync.py) records process outcomes,
-relay observations, and independent LMDB inventories and ref readback. Quint
-checks those observations against the [workflow histories](../spec/ssh_sync_histories.qnt)
-and [rules](../spec/ssh_sync_rules.qnt). A truncated push request must leave no
-residue. Losing the reply after publication must leave the commit published,
-report an unknown outcome, and not cause an automatic retry. Separate cases
-check invalid framing, stale expectations, all-parent fast-forward, and fetch
-tracking isolated from local heads. Exact fetch also rejects a moved head or
-bad bundle header before opening the destination, without changing the SSH
-request frame.
-
-To replay against the installed wheel, use the same setup as the
-[public binding replay](#replay-the-public-binding-against-the-installed-wheel):
-
-```sh
-"$consumer_python" -EB "$source/tests/run_ssh_sync.py" "$(command -v quint)" \
-  "$source/build/core-check-quint/lmdb_inventory" \
-  "$source/spec/ssh_sync_histories.qnt" "$source/spec/ssh_sync_rules.qnt" \
-  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
-```
-
-#### Guarded push receipts
-
-`filesystem-push-receipt` and `ssh-push-receipt` replay separate application
-histories against real repositories and subprocesses. The filesystem history
-discards stdout; the SSH history uses the pipe relay to lose or corrupt replies
-and interrupt or corrupt request frames. [Quint](../spec/guarded_push_receipt_rules.qnt)
-checks immutable source selection, absence and same-tip acknowledgment,
-all-parent fast-forward, intent collisions, and historical retry after head
-replacement and collection. Lookup checks cover operands saved before request,
-non-overwrite on save failure, original absence, and lookup after collection
-without a source repository or saved bundle. They also cover missing receipts,
-intent mismatches, malformed operand files, simulated old-peer opcode rejection,
-and malformed or lost SSH replies without fallback. The runner compares entire
-committed `data.mdb` bytes as well as inventory on lookup, rejection, and retry.
-The separate core transfer replay checks same-root DMLB byte-order collisions
-and row-only lookup. Native checks also cover malformed stored receipts and
-inject receipt writes and transaction commit failures.
-
-To run both workflows against the installed wheel, use the
-[public binding replay setup](#replay-the-public-binding-against-the-installed-wheel):
-
-```sh
-for transport in filesystem ssh; do
-  "$consumer_python" -EB "$source/tests/run_push_receipt.py" "$(command -v quint)" "$transport" \
-    "$source/examples/filesystem_sync.py" "$source/build/core-check-quint/lmdb_inventory" \
-    "$source/spec/guarded_push_receipt_histories.qnt" "$source/spec/guarded_push_receipt_rules.qnt" \
-    "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt"
-done
-```
-
-The [separate TLC design model](../spec/guarded_push_receipt_design.qnt)
-bounds the receiver to two heads, two receipt IDs and a fixed DAG, with two
-callers that may compete or repeat their exact selected inputs. It assumes
-atomic serialized transactions, validated transport, collision-resistant
-fingerprinting and independently saved bundle bytes. It checks the safety
-of input completion, publication, receipt reuse, and collection, not delivery
-fairness, format correctness, storage corruption or source-byte availability.
-
-```sh
-mkdir -p build/guarded-push-receipt-tlc
-(cd build/guarded-push-receipt-tlc && quint verify \
-  ../../spec/guarded_push_receipt_design.qnt --backend=tlc --search-observations)
-```
-
 #### Recorded scale request over SSH
 
-`recorded-scale-ssh` reuses the pipe relay to replay the
+`recorded-scale-ssh` uses a subprocess pipe relay launching current `dml serve`
+to replay the
 [recorded scale workflow](../README.md#hand-off-a-saved-scale-request-over-ssh).
 The [runner](run_recorded_scale_ssh.py) reports process output, native ref and
 object readback, and complete LMDB inventory comparisons. The
@@ -514,7 +409,7 @@ To replay the receipt history against the installed wheel, use the
   "$source/examples/recorded_calls.py" "$source/build/core-check-quint/lmdb_inventory" \
   "$source/spec/recorded_tracked_scale_receipt_histories.qnt" \
   "$source/spec/recorded_tracked_scale_receipt_rules.qnt" \
-  "$source/spec/filesystem_sync_histories.qnt" "$source/spec/filesystem_sync_rules.qnt" \
+  "$source/spec/recorded_transport_histories.qnt" "$source/spec/recorded_transport_rules.qnt" \
   "$source/spec/recorded_scale_ssh_histories.qnt" "$source/spec/recorded_scale_ssh_rules.qnt"
 ```
 
@@ -531,149 +426,30 @@ mkdir -p build/recorded-tracked-scale-receipt-tlc
   ../../spec/recorded_tracked_scale_receipt_design.qnt --backend=tlc --search-observations)
 ```
 
-#### Real OpenSSH loopback smoke (opt-in)
+### Native DMLL transfer
 
-Use a normal unprivileged Unix account with a working local OpenSSH `sshd`,
-`ssh`, and `ssh-keygen`. The account must be eligible for public-key login
-without PAM. Use the [installed wheel](#replay-the-public-binding-against-the-installed-wheel)
-and run from outside the checkout:
+- `quint-transfer` and `quint-file-transfer`: one public C call per step,
+  golden DMLL inputs, malformed/thin/unrelated closure rejection, unpinned and
+  staged import, all-parent guarded publication, tracking rewind and local apply.
+- `native-file-transfer-boundaries`: framing/ID errors, map exhaustion after
+  forced dirty-page spill, rollback/reopen/retry, and old-history no-repair.
+- `quint-incremental-native`: typed record export, no-clobber/mode/type rejection,
+  exact profile-3 metadata bytes, intent collisions and historical lookup/replay
+  after collection. Quint owns the inventory and contract verdicts.
+- `native-incremental-transfer-boundaries`: byte-exact typed frames, old-reader
+  snapshot after concurrent collection, external file survival, oversized records,
+  record-local export despite missing/oversized children, and corrupt requested IDs.
+- `native-transfer-faults`: allocation failures during file staging and local apply,
+  receiver object/ref/receipt write and commit failures, complete rollback, and
+  write-free matching receipt/same-tip apply retries. Faults are test-only.
 
-```sh
-(cd /tmp && "$consumer_python" -IB "$source/tests/smoke_ssh_loopback.py" --sshd /usr/sbin/sshd)
-```
-
-Adjust the `sshd` path for your system (omit the option if it is on `PATH`).
-The script starts `sshd` on individual connections to a private ephemeral
-IPv4 loopback listener. It generates test-only keys and explicitly trusts the
-host public key it just generated; no SSH agent, existing keys, or user or
-system SSH config are used. Repositories, keys, configs, and process logs are
-removed when the smoke exits. Its private server config disables `StrictModes`
-for the temporary authorization file; this is not a production deployment
-recipe. Some `sshd` builds require existing system prerequisites such as a
-privilege-separation directory; the smoke does not set up or modify them.
-
-The smoke verifies exact `push`, `tip`, and exact `fetch` against the installed
-client and forced-command endpoint. It checks that a moved source head fails
-an exact fetch without touching the destination, then reads both repositories
-independently. It also checks that an unknown host key, unlisted client key, and unexpected
-SSH command are refused. A separate endpoint discards the first receipted
-push reply after publication. It changes the receiving head and collects the
-original history, checks historical acknowledgment by both SSH and direct
-filesystem without changing committed bytes, and rejects a colliding intent.
-A third isolated endpoint runs the recorded example from the checkout with
-the installed package. It verifies the exact push and
-fetch over authenticated SSH, shuts down the endpoint and moves the worker
-repository, then checks offline inspection and publication. The first successful
-publication discards stdout; native reads verify the commit before retry. The
-smoke retries immediately and after moving `main` and tracking, reusing the
-plan pin, and collecting the original plan and result. It checks the exact
-receipt report, compares committed bytes on rejection and retry, and verifies
-the offline worker is unchanged. The smoke runs separately from
-`scripts/check.sh --quint` and is not a portable replay dependency.
-
-### Direct S3 push and fetch
-
-`s3-remote` exercises the [installed S3 application contract](../docs/spec-next/s3-transfer.md)
-against real DML repositories and a deterministic conditional object store. It
-uses no SDK, network or credentials. The [runner](run_s3_remote.py) records the
-written heads, receipts and blob digests independently of command results, the
-store requests, and the native inventory and lineage. The
-[Quint rules](../spec/s3_remote_rules.qnt) judge the
-[histories](../spec/s3_remote_histories.qnt), including competing clients,
-interrupted upload and publication, exact historical acknowledgment, corruption
-and tracking without a local head change. Run with `scripts/check.sh --quint`,
-or `meson test -C build/core-check-quint --print-errorlogs s3-remote`.
-
-`legacy-s3-sdk-diagnostics` separately runs [`test_s3_sdk.py`](test_s3_sdk.py)
-without an installed SDK or AWS access. Import and service-model fixtures check
-`sdk_unavailable`, `sdk_incompatible` and the compatible client path. Both failure
-diagnostics name the explicit `boto3>=1.35.69,<2` requirement, not a removed extra.
-This focused presentation check does not replace real-SDK loopback coverage.
-
-The [design model](../spec/s3_remote_design.qnt) checks finite publication
-interleavings separately. With Java available, run
-`quint verify spec/s3_remote_design.qnt --backend=tlc --search-observations`.
-The model starts with two initialized heads and assumes an intact store with
-strongly consistent reads, serialized ETag CAS, and immutable staging. First
-creation is covered by replay. Quint 0.34.0 with TLC explored 4,678 distinct
-states and reached all nine design observations.
-
-For the legacy real SDK boundary, install the wheel and `boto3>=1.35.69,<2` in a clean
-virtual environment and run from outside the checkout with no `PYTHONPATH`:
-
-```sh
-(cd /tmp && "$consumer_python" -EB "$source/tests/smoke_s3_loopback.py")
-```
-
-The smoke invokes the installed command through Boto3, using a private loopback
-HTTP endpoint and dummy credentials only. It checks signed conditional headers,
-checksum, conditional 409/412 responses, no retry after losing a publication
-acknowledgment, and `lookup-receipt` without a source repository or bundle file.
-It also exercises exact source selection, legacy syntax, local tracking with
-offline inspect/apply, and rejection of a region redirect without replay. It
-does not exercise AWS IAM, TLS, or the actual S3 service.
-
-### Resumable full repository sync
-
-The additive [full-sync-v1 contract](../docs/spec-next/full-sync.md) is covered by:
-
-- `quint-file-transfer`: actual single C API calls per replay step, typed/all-parent
-  closure, exact LMDB inventory rollback, guarded heads and tracking rewind.
-- `native-file-transfer-boundaries`: malformed/truncated/thin/unrelated streams,
-  content IDs, map exhaustion after forced dirty-page spill, rollback/reopen/retry,
-  no implicit repair of damaged old history, receipt profile isolation.
-- `quint-incremental-native`: one C API call per step for every typed bounded
-  frame export, no-clobber/mode/type rejection, and exact profile-3 metadata
-  insertion, collision and historical lookup/replay after collection. Independent
-  documented byte vectors predict receipt bytes; Quint owns inventory verdicts.
-- `native-incremental-transfer-boundaries`: byte-exact typed frame export,
-  old-reader snapshot export after a concurrent GC writer commits, external file
-  survival, legitimate over-limit native records, record-local export despite a
-  missing/oversized child, corrupt requested IDs, and profile-1/2/3 isolation.
-- `full-sync-filesystem`: separate CLI processes, durable pause/resume after
-  retiring the source, no early publication, tracking-only fetch, old read-snapshot
-  isolation, offline inspect/apply, saved receipt after head movement/collection,
-  changed-intent refusal, and exact-stream-only completion reuse. A different
-  16-frame snapshot sharing 15 hashes must transmit all frames in its own scope;
-  a new process reuses that exact scope's two completed files. Quint owns verdicts.
-- `full-sync-protocol`: actual subprocess pipes through the SSH client framing,
-  malformed or wrong IDs/statuses, truncated replies, close/trailing/exit failures,
-  and conservative publication ambiguity. Three additional nonnetwork cases
-  check the new S3 profile's 877-byte prefix/key limit before SDK setup. This is
-  not OpenSSH authentication.
-
-These suites run in `scripts/check.sh --quint`. Finite preimplementation design
-checks are in [resumable_sync_design.qnt](../spec/resumable_sync_design.qnt),
-[the exact-stream scope supplement](../spec/resumable_scope_design.qnt), and
-the complementary [S3 CAS model](../spec/s3_remote_design.qnt); their bounded
-assumptions/results are recorded in [validation evidence](../docs/full-sync-validation.md).
-
-For **installed** Unix consumers with real private OpenSSH and Boto3 loopback,
-install the wheel and `boto3>=1.35.69,<2`, then run with a fresh persistent evidence path
-outside disposable `build/`:
-
-```sh
-(cd /tmp && "$consumer_python" -IB "$source/tests/smoke_full_sync.py" /tmp/dml-full-evidence)
-```
-
-The default selected closure is nine distinct 8-MiB payloads (over the old 64-MiB
-cap), including two parent branches. The script checks exact payload hashes,
-reopened source-independent history/GC, new-process piece reuse, corrupt/missing
-pieces, source-head movement, offline apply, no early publication, exact receipts
-and lost final replies. S3 checks real signed SDK requests, immutable conditional
-staging, full checksum HEAD reuse without body retransmission, and a racing
-unrelated metadata CAS. All three backends must transmit a new 46-frame snapshot's 45
-shared hashes in its own namespace, then reuse only exact-stream progress on
-new-process resume. Capability refusal is checked before staging mutation,
-including metadata lacking the exact-stream marker.
-Each CLI reports Python traced peak, process VmHWM where available and externally
-sampled anonymous/RSS memory. `--extra-commits 9 --backend filesystem` doubles
-payload without increasing record size. This opt-in evidence does **not** test
-real AWS, IAM, TLS, maximum profile capacity, Windows or 32-bit large transfers.
+These suites run in `scripts/check.sh --quint`. Golden files are framed from
+independently specified bytes outside the native request sequence, never by
+calling a removed exporter. DMLB and M1 compatibility suites are removed.
 
 ### Incremental repository sync
 
-The separate [incremental contract](../docs/spec-next/incremental-sync.md) adds:
+The current [incremental contract](../docs/spec-next/incremental-sync.md) is covered by:
 
 - `incremental-sync-filesystem`: new CLI processes, actual frame-body counters,
   cold native inventory after deleting fixture-owned external cache, changed

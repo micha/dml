@@ -17,10 +17,11 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daggerml import core, incremental_sync as app, remote_adapter as transport
+from daggerml import core, _incremental_sync as app, remote_adapter as transport
 from daggerml._incremental_files import capture
 from daggerml._sync_files import Files, SyncError, file_hash, repository
-from run_full_sync import seed
+from sync_test_helpers import seed
+from native_stream_helpers import import_expected
 from run_histories import (add_quint_arguments, check_verdicts, evaluate, quint_command,
                            read_histories)
 
@@ -75,7 +76,7 @@ def observe(backend, mode, directory):
     args = SimpleNamespace(map_size=app.MAP_SIZE, piece_budget=None, runtime_options={}, timeout=10,
                            manifest_cache=None)
     with repository(local, app.MAP_SIZE, create=True) as repo:
-        core.repo_import_commit_expected(repo, base, b"private", None)
+        import_expected(repo, base, b"private", None)
 
     def state(name, selected, expected, operation):
         path = directory / name

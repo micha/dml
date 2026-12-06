@@ -47,13 +47,11 @@ has zero third-party runtime dependencies. Built-in LocalEndpoint and OpenSSH
 remain stdlib-only. No adapter adds LMDB keys or holds a native write transaction
 over network IO. The [Quint ref and public binding suites](../tests/README.md)
 use that public module; the other core replay suites use a private build with
-additional test instrumentation. The installed [SSH transfer command](spec-next/ssh-transfer.md)
-frames requests and commit bundles around those calls. OpenSSH authenticates the
-connection and restricts the server command, while the receiving core owns
-validation and atomic publication. The [direct S3 transfer command](spec-next/s3-transfer.md)
-uses the core to validate full bundles and local tracking updates. For remote
-publication it uses conditional writes to one S3 metadata object, not LMDB
-transactions on S3. The installed [`dml` CLI](spec-next/cli.md) is a stdlib-only
+additional test instrumentation. The [incremental SSH endpoint](spec-next/incremental-sync.md)
+frames typed record pieces and control messages; OpenSSH authenticates and
+restricts the fixed-repository server command. The receiving core owns complete
+stream validation and atomic publication. CAS publication uses one conditional
+metadata replacement, not an LMDB transaction across remote objects. The installed [`dml` CLI](spec-next/cli.md) is a stdlib-only
 application boundary in `daggerml.cli`: it selects exact local repository paths,
 composes guarded ref/remote transactions, decodes local history/objects, and
 resolves named remotes for incremental sync. Resume and read-only lookup use only

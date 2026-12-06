@@ -1,8 +1,7 @@
 module staged_import_histories {
   import retention_histories.* from "./retention_histories"
 
-  pure val fixture = seedWorker.concat(List(exportCommit("worker", "selected", "selectedBundle"),
-    exportCommit("worker", "result", "resultBundle"))).concat(seedMain)
+  pure val fixture = seedWorker.concat(seedMain)
   pure val unpinned = importCommit("origin", "resultBundle", "unpinned")
   pure val capture = List(begin("origin", "read", "capture"), readRef("capture", "main", "expected"), abort("capture"))
   pure val advance = List(begin("origin", "write", "advance"), moveRef("advance", "main", "selected"), commit("advance"))

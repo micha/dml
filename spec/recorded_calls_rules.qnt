@@ -2005,7 +2005,7 @@ module recorded_calls_rules {
   }
 
   pure val stageOccupiedDiagnostic = "stage-input: ('invalid_state', -30799, 'ref already exists')"
-  pure val truncatedBundleDiagnostic = "stage-input: ('invalid_bounds', 0, 'invalid bundle record length')"
+  pure val truncatedBundleDiagnostic = "stage-input: ('invalid_bounds', 0, 'truncated transfer file')"
   pure val movedInputDiagnostic = "release-input: ('invalid_state', 0, 'ref target differs from the expected ID')"
   pure val movedStagingDiagnostic = "publish-scale: ('invalid_state', 0, 'ref target differs from the expected ID')"
 

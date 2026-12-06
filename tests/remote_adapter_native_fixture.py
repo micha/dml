@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from daggerml import core
-from daggerml.incremental_sync import LocalEndpoint, MAP_SIZE
+from daggerml._incremental_sync import LocalEndpoint, MAP_SIZE
 from daggerml._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX,
                                  Files, SyncError, checked_digest, checked_id,
                                  checked_name, repository)

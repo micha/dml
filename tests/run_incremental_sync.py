@@ -10,11 +10,12 @@ from tempfile import TemporaryDirectory
 
 from daggerml import core
 from daggerml._incremental_files import Manifest
-from run_full_sync import repo, seed
+from sync_test_helpers import repo, seed
+from native_stream_helpers import import_expected
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 
-def run(directory, scanner, example):
+def run(directory, scanner):
     source, remote, local = (directory / role for role in ("source", "remote", "local"))
     state, next_state, fetched, fetched_next = (directory / role for role in ("push", "next", "fetch", "fetch-next"))
     ids, base = seed(source)
@@ -30,7 +31,7 @@ def run(directory, scanner, example):
     aliases = {value.hex(): name for name, value in ids.items()}
     for path in (remote, local):
         with repo(path, True) as handle:
-            core.repo_import_commit_expected(handle, base, b"main", None)
+            import_expected(handle, base, b"main", None)
             txn = core.txn_begin(handle, core.TXN_WRITE)
             try:
                 core.txn_ref_create(txn, b"other", ids["base"])
@@ -105,18 +106,24 @@ def run(directory, scanner, example):
     observe("stale-push", ["push", stale])
     # Offline inspect/apply via a separate process, with no endpoint instance.
     def offline(label, args):
-        report = directory / (label + ".json")
         before = inventory()
-        child = subprocess.run([sys.executable, "-B", example, *map(str, args)], capture_output=True, text=True, timeout=60)
+        child = subprocess.run([sys.executable, "-B", "-m", "daggerml", "--json", "-R", str(local),
+                                *map(str, args)], capture_output=True, text=True, timeout=60)
         output = child.stdout.strip()
+        if child.returncode == 0:
+            data = json.loads(output)
+            output = ("|".join([f"tracking {data['id']}", f"head {ref(local, 'main')}",
+                               *(f"parent {parent}" for parent in data["parents"])])
+                      if label == "inspect" else data["id"])
         for identifier, name in aliases.items():
             output = output.replace(identifier, name)
         rows.append({**rows[-1], "label": label, "code": child.returncode, "output": output.replace("\n", "|"),
                      "status": child.stderr.strip().split(": ")[-1] if child.stderr.strip() else "",
                      "changed": before != inventory(), "localMain": ref(local, "main"),
                      "sentPieces": 0, "receivedPieces": 0, "sentBytes": 0, "receivedBytes": 0})
-    offline("inspect", ["inspect", local, "upstream", "review", "main"])
-    offline("apply", ["apply", local, "upstream", "review", ids["merge"].hex(), "main", ids["base"].hex()])
+    offline("inspect", ["inspect", "tracking", "upstream", "review"])
+    offline("apply", ["apply", "upstream", "review", "main", "--inspected", ids["merge"].hex(),
+                      "--expected", ids["base"].hex()])
     with repo(remote) as handle:
         txn = core.txn_begin(handle, core.TXN_WRITE)
         try:
@@ -142,12 +149,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_quint_arguments(parser)
     parser.add_argument("scanner", type=Path)
-    parser.add_argument("example", type=Path)
     parser.add_argument("rules", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-incremental-replay-") as tmp:
         directory = Path(tmp)
-        observations = [run(directory, args.scanner.absolute(), args.example.absolute())]
+        observations = [run(directory, args.scanner.absolute())]
         verdict_dir = directory / "verdicts"
         verdict_dir.mkdir()
         verdicts = evaluate(quint_command(args), args.rules.absolute(), verdict_dir, observations)

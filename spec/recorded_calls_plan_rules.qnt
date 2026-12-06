@@ -182,7 +182,7 @@ module recorded_calls_plan_rules {
             if (r.op == "txn_ref_get" and s.target != "") {
               val target = id(s.target)
               if (target == "") "missing_pin_target" else rejectionNativeReadVerdict(a, r, target)
-            } else if (r.op == "repo_export_commit" and
+            } else if (r.op == "stream_export" and
                 (a.nativeItems.length() == 0 or a.nativeItems[0] != id("future-request"))) "wrong_bundle_root"
             else if (r.op == "txn_get_object" and a.nativeValue == "") "missing_object"
             else rejectionNativeVerdict(a, r, "ok")

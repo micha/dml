@@ -16,6 +16,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from daggerml import core
+from native_stream_helpers import export_commit, import_expected, import_tracking
 from daggerml.cli import DEFAULT_MAP_SIZE
 from recorded_call_fixtures import literal, put
 from run_histories import (add_quint_arguments, check_verdicts, evaluate,
@@ -48,7 +49,7 @@ def seed(source):
             core.txn_commit(txn)
         finally:
             core.txn_abort(txn)
-        base = core.repo_export_commit(handle, ids["base"])
+        base = export_commit(handle, ids["base"])
     return ids, base
 
 
@@ -162,8 +163,8 @@ def administrative(o):
     o.aliases.update({value.hex(): name for name, value in ids.items()})
     with repo(work / "fixture") as source, repo(path) as target:
         for name in ("base", "side", "merge", "next"):
-            core.repo_import_commit_expected(target, core.repo_export_commit(source, ids[name]), name.encode(), None)
-        core.repo_import_commit_tracking(target, core.repo_export_commit(source, ids["merge"]), b"origin", b"review", None)
+            import_expected(target, export_commit(source, ids[name]), name.encode(), None)
+        import_tracking(target, export_commit(source, ids["merge"]), b"origin", b"review", None)
     with transaction(path) as txn:
         for name in ("base", "side", "merge"):
             _, tree_id, _ = core.object_decode(core.txn_get_object(txn, core.REC_COMMIT, ids[name]))
@@ -283,8 +284,8 @@ def remote_admin(o, path, ids):
     o.observe("remote-half-guard", ["remote", "remove", "saved", "--expected-backend", "ssh"], path)
     o.observe("remote-cas", ["remote", "remove", "saved", "--expected-backend", "ssh", "--expected-target-json", other], path)
     with repo(path) as handle:
-        core.repo_import_commit_tracking(handle, core.repo_export_commit(handle, ids["merge"]), b"saved", b"review", None)
-        core.repo_import_commit_tracking(handle, core.repo_export_commit(handle, ids["base"]), b"saved", b"base", None)
+        import_tracking(handle, export_commit(handle, ids["merge"]), b"saved", b"review", None)
+        import_tracking(handle, export_commit(handle, ids["base"]), b"saved", b"base", None)
     o.observe("remote-active", ["remote", "remove", "saved"], path)
     o.observe("remote-partial", ["remote", "remove", "saved", "--prune-tracking", "review=" + ids["merge"].hex()], path)
     o.observe("remote-stale", ["remote", "remove", "saved", "--prune-tracking", "review=" + ids["base"].hex(), "--prune-tracking", "base=" + ids["base"].hex()], path)
@@ -300,10 +301,10 @@ def sync_backend(o, backend):
     ids, base = seed(source)
     o.aliases.update({value.hex(): name for name, value in ids.items()})
     with repo(local, True) as handle:
-        core.repo_import_commit_expected(handle, base, b"main", None)
+        import_expected(handle, base, b"main", None)
     if backend in ("filesystem", "ssh"):
         with repo(destination, True) as handle:
-            core.repo_import_commit_expected(handle, base, b"main", None)
+            import_expected(handle, base, b"main", None)
     targets = {"filesystem": {"repository": str(destination)}, "ssh": {"host": "cli-fixture"},
                "testrepo": {"directory": str(destination)}, "testcas": {"directory": str(destination)}}
     target = json.dumps(targets[backend], separators=(",", ":"))

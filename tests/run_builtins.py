@@ -11,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from daggerml import builtin, core
+from native_stream_helpers import export_commit, import_staged
 
 from run_histories import (
     absolute_path,
@@ -131,11 +132,11 @@ class History:
     def replicate(self, role, receipt, pin):
         source_path = self.directory / "source"
         with self.example.records._repository(source_path, create=False) as source:
-            bundle = core.repo_export_commit(source, bytes.fromhex(self.receipts[receipt]))
+            bundle = export_commit(source, bytes.fromhex(self.receipts[receipt]))
         target = self.directory / role
         before = self.inventory(target)
         with self.example.records._repository(target, create=True) as replica:
-            commit = core.repo_import_commit_staged(replica, bundle, pin.encode("ascii"))
+            commit = import_staged(replica, bundle, pin.encode("ascii"))
         source_path.rename(self.directory / "retired")
         return self.evidence("replicate", (role, receipt, pin), before, self.inventory(target), commit.hex())
 

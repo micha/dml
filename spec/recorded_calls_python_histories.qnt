@@ -98,8 +98,8 @@ module recorded_calls_python_histories {
   pure val attempt: Story = {
     setup: List(producer,
       source("request_scale", List("producer", "producer", "plan", "4611686018427387904")),
-      source("export_request", List("plan", "plan", "request.dmlb")),
-      source("stage_input", List("incoming", "request.dmlb")), source("inspect", List("incoming"))),
+      source("export_request", List("plan", "plan", "request.dmll")),
+      source("stage_input", List("incoming", "request.dmll")), source("inspect", List("incoming"))),
     rejected: List(
       reject("work_scale_attempt", List("bytes:incoming", "id:plan", "bytes:attempt", "text:a0000000-0000-4000-8000-000000000001"),
         "attempt ID must be a canonical lowercase UUIDv4 in bytes"),

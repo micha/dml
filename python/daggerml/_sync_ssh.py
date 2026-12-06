@@ -1,17 +1,12 @@
-"""Interactive, bounded full-sync-v1 framing over a restricted OpenSSH session."""
+"""Shared bounded framing and client lifetime for restricted incremental SSH."""
 
-import os
 import subprocess
-import sys
 from threading import Event, Timer
 
 from daggerml import core
 from ._sync_files import (JSON_MAX, Files, SyncError, checked_digest, copy_bytes, decoded, encoded,
                          file_hash, require, checked_id)
-from .full_sync import COMMAND, LocalEndpoint, validate_intent
-
-
-from .ssh_transfer import _CORE_FAILURES
+from ._sync_files import CORE_FAILURES as _CORE_FAILURES
 _ERRORS = {value.decode("ascii") for value in _CORE_FAILURES} | {"unsupported_profile", "protocol_error"}
 
 
@@ -40,77 +35,8 @@ def _fields(message, *keys):
     require(message.keys() == {"op", *keys}, "SSH request fields", "protocol_error")
 
 
-def serve(path, map_size):
-    require(os.environ.get("SSH_ORIGINAL_COMMAND") == COMMAND, "server restricted command", "invalid_argument")
-    remote = LocalEndpoint(path, map_size)
-    source, output = sys.stdin.buffer, sys.stdout.buffer
-    negotiated = False
-    while True:
-        try:
-            request = read_message(source)
-            operation = request.get("op")
-            if operation == "capabilities":
-                _fields(request, "profile")
-                from ._sync_files import PROFILE
-                require(request["profile"] == PROFILE, "SSH profile", "unsupported_profile")
-                result = remote.capabilities()
-                negotiated = True
-            else:
-                require(negotiated, "SSH negotiation", "unsupported_profile")
-                if operation == "close":
-                    _fields(request)
-                    write_message(output, {"ok": None})
-                    return
-                if operation in ("has", "put", "get"):
-                    _fields(request, "kind", "digest", "size", "scope")
-                    kind, digest, size = request["kind"], request["digest"], request["size"]
-                    if kind == "pieces":
-                        remote.set_scope(request["scope"])
-                    else:
-                        require(request["scope"] is None, "SSH manifest scope", "protocol_error")
-                    remote.scoped_files(kind).path(kind, digest)
-                    require(size is None or (type(size) is int and 0 < size <= Files.limit(kind)),
-                            "SSH payload length", "invalid_bounds")
-                    if operation == "has":
-                        result = remote.has(kind, digest, size)
-                    elif operation == "put":
-                        require(size is not None, "SSH put length", "invalid_bounds")
-                        remote.put(kind, digest, size, source)
-                        result = None
-                    else:
-                        require(remote.has(kind, digest, size), "SSH missing file")
-                        path = remote.scoped_files(kind).path(kind, digest)
-                        length = path.stat().st_size
-                        write_message(output, {"ok": {"size": length}})
-                        remote.get(kind, digest, output, size)
-                        output.flush()
-                        continue
-                elif operation in ("publish", "lookup"):
-                    _fields(request, "intent")
-                    validate_intent(request["intent"])
-                    result = getattr(remote, operation)(request["intent"])
-                elif operation == "select":
-                    _fields(request, "ref", "root")
-                    result = remote.select(request["ref"], request["root"])
-                elif operation == "tip":
-                    _fields(request, "ref")
-                    result = remote.tip(request["ref"])
-                else:
-                    raise SyncError("protocol_error", "SSH operation")
-            write_message(output, {"ok": result})
-        except core.Error as error:
-            # A native rejection is authoritative only after clean SSH exit.
-            write_message(output, {"error": error.args[0], "terminal": False})
-        except SyncError as error:
-            write_message(output, {"error": error.status, "terminal": True})
-            return
-        except (OSError, ValueError, UnicodeError):
-            write_message(output, {"error": "storage_error", "terminal": True})
-            return
-
-
 class SSHEndpoint:
-    def __init__(self, host, config, timeout, ssh_command=("ssh",), command=COMMAND):
+    def __init__(self, host, config, timeout, ssh_command=("ssh",), *, command):
         ssh = [*ssh_command, "-T", "-S", "none", "-a", "-x", "-e", "none",
                "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes",
                "-oPermitLocalCommand=no", "-oSessionType=default", "-oRemoteCommand=none",
@@ -181,10 +107,6 @@ class SSHEndpoint:
             if not self.process.stdin.closed:
                 self.process.stdin.close()
         return False
-
-    def capabilities(self):
-        from ._sync_files import PROFILE
-        return self.request("capabilities", profile=PROFILE)
 
     def set_scope(self, stream_hash):
         self.scope = checked_digest(stream_hash)

@@ -214,8 +214,8 @@ module ref_rules {
     refRows[8].key -> shortValue, refRows[9].key -> missingId)
   pure def operandId(state: State, alias: str): str =
     if (alias == missingId or alias == literal.id) alias else state.ids.get(alias)
-  // Golden DMLB for B, its parent A, and the empty tree (same documented fixture as transfer).
-  pure val trackingBundle = "hex:444d4c4201000000964f70d29d2e06523c0fded8f1d945280300000005000000180000003d59a6a9e972e506439764c073478164444d4c3101000500180000000000000000000000000000000600000028000000d371ef52cac51307726f79c02f367a56444d4c31010006002800000000000000000000003d59a6a9e972e506439764c073478164000000000600000038000000964f70d29d2e06523c0fded8f1d94528444d4c31010006003800000000000000000000003d59a6a9e972e506439764c07347816401000000d371ef52cac51307726f79c02f367a56"
+  // Golden DMLL for B, its parent A, and the empty tree (same documented fixture as transfer).
+  pure val trackingBundle = "444d4c4c01000000964f70d29d2e06523c0fded8f1d94528030000000000000005000000180000003d59a6a9e972e506439764c073478164444d4c3101000500180000000000000000000000000000000600000028000000d371ef52cac51307726f79c02f367a56444d4c31010006002800000000000000000000003d59a6a9e972e506439764c073478164000000000600000038000000964f70d29d2e06523c0fded8f1d94528444d4c31010006003800000000000000000000003d59a6a9e972e506439764c07347816401000000d371ef52cac51307726f79c02f367a56"
 
   pure def listRefs(state: State, op: str, args: List[str]): Prediction = {
     val tracking = op == "txn_tracking_ref_list"
@@ -307,12 +307,12 @@ module ref_rules {
       if (state.repo != "" and state.repo == args[0] and state.txn == "" and Set("read", "write").contains(args[1]))
         success({ ...state, txn: args[2], mode: args[1], staged: state.committed }, "ok")
       else unsupported(state)
-    } else if (op == "repo_import_commit_tracking") {
-      if (state.repo != args[0] or state.txn != "" or args[1] != trackingBundle or args[4] != "none") unsupported(state)
+    } else if (op == "repo_import_file_tracking") {
+      if (state.repo != args[0] or state.txn != "" or args[1] != trackingBundle or args[5] != "none") unsupported(state)
       else {
-        val key = trackingKeys.get((args[2], args[3]))
+        val key = trackingKeys.get((args[3], args[4]))
         val imported = List(emptyTree, a, b).foldl(state.committed, (out, record) => out.put(record.key, record.packed))
-        predict({ ...state, committed: imported.put(key, b.id), ids: state.ids.put(args[5], b.id) },
+        predict({ ...state, committed: imported.put(key, b.id), ids: state.ids.put(args[6], b.id) },
           "ok", b.id, 0, "tracking_received")
       }
     } else if (Set("datum_encode", "object_encode").contains(op)) encodeRecord(state, op, args)

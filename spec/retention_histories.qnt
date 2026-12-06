@@ -7,12 +7,12 @@ module retention_histories {
   pure def begin(repo: str, mode: str, txn: str): Request = request("txn_begin", List(repo, mode, txn))
   pure def commit(txn: str): Request = request("txn_commit", List(txn))
   pure def abort(txn: str): Request = request("txn_abort", List(txn))
-  pure def exportCommit(repo: str, id: str, bundle: str): Request =
-    request("repo_export_commit", List(repo, id, bundle))
+  pure def fixtureFile(bundle: str): str =
+    if (bundle == "selectedBundle") "retention-selected" else if (bundle == "resultBundle~1") "retention-result~1" else "retention-result"
   pure def importCommit(repo: str, bundle: str, id: str): Request =
-    request("repo_import_commit", List(repo, bundle, id))
+    request("repo_import_file", List(repo, fixtureFile(bundle), "scratch", id))
   pure def stageCommit(repo: str, bundle: str, ref: str, id: str): Request =
-    request("repo_import_commit_staged", List(repo, bundle, ref, id))
+    request("repo_import_file_staged", List(repo, fixtureFile(bundle), "scratch", ref, id))
   pure def createRef(txn: str, name: str, id: str): Request = request("txn_ref_create", List(txn, name, id))
   pure def moveRef(txn: str, name: str, id: str): Request = request("txn_ref_update", List(txn, name, id))
   pure def dropRef(txn: str, name: str, id: str): Request = request("txn_ref_delete_expected", List(txn, name, id))
