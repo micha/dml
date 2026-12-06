@@ -51,11 +51,13 @@ def audit_wheel(path, kind):
     entry = "daggerml.cli:main" if kind == "core" else "dml_remote_s3:main"
     try:
         with ZipFile(path) as wheel:
-            names = wheel.namelist()
+            # ZipInfo.filename normalizes backslashes on Windows. Inspect the
+            # original central-directory spelling so malformed paths cannot hide.
+            names = [member.orig_filename for member in wheel.infolist()]
             _require(len(names) == len(set(names)), "duplicate wheel archive member")
             for name in names:
                 parts = PurePosixPath(name).parts
-                _require(name and not name.startswith("/") and "\\" not in name
+                _require(name and not name.startswith("/") and "\\" not in name and "\0" not in name
                          and all(part not in {"", ".", ".."} and ":" not in part
                                  for part in name.rstrip("/").split("/")),
                          f"unsafe wheel archive member: {name}")

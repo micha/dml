@@ -171,7 +171,9 @@ def installed_checks(checks, args, wheels):
     dml = checks.script(core_python, "dml")
     adapter = checks.script(adapter_python, "dml-remote-s3")
     version = checks.run("installed-dml-version", [dml, "--json", "version"])
-    require(version.stdout == provenance.stdout.splitlines()[-1] + b"\n",
+    # CLI JSON is text output with native line endings (CRLF on Windows),
+    # unlike the adapter's binary protocol frames, which must always use LF.
+    require(version.stdout == provenance.stdout.splitlines()[-1] + os.linesep.encode("ascii"),
             "installed dml version differs from canonical installed core/package versions")
     protocol(checks, adapter)
 
