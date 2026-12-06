@@ -253,14 +253,15 @@ class ObjectStoreEndpoint:
             manifest = Manifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
             self.set_scope(intent["stream_sha256"])
             require(self.has("manifests", manifest.digest, manifest.size), "S3 missing manifest")
-            for digest, size in manifest.rows():
-                require(self.has("pieces", digest, size), "S3 missing candidate piece")
+            from .incremental_sync import batches
+            for group in batches(manifest.rows(), self.batch_max):
+                require(all(self.has_batch("pieces", group)), "S3 missing candidate piece")
             if old is not None:
                 old_manifest = Manifest(files.path("manifests", old["manifest_sha256"]), old["manifest_sha256"])
                 self.set_scope(old["stream_sha256"])
                 require(self.has("manifests", old_manifest.digest, old_manifest.size), "S3 missing old manifest")
-                for digest, size in old_manifest.rows():
-                    require(self.has("pieces", digest, size), "S3 missing old piece")
+                for group in batches(old_manifest.rows(), self.batch_max):
+                    require(all(self.has_batch("pieces", group)), "S3 missing old piece")
             self.set_scope(intent["stream_sha256"])
             with repository(Path(tmp) / "repo", self.map_size, create=True) as repo:
                 name = intent["ref"].encode("ascii")

@@ -618,8 +618,10 @@ The separate [incremental contract](../docs/spec-next/incremental-sync.md) adds:
   applicability and bounded SSH inventory acknowledgment/exit failures.
 - `incremental-sync-s3`: conditional/checksum disk fixture, multi-head/receipt
   preflight, distinct-piece HEAD dedup, warm verified control cache, missing/corrupt
-  old/other-head/historical-manifest no-repair, stale/checksum/CAS/lost-ACK cases,
-  and damaged selected source rejected despite complete native receiver reuse.
+  old/other-head/historical-manifest no-repair, bounded final candidate/old-piece
+  rechecks with a three-item batch limit, late missing/checksum/size faults despite
+  warm caches, stale/checksum/CAS/lost-ACK cases, and damaged selected source
+  rejected despite complete native receiver reuse.
 
 The native single-C-call and boundary suites listed above cover the bounded
 record exporter and isolated profile-3 receipts. Quint judges replay observations;
@@ -729,7 +731,11 @@ is described [below](#standalone-black-box-adapter-conformance).
 repository mode from CAS-store IO. `remote-adapters` replays subprocess transport
 and shared native CAS workflows against test-only stdlib fixtures, with portable
 C launchers for executable discovery. Quint owns the behavior verdicts; Python
-reports status, repository changes, wire operations and child reaping.
+reports status, repository changes, wire operations and child reaping. Negotiated
+batching requires zero scalar piece probes across preflight, copy, publication
+and fetch; the unbatched fallback requires scalar piece probes and zero batches.
+Scalar manifest probes remain allowed. Quint negative controls reject regressions
+in both modes.
 `remote_adapter_histories.qnt` owns the selected history set and
 `remote_adapter_rules.qnt` owns acceptance. Standalone SDK request/framing tests
 are independent of daggerml:

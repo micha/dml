@@ -247,6 +247,11 @@ def observe(backend, mode, directory):
             "nativeUnchanged": before_native == after_native, "remoteUnchanged": before == snapshot(remote),
             "recovery": recovery, "collision": collision, "lookupPayload": payload_lookup,
             "batches": len(batch_ops), "scalars": sum(row["op"] in ("has", "head") for row in measured),
+            # Include every measured phase: preflight, staging, publication and
+            # fetch. Scalar manifest probes do not mask scalar piece regressions.
+            "scalarPieceProbes": sum(row["op"] == "has" and row.get("kind") == "pieces"
+                                     or row["op"] == "head" and row.get("key", "").startswith("pieces/")
+                                     for row in measured),
             "puts": sum(row["op"] in ("put", "put_immutable") for row in measured),
             "publications": sum(row["op"] in ("publish", "cas_metadata") for row in measured),
             "batchBound": all(0 < len(row.get("items", row.get("keys", []))) <= 256 for row in batch_ops),

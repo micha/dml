@@ -3,7 +3,7 @@
 module remote_adapter_rules {
   type Attempt = { backend: str, mode: str, setup: str, status: str, root: str, paused: str,
     head: str, tracking: str, private: str, nativeUnchanged: bool, remoteUnchanged: bool,
-    recovery: str, collision: str, lookupPayload: int, batches: int, scalars: int,
+    recovery: str, collision: str, lookupPayload: int, batches: int, scalars: int, scalarPieceProbes: int,
     puts: int, publications: int, batchBound: bool, ordered: bool, largeBatch: bool,
     safeArgv: bool, childrenReaped: bool, runtimeNotSaved: bool, listed: List[str], integrity: bool }
   type Observation = { attempts: List[Attempt] }
@@ -42,7 +42,8 @@ module remote_adapter_rules {
              a.collision != (if (flow) "invalid_state" else "unobserved") or a.lookupPayload != 0) "exact-historical-receipt"
     else if (not(a.batchBound) or not(a.ordered)) "bounded-ordered-batch"
     else if ((a.batches > 0) != (flow and a.mode != "fallback" or publication or Set("short-batch", "batch-order").contains(a.mode))) "batch-negotiation"
-    else if (a.mode == "fallback" and a.scalars <= 0) "scalar-fallback"
+    else if (a.mode == "fallback" and a.scalarPieceProbes <= 0) "scalar-fallback"
+    else if (a.mode != "fallback" and a.scalarPieceProbes != 0) "scalar-piece-probe"
     else if (a.largeBatch != (a.mode == "batch-order") or a.mode == "batch-order" and a.batches != 1) "batch-frame-size"
     else if (a.listed != (if (a.mode == "list-heads") List("review:base") else List())) "head-enumeration"
     else if (not(a.safeArgv) or not(a.childrenReaped)) "subprocess-boundary"
@@ -60,14 +61,25 @@ module remote_adapter_rules {
   pure val controlsPass = {
     val rejected: Attempt = { backend: "testrepo", mode: "badcap", setup: "ok", status: "transport_error", root: "", paused: "unobserved",
       head: "base", tracking: "not_found", private: "base", nativeUnchanged: true, remoteUnchanged: true,
-      recovery: "unobserved", collision: "unobserved", lookupPayload: 0, batches: 0, scalars: 0,
+      recovery: "unobserved", collision: "unobserved", lookupPayload: 0, batches: 0, scalars: 0, scalarPieceProbes: 0,
       puts: 0, publications: 0, batchBound: true, ordered: true, largeBatch: false,
       safeArgv: true, childrenReaped: true, runtimeNotSaved: true, listed: List(), integrity: true }
     val published: Attempt = { ...rejected, mode: "crash-after-publish", status: "outcome_unknown",
       head: "merge", remoteUnchanged: false, recovery: "ok", puts: 11, publications: 1, batches: 1 }
     val fetched: Attempt = { ...rejected, mode: "fetch-truncate", head: "merge" }
+    val workflow: Attempt = { ...rejected, mode: "workflow", status: "ok", root: "merge", paused: "paused",
+      head: "next", tracking: "next", nativeUnchanged: false, remoteUnchanged: false,
+      recovery: "ok", collision: "invalid_state", puts: 13, publications: 2, batches: 1 }
+    val fallback: Attempt = { ...workflow, mode: "fallback", batches: 0, scalars: 1, scalarPieceProbes: 1 }
     all {
       verdictAccepted(verdict(rejected)), verdictAccepted(verdict(published)), verdictAccepted(verdict(fetched)),
+      Set("testrepo", "testcas").forall(backend => all {
+        verdictAccepted(verdict({ ...workflow, backend: backend })),
+        verdictAccepted(verdict({ ...fallback, backend: backend })),
+        not(verdictAccepted(verdict({ ...workflow, backend: backend, scalarPieceProbes: 1 }))),
+        not(verdictAccepted(verdict({ ...fallback, backend: backend, scalarPieceProbes: 0 }))),
+        not(verdictAccepted(verdict({ ...fallback, backend: backend, batches: 1 }))),
+      }),
       not(verdictAccepted(verdict({ ...rejected, puts: 1 }))),
       not(verdictAccepted(verdict({ ...published, status: "transport_error" }))),
       not(verdictAccepted(verdict({ ...published, publications: 2 }))),
