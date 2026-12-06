@@ -291,8 +291,8 @@ static const char push_receipt_prefix[] = "meta/push-receipts/";
 #define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1)
 #define PUSH_RECEIPT_KEY_MAX (sizeof(push_receipt_prefix) - 1 + DML_NAME_MAX_SIZE)
 
-/* Profile 3 identifies incremental DMLL guarded publication. */
-static const uint8_t push_receipt_header[] = {'D', 'M', 'L', 'P', 3};
+/* DMLP version 1 identifies incremental DMLL guarded publication. */
+static const uint8_t push_receipt_header[] = {'D', 'M', 'L', 'P', 1};
 enum {
   PUSH_RECEIPT_TAG = sizeof(push_receipt_header),
   PUSH_RECEIPT_EXPECTED = PUSH_RECEIPT_TAG + 1,

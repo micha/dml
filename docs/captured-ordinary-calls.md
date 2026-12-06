@@ -5,7 +5,7 @@
 This page describes the checkout-only
 [`recorded_ordinary_calls.py`](../examples/recorded_ordinary_calls.py) example.
 It uses [the installed built-in node profiles](internal-builtins.md) and
-[public Python storage operations](spec-next/python.md). Its ordinary call
+[public Python storage operations](spec/python.md). Its ordinary call
 profiles are examples, not native types, an installed dispatcher, or a worker
 protocol. This page describes the default exact-environment profile. For the
 opt-in intent-keyed profile, see [implementation-bound calls](implementation-bound-calls.md).

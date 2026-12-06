@@ -9,13 +9,14 @@ See the [README](README.md#build-and-validation) for setup.
 Keep core replay to one C API call per step and application behavior in separate
 workflow specs. Replay runners report observations; Quint decides whether they
 satisfy the contract. Keep fault-injection state out of the installed library.
-The [Python-to-Quint port ledger](docs/python-to-quint-port.md) records where
-former Python checks are covered.
+The historical [Python-to-Quint port ledger](docs/archive/python-to-quint-port.md)
+records the completed migration of former Python checks; the current gate is
+owned by the validation policy.
 
 ## Documentation
 
 Read the [documentation guidelines](docs/documentation-guidelines.md) before
-editing docs. Update the owning [as-built contract](docs/spec-next/README.md#concept-ownership)
+editing docs. Update the owning [as-built contract](docs/spec/README.md#concept-ownership)
 when implemented behavior changes, and the [LMDB diagram](docs/lmdb-entity-diagram.html)
 when its depicted storage or boundaries change.
 

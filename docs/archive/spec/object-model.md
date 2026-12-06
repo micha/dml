@@ -11,12 +11,12 @@ Authority boundary:
   and hashing, keyspace, repository semantics, and core validation/error
   semantics.
 - For execution lifecycle, caching/retries, and execution adapter contracts,
-  see `docs/spec/execution.md`.
+  see `docs/archive/spec/execution.md`.
 - For remotes, transfer protocol, and remote adapter contracts, see
-  `docs/spec/remotes.md`.
-- For CLI command contracts, see `docs/spec/cli.md`.
+  `docs/archive/spec/remotes.md`.
+- For CLI command contracts, see `docs/archive/spec/cli.md`.
 - For Python API surface and binding behavior, see
-  `docs/spec/python-bindings.md`.
+  `docs/archive/spec/python-bindings.md`.
 
 ## 1. Decision Summary
 

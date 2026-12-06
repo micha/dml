@@ -68,11 +68,11 @@ namespace. The value has no record envelope or padding:
 | Byte offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Profile `3`: [incremental DMLL guarded publication](transfer.md#receipted-guarded-publication), using SHA-256. No other profile is accepted. |
+| 4 | 1 | Version `1`: [incremental DMLL guarded publication](transfer.md#receipted-guarded-publication), using SHA-256. Every other version byte, including `0`, `2` and `3`, MUST reject. |
 | 5 | 1 | Expectation tag: `0` for absent, `1` for expected commit |
 | 6 | 16 | Raw expected commit ID, or all zeros for absence |
 | 22 | 16 | Raw selected commit ID |
-| 38 | 32 | SHA-256 digest of all received stream bytes in the selected profile |
+| 38 | 32 | SHA-256 digest of all received DMLL stream bytes |
 | 70 | 1–128 | Destination head name bytes, no terminator |
 
 The IDs in the value are literals, not object references. Receipt metadata
@@ -82,9 +82,11 @@ value is an invalid entry. Lookup of a malformed receipt at the selected
 operation ID rejects rather than treating it as absent. Integrity checks validate
 structure, not what a caller sent or whether the listed IDs still exist.
 
-The profile is part of the matched intent. Former profile-1 and profile-2 rows
-are invalid metadata, not migrated acknowledgments, and block collection.
-The repository schema and other key families are unchanged.
+The complete value is 71–198 bytes. The format version is part of the matched
+intent. Any version other than 1 is malformed metadata, not a migrated
+acknowledgment: lookup/import reject it with `integrity_error`, integrity checks
+report an invalid entry, and collection rejects it. The repository schema and
+other key families are unchanged.
 External incremental pieces, manifests, saved intents, native scratch
 indexes and validated temporary spools are not LMDB repository entities or
 retention roots. Incremental inventory materializes bounded native frames in a

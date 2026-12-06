@@ -10,7 +10,7 @@ Authority boundary:
   `docs/documentation-guidelines.md`.
 - For implementation behavior of the DaggerML object model, execution model,
   remotes, CLI, and Python bindings, see the corresponding documents listed in
-  `docs/spec/overview.md`.
+  `docs/archive/spec/overview.md`.
 
 ## 1. Scope
 

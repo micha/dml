@@ -3,8 +3,8 @@
 ## Authority boundary
 
 This document owns the installed `daggerml.builtin` API and its ordinary DAG
-profiles. [Objects](spec-next/objects.md), [records](spec-next/records.md), and
-[Python core](spec-next/python.md) own the underlying storage and handles.
+profiles. [Objects](spec/objects.md), [records](spec/records.md), and
+[Python core](spec/python.md) own the underlying storage and handles.
 
 ## Calling convention
 
@@ -36,7 +36,7 @@ executable. There is no mutable registry or implicit default lookup.
 
 - `put_binding(txn, source_uri)` writes an internal binding and returns its DAG
   ID. `inspect_binding(txn, dag)` returns its ID and source URI. URI inputs are
-  canonical `bytes` as in the [core binding](spec-next/python.md#public-functions).
+  canonical `bytes` as in the [core binding](spec/python.md#public-functions).
 - `with Recorder(txn) as recorder:` uses a single, caller-owned write transaction.
   `literal(kind, value)` authors a node; `source(source_dag, name)` pins an exact
   named native literal; `load(dag)` reads an exact supported profile. Each

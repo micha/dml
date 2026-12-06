@@ -11,12 +11,12 @@ Authority boundary:
   semantics, cache/retry behavior, in-flight policy, and execution adapter
   contracts.
 - For packed-record schemas, canonical encoding/hashing, keyspace, and
-  validation/error semantics, see `docs/spec/object-model.md`.
+  validation/error semantics, see `docs/archive/spec/object-model.md`.
 - For remote execution snapshot exchange and remote transfer semantics, see
-  `docs/spec/remotes.md`.
-- For CLI command contracts, see `docs/spec/cli.md`.
+  `docs/archive/spec/remotes.md`.
+- For CLI command contracts, see `docs/archive/spec/cli.md`.
 - For Python API surface and binding behavior, see
-  `docs/spec/python-bindings.md`.
+  `docs/archive/spec/python-bindings.md`.
 
 ## Terminology
 
@@ -52,9 +52,9 @@ Applies to `DML_NODE_CALL` nodes.
    poll again.
 6. If the adapter reports `done`, fetch required result objects from the
    `Repository Remote` and validate result availability.
-7. On success write an exec record per `docs/spec/object-model.md` Section 7.4
+7. On success write an exec record per `docs/archive/spec/object-model.md` Section 7.4
    (`status=OK`, call result as DAG id).
-8. On failure write an exec record per `docs/spec/object-model.md` Section 7.4
+8. On failure write an exec record per `docs/archive/spec/object-model.md` Section 7.4
    (`status=ERROR`, failure-result DAG id).
 9. Commit pins accepted exec id in its exec map.
 
@@ -153,9 +153,9 @@ Terminal outcomes exposed through adapter responses:
 
 ## 2. Call Result Semantics
 
-- `DML_NODE_CALL` success result follows `docs/spec/object-model.md` Section
+- `DML_NODE_CALL` success result follows `docs/archive/spec/object-model.md` Section
   7.4.
-- `DML_NODE_CALL` failure result also follows `docs/spec/object-model.md`
+- `DML_NODE_CALL` failure result also follows `docs/archive/spec/object-model.md`
   Section 7.4 as a DAG whose root node encodes failure details.
 - The returned value is that DAG's `root_node`.
 - Tooling MAY add a convenience name `root`, but correctness MUST NOT depend on

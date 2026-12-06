@@ -66,8 +66,8 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_file_staged(repo, path, scratch_path, name)` | [Atomically imports and creates](transfer.md#atomic-staging) the named head; rejects any existing head, including same-tip. Returns the root ID. |
 | `repo_import_file_expected(repo, path, scratch_path, name, expected)` | Atomic DMLL guarded head receive; returns the root ID. |
 | `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-only receive; permits rewind/divergence, never changes a local head. |
-| `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Complete atomic DMLL guarded head receive, with an isolated native [profile-3 receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
-| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | [Read-only exact profile-3 lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
+| `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Complete atomic DMLL guarded head receive, with an isolated native [version-1 DMLP receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
+| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | [Read-only exact version-1 DMLP lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
@@ -108,7 +108,7 @@ read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics. There is
 no public whole-stream exporter or buffer-based DMLB transfer API. Complete
-DMLL capture is application-owned; profile-1/2 receipt APIs are removed.
+DMLL capture is application-owned; native receipt APIs accept only DMLP version 1.
 
 Ref lists work in live read or write transactions and contain copied `bytes`.
 They inspect ref names and raw target widths, not target objects or closure;

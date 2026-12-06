@@ -11,12 +11,12 @@ Authority boundary:
 - This document is authoritative for remote execution snapshot flow,
   remote ref model, transfer mechanics, and remote adapter contracts.
 - For packed-record schemas, canonical encoding/hashing, keyspace, and
-  validation/error semantics, see `docs/spec/object-model.md`.
+  validation/error semantics, see `docs/archive/spec/object-model.md`.
 - For execution lifecycle, cache/retry behavior, in-flight policy, and
-  execution adapter contracts, see `docs/spec/execution.md`.
-- For CLI command contracts, see `docs/spec/cli.md`.
+  execution adapter contracts, see `docs/archive/spec/execution.md`.
+- For CLI command contracts, see `docs/archive/spec/cli.md`.
 - For Python API surface and binding behavior, see
-  `docs/spec/python-bindings.md`.
+  `docs/archive/spec/python-bindings.md`.
 
 ## Terminology
 
@@ -29,7 +29,7 @@ Authority boundary:
 For external execution against a remote:
 
 Actor definitions for `Executor`, `Execution Adapter`, and `Orchestrator` are
-specified in `docs/spec/execution.md`.
+specified in `docs/archive/spec/execution.md`.
 
 1. The Executor creates snapshot ref `refs/exec/<uuid>` at current index
    commit.

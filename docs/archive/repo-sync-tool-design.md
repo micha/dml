@@ -13,9 +13,9 @@ below record the delivered direction; the linked as-built contracts own exact
 syntax, bounds and lifecycle behavior.
 
 - As-built storage, transfer, and Python contracts live in
-  [docs/spec-next/README.md](spec-next/README.md).
-- Agreed long-term direction lives in [docs/design-decisions.md](design-decisions.md).
-- Validation requirements live in [docs/validation-policy.md](validation-policy.md).
+  [docs/spec/README.md](../spec/README.md).
+- Agreed long-term direction lives in [docs/design-decisions.md](../design-decisions.md).
+- Validation requirements live in [docs/validation-policy.md](../validation-policy.md).
 
 ## Goals and constraints
 
@@ -126,7 +126,7 @@ incremental-sync engine:
 
 `dml` is the sole public sync CLI; `_incremental_sync` is private plumbing.
 The old DMLB/M1 APIs, transports and receipt profiles are removed under the
-[compatibility policy](spec-next/README.md#transfer-entry-points-and-compatibility).
+[compatibility policy](../spec/README.md#transfer-entry-points-and-compatibility).
 Only the separately packaged `dml-remote-s3` declares Boto3. The embedded-client
 S3 replay bridge is not shipped; it remains under `tests/`.
 
@@ -134,9 +134,9 @@ S3 replay bridge is not shipped; it remains under `tests/`.
 
 All slices below are implemented; these summaries describe the delivered scope,
 not a remaining task list. Current contracts are
-[local repositories](spec-next/repository.md), [Python bindings](spec-next/python.md),
-[remote adapters](spec-next/remote-adapters.md) and [the CLI](spec-next/cli.md).
-The [validation policy](validation-policy.md) owns the current gates, including
+[local repositories](../spec/repository.md), [Python bindings](../spec/python.md),
+[remote adapters](../spec/remote-adapters.md) and [the CLI](../spec/cli.md).
+The [validation policy](../validation-policy.md) owns the current gates, including
 installed wheel checks; historical design/model checks are not substitutes.
 
 1. **Slice 1 — Core repository inspection and pruning primitives.**

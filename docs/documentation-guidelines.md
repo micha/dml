@@ -38,7 +38,7 @@ Keep this section short and explicit.
 ## 5. Cross-References
 
 - Prefer direct file + section references (for example,
-  `docs/spec/object-model.md` Section 10).
+  `docs/spec/objects.md#names-and-canonical-ordering`).
 - Reference concepts where they are defined, not where they are merely used.
 - When replacing duplicated text, keep a concise local summary and point to the
   authoritative section.
@@ -64,7 +64,8 @@ When adding a new concept:
 
 1. Decide and document the source-of-truth location.
 2. Add or update authority-boundary references in related docs.
-3. Add a short entry in `docs/spec/overview.md` if it affects spec navigation.
+3. Update the concept ownership table in `docs/spec/README.md` if it affects
+   spec navigation.
 
 ## 8. Consistency Checklist
 
@@ -80,7 +81,7 @@ Before finishing doc changes, verify:
 
 `docs/lmdb-entity-diagram.html` is the maintained, informative visualization of
 **currently implemented LMDB storage**, not a proposed model or a normative schema.
-The as-built contracts in `docs/spec-next/` remain authoritative for technical behavior.
+The as-built contracts in `docs/spec/` remain authoritative for technical behavior.
 
 - Review and update the diagram in the same change when implemented key families,
   persisted entities, packed fields, storage-ID hash inputs, reference relationships,
@@ -101,8 +102,9 @@ The as-built contracts in `docs/spec-next/` remain authoritative for technical b
 
 ## 9. Current Canonical Ownership (Spec Suite)
 
-The [as-built specification map](spec-next/README.md#concept-ownership) lists the
+The [as-built specification map](spec/README.md#concept-ownership) lists the
 owners of implemented behavior. Record agreed but unimplemented direction in
-[design decisions](design-decisions.md). The [historical draft](spec/overview.md)
-and the [design archive](https://github.com/micha/dml/tree/archive/dml-design)
-provide context, not implementation contracts.
+[design decisions](design-decisions.md). The [local archive](archive/README.md),
+including the [historical draft](archive/spec/overview.md), and the
+[design archive](https://github.com/micha/dml/tree/archive/dml-design) provide
+historical, non-normative context, not implementation contracts or current gates.

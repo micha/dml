@@ -2,13 +2,15 @@
 
 ## Authority boundary
 
-This is an informative evidence/review record. [Incremental sync](spec-next/incremental-sync.md)
-owns behavior; [native transfer](spec-next/transfer.md#native-incremental-inventory-and-receipt-isolation)
+This is an informative evidence/review record. [Incremental sync](spec/incremental-sync.md)
+owns behavior; [native transfer](spec/transfer.md#native-incremental-inventory-and-receipt-isolation)
 owns the C API; [validation policy](validation-policy.md) owns the gate.
 
-This records an earlier milestone, not evidence for the later legacy-removal
-change. DMLB/M1 APIs and receipt profiles 1/2 mentioned below have since been
-removed; current entry points are described in the [as-built map](spec-next/README.md).
+This records earlier milestones, not fresh evidence for later legacy removal or
+receipt-format cleanup. DMLB/M1 APIs mentioned below have since been removed.
+Receipt profile numbers below describe the original measurements; the current
+native receipt format accepts only [DMLP version 1](spec/repository.md#push-receipt-metadata).
+Current entry points are described in the [as-built map](spec/README.md).
 
 ## Scope and independent review
 
