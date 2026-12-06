@@ -615,7 +615,11 @@ The separate [incremental contract](../docs/spec-next/incremental-sync.md) adds:
 - `incremental-sync-protocol`: lying availability, deletion/corruption after
   probing, forged typed manifest identity, a thin stream despite native records,
   second-parent ancestry, divergent rejection, M1/capability refusal, cache-option
-  applicability and bounded SSH inventory acknowledgment/exit failures.
+  applicability and bounded SSH inventory acknowledgment/exit failures. Real
+  LMDB head lists exercise exact sorted replies above 1 MiB, clean server
+  `invalid_bounds` above the 10-MiB reply bound, and oversized rogue-wire replies
+  classified `transport_error` with child reaping. Scalar requests/replies remain
+  4096 bytes and batches 64 KiB; CAS metadata remains separately bounded to 1 MiB.
 - `incremental-sync-s3`: conditional/checksum disk fixture, multi-head/receipt
   preflight, distinct-piece HEAD dedup, warm verified control cache, missing/corrupt
   old/other-head/historical-manifest no-repair, bounded final candidate/old-piece
@@ -734,8 +738,12 @@ C launchers for executable discovery. Quint owns the behavior verdicts; Python
 reports status, repository changes, wire operations and child reaping. Negotiated
 batching requires zero scalar piece probes across preflight, copy, publication
 and fetch; the unbatched fallback requires scalar piece probes and zero batches.
-Scalar manifest probes remain allowed. Quint negative controls reject regressions
-in both modes.
+Scalar manifest probes remain allowed. Repository head enumeration covers exact
+replies above 1 MiB within the 10-MiB limit, clean `invalid_bounds` overflow and
+raw-wire overflow with child reaping; the independent black-box checker's framing
+self-tests cover the same reply limit and unchanged 4096-byte request bound.
+CAS metadata retains its independent 1-MiB limit. Quint negative controls reject
+regressions in both modes.
 `remote_adapter_histories.qnt` owns the selected history set and
 `remote_adapter_rules.qnt` owns acceptance. Standalone SDK request/framing tests
 are independent of daggerml:

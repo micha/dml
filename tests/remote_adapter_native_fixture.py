@@ -11,8 +11,8 @@ from daggerml.incremental_sync import LocalEndpoint, MAP_SIZE
 from daggerml._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX,
                                  Files, SyncError, checked_digest, checked_id,
                                  checked_name, repository)
-from remote_adapter_fixture import (PROTOCOL, BATCH_MAX, read_message,
-                                    rejected, reply)
+from remote_adapter_fixture import (PROTOCOL, BATCH_MAX, HEADS_JSON_MAX, encoded,
+                                    read_message, rejected, reply)
 
 
 def fields(request, *names):
@@ -96,6 +96,8 @@ def main():
             elif operation == "list_heads":
                 fields(request)
                 result = remote.list_heads()
+                if len(encoded({"ok": result})) > HEADS_JSON_MAX:
+                    raise SyncError("invalid_bounds", "native fixture head list")
             elif operation == "select":
                 fields(request, "ref", "root")
                 checked_id(request["root"])

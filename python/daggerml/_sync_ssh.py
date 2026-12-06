@@ -19,11 +19,13 @@ class _RemoteError(SyncError):
     pass
 
 
-def read_message(stream, maximum=JSON_MAX):
+def read_message(stream, maximum=JSON_MAX, *, limit_for=None):
     line = stream.readline(maximum + 2)
     require(line.endswith(b"\n") and len(line) <= maximum + 1, "SSH frame", "protocol_error")
     value = decoded(line[:-1])
     require(isinstance(value, dict), "SSH frame", "protocol_error")
+    if limit_for is not None:
+        require(len(line) <= limit_for(value) + 1, "SSH operation frame", "protocol_error")
     return value
 
 
@@ -138,8 +140,8 @@ class SSHEndpoint:
         status = "outcome_unknown" if self.publication_attempted else "transport_error"
         return SyncError(status, "SSH")
 
-    def _reply(self):
-        reply = read_message(self.process.stdout)
+    def _reply(self, maximum=JSON_MAX):
+        reply = read_message(self.process.stdout, maximum)
         if (reply.keys() == {"error", "terminal"} and isinstance(reply["error"], str)
                 and reply["error"] in _ERRORS and type(reply["terminal"]) is bool):
             if reply["terminal"]:
@@ -150,12 +152,12 @@ class SSHEndpoint:
         require(reply.keys() == {"ok"}, "SSH reply", "protocol_error")
         return reply["ok"]
 
-    def request(self, operation, **fields):
+    def request(self, operation, *, reply_max=JSON_MAX, **fields):
         if operation == "publish":
             self.publication_attempted = True
         try:
             write_message(self.process.stdin, {"op": operation, **fields})
-            return self._reply()
+            return self._reply(reply_max)
         except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
             if isinstance(error, _RemoteError):
                 raise

@@ -16,6 +16,7 @@ PROTOCOL = "dml-remote-adapter-v1"
 PIECE_MAX = (16 << 20) + 24
 MANIFEST_MAX = 2 << 30
 METADATA_MAX = 1 << 20
+HEADS_JSON_MAX = 10 << 20
 JSON_MAX = 4096
 BATCH_MAX = 256
 BLOCK = 64 << 10
@@ -320,7 +321,15 @@ def main():
                 pointer = state["heads"].get(request["ref"])
                 reply(pointer["root"]) if pointer is not None else rejected("not_found")
             elif op == "list_heads":
-                reply({name: pointer["root"] for name, pointer in state["heads"].items()})
+                result = {name: pointer["root"] for name, pointer in state["heads"].items()}
+                if fault == "list-heads-over-limit":
+                    # A valid canonical head map, but deliberately bypass the
+                    # server's bound. A client with a relaxed bound would accept.
+                    reply(result)
+                elif len(encoded({"ok": result})) > HEADS_JSON_MAX:
+                    rejected("invalid_bounds")
+                else:
+                    reply(result)
             elif op == "select":
                 pointer = state["heads"].get(request["ref"])
                 if pointer is None:

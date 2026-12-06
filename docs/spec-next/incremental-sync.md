@@ -129,7 +129,17 @@ restrict,command="/opt/dml/venv/bin/python -I -m daggerml.incremental_sync serve
 ```
 
 `SSH_ORIGINAL_COMMAND` must equal the incremental token exactly. Requests/replies
-use the [bounded JSON/binary framing](full-sync.md#filesystem-and-restricted-ssh).
+use the [JSON/binary framing](full-sync.md#filesystem-and-restricted-ssh), with
+incremental-only bounds: ordinary requests and replies are at most 4096 bytes;
+`has_batch` requests and replies are at most 64 KiB; only the `list_heads`
+reply may be at most 10 MiB (10,485,760 bytes). Each bound includes the JSON
+envelope and excludes the newline. `list_heads` requests retain the ordinary
+4096-byte bound. Enumeration is not paginated: if the complete reply exceeds
+10 MiB, the server sends a bounded terminal `invalid_bounds` error and exits
+cleanly, without partial heads. A client rejects an oversized peer reply as a
+transport failure and reaps the subprocess. These exceptions do not change
+full-sync framing or the separate 1-MiB CAS `metadata.json` limit.
+
 The first `capabilities` request requires this exact profile. Its base reply has
 `profile`, `inventory_scope: typed-sha256`, `identity`, and the piece, manifest,
 count and total bounds. New endpoints additionally advertise `features` containing

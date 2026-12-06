@@ -4,9 +4,12 @@ import os
 import sys
 
 from daggerml import core
-from ._sync_files import Files, SyncError, checked_digest, checked_name, checked_id, encoded, require
+from ._sync_files import JSON_MAX, Files, SyncError, checked_digest, checked_name, checked_id, encoded, require
 from ._sync_ssh import SSHEndpoint as FullEndpoint, read_message, write_message, _fields
 from .incremental_sync import COMMAND, PROFILE, LocalEndpoint, validate_intent, check_capabilities
+
+BATCH_JSON_MAX = 64 << 10
+HEADS_JSON_MAX = 10 << 20
 
 
 def serve(path, map_size):
@@ -16,10 +19,9 @@ def serve(path, map_size):
     negotiated = False
     while True:
         try:
-            request = read_message(source, 64 << 10)
+            request = read_message(source, BATCH_JSON_MAX,
+                                   limit_for=lambda value: BATCH_JSON_MAX if value.get("op") == "has_batch" else JSON_MAX)
             operation = request.get("op")
-            require(operation == "has_batch" or len(encoded(request)) <= 4096,
-                    "SSH single header", "protocol_error")
             if operation == "capabilities":
                 _fields(request, "profile")
                 require(request["profile"] == PROFILE, "SSH profile", "unsupported_profile")
@@ -78,7 +80,11 @@ def serve(path, map_size):
                     result = remote.tip(request["ref"])
                 else:
                     raise SyncError("protocol_error", "SSH operation")
-            write_message(output, {"ok": result})
+            maximum = BATCH_JSON_MAX if operation == "has_batch" else JSON_MAX
+            if operation == "list_heads":
+                maximum = HEADS_JSON_MAX
+                require(len(encoded({"ok": result})) <= maximum, "SSH head list", "invalid_bounds")
+            write_message(output, {"ok": result}, maximum)
         except core.Error as error:
             write_message(output, {"error": error.args[0], "terminal": False})
         except SyncError as error:
@@ -113,8 +119,8 @@ class SSHEndpoint(FullEndpoint):
             return [self.has(kind, digest, size) for digest, size in items]
         try:
             write_message(self.process.stdin, {"op": "has_batch", "kind": kind,
-                          "items": [{"digest": digest, "size": size} for digest, size in items]}, 64 << 10)
-            result = self._reply()
+                          "items": [{"digest": digest, "size": size} for digest, size in items]}, BATCH_JSON_MAX)
+            result = self._reply(BATCH_JSON_MAX)
             require(isinstance(result, list) and len(result) == len(items)
                     and all(type(value) is bool for value in result), "SSH batch reply", "protocol_error")
             return result
@@ -123,7 +129,7 @@ class SSHEndpoint(FullEndpoint):
 
     def list_heads(self):
         require("list_heads" in getattr(self, "features", []), "SSH list_heads", "unsupported_profile")
-        result = self.request("list_heads")
+        result = self.request("list_heads", reply_max=HEADS_JSON_MAX)
         require(isinstance(result, dict), "SSH heads", "protocol_error")
         for name, tip in result.items():
             checked_name(name)

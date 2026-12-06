@@ -8,7 +8,7 @@ module remote_adapter_histories {
     "short-batch", "fetch-lying-get", "fetch-truncate", "batch-order", "batch-bound", "missing-executable", "invalid-backend", "invalid-options", "timer-failure")
   var histories: List[List[Request]]
   action init = histories' = List(
-    common.append("list-heads").append("list-heads-unsupported").foldl(List(), (out, mode) => out.append(adapterCase("testrepo", mode))),
+    common.append("list-heads").append("list-heads-large").append("list-heads-invalid-bounds").append("list-heads-over-limit").append("list-heads-unsupported").foldl(List(), (out, mode) => out.append(adapterCase("testrepo", mode))),
     common.append("lying-head").append("cas-conflict").append("conflict-close-nonzero").foldl(List(), (out, mode) => out.append(adapterCase("testcas", mode))))
   action step = histories' = histories
 }
