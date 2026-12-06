@@ -1,8 +1,8 @@
 module recorded_tracked_scale_receipt_rules {
   import recorded_tracked_scale_receipt_histories as h from "./recorded_tracked_scale_receipt_histories"
   import recorded_scale_ssh_rules as base from "./recorded_scale_ssh_rules"
-  import filesystem_sync_histories as f from "./filesystem_sync_histories"
-  import filesystem_sync_rules as r from "./filesystem_sync_rules"
+  import recorded_transport_histories as f from "./recorded_transport_histories"
+  import recorded_transport_rules as r from "./recorded_transport_rules"
 
   type Observation = r::Observation
 

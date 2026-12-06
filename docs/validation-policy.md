@@ -14,20 +14,17 @@ Packaging job on the same four runners builds and checks installed wheels; see
 [installed wheel packaging](../tests/README.md#installed-wheel-packaging). The Quint
 gate covers ref creation,
 atomic snapshot publication and rollback, caller-side conditional publication,
-binary commit transfer and the staged result round trip, read-only integrity and
+native record-stream transfer and the staged result round trip, read-only integrity and
 reachability checks, and explicit transactional garbage collection. It also runs
 [independent interpreter conformance](../tests/README.md#interpreter-conformance),
 public Python boundary and lifetime replay, native integrity and collection
 fault checks, native transfer boundary and fault checks, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
-filesystem push, fetch, tip and guarded local apply, disk-backed DMLL native API
-replay and boundaries, new-process resumable filesystem full-sync workflows, bounded native incremental
-record export and isolated receipts, cross-snapshot native-inventory push/fetch,
+guarded local apply, disk-backed DMLL native API replay and boundaries,
+new-process resumable incremental filesystem workflows, bounded native
+record export and incremental receipts, cross-snapshot native-inventory push/fetch,
 and separate incremental manifest/SSH/S3 workflow checks (including all-published
 preflight, control-cache/dedup and selected-source integrity),
-[SSH transfer application framing and publication](../tests/README.md#ssh-push-and-fetch),
-[guarded push receipts over filesystem and SSH](../tests/README.md#guarded-push-receipts),
-[direct S3 publication and recovery against a conditional-store fixture](../tests/README.md#direct-s3-push-and-fetch),
 recorded scale handoff and local publication retry
 [by filesystem path](../tests/README.md#recorded-scale-request-by-filesystem-path)
 and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), versioned
@@ -41,9 +38,8 @@ contracts, checks separate core-only and adapter-only installations, and runs th
 installed CLI's Quint workflow and native/CAS adapter conformance on every OS.
 Real SDK S3 conformance runs against a test-only SigV4 HTTP loopback on Unix;
 Windows explicitly skips that Unix-wrapper check, not the portable installed
-checks. Neither this nor the opt-in installed large full-sync and real OpenSSH
-checks described in [full-sync validation](full-sync-validation.md) and
-[incremental-sync validation](incremental-sync-validation.md) establishes real
+checks. Neither this nor the opt-in installed incremental and real OpenSSH
+checks described in [incremental-sync validation](incremental-sync-validation.md) establishes real
 AWS, IAM or TLS coverage. Packaging changes require both the final Quint gate
 and `tests/check_packaging.py`.
 

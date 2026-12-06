@@ -36,14 +36,14 @@ module staged_import_rules {
   }
 
   pure def linkedPublication(attempts: List[Attempt], verdicts: List[str]): bool = {
-    val stage = attempts.select(attempt => attempt.op == "repo_import_commit_staged" and attempt.status == "ok"
-      and attempt.args[2] == "returned")
+    val stage = attempts.select(attempt => attempt.op == "repo_import_file_staged" and attempt.status == "ok"
+      and attempt.args[3] == "returned")
     val releases = attempts.select(attempt => attempt.op == "txn_ref_delete_expected")
     val comparisons = verdicts.indices().filter(i => Set("current_main", "stale_main").contains(verdicts[i]))
     val captures = verdicts.indices().filter(i => verdicts[i] == "captured_main")
     if (stage.length() != 1 or releases.length() != 1 or comparisons.size() != 1 or captures.size() != 1) false
     else {
-      val saved = stage[0].args[3]
+      val saved = stage[0].args[4]
       releases[0].args.slice(1, 3) == List("returned", saved) and comparisons.forall(i => {
         val matched = captures.exists(j => attempts[j].value == attempts[i].value)
         val txn = attempts[i].args[0]
@@ -73,13 +73,13 @@ module staged_import_rules {
 
   pure val beforeStage: State = { ...initial, opened: Set("origin", "worker"),
     inventories: Map("origin" -> { ...empty, objects: idsOf(keepRecords), refs: Map("main" -> keep.id) }),
-    bundles: Map("selectedBundle" -> selected.id, "resultBundle" -> result.id) }
-  pure val stageArgs = List("origin", "selectedBundle", "incoming", "selectedTip")
+    bundles: Map("retention-selected" -> selected.id, "retention-result" -> result.id) }
+  pure val stageArgs = List("origin", "retention-selected", "scratch", "incoming", "selectedTip")
   pure val inserted = selectedRecords.foldl(List({ kind: "added", key: refKeys.get("incoming"), before: "", after: selected.id }),
     (out, record) => out.append({ kind: "added", key: record.key, before: "", after: record.packed }))
-  pure val staged = { ...noOutput, op: "repo_import_commit_staged", args: stageArgs, value: selected.id, changes: inserted }
+  pure val staged = { ...noOutput, op: "repo_import_file_staged", args: stageArgs, value: selected.id, changes: inserted }
   pure val afterStage = transition(beforeStage, staged.op, staged.args).state
-  pure val duplicate = { ...noOutput, op: "repo_import_commit_staged", args: List("origin", "resultBundle", "incoming", "ignored"),
+  pure val duplicate = { ...noOutput, op: "repo_import_file_staged", args: List("origin", "retention-result", "scratch", "incoming", "ignored"),
     status: "invalid_state", value: sentinel }
   pure val resultObject = { kind: "added", key: result.key, before: "", after: result.packed }
 

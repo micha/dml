@@ -1,4 +1,4 @@
-"""Expose command, native-dispatch and bundle-parser observations to Quint."""
+"""Expose command, native-dispatch and record-frame observations to Quint."""
 
 from collections import defaultdict, deque
 from contextlib import contextmanager
@@ -87,7 +87,7 @@ class NativeProbe:
 
 
 def observe(request, directory):
-    evidence = dict(events=[], commandAttempts=[], nativeAttempts=[], transactionSlots=[], bundleItems=[],
+    evidence = dict(events=[], commandAttempts=[], nativeAttempts=[], transactionSlots=[], frameItems=[],
                     failure=dict(kind="", cause="", arguments=[]))
     try:
         match request["mode"]:
@@ -112,8 +112,8 @@ def observe(request, directory):
                             ])
                 finally:
                     history.close()
-            case "bundle":
-                evidence["bundleItems"] = replay_core.bundle_items(bytes.fromhex("".join(request["bundle"])))
+            case "frame":
+                evidence["frameItems"] = replay_core.frame_items(bytes.fromhex("".join(request["frame"])))
             case unknown:
                 raise ValueError(f"unknown probe mode: {unknown}")
     except Exception as error:

@@ -1,5 +1,5 @@
 module recorded_tracked_scale_receipt_histories {
-  import filesystem_sync_histories as f from "./filesystem_sync_histories"
+  import recorded_transport_histories as f from "./recorded_transport_histories"
   import recorded_scale_ssh_histories as h from "./recorded_scale_ssh_histories"
 
   pure val local = h::requester

@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 from daggerml import core
 
 from recorded_call_fixtures import put, transaction, view
-from run_filesystem_sync import FilesystemHistory
+from recorded_transport_helpers import RecordedTransportHistory
+from native_stream_helpers import export_commit, import_tracking
 from run_histories import (
     absolute_path,
     add_quint_arguments,
@@ -23,7 +24,7 @@ from run_histories import (
     read_histories,
     replay_history,
 )
-from ssh_sync_transport import HOST
+from recorded_ssh_transport import HOST
 from workflow_python import evidence_text
 
 
@@ -36,13 +37,13 @@ def report_rows(line):
             *([call["implementation"], str(call["result"]["value"])] for call in report["calls"])]
 
 
-class RecordedScaleHistory(FilesystemHistory):
+class RecordedScaleHistory(RecordedTransportHistory):
     def __init__(self, directory, example, scanner):
         super().__init__(directory, example, scanner)
         self.operations.update(cli=self.cli, lost_cli=self.lost_cli, ref=self.ref, commit=self.commit,
                                pin=self.pin, track=self.track, receipt_graph=self.receipt_graph,
                                clone_receipt=self.clone_receipt)
-        self.relay = Path(__file__).with_name("ssh_sync_transport.py")
+        self.relay = Path(__file__).with_name("recorded_ssh_transport.py")
 
     def repo(self, role):
         if role == "missing":
@@ -114,9 +115,9 @@ class RecordedScaleHistory(FilesystemHistory):
         # the same guarded public import the network client uses.
         repo = core.repo_open(self.repo(role), False)
         try:
-            bundle = core.repo_export_commit(repo, self.ids[alias])
+            bundle = export_commit(repo, self.ids[alias])
             expected = self.ids[old] if old else None
-            root = core.repo_import_commit_tracking(repo, bundle, remote.encode(), name.encode(), expected)
+            root = import_tracking(repo, bundle, remote.encode(), name.encode(), expected)
         finally:
             core.repo_close(repo)
         return self.evidence("track", (role, remote, name, alias, old), stdout=[[root.hex()]])

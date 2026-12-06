@@ -250,14 +250,6 @@ if get_option('quint_tests')
   endif
 
   test(
-    'legacy-s3-sdk-diagnostics', python,
-    args: ['-B', files('tests/test_s3_sdk.py')],
-    env: binding_env,
-    depends: public_python_core,
-    timeout: replay_timeout,
-  )
-
-  test(
     'incremental-sync-s3', python,
     args: ['-B', files('tests/run_incremental_s3.py'), quint.full_path(),
            files('spec/incremental_s3_rules.qnt')] + quint_args,
@@ -342,23 +334,6 @@ with tempfile.TemporaryDirectory() as tmp:
 ''', incremental_transfer_boundaries],
   )
 
-  transfer_boundaries = executable(
-    'transfer_boundaries', 'tests/transfer_boundaries.c',
-    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
-  )
-  test(
-    'native-transfer-boundaries', python,
-    args: ['-c', '''
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
-
-with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run([sys.argv[1], *(Path(tmp) / name for name in ('source', 'oversize', 'dest'))], check=True)
-''', transfer_boundaries],
-  )
-
   provenance_handoff = executable(
     'provenance_handoff', 'examples/provenance_handoff.c',
     dependencies: dml_dep,
@@ -375,24 +350,6 @@ with tempfile.TemporaryDirectory() as tmp:
   )
 
   test(
-    'full-sync-protocol', python,
-    args: ['-B', files('tests/run_full_sync_protocol.py'), quint.full_path(),
-           files('spec/full_sync_protocol_rules.qnt')] + quint_args,
-    env: binding_env,
-    depends: public_python_core,
-    timeout: replay_timeout,
-  )
-
-  test(
-    'full-sync-filesystem', python,
-    args: ['-B', files('tests/run_full_sync.py'), quint.full_path(), lmdb_inventory,
-           files('examples/filesystem_sync.py', 'spec/full_sync_rules.qnt')] + quint_args,
-    env: binding_env,
-    depends: public_python_core,
-    timeout: replay_timeout,
-  )
-
-  test(
     'incremental-sync-protocol', python,
     args: ['-B', files('tests/run_incremental_protocol.py'), quint.full_path(), lmdb_inventory,
            files('spec/incremental_protocol_rules.qnt')] + quint_args,
@@ -404,35 +361,7 @@ with tempfile.TemporaryDirectory() as tmp:
   test(
     'incremental-sync-filesystem', python,
     args: ['-B', files('tests/run_incremental_sync.py'), quint.full_path(), lmdb_inventory,
-           files('examples/filesystem_sync.py', 'spec/incremental_sync_rules.qnt')] + quint_args,
-    env: binding_env,
-    depends: public_python_core,
-    timeout: replay_timeout,
-  )
-
-  test(
-    'filesystem-sync', python,
-    args: ['-B', files('tests/run_filesystem_sync.py'), quint.full_path(), files('examples/filesystem_sync.py'),
-           lmdb_inventory, files('spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt')] + quint_args,
-    env: binding_env,
-    depends: public_python_core,
-    timeout: replay_timeout,
-  )
-
-  test(
-    'ssh-sync', python,
-    args: ['-B', files('tests/run_ssh_sync.py'), quint.full_path(), lmdb_inventory,
-           files('spec/ssh_sync_histories.qnt', 'spec/ssh_sync_rules.qnt',
-                 'spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt')] + quint_args,
-    env: binding_env,
-    depends: public_python_core,
-    timeout: replay_timeout,
-  )
-
-  test(
-    's3-remote', python,
-    args: ['-B', files('tests/run_s3_remote.py'), quint.full_path(), lmdb_inventory,
-           files('spec/s3_remote_histories.qnt', 'spec/s3_remote_rules.qnt')] + quint_args,
+           files('spec/incremental_sync_rules.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,
@@ -442,7 +371,7 @@ with tempfile.TemporaryDirectory() as tmp:
     'recorded-scale-ssh', python,
     args: ['-B', files('tests/run_recorded_scale_ssh.py'), quint.full_path(), files('examples/recorded_calls.py'),
            lmdb_inventory, files('spec/recorded_scale_ssh_histories.qnt', 'spec/recorded_scale_ssh_rules.qnt',
-                                 'spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt')] + quint_args,
+                                 'spec/recorded_transport_histories.qnt', 'spec/recorded_transport_rules.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,
@@ -453,7 +382,7 @@ with tempfile.TemporaryDirectory() as tmp:
     args: ['-B', files('tests/run_recorded_scale_ssh.py'), quint.full_path(), files('examples/recorded_calls.py'),
            lmdb_inventory, files('spec/recorded_tracked_scale_receipt_histories.qnt',
                                  'spec/recorded_tracked_scale_receipt_rules.qnt',
-                                 'spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt',
+                                 'spec/recorded_transport_histories.qnt', 'spec/recorded_transport_rules.qnt',
                                  'spec/recorded_scale_ssh_histories.qnt', 'spec/recorded_scale_ssh_rules.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
@@ -464,24 +393,12 @@ with tempfile.TemporaryDirectory() as tmp:
     'recorded-scale-path', python,
     args: ['-B', files('tests/run_recorded_scale_ssh.py'), quint.full_path(), files('examples/recorded_calls.py'),
            lmdb_inventory, files('spec/recorded_scale_path_histories.qnt', 'spec/recorded_scale_path_rules.qnt',
-                                 'spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt',
+                                 'spec/recorded_transport_histories.qnt', 'spec/recorded_transport_rules.qnt',
                                  'spec/recorded_scale_ssh_histories.qnt', 'spec/recorded_scale_ssh_rules.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,
   )
-
-  foreach transport : ['filesystem', 'ssh']
-    test(
-      transport + '-push-receipt', python,
-      args: ['-B', files('tests/run_push_receipt.py'), quint.full_path(), transport, files('examples/filesystem_sync.py'),
-             lmdb_inventory, files('spec/guarded_push_receipt_histories.qnt', 'spec/guarded_push_receipt_rules.qnt',
-                                   'spec/filesystem_sync_histories.qnt', 'spec/filesystem_sync_rules.qnt')] + quint_args,
-      env: binding_env,
-      depends: public_python_core,
-      timeout: replay_timeout,
-    )
-  endforeach
 
   recorded_calls_modules = files('spec/recorded_calls_fixtures.qnt', 'spec/recorded_calls_stored_histories.qnt',
                                  'spec/recorded_calls_outbound_histories.qnt')
@@ -677,12 +594,13 @@ with tempfile.TemporaryDirectory() as tmp:
     timeout: replay_timeout,
   )
 
+  transfer_features = host_machine.system() == 'windows' ? [] : ['-D_POSIX_C_SOURCE=200809L', '-D_FILE_OFFSET_BITS=64']
   transfer_fault_subject = static_library(
-    'transfer_fault_subject', 'src/transfer.c', 'src/object.c', 'src/repo.c',
+    'transfer_fault_subject', 'src/transfer.c', 'src/transfer_file.c', 'src/object.c', 'src/repo.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_fault_malloc', '-Dcalloc=dml_fault_calloc', '-Drealloc=dml_fault_realloc',
-             '-Dmdb_put=dml_fault_put', '-Dmdb_txn_commit=dml_fault_commit'] + force_fault_header,
+             '-Dmdb_put=dml_fault_put', '-Dmdb_txn_commit=dml_fault_commit'] + transfer_features + force_fault_header,
   )
   transfer_faults = executable(
     'transfer_faults', 'tests/transfer_faults.c',

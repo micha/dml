@@ -108,10 +108,8 @@ python -c 'from daggerml import core; print(core.TXN_READ)'
 The wheel targets the CPython ABI and platform used to build it. It includes
 [fixed versioned built-ins](docs/internal-builtins.md) and
 [implementation-bound call scopes](docs/implementation-bound-calls.md), the
-[SSH transfer command](#push-and-fetch-over-ssh), and the
-[direct AWS S3 command](#push-and-fetch-directly-with-aws-s3), and the additive
-[resumable full-sync command](#large-resumable-full-sync), and the
-[unified `dml` CLI](docs/spec-next/cli.md). Daggerml has zero third-party runtime
+[unified `dml` CLI](docs/spec-next/cli.md) for filesystem, restricted SSH and
+executable-adapter incremental sync. Daggerml has zero third-party runtime
 dependencies; non-filesystem/non-SSH incremental backends are separately installed
 `dml-remote-BACKEND` executables on trusted PATH. The wheel contains no C development
 files or historical `daggerml` application modules. The
@@ -154,224 +152,61 @@ Push retains state for explicit resume/lookup. Fetch updates only a local tracki
 ref; inspection and guarded `apply` are separate. Remote removal/retargeting never
 blindly prunes tracking refs. `check` is read-only and returns failure for damage;
 `gc` is explicit. See the [CLI contract](docs/spec-next/cli.md) for all commands,
-JSON schemas, exit codes, runtime options, map capacity and safety guards. Existing
-module entry points and the examples below remain available. The opt-in
+JSON schemas, exit codes, runtime options, map capacity and safety guards.
+`dml` is the sole public sync CLI; legacy transfer modules/formats are removed.
+The opt-in
 [installed CLI loopbacks](tests/README.md#installed-named-remote-cli-loopbacks-opt-in)
 exercise real OpenSSH and the separately installed S3 adapter, including split-venv
 setup; they do not establish real AWS/IAM/TLS coverage.
 
-### Push and fetch between filesystem repositories
+### Incremental repository sync
 
-With the [public binding installed](#install-the-python-binding), use the
-[filesystem sync example](examples/filesystem_sync.py) from the checkout. Both
-repositories must already exist. For example, start with two new paths and use
-`record` to initialize a `main` head in each:
+`dml` transfers only missing complete typed records across snapshots, including
+native receiver reuse without a prior transfer cache. It still validates the
+complete selected all-parent closure and publishes atomically under the original
+guard; fetch updates only tracking refs. For the configured `origin` above:
 
 ```sh
-python examples/recorded_calls.py record ./local 7 5 3
-python examples/recorded_calls.py record ./peer 2 1 4
-source_id=$(python examples/filesystem_sync.py tip ./local main)
-python examples/filesystem_sync.py push ./local ./peer review absent --source-id "$source_id"
-peer_id=$(python examples/filesystem_sync.py tip ./peer main)
-python examples/filesystem_sync.py fetch ./peer main ./local upstream absent --source-id "$peer_id"
+dml -R ./local prepare origin review --source-id "$source_id" --expected absent \
+  --operation-id "$operation_id" --state ./incremental-state
+dml --piece-budget 10 push --state ./incremental-state
+# Explicit original-operation recovery, not a new selection:
+dml resume --state ./incremental-state
+dml lookup --state ./incremental-state
+dml -R ./receiver remote add origin --backend filesystem --repository ./peer
+dml -R ./receiver fetch origin review --source-id "$source_id" --expected absent \
+  --state ./incremental-fetch
 ```
 
-`tip` observes a source ID; you can also use a previously recorded ID. Push
-exports that exact commit and publishes it as the destination head (`review`).
-Fetch requires `main` at the source to still match `peer_id` in the export
-snapshot. It records `upstream main` without moving any local head. `upstream`
-is a local label, not an address.
+`prepare` is offline. Keep state after `outcome_unknown`; use historical `lookup`,
+not a changed guard or new operation ID. A missing receipt does not prove failure.
+Use `--map-size BYTES` for sufficient local LMDB capacity; there is no automatic
+growth. The [incremental contract](docs/spec-next/incremental-sync.md) owns state,
+manifest bounds, resource qualifications and publication safety.
 
-Pass `absent` to require a new destination ref, or pass that destination's
-expected tip ID: a head for push, a tracking ref for fetch. These guards are
-separate from the source ID. Filesystem and SSH also support selecting the
-source by ref for push, or fetching the observed source head without specifying
-an ID. See the [shared selection workflow](docs/spec-next/transfer.md#selecting-and-tracking-a-remote-snapshot)
-and the [filesystem command forms](docs/spec-next/transfer.md#filesystem-sync-example).
+For SSH, configure a remote with `--backend ssh --host dml-peer` and install the
+[restricted fixed-repository endpoint](docs/spec-next/incremental-sync.md#restricted-openssh-deployment-informative).
+For S3, separately install `dml-remote-s3` on trusted PATH and configure a remote
+with `--backend s3 --bucket BUCKET --prefix PREFIX --region REGION`. Use only an
+authorized dedicated initially empty prefix in an existing general-purpose
+bucket. Follow the [S3 IAM/deployment rules](docs/spec-next/remote-adapters.md#s3-deployment-and-limits).
+Daggerml has no SDK dependency. Optional `--manifest-cache PATH` caches verified
+CAS publication-control manifests. Missing-only record payload is not constant
+or sublinear inventory/control work. See [validation evidence](docs/incremental-sync-validation.md)
+and [installed loopback checks](tests/README.md#installed-named-remote-cli-loopbacks-opt-in).
 
 #### Inspect and apply a fetched tip
 
-Local application is separate from fetch, regardless of how the tracking ref
-was recorded. It needs only the receiving repository. Continue the filesystem
-example by inspecting the tracking commit and its parents, then publishing it
-under a new local head `reviewed`:
+Inspection and guarded local apply are offline and separate from fetch:
 
 ```sh
-inspection=$(python examples/filesystem_sync.py inspect ./local upstream main reviewed)
-printf '%s\n' "$inspection"
-# After reviewing the report, use its exact tracking ID.
-inspected=$(printf '%s\n' "$inspection" | awk '$1 == "tracking" {print $2}')
-python examples/filesystem_sync.py apply ./local upstream main "$inspected" reviewed absent
+dml -R ./receiver --json inspect tracking origin review
+# Review the exact tracking ID and, for an existing head, its old ID first:
+dml -R ./receiver apply origin review reviewed --inspected "$inspected" --expected absent
 ```
 
-`inspect REPO REMOTE_LABEL TRACKING_REF LOCAL_HEAD` reports the tracking tip,
-local head and ordered direct parents of the tracking tip from one read
-snapshot. `head unresolved` means the head could not be resolved, not proof
-that its row is absent. For an existing head, pass its inspected ID instead of
-`absent`. `apply REPO REMOTE_LABEL TRACKING_REF INSPECTED LOCAL_HEAD EXPECTED`
-prints the selected ID on success. Keep the exact IDs you inspected: a racing
-fetch or head update can invalidate either one, and apply will not pick a new
-tip or retry. See [guarded local apply](docs/spec-next/transfer.md#guarded-local-apply).
-
-### Push and fetch over SSH
-
-Install the Python package on both hosts and follow the
-[restricted endpoint deployment guide](docs/spec-next/ssh-transfer.md#deployment-informative).
-Use a trusted SSH host alias (`dml-peer` below), with its host key already
-verified and its credentials configured. Both repositories must already exist.
-
-```sh
-source_id=$(python examples/filesystem_sync.py tip ./local main)
-python -m daggerml.ssh_transfer push ./local dml-peer review absent --source-id "$source_id"
-peer_id=$(python -m daggerml.ssh_transfer tip dml-peer review)
-python -m daggerml.ssh_transfer fetch dml-peer review ./local upstream absent --source-id "$peer_id"
-```
-
-Push requires the expected remote tip (or `absent`) and only creates,
-fast-forwards, or accepts the same tip. Fetch requires the expected **local
-tracking tip** and does not move a local head. After the fetch above, use the
-[local inspect and apply example](#inspect-and-apply-a-fetched-tip) with
-`upstream review` instead of `upstream main`.
-A push with `transport: outcome_unknown` is never retried automatically; use
-`tip` to read the current remote value, not to prove that particular push
-committed. See the [SSH contract](docs/spec-next/ssh-transfer.md) for failure
-semantics and command options. To verify an installed build locally, run the
-[opt-in OpenSSH loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in).
-For an application-level workflow, see [handing off a saved scale request](#hand-off-a-saved-scale-request-over-ssh).
-
-### Push and fetch directly with AWS S3
-
-For this legacy full-bundle command, install `boto3>=1.35.69,<2` explicitly
-alongside daggerml (which has no third-party runtime dependencies) and follow the
-[S3 deployment guide](docs/spec-next/s3-transfer.md#deployment-and-limits).
-Use a dedicated prefix in an existing AWS general-purpose bucket with trusted
-writers. The following example **writes to S3**, including staged bundles that
-may remain on failure. Use only your own authorized bucket and prefix. Both
-local repositories must already exist.
-
-```sh
-s3() {
-  python -m daggerml.s3_transfer --bucket "$bucket" --prefix "$prefix" --region "$region" "$@"
-}
-# Set bucket, prefix, region, and a fresh operation_id first.
-source_id=$(python examples/filesystem_sync.py tip ./local main)
-s3 prepare ./local review absent "$operation_id" review.json review.dmlb --source-id "$source_id"
-s3 push-receipt review.json review.dmlb
-peer_id=$(s3 tip review)
-s3 fetch review ./receiver upstream absent --source-id "$peer_id"
-```
-
-Fetch records `upstream review` without moving any local head. Use the separate
-[local inspect and apply](#inspect-and-apply-a-fetched-tip) steps to select and
-apply it. For an ordinary push without a receipt, use
-`s3 push ./local review absent --source-id "$source_id"` instead of `prepare`
-and `push-receipt`. For the receipted push above, keep both files.
-`s3 lookup-receipt review.json` checks historical acknowledgment without the
-source repository or bundle. To retry explicitly, use `s3 push-receipt` with
-the exact saved files. See the [S3 recovery procedure](docs/spec-next/s3-transfer.md#recovery-procedure-informative).
-
-### Large, resumable full sync
-
-The installed `daggerml.full_sync` command is an **explicit new profile**, not
-an increase to the legacy 64-MiB DMLB limit. It captures complete all-parent
-history as bounded content-addressed record pieces, streams manifests through
-disk, and resumes in a new process without retransmitting verified completed
-pieces **within the exact captured stream**. A different snapshot does not
-reuse another stream's completion or negotiate its missing pieces. Publication
-still checks the original guard atomically; fetch changes only tracking refs. Both repositories must already exist.
-
-```sh
-# Use an immutable ID and a fresh operation_id; STATE must be a new directory.
-python -m daggerml.full_sync prepare ./local "$source_id" ./push-state review absent "$operation_id" \
-  --backend filesystem --repository ./peer
-python -m daggerml.full_sync --piece-budget 10 push ./push-state
-# If paused/interrupted, resume exactly that capture and guard in a new process.
-python -m daggerml.full_sync resume ./push-state
-python -m daggerml.full_sync lookup ./push-state
-python -m daggerml.full_sync fetch ./fetch-state "$source_id" ./receiver upstream review absent \
-  --backend filesystem --repository ./peer
-```
-
-`prepare` is offline. A staged/uploaded piece is not an acknowledgment. Keep
-state after `outcome_unknown`; use historical `lookup`, not a changed guard or
-new operation ID. Inspection and [local apply](#inspect-and-apply-a-fetched-tip)
-remain separate offline steps. Use `--map-size BYTES` for sufficient local LMDB
-capacity (default 4 GiB virtual map on 64-bit POSIX, 256 MiB on Windows/32-bit;
-no automatic growth).
-
-For SSH, replace the remote selector with `--backend ssh --host dml-peer` and
-install the **separate restricted full-sync endpoint/token**. For S3 use
-`--backend s3 --bucket BUCKET --prefix PREFIX --region REGION`, an existing
-bucket, and a dedicated initially empty prefix: legacy metadata is refused,
-not migrated. Do not run an S3 push against resources you do not own/authorize.
-See the [owning contract](docs/spec-next/full-sync.md) for deployment, framing,
-receipt identity, resource bounds, limits and commands, and the
-[installed loopback validation](docs/full-sync-validation.md) for measured
-payload memory versus total RSS. This milestone does not implement
-cross-snapshot inventory/missing-record negotiation or URI-artifact transfer.
-
-### Incremental repository sync
-
-Use the separate installed `daggerml.incremental_sync` profile for **push and
-fetch across different snapshots**. It transfers only missing complete typed
-records, including reuse from native receiver objects even without a prior
-transfer cache. It still validates the complete selected all-parent closure and
-publishes atomically under the original guard; fetch remains tracking-only.
-
-```sh
-python -m daggerml.incremental_sync prepare ./local "$source_id" ./incremental-state review absent "$operation_id" \
-  --backend filesystem --repository ./peer
-python -m daggerml.incremental_sync push ./incremental-state
-python -m daggerml.incremental_sync fetch ./incremental-fetch "$source_id" ./receiver upstream review absent \
-  --backend filesystem --repository ./peer
-# Explicit original-operation recovery, not a new selection:
-python -m daggerml.incremental_sync resume ./incremental-state
-python -m daggerml.incremental_sync lookup ./incremental-state
-```
-
-SSH requires its own `dml-incremental-sync-v1` restricted endpoint/token. S3
-requires a new dedicated prefix and separately installed `dml-remote-s3` adapter
-on PATH, not an M1/legacy prefix or a daggerml SDK dependency. See the
-[two-mode executable adapter contract](docs/spec-next/remote-adapters.md) for
-plugin targets/runtime options and installation. Optional global
-`--manifest-cache PATH` explicitly caches verified **CAS-store
-publication-control manifests** across operations. S3 checks all published
-heads/receipts before uploading; missing-only record payload is **not** constant
-or sublinear inventory/control work. Cold control-manifest downloads and all
-checksum HEADs remain visible costs. See the [owning contract](docs/spec-next/incremental-sync.md)
-and [validation evidence](docs/incremental-sync-validation.md) for exact layout,
-no-repair/GC safety, operation counts, resource qualifications and limits.
-
-### Recover a guarded push acknowledgment
-
-For filesystem and SSH pushes, choose an immutable `source_id` and a fresh
-`operation_id`. On the first attempt use `--save-lookup` to save the exact
-operands before the destination can publish, and keep the receiver address
-with the file. For example, use **one** of these commands:
-
-```sh
-# Filesystem destination
-python examples/filesystem_sync.py push-receipt ./local "$source_id" ./peer receipt-review absent "$operation_id" --save-lookup push.json
-# Or authenticated SSH destination
-python -m daggerml.ssh_transfer push-receipt ./local "$source_id" dml-peer receipt-review absent "$operation_id" --save-lookup push.json
-```
-
-If the reply or output is lost, look up the receipt at the same receiver:
-
-```sh
-python examples/filesystem_sync.py lookup-receipt ./peer push.json
-# Or over SSH
-python -m daggerml.ssh_transfer lookup-receipt dml-peer push.json
-```
-
-Lookup needs neither the source repository nor the bundle. A match reports
-the original selected ID without checking or moving the current head, even
-after the receiver collects that history. For any transport, a missing receipt
-means only that it was absent at the time of the lookup; it is not proof of
-failure. With filesystem or SSH, repeat the same `push-receipt` without
-`--save-lookup` if you can still export the original bytes. Do not change the
-expectation or operation ID. See the [receipt contracts](docs/spec-next/transfer.md#receipted-guarded-publication)
-for exact byte matching, lookup statuses and receipt lifetime.
+A racing fetch/head update invalidates either expectation; apply never chooses
+a replacement or retries. See [guarded local apply](docs/spec-next/transfer.md#guarded-local-apply).
 
 ### Record two composed calls in Python
 
@@ -621,7 +456,7 @@ plan=$(python examples/recorded_calls.py request-scale ./path-origin producer "$
   --implementation example.scale@2)
 request=$(python examples/recorded_calls.py push-scale-request-path ./path-origin pending "$plan" \
   ./path-worker scale-incoming absent)
-python examples/filesystem_sync.py tip ./path-worker scale-incoming
+dml -R ./path-worker ref get scale-incoming
 result=$(python examples/recorded_calls.py work-scale ./path-worker scale-incoming "$request" scale-result)
 python examples/recorded_calls.py fetch-scale-result-path ./path-worker scale-result ./path-origin \
   worker "$result" absent
@@ -655,7 +490,7 @@ shared guards and how this differs from SSH and explicit bundle files.
 Use the Python package built from this checkout and its
 `examples/recorded_calls.py` on both machines. On the worker, initialize a fresh
 repository from a local shell; use its absolute path when setting up the
-[restricted endpoint](docs/spec-next/ssh-transfer.md#deployment-informative),
+[restricted endpoint](docs/spec-next/incremental-sync.md#restricted-openssh-deployment-informative),
 which needs read and write access to the repository:
 
 ```sh
@@ -680,7 +515,7 @@ The push stages the portable request, not the source-local plan or its saved
 `main` edge. Keep the request ID after a successful push. If the push reports
 `outcome_unknown`, use `inspect ./origin pending` and check that `commit` matches
 `$plan` before taking `request_commit` from that report. Compare that request ID
-to `python -m daggerml.ssh_transfer tip dml-worker scale-incoming` before proceeding.
+using `dml tip` against the configured worker remote before proceeding.
 Do not infer success from an unknown outcome or retry with a new expectation.
 
 In the worker's **local shell**, set `request` to the request ID from the
@@ -713,7 +548,7 @@ exact plan, tracked tip, and lineage. Publication consumes
 `pending` and leaves tracking in place. A same-valued result for the other
 request version cannot substitute. See the
 [tracked scale contract](docs/spec-next/recorded-scale-transfer.md)
-for guards and retention, and the [loopback smoke](tests/README.md#real-openssh-loopback-smoke-opt-in)
+for guards and retention, and the [loopback smoke](tests/README.md#installed-named-remote-cli-loopbacks-opt-in)
 for a private end-to-end test without deploying a service.
 
 #### Retry tracked publication if its acknowledgment was lost
@@ -1229,65 +1064,24 @@ meson compile -C build/release
 meson install -C build/release
 ```
 
-The archive includes the pinned vendor libraries. On a Unix compiler driver that
-accepts `-pthread`, build and run the [standalone transfer example](examples/transfer_history.c)
-against the installed headers and archive:
-
-```sh
-run_dir=$(mktemp -d "$PWD/build/transfer-example.XXXXXX")
-cc -std=c11 -Ibuild/install/include examples/transfer_history.c \
-  build/install/lib/libdml.a -pthread -o "$run_dir/transfer_history"
-"$run_dir/transfer_history" "$run_dir/source" "$run_dir/destination"
-```
-
-The program creates two revisions in the source repository and transfers the tip
-and its history. It [atomically stages the import](docs/spec-next/transfer.md#atomic-staging)
-under `incoming` and reopens the destination to inspect it while `main` is still
-absent. It then explicitly publishes the inspected commit to `main` and reopens
-again. Through both refs it verifies that the tip reads `43` and its first parent
-reads `42`. Use two distinct paths that do not yet exist, with existing parent
-directories. The program leaves both repositories and the staging ref for inspection.
-
-Alternatively, use two fresh paths to [record a result without publishing to `main`](docs/spec-next/transfer.md#record-a-result-without-publishing-to-main):
-
-```sh
-"$run_dir/transfer_history" --lineage "$run_dir/input" "$run_dir/worker"
-```
-
-The worker reopens and verifies that `result-pin` yields `44`, that its sole parent
-is the exact staged input (`43`), and that the recorded implementation ID is
-`example.add-one@1`. The worker's `main` remains absent.
-
-To [return and publish that result](docs/spec-next/transfer.md#return-and-publish-the-recorded-result),
-run the full workflow from two new paths:
-
-```sh
-"$run_dir/transfer_history" --round-trip "$run_dir/original" "$run_dir/compute"
-```
-
-The original repository stages the result under `returned` and inspects it without
-recomputing it. It conditionally moves `main` to the inspected commit and releases
-`returned` only after successful publication. After reopening, its `main` yields
-`44`. The worker releases `incoming` only if it still points at the inspected
-input, then reopens and reads the same result and input through `result-pin`.
-
-To run [explicit garbage collection](docs/spec-next/repository.md#explicit-garbage-collection)
-after each staged import and again after releasing the staging refs, use
-`--round-trip --collect` with two fresh paths. The example expects zero removals
-and verifies the pinned and published lineage again.
-
-To diagnose a repository without modifying it, use the
-[read-only integrity and reachability API](docs/spec-next/repository.md#snapshot-integrity-and-reachability).
-It distinguishes damage from intact objects that no ref retains. It does not
-perform garbage collection.
+The archive includes the pinned vendor libraries. The
+[provenance handoff](examples/provenance_handoff.c) below uses only the installed
+public API; its caller-side helper assembles native record streams rather than
+using a whole-stream exporter. Diagnose without mutation using the
+[read-only integrity API](docs/spec-next/repository.md#snapshot-integrity-and-reachability);
+[garbage collection](docs/spec-next/repository.md#explicit-garbage-collection) is explicit.
 
 ### Three-process provenance handoff
 
-Using the installed library and `$run_dir/source` from the first example above,
-run the [handoff](docs/spec-next/transfer.md#resume-a-handoff-across-processes) as
-three separate processes:
+On a Unix compiler driver accepting `-pthread`, compile against the installed
+headers/archive. The test-only fixture below initializes a fresh example source;
+then run request, work and publish as separate processes:
 
 ```sh
+run_dir=$(mktemp -d "$PWD/build/handoff-example.XXXXXX")
+cc -std=c11 -Ibuild/install/include tests/handoff_fixture.c \
+  build/install/lib/libdml.a -pthread -o "$run_dir/handoff_fixture"
+"$run_dir/handoff_fixture" seed "$run_dir/source" original
 cc -std=c11 -Ibuild/install/include examples/provenance_handoff.c \
   build/install/lib/libdml.a -pthread -o "$run_dir/provenance_handoff"
 "$run_dir/provenance_handoff" request "$run_dir/source" "$run_dir/request.dml" \

@@ -1,4 +1,4 @@
-"""Bounded disk representation for the opt-in full-sync-v1 application."""
+"""Shared bounded disk representation and validation for incremental sync."""
 
 from contextlib import contextmanager
 import hashlib
@@ -11,7 +11,6 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from daggerml import core
 
-PROFILE = "dml-full-sync-v1"
 COUNT_MAX = 16_777_216
 TOTAL_MAX = 1 << 40
 RECORD_MAX = 16 << 20
@@ -26,6 +25,22 @@ HEX = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[0-9a-f]{32}")
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 DECIMAL = re.compile(rb"[1-9][0-9]{0,12}")
+
+
+CORE_FAILURES = frozenset({
+    b"invalid_header", b"invalid_bounds", b"invalid_kind", b"invalid_payload", b"invalid_utf8",
+    b"invalid_argument", b"invalid_state", b"not_found", b"unsupported_schema", b"out_of_memory",
+    b"map_full", b"storage_error", b"integrity_error",
+})
+
+
+def timeout(text):
+    import argparse
+    import math
+    seconds = float(text)
+    if not math.isfinite(seconds) or not 0 < seconds <= 86400:
+        raise argparse.ArgumentTypeError("timeout must be positive and at most 86400 seconds")
+    return seconds
 
 
 class SyncError(Exception):
@@ -200,42 +215,8 @@ class Files:
         return length
 
 
-class Manifest:
-    def __init__(self, path, digest=None):
-        self.path = Path(path)
-        self.digest, self.size = file_hash(path, MANIFEST_MAX)
-        require(digest is None or self.digest == digest, "manifest digest")
-        with self.path.open("rb") as source:
-            line = source.readline(257)
-        parts = line.removesuffix(b"\n").split(b" ")
-        require(line.endswith(b"\n") and len(line) <= 256 and len(parts) == 7
-                and parts[:2] == [b"DMLM", b"1"], "manifest header")
-        try:
-            self.root = parts[2].decode("ascii")
-            self.stream_hash = parts[6].decode("ascii")
-        except UnicodeError as error:
-            raise SyncError("integrity_error", "manifest header") from error
-        checked_id(self.root)
-        checked_digest(self.stream_hash)
-        require(all(DECIMAL.fullmatch(parts[i]) for i in (3, 4, 5)), "manifest counts")
-        self.count, self.total, self.frames_size = (int(parts[i]) for i in (3, 4, 5))
-        require(0 < self.count <= COUNT_MAX and 32 < self.total <= TOTAL_MAX
-                and self.frames_size == self.total - HEADER.size, "manifest limits")
-
-    def rows(self):
-        total = HEADER.size
-        with self.path.open("rb") as source:
-            source.readline(257)
-            for _ in range(self.count):
-                line = source.readline(257)
-                parts = line.removesuffix(b"\n").split(b" ")
-                require(line.endswith(b"\n") and len(parts) == 2 and HEX.fullmatch(parts[0].decode("ascii"))
-                        and DECIMAL.fullmatch(parts[1]), "manifest row")
-                size = int(parts[1])
-                require(24 < size <= PIECE_MAX and total + size <= TOTAL_MAX, "manifest frame size")
-                total += size
-                yield parts[0].decode("ascii"), size
-            require(not source.read(1) and total == self.total, "manifest count/total")
+class StreamManifest:
+    """Shared complete-stream verification for typed incremental manifests."""
 
     def check_intent(self, intent):
         require(self.root == intent["root"] and self.stream_hash == intent["stream_sha256"]
@@ -256,57 +237,3 @@ class Manifest:
             require(digest.hexdigest() == self.stream_hash, "stream digest")
             out.flush()
             os.fsync(out.fileno())
-
-
-def split_stream(path, files, manifest_path):
-    """One stable complete typed frame per piece; no arbitrary byte offsets."""
-    with open(path, "rb") as source:
-        header = read_exact(source, HEADER.size)
-        magic, version, root, count = HEADER.unpack(header)
-        require(magic == b"DMLL" and version == 1 and 0 < count <= COUNT_MAX, "stream header")
-        total = HEADER.size
-        stream_hash = hashlib.sha256(header)
-        with TemporaryDirectory(prefix="dml-manifest-", dir=Path(manifest_path).parent) as tmp:
-            rows = Path(tmp) / "rows"
-            with rows.open("wb") as index:
-                for _ in range(count):
-                    frame = read_exact(source, FRAME.size)
-                    kind, reserved, length, _ = FRAME.unpack(frame)
-                    require(2 <= kind <= 6 and reserved == 0 and 0 < length <= RECORD_MAX, "stream frame")
-                    total += FRAME.size + length
-                    require(total <= TOTAL_MAX, "stream total", "invalid_bounds")
-                    piece_hash = hashlib.sha256(frame)
-                    stream_hash.update(frame)
-                    piece_path = Path(tmp) / "piece"
-                    with piece_path.open("wb") as piece:
-                        piece.write(frame)
-                        copy_bytes(source, piece, length, piece_hash, stream_hash)
-                    digest = piece_hash.hexdigest()
-                    with piece_path.open("rb") as piece:
-                        files.put("pieces", digest, FRAME.size + length, piece)
-                    piece_path.unlink()
-                    index.write(f"{digest} {FRAME.size + length}\n".encode("ascii"))
-            require(not source.read(1), "stream trailing bytes")
-            with open(manifest_path, "xb") as out, rows.open("rb") as index:
-                out.write(f"DMLM 1 {root.hex()} {count} {total} {total - HEADER.size} {stream_hash.hexdigest()}\n".encode("ascii"))
-                copy_bytes(index, out, rows.stat().st_size)
-                out.flush()
-                os.fsync(out.fileno())
-    result = Manifest(manifest_path)
-    with open(manifest_path, "rb") as manifest:
-        files.put("manifests", result.digest, result.size, manifest)
-    return result
-
-
-def capture(path, root, files, map_size=MAP_SIZE, ref=None):
-    files.directory.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".capture-", dir=files.directory) as tmp:
-        stream = Path(tmp) / "capture.dmll"
-        with repository(path, map_size) as repo:
-            if ref is None:
-                selected = core.repo_export_commit_file(repo, root, stream, Path(tmp) / "scratch")
-            else:
-                selected = core.repo_export_ref_file(repo, ref.encode("ascii"), stream, Path(tmp) / "scratch")
-        require(selected == root, "source", "invalid_state")
-        manifest = split_stream(stream, files, Path(tmp) / "manifest")
-        return Manifest(files.path("manifests", manifest.digest), manifest.digest)

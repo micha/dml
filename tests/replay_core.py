@@ -8,8 +8,10 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
 import struct
+import hashlib
 
 from trace_support import Replay, inventory_diff, scan_inventory
+from fixture_streams import retention_streams
 
 
 RECORD_TYPES = {"datum": 2, "node": 3, "dag": 4, "tree": 5, "commit": 6}
@@ -17,7 +19,6 @@ DATUM_KINDS = {"null": 1, "bool": 2, "i64": 3, "f64": 4, "bytes": 5,
                "string": 6, "uri": 7, "list": 8, "set": 9, "map": 10}
 NODE_KINDS = {"literal": 1, "subdag": 2}
 TXN_MODES = {"read": 1, "write": 2}
-BUNDLE_HEADER = struct.Struct("<4sI16sI")
 FRAME = struct.Struct("<HHI16s")
 NO_RESULT = object()
 
@@ -61,26 +62,14 @@ OPERATIONS = {
     "object_view_binding": Operation(("view", "int"), "entry"),
     "object_view_info": Operation(("view",), "info"),
     "datum_decode": Operation(("packed",), "datum"),
-    "repo_export_commit": Operation(("repo", "id"), "bundle", observes_failure=True),
-    "repo_export_ref": Operation(("repo", "name"), "bundle", observes_failure=True),
-    "repo_import_commit": Operation(("repo", "bundle"), "id", observes_failure=True),
-    "repo_import_commit_staged": Operation(("repo", "bundle", "name"), "id", observes_failure=True),
-    "repo_import_commit_expected": Operation(("repo", "bundle", "name", "optional_id"), "id", observes_failure=True),
-    "repo_import_commit_expected_receipt": Operation(
-        ("repo", "bundle", "name", "optional_id", "name"), "id", observes_failure=True),
-    "repo_lookup_push_receipt": Operation(
-        ("repo", "name", "name", "optional_id", "id", "digest"), "id", observes_failure=True),
-    "repo_import_commit_tracking": Operation(("repo", "bundle", "name", "name", "optional_id"), "id", observes_failure=True),
     "repo_apply_tracking": Operation(("repo", "name", "name", "id", "name", "optional_id")),
-    "repo_export_commit_file": Operation(("repo", "id", "path", "path"), "id"),
-    "repo_export_ref_file": Operation(("repo", "name", "path", "path"), "id"),
+    "repo_import_file": Operation(("repo", "path", "path"), "id", observes_failure=True),
+    "repo_import_file_staged": Operation(("repo", "path", "path", "name"), "id", observes_failure=True),
     "txn_export_record_file": Operation(("txn", "type", "id", "path")),
-    "repo_import_file_expected_receipt": Operation(("repo", "path", "path", "name", "optional_id", "name"), "id"),
-    "repo_import_incremental_file_expected_receipt": Operation(("repo", "path", "path", "name", "optional_id", "name"), "id"),
-    "repo_lookup_file_push_receipt": Operation(("repo", "name", "name", "optional_id", "id", "digest"), "id"),
-    "repo_lookup_incremental_file_push_receipt": Operation(("repo", "name", "name", "optional_id", "id", "digest"), "id"),
-    "repo_import_file_expected": Operation(("repo", "path", "path", "name", "optional_id"), "id"),
-    "repo_import_file_tracking": Operation(("repo", "path", "path", "name", "name", "optional_id"), "id"),
+    "repo_import_incremental_file_expected_receipt": Operation(("repo", "path", "path", "name", "optional_id", "name"), "id", observes_failure=True),
+    "repo_lookup_incremental_file_push_receipt": Operation(("repo", "name", "name", "optional_id", "id", "digest"), "id", observes_failure=True),
+    "repo_import_file_expected": Operation(("repo", "path", "path", "name", "optional_id"), "id", observes_failure=True),
+    "repo_import_file_tracking": Operation(("repo", "path", "path", "name", "name", "optional_id"), "id", observes_failure=True),
     "txn_collect_garbage": Operation(("txn",), "count", observes_failure=True),
     "txn_check_integrity": Operation(("txn",), "integrity"),
 }
@@ -119,28 +108,18 @@ def operation_for(op, args):
     return OPERATIONS[op]
 
 
-def bundle_items(data):
-    """Observe envelope and ordered frames independently of DML."""
-    if not BUNDLE_HEADER.size <= len(data) <= 64 * 1024**2:
-        raise ValueError("invalid exported bundle length")
-    magic, version, root, count = BUNDLE_HEADER.unpack_from(data)
-    if magic != b"DMLB" or version != 1 or not 0 < count <= 262144:
-        raise ValueError("invalid exported bundle header")
-    items = [root.hex()]
-    offset = BUNDLE_HEADER.size
-    for _ in range(count):
-        if len(data) - offset < FRAME.size:
-            raise ValueError("short exported bundle frame header")
-        tag, reserved, length, identifier = FRAME.unpack_from(data, offset)
-        offset += FRAME.size
-        end = offset + length
-        if tag not in range(2, 7) or reserved or not 0 < length <= 16 * 1024**2 or end > len(data):
-            raise ValueError("invalid exported bundle frame")
-        items.extend((str(tag), identifier.hex(), data[offset:end].hex()))
-        offset = end
-    if offset != len(data):
-        raise ValueError("unexpected trailing bytes in exported bundle")
-    return items
+def frame_items(data):
+    """Observe one exported DMLL record frame without native decoding."""
+    if len(data) < FRAME.size:
+        raise ValueError("short exported record frame header")
+    tag, reserved, length, identifier = FRAME.unpack_from(data)
+    if tag not in range(2, 7) or reserved or not 0 < length <= 16 * 1024**2:
+        raise ValueError("invalid exported record frame")
+    if len(data) < FRAME.size + length:
+        raise ValueError("short exported record frame payload")
+    if len(data) > FRAME.size + length:
+        raise ValueError("trailing exported record frame bytes")
+    return [str(tag), identifier.hex(), data[FRAME.size:].hex()]
 
 
 class CoreHistory:
@@ -149,11 +128,32 @@ class CoreHistory:
         self.status_results = status_results
         self.scanner = scanner
         self.directory = directory
-        self.values = {kind: {} for kind in ("repo", "txn", "packed", "id", "view", "bundle")}
+        self.values = {kind: {} for kind in ("repo", "txn", "packed", "id", "view")}
         self.txn_repos = {}
         self.before = {}
+        self.fixture_streams = retention_streams()
 
     def path(self, alias):
+        # Literal wire inputs are test fixtures, not composite native operations.
+        # They contain the exact bytes independently specified by Quint.
+        literal = alias.removeprefix("file:")
+        raw, sep, drop = literal.partition("~")
+        if raw in self.fixture_streams:
+            data = self.fixture_streams[raw]
+            if sep:
+                data = data[:-int(drop)]
+            path = self.directory / ("fixture-" + hashlib.sha256(alias.encode()).hexdigest())
+            if not path.exists():
+                path.write_bytes(data)
+            return path
+        if re.fullmatch(r"(?:[0-9a-f]{2})+", raw) and (len(raw) > 32 or alias.startswith("file:")):
+            data = bytes.fromhex(raw)
+            if sep:
+                data = data[:-int(drop)]
+            path = self.directory / ("fixture-" + hashlib.sha256(alias.encode()).hexdigest())
+            if not path.exists():
+                path.write_bytes(data)
+            return path
         if not re.fullmatch(r"[a-z][a-z0-9_-]*", alias):
             raise ValueError(f"invalid repository alias {alias!r}")
         return self.directory / alias
@@ -165,16 +165,10 @@ class CoreHistory:
             return None if arg == "none" else self.resolve("name", arg)
         if kind == "digest":
             return bytes.fromhex(arg)
-        if kind in ("packed", "id", "bundle") and arg.startswith("hex:"):
+        if kind in ("packed", "id") and arg.startswith("hex:"):
             return bytes.fromhex(arg[4:])
-        if kind == "bundle" and "~" in arg:
-            alias, drop = arg.split("~")
-            count = int(drop)
-            if count < 1:
-                raise ValueError("bundle suffix length must be positive")
-            return self.values[kind][alias][:-count]
         if kind in self.values:
-            if arg not in self.values[kind] and kind in ("packed", "id", "bundle") and re.fullmatch(r"(?:[0-9a-f]{2})+", arg):
+            if arg not in self.values[kind] and kind in ("packed", "id") and re.fullmatch(r"(?:[0-9a-f]{2})+", arg):
                 return bytes.fromhex(arg)
             return self.values[kind][arg]
         if kind == "path":
@@ -203,10 +197,8 @@ class CoreHistory:
 
     def observe_output(self, output, alias, status, result):
         value, count, items = "", 0, []
-        if output in ("packed", "id", "bundle"):
+        if output in ("packed", "id"):
             value = result.hex()
-            if output == "bundle" and status == "ok":
-                items = bundle_items(result)
         elif output == "view":
             result, reference, count = result
             value = reference.hex()
@@ -274,7 +266,7 @@ class CoreHistory:
 
     def run(self, op, *args, include_error_detail=False):
         spec = self.operation(op, args)
-        has_alias = spec.output in ("txn", "packed", "id", "view", "bundle", "entry")
+        has_alias = spec.output in ("txn", "packed", "id", "view", "entry")
         if len(args) != len(spec.inputs) + has_alias:
             raise ValueError(f"wrong argument count for {op}")
         out = args[-1] if has_alias else ""
@@ -292,27 +284,7 @@ class CoreHistory:
         if result is not NO_RESULT:
             value, count, items = self.observe_output(spec.output, out, status, result)
         if status == "ok" and op == "txn_export_record_file":
-            with self.path(args[3]).open("rb") as stream:
-                tag, reserved, length, identifier = FRAME.unpack(stream.read(FRAME.size))
-                packed = stream.read(length)
-                if reserved or len(packed) != length or stream.read(1):
-                    raise ValueError("invalid exported record frame")
-                items = [str(tag), identifier.hex(), packed.hex()]
-        if status == "ok" and op in ("repo_export_commit_file", "repo_export_ref_file"):
-            with self.path(args[2]).open("rb") as stream:
-                header = stream.read(32)
-                magic, version, root, frames = struct.unpack("<4sI16sQ", header)
-                if magic != b"DMLL" or version != 1 or not 0 < frames <= 16777216:
-                    raise ValueError("invalid exported file header")
-                items = [root.hex()]
-                for _ in range(frames):
-                    tag, reserved, length, identifier = FRAME.unpack(stream.read(FRAME.size))
-                    packed = stream.read(length)
-                    if reserved or len(packed) != length:
-                        raise ValueError("invalid exported file frame")
-                    items.extend((str(tag), identifier.hex(), packed.hex()))
-                if stream.read(1):
-                    raise ValueError("unexpected exported file suffix")
+            items = frame_items(self.path(args[3]).read_bytes())
         if status == "ok":
             if op == "repo_open" and self.scanner is not None:
                 self.before.setdefault(primary, {})
@@ -392,8 +364,15 @@ class Suite:
         self.scanner = scanner
 
     @contextmanager
-    def history(self, directory):
+    def history(self, directory, requests=()):
         history = self.history_type(self.core, self.scanner, directory, status_results=self.status_results)
+        # Frame literal golden inputs before the public-API request sequence.
+        for request in requests:
+            for operand in request["args"]:
+                raw = operand.removeprefix("file:").partition("~")[0]
+                if raw in history.fixture_streams or operand.startswith("file:") or (
+                        len(raw) > 32 and re.fullmatch(r"(?:[0-9a-f]{2})+", raw)):
+                    history.path(operand)
         try:
             yield Replay({op: partial(history.run, op) for op in self.operations})
             if history.values["repo"] or history.values["txn"]:

@@ -1,8 +1,8 @@
 module gc_histories {
   import retention_histories.* from "./retention_histories"
 
-  pure val fixture = seedWorker.concat(List(exportCommit("worker", "result", "bundle"),
-    close("worker"), open("origin", "create"), importCommit("origin", "bundle", "importedResult")))
+  pure val fixture = seedWorker.concat(List(close("worker"), open("origin", "create"),
+    importCommit("origin", "bundle", "importedResult")))
 
   pure val write = begin("origin", "write", "edit")
   pure val sweep = collect("edit")

@@ -7,6 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from daggerml import core, remotes
+from native_stream_helpers import export_commit, import_staged, import_tracking
+from daggerml._record_stream import export_stream
 from daggerml._sync_files import SyncError
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
@@ -114,14 +116,14 @@ def observe(mode, directory):
             if mode not in ("exports", "gc"):
                 # Adjacent namespace must neither block origin changes nor be pruned.
                 remotes.add_remote(repo, b"origin2", b"ssh", TWO)
-                bundle = core.repo_export_commit(repo, a)
-                core.repo_import_commit_tracking(repo, bundle, b"origin", b"a", None)
-                core.repo_import_commit_tracking(repo, bundle, b"origin", b"z", None)
-                core.repo_import_commit_tracking(repo, bundle, b"origin2", b"a", None)
+                bundle = export_commit(repo, a)
+                import_tracking(repo, bundle, b"origin", b"a", None)
+                import_tracking(repo, bundle, b"origin", b"z", None)
+                import_tracking(repo, bundle, b"origin2", b"a", None)
                 expected = [(b"a", a), (b"z", a)]
                 if mode == "fetch_race":
                     # An independently committed fetch after inspection invalidates its expected tip.
-                    core.repo_import_commit_tracking(repo, core.repo_export_commit(repo, b), b"origin", b"z", a)
+                    import_tracking(repo, export_commit(repo, b), b"origin", b"z", a)
                 result["beforeRows"], result["beforeTracking"] = snapshot(repo)
                 if mode in ("remove_active",):
                     expected = []
@@ -146,18 +148,17 @@ def observe(mode, directory):
                 result.update(status="ok", refs=report["refs"], reachable=report["reachable_objects"],
                               unreachable=report["intact_unreachable_objects"])
             else:
-                # Definition addition cannot change either transfer profile's bytes.
+                # Remote definitions never enter native record streams.
                 remotes.remove_remote(repo, b"origin", b"ssh", ONE)
-                before = core.repo_export_commit(repo, b)
-                core.repo_export_commit_file(repo, b, directory / "before.dmll", directory / "scratch-before")
+                before = export_commit(repo, b)
                 remotes.add_remote(repo, b"origin", b"ssh", ONE)
-                after = core.repo_export_commit(repo, b)
-                core.repo_export_commit_file(repo, b, directory / "after.dmll", directory / "scratch-after")
-                result["beforeExport"] = [hashlib.sha256(before).hexdigest(), hashlib.sha256((directory / "before.dmll").read_bytes()).hexdigest()]
-                result["afterExport"] = [hashlib.sha256(after).hexdigest(), hashlib.sha256((directory / "after.dmll").read_bytes()).hexdigest()]
+                after = export_commit(repo, b)
+                export_stream(repo, b, directory / "after.dmll")
+                result["beforeExport"] = [hashlib.sha256(before).hexdigest()]
+                result["afterExport"] = [hashlib.sha256(after).hexdigest()]
                 other = core.repo_open(directory / "other", True)
                 try:
-                    core.repo_import_commit_staged(other, after, b"main")
+                    import_staged(other, after, b"main")
                     result["importRows"] = snapshot(other)[0]
                     core.repo_import_file_tracking(other, directory / "after.dmll", directory / "scratch-import", b"plain", b"main", None)
                     result["importRows"] += snapshot(other)[0]

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "../examples/transfer_example.h"
+#include "../examples/transfer_stream.h"
 
 /* Public-API fixture driver. Each invocation makes or observes one test checkpoint. */
 static bool print_id(const dml_object_id *id, const char *end, dml_error *error) {
@@ -46,15 +47,13 @@ static bool write_input_tip(dml_repo *repo, const dml_object_id *parent, dml_obj
 }
 
 static bool stage_input(dml_repo *repo, const char *path, dml_error *error) {
-  uint8_t bytes[4096]; /* The tiny, fixed seed history must fit in this array. */
-  FILE *file = fopen(path, "rb");
-  if (file == NULL) return false;
-  size_t len = fread(bytes, 1, sizeof(bytes), file);
-  bool ok = feof(file) && !ferror(file);
-  if (fclose(file) != 0) ok = false;
+  char *scratch = example_scratch(path);
+  if (scratch == NULL) return false;
   dml_object_id imported;
-  return ok && check(dml_repo_import_commit_staged(repo, (dml_bytes){bytes, len}, lineage_name("incoming"),
-                                                   &imported, error), "stage fixture input", error);
+  bool ok = check(dml_repo_import_file_staged(repo, path, scratch, lineage_name("incoming"),
+                                               &imported, error), "stage fixture input", error);
+  free(scratch);
+  return ok;
 }
 
 static bool compete(dml_repo *repo, dml_error *error) {
@@ -217,21 +216,8 @@ static bool mutate_fixture(dml_repo *repo, const char *command, char **args, dml
 }
 
 static bool export_fixture(dml_repo *repo, const dml_object_id *id, const char *path, dml_error *error) {
-  dml_buffer bundle = {0};
-  bool ok = check(dml_repo_export_commit(repo, id, &bundle, error), "export fixture bundle", error);
-  if (ok) {
-    FILE *file = fopen(path, "wbx");
-    if (file == NULL) {
-      perror(path);
-      ok = false;
-    } else {
-      ok = fwrite(bundle.data, 1, bundle.len, file) == bundle.len;
-      if (fclose(file) != 0) ok = false;
-      if (!ok) fprintf(stderr, "cannot write fixture bundle: %s\n", path);
-    }
-  }
-  dml_buffer_free(&bundle);
-  return ok && print_id(id, "\n", error);
+  return check(example_export_stream(repo, id, path, error), "assemble fixture stream", error) &&
+         print_id(id, "\n", error);
 }
 
 static bool forge_result(dml_repo *repo, const char *path, bool wrong_value, dml_error *error) {

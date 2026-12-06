@@ -62,7 +62,7 @@ metadata key family `meta/remotes/<name>`, following the same rules as `meta/pus
   cache directories) are never stored in LMDB and never sealed into sync intents.
 - Valid `meta/remotes/<name>` rows are metadata: they are validated by
   `dml_txn_check_integrity()`, are never retention roots for GC, and are never
-  exported in DMLB/DMLL commit bundles. Malformed rows are reported as
+  exported in DMLL record streams. Malformed rows are reported as
   `invalid_entries` and block GC.
 - **Atomic tracking-namespace protection:** Removing or changing a remote's
   `(backend, target)` is rejected inside the write transaction if any
@@ -124,14 +124,11 @@ incremental-sync engine:
   supported by the backend), `prepare`, `push`, `fetch`, `resume`, `lookup`,
   `serve`.
 
-The `python -m daggerml.incremental_sync` entry point remains available. Older
-`ssh_transfer`, `s3_transfer` and `full_sync` commands follow the
+`dml` is the sole public sync CLI; `_incremental_sync` is private plumbing.
+The old DMLB/M1 APIs, transports and receipt profiles are removed under the
 [compatibility policy](spec-next/README.md#transfer-entry-points-and-compatibility).
-The `s3 = ["boto3"]` optional dependency has already been removed from
-`daggerml`'s `pyproject.toml`; only the separately packaged `dml-remote-s3`
-declares Boto3. Legacy S3 commands need an explicit Boto3 installation in their
-own environment. The former private `_incremental_s3` embedded-client bridge is
-not shipped; replay keeps that bridge under `tests/`.
+Only the separately packaged `dml-remote-s3` declares Boto3. The embedded-client
+S3 replay bridge is not shipped; it remains under `tests/`.
 
 ## Delivery slices
 

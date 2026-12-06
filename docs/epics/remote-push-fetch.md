@@ -1,9 +1,12 @@
 # Epic: Remote push and fetch
 
-**Status: Filesystem, restricted SSH, and direct AWS S3 slices implemented.**
-This is a delivery record, not an API or implementation contract. See the
-[as-built bundle contract](../spec-next/transfer.md), [SSH contract](../spec-next/ssh-transfer.md),
-[S3 contract](../spec-next/s3-transfer.md), and [filesystem example](../../README.md#push-and-fetch-between-filesystem-repositories).
+**Status: Historical Gen1 delivery record; those commands/APIs are removed.**
+This is not a current API or validation contract. Current workflows use
+[incremental sync](../spec-next/incremental-sync.md) and the [unified CLI](../spec-next/cli.md).
+The original [SSH contract](https://github.com/micha/dml/blob/bd62e40/docs/spec-next/ssh-transfer.md),
+[S3 contract](https://github.com/micha/dml/blob/bd62e40/docs/spec-next/s3-transfer.md), and
+[filesystem example](https://github.com/micha/dml/blob/bd62e40/README.md#push-and-fetch-between-filesystem-repositories)
+remain historical references only.
 The [historical remotes draft](../spec/remotes.md) does not describe this implementation.
 
 ## Goal
@@ -55,20 +58,20 @@ its sender or transfer resources referenced by URI.
    receiver to verify unchanged local heads and that fetched history survives
    garbage collection without the source.
 3. **Carry the same operations over authenticated OpenSSH (done).** The
-   [SSH workflow](../../tests/README.md#ssh-push-and-fetch) separates a truncated
+   [SSH workflow](https://github.com/micha/dml/blob/bd62e40/tests/README.md#ssh-push-and-fetch) separates a truncated
    request (no destination mutation) from a lost reply after publication (the
    client reports outcome unknown). Reading the current tip cannot establish
    whether that particular push committed.
 4. **Apply an inspected tip locally (done).** [Guarded local apply](../spec-next/transfer.md#guarded-local-apply)
    checks both inspected IDs and advances only the named local head. The
    process workflow does not require the remote after fetch.
-5. **Publish bundles directly to AWS S3 (done).** The [S3 contract](../spec-next/s3-transfer.md)
+5. **Publish bundles directly to AWS S3 (done).** The [S3 contract](https://github.com/micha/dml/blob/bd62e40/docs/spec-next/s3-transfer.md)
    uses immutable verified bundles and one conditional metadata object to
    publish a guarded head with its optional historical receipt. Receipt lookup
    is independent of the current head and exact bundle file. See the
-   [S3 design and replay checks](../../tests/README.md#direct-s3-push-and-fetch).
+   [S3 design and replay checks](https://github.com/micha/dml/blob/bd62e40/tests/README.md#direct-s3-push-and-fetch).
 6. **Align generic snapshot selection and receipt lookup (done).** Each transport
-   supports [`--source-id` and `lookup-receipt`](../spec-next/transfer.md#selecting-and-tracking-a-remote-snapshot)
+   supports [`--source-id` and `lookup-receipt`](https://github.com/micha/dml/blob/bd62e40/docs/spec-next/transfer.md#selecting-and-tracking-a-remote-snapshot)
    while preserving the original command forms. Exact fetch guards the source
    snapshot independently of the destination tracking expectation.
 
@@ -136,7 +139,7 @@ reached all eight observations. These include lost replies on both sides of
 publication and histories in which a later read observes the same tip whether
 or not the earlier push published. The process replay checks actual framing
 and stored objects and refs; it is not a model check of OpenSSH. The separate
-[loopback smoke](../../tests/README.md#real-openssh-loopback-smoke-opt-in) runs
+[loopback smoke](https://github.com/micha/dml/blob/bd62e40/tests/README.md#real-openssh-loopback-smoke-opt-in) runs
 against the installed wheel and a real restricted OpenSSH endpoint. The
 cross-platform replay gate does not start `sshd`.
 

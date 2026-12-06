@@ -786,151 +786,7 @@ static PyObject *output_result(dml_status status, PyObject *output) {
   return Py_BuildValue("(sN)", dml_status_name(status), output);
 }
 
-static PyObject *repo_import_commit(PyObject *self, PyObject *args) {
-  (void)self;
-  PyObject *capsule, *bundle_obj;
-  if (!PyArg_ParseTuple(args, "OO:repo_import_commit", &capsule, &bundle_obj)) return NULL;
-  repo_handle *repo = get_repo(capsule);
-  dml_bytes bundle;
-  if (repo == NULL || !read_bytes(bundle_obj, &bundle)) return NULL;
-  dml_object_id root;
-  memset(root.bytes, 0xa5, sizeof(root.bytes));
-  dml_status status = dml_repo_import_commit(repo->repo, bundle, &root, NULL);
-  return output_result(status, id_bytes(&root));
-}
-
 #endif
-
-static PyObject *export_result(PyObject *self, dml_status status, dml_buffer *packed, dml_error *error) {
-#ifdef DML_PRIVATE_REPLAY
-  (void)self;
-  (void)error;
-  return output_result(status, take_buffer(packed));
-#else
-  if (status != DML_OK) {
-    dml_buffer_free(packed);
-    return raise_status(self, status, error);
-  }
-  return take_buffer(packed);
-#endif
-}
-
-static PyObject *repo_export_ref(PyObject *self, PyObject *args) {
-  PyObject *capsule, *name_obj;
-  if (!PyArg_ParseTuple(args, "OO:repo_export_ref", &capsule, &name_obj)) return NULL;
-  repo_handle *repo = get_repo(capsule);
-  dml_bytes name;
-  if (repo == NULL || !read_bytes(name_obj, &name)) return NULL;
-  dml_buffer packed = {0};
-  dml_error error = {0};
-  dml_status status = dml_repo_export_ref(repo->repo, name, &packed, &error);
-  return export_result(self, status, &packed, &error);
-}
-
-static PyObject *repo_export_commit(PyObject *self, PyObject *args) {
-  PyObject *capsule, *root_obj;
-  if (!PyArg_ParseTuple(args, "OO:repo_export_commit", &capsule, &root_obj)) return NULL;
-  repo_handle *repo = get_repo(capsule);
-  dml_object_id root;
-  if (repo == NULL || !read_id(root_obj, &root)) return NULL;
-  dml_buffer packed = {0};
-  dml_error error = {0};
-  dml_status status = dml_repo_export_commit(repo->repo, &root, &packed, &error);
-  return export_result(self, status, &packed, &error);
-}
-
-static PyObject *import_to_ref(PyObject *self, PyObject *capsule, PyObject *bundle_obj,
-                               PyObject *remote_obj, PyObject *name_obj, PyObject *expected_obj,
-                               PyObject *operation_obj) {
-  repo_handle *repo = get_repo(capsule);
-  dml_bytes bundle, remote, name, operation_id;
-  dml_object_id expected, root;
-  if (repo == NULL || !read_bytes(bundle_obj, &bundle) || !read_bytes(name_obj, &name) ||
-      (remote_obj != NULL && !read_bytes(remote_obj, &remote)) ||
-      (expected_obj != NULL && expected_obj != Py_None && !read_id(expected_obj, &expected)) ||
-      (operation_obj != NULL && !read_bytes(operation_obj, &operation_id))) return NULL;
-  const dml_object_id *guard = expected_obj == NULL || expected_obj == Py_None ? NULL : &expected;
-  dml_error error = {0};
-#ifdef DML_PRIVATE_REPLAY
-  memset(root.bytes, 0xa5, sizeof(root.bytes));
-#else
-  /* Reserve the result buffer before the core can commit the import. */
-  PyObject *result = PyBytes_FromStringAndSize(NULL, sizeof(root.bytes));
-  if (result == NULL) return NULL;
-#endif
-  dml_status status;
-  if (operation_obj != NULL) {
-    status = dml_repo_import_commit_expected_receipt(repo->repo, bundle, name, guard, operation_id, &root, &error);
-  } else if (remote_obj != NULL) {
-    status = dml_repo_import_commit_tracking(repo->repo, bundle, remote, name, guard, &root, &error);
-  } else if (expected_obj != NULL) {
-    status = dml_repo_import_commit_expected(repo->repo, bundle, name, guard, &root, &error);
-  } else {
-    status = dml_repo_import_commit_staged(repo->repo, bundle, name, &root, &error);
-  }
-#ifdef DML_PRIVATE_REPLAY
-  (void)self;
-  return output_result(status, id_bytes(&root));
-#else
-  if (status != DML_OK) {
-    Py_DECREF(result);
-    return raise_status(self, status, &error);
-  }
-  memcpy(PyBytes_AS_STRING(result), root.bytes, sizeof(root.bytes));
-  return result;
-#endif
-}
-
-static PyObject *repo_import_commit_staged(PyObject *self, PyObject *args) {
-  PyObject *capsule, *bundle_obj, *name_obj;
-  if (!PyArg_ParseTuple(args, "OOO:repo_import_commit_staged", &capsule, &bundle_obj, &name_obj)) return NULL;
-  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, NULL, NULL);
-}
-
-static PyObject *repo_import_commit_expected(PyObject *self, PyObject *args) {
-  PyObject *capsule, *bundle_obj, *name_obj, *expected_obj;
-  if (!PyArg_ParseTuple(args, "OOOO:repo_import_commit_expected",
-                        &capsule, &bundle_obj, &name_obj, &expected_obj)) return NULL;
-  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, expected_obj, NULL);
-}
-
-static PyObject *repo_import_commit_expected_receipt(PyObject *self, PyObject *args) {
-  PyObject *capsule, *bundle_obj, *name_obj, *expected_obj, *operation_obj;
-  if (!PyArg_ParseTuple(args, "OOOOO:repo_import_commit_expected_receipt",
-                        &capsule, &bundle_obj, &name_obj, &expected_obj, &operation_obj)) return NULL;
-  return import_to_ref(self, capsule, bundle_obj, NULL, name_obj, expected_obj, operation_obj);
-}
-
-static PyObject *repo_lookup_push_receipt(PyObject *self, PyObject *args) {
-  PyObject *capsule, *operation_obj, *name_obj, *expected_obj, *root_obj, *digest_obj;
-  if (!PyArg_ParseTuple(args, "OOOOOO:repo_lookup_push_receipt",
-                        &capsule, &operation_obj, &name_obj, &expected_obj, &root_obj, &digest_obj)) return NULL;
-  repo_handle *repo = get_repo(capsule);
-  dml_bytes operation_id, name, digest;
-  dml_object_id expected, root, result;
-  if (repo == NULL || !read_bytes(operation_obj, &operation_id) || !read_bytes(name_obj, &name) ||
-      (expected_obj != Py_None && !read_id(expected_obj, &expected)) || !read_id(root_obj, &root) ||
-      !read_bytes(digest_obj, &digest)) return NULL;
-  dml_error error = {0};
-#ifdef DML_PRIVATE_REPLAY
-  memset(result.bytes, 0xa5, sizeof(result.bytes));
-#endif
-  dml_status status = dml_repo_lookup_push_receipt(repo->repo, operation_id, name,
-    expected_obj == Py_None ? NULL : &expected, &root, digest, &result, &error);
-#ifdef DML_PRIVATE_REPLAY
-  (void)self;
-  return output_result(status, id_bytes(&result));
-#else
-  return status == DML_OK ? id_bytes(&result) : raise_status(self, status, &error);
-#endif
-}
-
-static PyObject *repo_import_commit_tracking(PyObject *self, PyObject *args) {
-  PyObject *capsule, *bundle_obj, *remote_obj, *name_obj, *expected_obj;
-  if (!PyArg_ParseTuple(args, "OOOOO:repo_import_commit_tracking",
-                        &capsule, &bundle_obj, &remote_obj, &name_obj, &expected_obj)) return NULL;
-  return import_to_ref(self, capsule, bundle_obj, remote_obj, name_obj, expected_obj, NULL);
-}
 
 static PyObject *txn_export_record_file(PyObject *self, PyObject *args) {
   PyObject *owner, *id_obj, *path;
@@ -952,23 +808,23 @@ static PyObject *txn_export_record_file(PyObject *self, PyObject *args) {
 /* Disk transfer paths use the filesystem converter, like repo_open. The
  * return allocation precedes any filesystem/repository mutation. */
 static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
-  PyObject *owner, *selection = NULL, *path, *scratch, *remote = NULL, *name = NULL;
+  PyObject *owner, *path, *scratch, *remote = NULL, *name = NULL;
   PyObject *expected = Py_None, *operation_id = NULL;
-  if (operation <= 1) {
-    if (!PyArg_ParseTuple(args, "OOOO", &owner, &selection, &path, &scratch)) return NULL;
+  if (operation == 0) {
+    if (!PyArg_ParseTuple(args, "OOO", &owner, &path, &scratch)) return NULL;
+  } else if (operation == 1) {
+    if (!PyArg_ParseTuple(args, "OOOO", &owner, &path, &scratch, &name)) return NULL;
   } else if (operation == 2) {
     if (!PyArg_ParseTuple(args, "OOOOO", &owner, &path, &scratch, &name, &expected)) return NULL;
-  } else if (operation == 3 || operation == 5) {
+  } else if (operation == 3) {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &name, &expected, &operation_id)) return NULL;
   } else {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &remote, &name, &expected)) return NULL;
   }
   repo_handle *repo = get_repo(owner);
-  dml_object_id selected, guard, root;
-  dml_bytes selected_name, head, label, id;
-  if (repo == NULL || (operation == 0 && !read_id(selection, &selected)) ||
-      (operation == 1 && !read_bytes(selection, &selected_name)) ||
-      (name != NULL && !read_bytes(name, &head)) ||
+  dml_object_id guard, root;
+  dml_bytes head = {0}, label, id;
+  if (repo == NULL || (name != NULL && !read_bytes(name, &head)) ||
       (remote != NULL && !read_bytes(remote, &label)) ||
       (operation_id != NULL && !read_bytes(operation_id, &id)) ||
       (expected != Py_None && !read_id(expected, &guard))) return NULL;
@@ -981,24 +837,31 @@ static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
   const char *p = PyBytes_AS_STRING(encoded_path), *s = PyBytes_AS_STRING(encoded_scratch);
   dml_error error = {0}; dml_status status;
   const dml_object_id *g = expected == Py_None ? NULL : &guard;
-  if (operation == 0) status = dml_repo_export_commit_file(repo->repo, &selected, p, s, &root, &error);
-  else if (operation == 1) status = dml_repo_export_ref_file(repo->repo, selected_name, p, s, &root, &error);
+#ifdef DML_PRIVATE_REPLAY
+  memset(root.bytes, 0xa5, sizeof(root.bytes));
+#endif
+  if (operation == 0) status = dml_repo_import_file(repo->repo, p, s, &root, &error);
+  else if (operation == 1) status = dml_repo_import_file_staged(repo->repo, p, s, head, &root, &error);
   else if (operation == 2) status = dml_repo_import_file_expected(repo->repo, p, s, head, g, &root, &error);
-  else if (operation == 3) status = dml_repo_import_file_expected_receipt(repo->repo, p, s, head, g, id, &root, &error);
-  else if (operation == 5) status = dml_repo_import_incremental_file_expected_receipt(repo->repo, p, s, head, g, id, &root, &error);
+  else if (operation == 3) status = dml_repo_import_incremental_file_expected_receipt(repo->repo, p, s, head, g, id, &root, &error);
   else status = dml_repo_import_file_tracking(repo->repo, p, s, label, head, g, &root, &error);
   Py_DECREF(encoded_path); Py_DECREF(encoded_scratch);
+#ifdef DML_PRIVATE_REPLAY
+  (void)self;
+  Py_DECREF(result);
+  return output_result(status, id_bytes(&root));
+#else
   if (status != DML_OK) { Py_DECREF(result); return raise_status(self, status, &error); }
   memcpy(PyBytes_AS_STRING(result), root.bytes, sizeof(root.bytes));
   return result;
+#endif
 }
-static PyObject *repo_export_commit_file(PyObject *self, PyObject *args) { return file_transfer(self, args, 0); }
-static PyObject *repo_export_ref_file(PyObject *self, PyObject *args) { return file_transfer(self, args, 1); }
+static PyObject *repo_import_file(PyObject *self, PyObject *args) { return file_transfer(self, args, 0); }
+static PyObject *repo_import_file_staged(PyObject *self, PyObject *args) { return file_transfer(self, args, 1); }
 static PyObject *repo_import_file_expected(PyObject *self, PyObject *args) { return file_transfer(self, args, 2); }
-static PyObject *repo_import_file_expected_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 3); }
+static PyObject *repo_import_incremental_file_expected_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 3); }
 static PyObject *repo_import_file_tracking(PyObject *self, PyObject *args) { return file_transfer(self, args, 4); }
-static PyObject *repo_import_incremental_file_expected_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 5); }
-static PyObject *lookup_file_receipt(PyObject *self, PyObject *args, bool incremental) {
+static PyObject *repo_lookup_incremental_file_push_receipt(PyObject *self, PyObject *args) {
   PyObject *owner, *operation, *name, *expected, *root, *hash;
   if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &operation, &name, &expected, &root, &hash)) return NULL;
   repo_handle *repo = get_repo(owner); dml_object_id guard, selected, result;
@@ -1006,18 +869,17 @@ static PyObject *lookup_file_receipt(PyObject *self, PyObject *args, bool increm
   if (repo == NULL || !read_bytes(operation, &id) || !read_bytes(name, &head) ||
       (expected != Py_None && !read_id(expected, &guard)) || !read_id(root, &selected) || !read_bytes(hash, &digest)) return NULL;
   dml_error error = {0};
-  dml_status status = incremental
-    ? dml_repo_lookup_incremental_file_push_receipt(repo->repo, id, head,
-        expected == Py_None ? NULL : &guard, &selected, digest, &result, &error)
-    : dml_repo_lookup_file_push_receipt(repo->repo, id, head,
-        expected == Py_None ? NULL : &guard, &selected, digest, &result, &error);
+#ifdef DML_PRIVATE_REPLAY
+  memset(result.bytes, 0xa5, sizeof(result.bytes));
+#endif
+  dml_status status = dml_repo_lookup_incremental_file_push_receipt(repo->repo, id, head,
+    expected == Py_None ? NULL : &guard, &selected, digest, &result, &error);
+#ifdef DML_PRIVATE_REPLAY
+  (void)self;
+  return output_result(status, id_bytes(&result));
+#else
   return status == DML_OK ? id_bytes(&result) : raise_status(self, status, &error);
-}
-static PyObject *repo_lookup_file_push_receipt(PyObject *self, PyObject *args) {
-  return lookup_file_receipt(self, args, false);
-}
-static PyObject *repo_lookup_incremental_file_push_receipt(PyObject *self, PyObject *args) {
-  return lookup_file_receipt(self, args, true);
+#endif
 }
 
 static PyObject *repo_apply_tracking(PyObject *self, PyObject *args) {
@@ -1267,27 +1129,17 @@ static PyMethodDef methods[] = {
   {"datum_decode", datum_decode, METH_O, NULL},
   {"datum_members", datum_members, METH_O, NULL},
   {"txn_lookup_node", txn_lookup_node, METH_VARARGS, NULL},
-  {"repo_export_commit", repo_export_commit, METH_VARARGS, NULL},
-  {"repo_export_ref", repo_export_ref, METH_VARARGS, NULL},
   {"txn_export_record_file", txn_export_record_file, METH_VARARGS, NULL},
   {"repo_import_incremental_file_expected_receipt", repo_import_incremental_file_expected_receipt, METH_VARARGS, NULL},
   {"repo_lookup_incremental_file_push_receipt", repo_lookup_incremental_file_push_receipt, METH_VARARGS, NULL},
-  {"repo_export_commit_file", repo_export_commit_file, METH_VARARGS, NULL},
-  {"repo_export_ref_file", repo_export_ref_file, METH_VARARGS, NULL},
+  {"repo_import_file", repo_import_file, METH_VARARGS, NULL},
+  {"repo_import_file_staged", repo_import_file_staged, METH_VARARGS, NULL},
   {"repo_import_file_expected", repo_import_file_expected, METH_VARARGS, NULL},
-  {"repo_import_file_expected_receipt", repo_import_file_expected_receipt, METH_VARARGS, NULL},
   {"repo_import_file_tracking", repo_import_file_tracking, METH_VARARGS, NULL},
-  {"repo_lookup_file_push_receipt", repo_lookup_file_push_receipt, METH_VARARGS, NULL},
-  {"repo_import_commit_staged", repo_import_commit_staged, METH_VARARGS, NULL},
-  {"repo_import_commit_expected", repo_import_commit_expected, METH_VARARGS, NULL},
-  {"repo_import_commit_expected_receipt", repo_import_commit_expected_receipt, METH_VARARGS, NULL},
-  {"repo_lookup_push_receipt", repo_lookup_push_receipt, METH_VARARGS, NULL},
-  {"repo_import_commit_tracking", repo_import_commit_tracking, METH_VARARGS, NULL},
   {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},
   {"txn_check_integrity", txn_check_integrity, METH_VARARGS, NULL},
 #ifdef DML_PRIVATE_REPLAY
-  {"repo_import_commit", repo_import_commit, METH_VARARGS, NULL},
 #endif
   {NULL, NULL, 0, NULL},
 };

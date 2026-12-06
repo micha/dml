@@ -8,9 +8,9 @@ This document owns the unified CLI's command syntax, selection, output and exit
 contract. [Repositories](repository.md), [Python](python.md),
 [incremental sync](incremental-sync.md) and [remote adapters](remote-adapters.md)
 own native invariants, decoders, saved-state/transport semantics and executable
-protocols. The `python -m daggerml.incremental_sync` entry point remains available;
-older `ssh_transfer`, `s3_transfer` and `full_sync` module commands are retained
-under the [compatibility policy](README.md#transfer-entry-points-and-compatibility).
+protocols. `dml` is the sole public sync CLI; underscored modules are private.
+See the [compatibility policy](README.md#transfer-entry-points-and-compatibility)
+for removed entry points.
 
 Normative sections describe implemented behavior. Examples are informative.
 
@@ -208,7 +208,7 @@ caller decision.
 
 `serve` delegates directly to `_incremental_ssh.serve` for a fixed repository and
 requires `SSH_ORIGINAL_COMMAND` to equal `dml-incremental-sync-v1` exactly. Deploy
-with the [restricted OpenSSH controls](ssh-transfer.md#deployment-informative),
+with the [restricted OpenSSH controls](incremental-sync.md#restricted-openssh-deployment-informative),
 for example `restrict,command="/opt/dml/bin/dml serve /srv/dml/project"`. There is
 no shell command execution, repository selection or token downgrade in the protocol.
 The external staging, native validation and zero-dependency adapter boundaries

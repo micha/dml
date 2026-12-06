@@ -35,9 +35,12 @@ from operator import add, mul
 from pathlib import Path
 import re
 from typing import NamedTuple
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from daggerml import core, ssh_transfer
+from daggerml import core, _incremental_sync as sync
+from daggerml._record_stream import export_stream
+from daggerml._sync_files import Files, MAP_SIZE, SyncError, timeout
 
 
 ENTRY = b"recorded-calls-v1"
@@ -84,7 +87,6 @@ SUM = b"example.sum@1"
 SCALE_V1 = b"example.scale@1"
 SCALE_V2 = b"example.scale@2"
 MAIN = b"main"
-MAX_BUNDLE_BYTES = 64 * 1024 * 1024  # The core's commit bundle limit.
 
 
 class _ScaleRequest(NamedTuple):
@@ -806,18 +808,12 @@ def work_scale_attempt(path, incoming, request_commit, attempt_ref, attempt_id):
         return _publish(txn, attempt_ref, ATTEMPT_ENTRY, dag, request_commit, result)
 
 
-def _write_bundle(bundle_path, bundle):
-    with Path(bundle_path).open("xb") as output:
-        output.write(bundle)
-
-
 def _export_selected(path, pin, commit, bundle_path, select):
     with _repository(path, create=False) as repo:
         with _read_transaction(repo) as txn:
             select(txn, pin, commit)
         # Export by immutable ID in a new snapshot, never by re-resolving the pin.
-        bundle = core.repo_export_commit(repo, commit)
-    _write_bundle(bundle_path, bundle)
+        export_stream(repo, commit, bundle_path)
     return commit
 
 
@@ -827,7 +823,7 @@ def export_sum(path, pin, producer_commit, bundle_path):
     return _export_selected(path, pin, producer_commit, bundle_path, _selected_sum)
 
 
-def _request_bundle(path, plan_pin, plan_commit):
+def _request_commit(path, plan_pin, plan_commit):
     _check_commit_id(plan_commit, "plan commit")
     with _repository(path, create=False) as repo:
         with _read_transaction(repo) as txn:
@@ -835,37 +831,63 @@ def _request_bundle(path, plan_pin, plan_commit):
             _inspect_call(txn, request.sum_dag, SUM, (b"a", b"b"))
         # Export by immutable request ID, never by the mutable plan name.
         # This follows the request's producer edge, not the plan's saved-main edge.
-        return request.commit, core.repo_export_commit(repo, request.commit)
+        return request.commit
 
 
 def export_request(path, plan_pin, plan_commit, bundle_path):
     """Export only the request selected by the exact source-local plan."""
-    request, bundle = _request_bundle(path, plan_pin, plan_commit)
-    _write_bundle(bundle_path, bundle)
+    request = _request_commit(path, plan_pin, plan_commit)
+    with _repository(path, create=False) as repo:
+        export_stream(repo, request, bundle_path)
     return request
 
 
+def _sync_options(args, ssh_command):
+    return argparse.Namespace(map_size=MAP_SIZE, ssh_config=getattr(args, "ssh_config", None),
+                              timeout=getattr(args, "timeout", 120.0), piece_budget=None,
+                              ssh_command=ssh_command)
+
+
+def _sync_target(args):
+    return ({"backend": "filesystem", "repository": str(Path(args.worker_repo).resolve(strict=True))}
+            if args.command.endswith("-path") else {"backend": "ssh", "host": args.host})
+
+
 def _push_scale_request(args, ssh_command):
-    _, bundle = _request_bundle(args.repo, args.plan_pin, args.plan_commit)
-    if args.command == "push-scale-request":
-        return ssh_transfer._exchange(args, ssh_command, ssh_transfer._PUSH, args.staging_head, bundle, args.expected)
-    with _repository(args.worker_repo, create=False) as worker:
-        return core.repo_import_commit_expected(worker, bundle, args.staging_head, args.expected)
+    request = _request_commit(args.repo, args.plan_pin, args.plan_commit)
+    with TemporaryDirectory(prefix="dml-scale-push-") as directory:
+        state = Path(directory)
+        manifest = sync.capture(args.repo, request, Files(state / "data"), MAP_SIZE)
+        sync.save_state(state, {"profile": sync.PROFILE, "action": "push", "target": _sync_target(args),
+                               "ref": args.staging_head.decode("ascii"),
+                               "expected": args.expected.hex() if args.expected is not None else None,
+                               "root": manifest.root, "stream_sha256": manifest.stream_hash,
+                               "manifest_sha256": manifest.digest, "operation_id": str(uuid4())})
+        return bytes.fromhex(sync.resume(state, _sync_options(args, ssh_command)))
 
 
 def _fetch_scale_result(args, ssh_command):
-    if args.command == "fetch-scale-result":
-        bundle = ssh_transfer._exchange(args, ssh_command, ssh_transfer._FETCH, args.result_head)
-    else:
-        with _repository(args.worker_repo, create=False) as worker:
-            bundle = core.repo_export_ref(worker, args.result_head)
-    # DMLB v1 header: the core validates this root ID against the complete
-    # bundle before import commits. Reject a moved worker head before opening
-    # the receiving repository.
-    if bundle[8:24] != args.result_commit:
-        raise ValueError("worker head does not point to the selected result commit")
-    with _repository(args.repo, create=False) as repo:
-        return core.repo_import_commit_tracking(repo, bundle, args.remote_label, args.result_head, args.expected)
+    options, target = _sync_options(args, ssh_command), _sync_target(args)
+    with TemporaryDirectory(prefix="dml-scale-fetch-") as directory:
+        state = Path(directory)
+        with sync.endpoint(target, options) as remote:
+            sync.check_capabilities(remote.capabilities())
+            try:
+                selection = remote.select(args.result_head.decode("ascii"), args.result_commit.hex())
+            except (core.Error, SyncError) as error:
+                status = error.args[0] if isinstance(error, core.Error) else error.status
+                if status == "invalid_state":
+                    raise ValueError("worker head does not point to the selected result commit") from error
+                raise
+        # Validate an existing destination only after the exact source selection.
+        with _repository(args.repo, create=False):
+            pass
+        sync.save_state(state, {"profile": sync.PROFILE, "action": "fetch", "target": target,
+                               "ref": args.result_head.decode("ascii"), **selection,
+                               "expected": args.expected.hex() if args.expected is not None else None,
+                               "local_repository": str(Path(args.repo).resolve(strict=True)),
+                               "remote_label": args.remote_label.decode("ascii")})
+        return bytes.fromhex(sync.resume(state, options))
 
 
 def _checked_scale(txn, result):
@@ -899,13 +921,9 @@ def export_scale_attempt(path, pin, attempt_commit, bundle_path):
 
 
 def stage_input(path, pin, bundle_path):
-    """Import a bundle under a new local pin and return its actual root ID."""
-    with Path(bundle_path).open("rb") as source:
-        bundle = source.read(MAX_BUNDLE_BYTES + 1)
-    if len(bundle) > MAX_BUNDLE_BYTES:
-        raise ValueError("commit bundle exceeds 64 MiB")
-    with _repository(path, create=True) as repo:
-        return core.repo_import_commit_staged(repo, bundle, pin)
+    """Import a native record stream under a new local pin and return its root ID."""
+    with TemporaryDirectory(prefix="dml-scale-stage-") as tmp, _repository(path, create=True) as repo:
+        return core.repo_import_file_staged(repo, bundle_path, Path(tmp) / "scratch", pin)
 
 
 def _check_reuse_selection(plan_pin, plan_commit, input_pin, input_commit, output, output_label,
@@ -1848,6 +1866,22 @@ def inspect(path, ref=MAIN, *, knowledge_commit=None):
         return _inspect_snapshot(txn, core.txn_ref_get(txn, ref), knowledge_commit=knowledge_commit)
 
 
+def _name(text):
+    if text.isascii() and REF_NAME.fullmatch(text.encode("ascii")):
+        return text.encode("ascii")
+    raise argparse.ArgumentTypeError("expected a DML name (1..128 ASCII bytes)")
+
+
+def _host(text):
+    if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}", text):
+        return text
+    raise argparse.ArgumentTypeError("expected an SSH host name or alias")
+
+
+def _expected_tip(text):
+    return None if text == "absent" else _parse_commit_id(text)
+
+
 def _parse_commit_id(text, label="producer commit"):
     try:
         identifier = bytes.fromhex(text)
@@ -1861,42 +1895,42 @@ def _parse_commit_id(text, label="producer commit"):
 def _add_tracked_scale_commands(commands):
     # Keep identical operands and guards apart from how the peer is addressed.
     for suffix, peer, peer_type, how in (
-        ("", "host", ssh_transfer._host, "over SSH"),
+        ("", "host", _host, "over SSH"),
         ("-path", "worker_repo", Path, "by filesystem path"),
     ):
         push = commands.add_parser("push-scale-request" + suffix,
                                    help=f"push only an exact plan's portable request {how}")
         push.add_argument("repo", type=Path)
-        push.add_argument("plan_pin", type=ssh_transfer._name)
+        push.add_argument("plan_pin", type=_name)
         push.add_argument("plan_commit", type=_parse_commit_id)
         push.add_argument(peer, type=peer_type)
-        push.add_argument("staging_head", type=ssh_transfer._name)
-        push.add_argument("expected", type=ssh_transfer._expected_tip)
+        push.add_argument("staging_head", type=_name)
+        push.add_argument("expected", type=_expected_tip)
         fetch = commands.add_parser("fetch-scale-result" + suffix,
                                     help=f"fetch a selected worker result into tracking {how}")
         fetch.add_argument(peer, type=peer_type)
-        fetch.add_argument("result_head", type=ssh_transfer._name)
+        fetch.add_argument("result_head", type=_name)
         fetch.add_argument("repo", type=Path)
-        fetch.add_argument("remote_label", type=ssh_transfer._name)
+        fetch.add_argument("remote_label", type=_name)
         fetch.add_argument("result_commit", type=_parse_commit_id)
-        fetch.add_argument("expected", type=ssh_transfer._expected_tip)
+        fetch.add_argument("expected", type=_expected_tip)
         if not suffix:
             for command in (push, fetch):
                 command.add_argument("--ssh-config", help="use this trusted OpenSSH client configuration file")
-                command.add_argument("--timeout", type=ssh_transfer._timeout, default=120.0)
+                command.add_argument("--timeout", type=timeout, default=120.0)
     for name, help_text in (
         ("inspect-tracked-scale", "verify the tracked result belongs to the exact plan"),
         ("publish-tracked-scale", "publish the exact tracked result locally and consume its plan"),
     ):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("repo", type=Path)
-        command.add_argument("plan_pin", type=ssh_transfer._name)
+        command.add_argument("plan_pin", type=_name)
         command.add_argument("plan_commit", type=_parse_commit_id)
-        command.add_argument("remote_label", type=ssh_transfer._name)
-        command.add_argument("result_head", type=ssh_transfer._name)
+        command.add_argument("remote_label", type=_name)
+        command.add_argument("result_head", type=_name)
         command.add_argument("result_commit", type=_parse_commit_id)
         if name == "publish-tracked-scale":
-            command.add_argument("--receipt-ref", type=ssh_transfer._name,
+            command.add_argument("--receipt-ref", type=_name,
                                  help="keep a source-local receipt for safe retries")
 
 
@@ -2282,7 +2316,7 @@ def main(argv=None, *, ssh_command=("ssh",)):
             knowledge = (_parse_commit_id(args.knowledge_commit, "knowledge commit")
                          if args.knowledge_commit is not None else None)
             print(json.dumps(inspect(args.repo, args.ref.encode("ascii"), knowledge_commit=knowledge)))
-    except (core.Error, OSError, ValueError, ssh_transfer._Failure) as error:
+    except (core.Error, OSError, ValueError, SyncError) as error:
         parser.exit(1, f"{args.command}: {error}\n")
 
 

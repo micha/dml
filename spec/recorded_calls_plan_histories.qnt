@@ -27,12 +27,12 @@ module recorded_calls_plan_histories {
     planStep(source("abandon_scale_request", List(pin, id)), label, mark)
   pure def readPlan(pin: str, mark: str): PlanStep = planStep(source("inspect", List(pin)), "inspected", mark)
   pure val sumReport = planStep(source("inspect", List("producer")), "inspected", "sum-report")
-  pure val requestExport = planStep(source("export_request", List("plan", "plan", "request.dmlb")), "exported", "request-export")
-  pure val requestImport = planStep(worker("stage_input", List("incoming", "request.dmlb")), "staged", "request-import")
+  pure val requestExport = planStep(source("export_request", List("plan", "plan", "request.dmll")), "exported", "request-export")
+  pure val requestImport = planStep(worker("stage_input", List("incoming", "request.dmll")), "staged", "request-import")
   pure val requestWork = planStep(worker("work_scale", List("incoming", "plan", "result")), "recorded", "result")
   pure val resultTransfer = List(requestWork,
-    planStep(worker("export_scale", List("result", "result", "result.dmlb")), "exported", "result-export"),
-    planStep(source("stage_input", List("returned", "result.dmlb")), "staged", "result-stage"))
+    planStep(worker("export_scale", List("result", "result", "result.dmll")), "exported", "result-export"),
+    planStep(source("stage_input", List("returned", "result.dmll")), "staged", "result-stage"))
   pure val priorSetup = List(recordSum("producer", "7", "5", "producer"), sumReport,
     recordSum("main", "12", "0", "prior"))
   pure val collectSource = planStep(source("collect", List()), "collected", "collect")
@@ -52,7 +52,7 @@ module recorded_calls_plan_histories {
       object("sum:main", "private-prior-in-worker", false), ref("incoming", "worker-incoming", "request-export")))
     .concat(end("worker", "txn_abort")).concat(resultTransfer)
     .append(planStep(worker("inspect", List("result")), "inspected", "worker-report"))
-    .concat(List("request.dmlb", "result.dmlb").foldl(List(), (out, file) =>
+    .concat(List("request.dmll", "result.dmll").foldl(List(), (out, file) =>
       out.append(planStep(coreRequest("unlink_bundle", List(file)), "file_observed", ""))))
     .append(publishPlan("returned", "result", "", "rejected", "stale-main"))
     .concat(begin("source", "write")).concat(List(ref("main", "moved-main", "producer"),
@@ -112,8 +112,8 @@ module recorded_calls_plan_histories {
   pure val guardCase = List(recordSum("producer", "2", "0", "producer"),
     makePlan("main", "3", "alias-main", false), makePlan("plan", "9223372036854775808", "factor-range", false),
     makePlan("plan", "4611686018427387904", "plan", true), makePlan("plan", "3", "occupied-plan", false),
-    requestExport, planStep(source("export_request", List("producer", "plan", "wrong.dmlb")), "rejected", "wrong-export-pin"),
-    planStep(source("stage_input", List("main", "request.dmlb")), "staged", "source-import"),
+    requestExport, planStep(source("export_request", List("producer", "plan", "wrong.dmll")), "rejected", "wrong-export-pin"),
+    planStep(source("stage_input", List("main", "request.dmll")), "staged", "source-import"),
     makePlan("second-plan", "4611686018427387904", "request-is-main", false), requestImport,
     planStep(requestWork.request, "rejected", "worker-overflow"))
     .concat(begin("worker", "read")).concat(List(ref("result", "no-result", ""), ref("incoming", "kept-incoming", "request-export")))
@@ -123,7 +123,7 @@ module recorded_calls_plan_histories {
     .concat(end("source", "txn_abort"))
 
   // Bypass the CLI planner (which correctly disallows future versions), not
-  // the import or worker. The bundle comes from an actual native export.
+  // the import or worker. DMLL assembly uses real bounded native record exports.
   pure val futureRequestCase = List(recordSum("producer", "7", "5", "producer"))
     .concat(begin("source", "write")).concat(native(
       putLiteral("string", "example.scale@3", "future-version-datum", "future-version")
@@ -133,10 +133,10 @@ module recorded_calls_plan_histories {
         .concat(putObject("commit", List("future-built-tree", "sum:producer"), "future-request"))
         .append(pin("portable", "future-request"))
         .concat(List(coreRequest("txn_commit", List("snapshot")),
-          coreRequest("repo_export_commit", List("source", "future-request", "future-bundle")),
+          coreRequest("stream_export", List("source", "future-request", "future-bundle")),
           coreRequest("repo_close", List("source"))))))
-    .concat(List(planStep(coreRequest("write_bundle", List("future-bundle", "future.dmlb")), "file_observed", "future-file"),
-      planStep(worker("stage_input", List("incoming", "future.dmlb")), "staged", "future-import")))
+    .concat(List(planStep(coreRequest("write_bundle", List("future-bundle", "future.dmll")), "file_observed", "future-file"),
+      planStep(worker("stage_input", List("incoming", "future.dmll")), "staged", "future-import")))
     .concat(begin("worker", "read")).append(ref("incoming", "future-imported-pin", "future-request"))
     .concat(native(commitAt("future-imported-pin", ("future-commit", "future-tree", "future-dag", "future-producer"))
       .concat(viewObject("dag", "future-dag", "future-root"))

@@ -442,7 +442,8 @@ class Runner:
         return result.get("value")
 
     def layer_b(self):
-        from daggerml import core, incremental_sync as app
+        from daggerml import core, _incremental_sync as app
+        from native_stream_helpers import import_expected
         from daggerml._incremental_files import capture
         from daggerml._sync_files import Files, repository
         source, local = self.work / "source", self.work / "local"
@@ -472,7 +473,7 @@ class Runner:
         divergent = self.work / "divergent"
         state(divergent, "divergent", "merge", "conformance-divergent")
         with repository(local, app.MAP_SIZE, create=True) as repo:
-            core.repo_import_commit_expected(repo, streams["side"], b"main", None)
+            import_expected(repo, streams["side"], b"main", None)
         def resume(path, status="ok", **extra):
             return self.worker("resume", status, state=str(path), **extra)
         def tip(root):
@@ -607,7 +608,8 @@ def seed(source):
         finally:
             core.txn_abort(txn)
         for name, identifier in ids.items():
-            streams[name] = core.repo_export_commit(repo, identifier)
+            from native_stream_helpers import export_commit
+            streams[name] = export_commit(repo, identifier)
     return ids, records, streams
 
 
@@ -634,7 +636,7 @@ def native_readback(path, ids, records, selected, head):
 
 
 def worker(request):
-    from daggerml import core, incremental_sync as app, remote_adapter
+    from daggerml import core, _incremental_sync as app, remote_adapter
     from daggerml._sync_files import SyncError
     from types import SimpleNamespace
     children, operations = [], []

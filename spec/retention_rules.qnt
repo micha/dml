@@ -27,7 +27,7 @@ module retention_rules {
   pure val empty: Inventory = { objects: Set(), refs: Map() }
   pure val initial: State = {
     opened: Set(), inventories: Map(), repo: "", txn: "", mode: "", staged: empty, poisoned: false,
-    ids: Map(), buffers: Map(), bundles: Map()
+    ids: Map(), buffers: Map(), bundles: Map("retention-selected" -> selected.id, "retention-result" -> result.id)
   }
 
   pure def lookup(mapping: str -> str, key: str): str = if (mapping.keys().contains(key)) mapping.get(key) else ""
@@ -96,16 +96,9 @@ module retention_rules {
 
   pure def idsOf(closureRecords: List[Record]): Set[str] = closureRecords.foldl(Set(), (out, record) => out.union(Set(record.id)))
 
-  pure def exportBundle(state: State, repo: str, root: str, output: str): Prediction = {
-    val id = lookup(state.ids, root)
-    if (state.repo == repo or not(closure.keys().contains(id))
-        or not(idsOf(closure.get(id)).subseteq(inventory(state, repo).objects))) unsupported(state)
-    else { ...success({ ...state, bundles: state.bundles.put(output, id) }, repo, "ok"), exportRoot: id }
-  }
-
   pure def importBundle(state: State, repo: str, input: str, ref: str, output: str): Prediction = {
     val bundle = lookup(state.bundles, input)
-    val truncated = input == "resultBundle~1" and lookup(state.bundles, "resultBundle") == result.id
+    val truncated = input == "retention-result~1"
     val contents = inventory(state, repo)
     val old = lookup(contents.refs, ref)
     val failure = if (state.repo == repo) "invalid_state"
@@ -240,11 +233,10 @@ module retention_rules {
         success({ ...state, repo: repo, txn: args[2], mode: args[1], staged: inventory(state, repo) }, repo, "ok")
       else unsupported(state)
     } else if (Set("datum_encode", "object_encode").contains(op)) encodeRecord(state, op, args)
-    else if (Set("repo_import_commit", "repo_import_commit_staged", "repo_export_commit").contains(op)) {
+    else if (Set("repo_import_file", "repo_import_file_staged").contains(op)) {
       if (not(state.opened.contains(args[0]))) unsupported(state)
-      else if (op == "repo_export_commit") exportBundle(state, args[0], args[1], args[2])
-      else if (op == "repo_import_commit") importBundle(state, args[0], args[1], "", args[2])
-      else importBundle(state, args[0], args[1], args[2], args[3])
+      else if (op == "repo_import_file") importBundle(state, args[0], args[1], "", args[3])
+      else importBundle(state, args[0], args[1], args[3], args[4])
     } else txnCall(state, op, args)
   }
 

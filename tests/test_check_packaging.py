@@ -137,6 +137,14 @@ class WheelAuditTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "development/test file"):
                     self.audit(contents)
 
+    def test_removed_legacy_sync_rejected(self):
+        for name in ("ssh_transfer", "s3_transfer", "_push_receipt", "full_sync", "_sync_s3", "incremental_sync"):
+            with self.subTest(name=name):
+                contents = members()
+                contents[f"daggerml/{name}.py"] = "# removed legacy module\n"
+                with self.assertRaisesRegex(ValueError, "removed legacy sync module"):
+                    self.audit(contents)
+
     def test_removed_incremental_s3_bridge_rejected(self):
         for name in ("_incremental_s3", "incremental_s3_bridge"):
             with self.subTest(name=name):

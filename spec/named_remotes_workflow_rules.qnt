@@ -38,7 +38,7 @@ module named_remotes_workflow_rules {
       if (row.status == "integrity_error" and row.rows == List(origin, ssh, "7b22686f7374223a20226f6e65227d")) "pass" else "stored_canonical"
     } else if (mode == "exports") {
       if (row.status == "ok" and row.rows == List(origin, ssh, one) and row.importRows == List() and
-          row.beforeExport.length() == 2 and row.afterExport == row.beforeExport) "pass" else "transfer_leak"
+          row.beforeExport.length() == 1 and row.afterExport == row.beforeExport) "pass" else "transfer_leak"
     } else if (mode == "gc") {
       if (row.status == "ok" and row.removed == 3 and row.refs == 0 and row.reachable == 0 and row.unreachable == 0 and
           row.rows == List(origin, ssh, one) and row.tracking == List()) "pass" else "remote_retention"
@@ -69,8 +69,8 @@ module named_remotes_workflow_rules {
       tracking: tracking(false) }) == "pass",
     verdict({ ...control, op: "remove_partial", status: "invalid_state", rows: definitions }) == "rollback",
     verdict({ ...control, op: "duplicate", status: "ok", rows: List(), tracking: List() }) == "rejected_target",
-    verdict({ ...control, op: "exports", rows: List(origin, ssh, one), beforeExport: List("a", "b"),
-      afterExport: List("a", "c") }) == "transfer_leak",
+    verdict({ ...control, op: "exports", rows: List(origin, ssh, one), beforeExport: List("a"),
+      afterExport: List("c") }) == "transfer_leak",
     verdict({ ...control, op: "gc", rows: List(origin, ssh, one), tracking: List(), removed: 0 }) == "remote_retention",
   }
 }

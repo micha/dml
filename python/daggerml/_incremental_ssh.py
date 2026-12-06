@@ -6,7 +6,7 @@ import sys
 from daggerml import core
 from ._sync_files import JSON_MAX, Files, SyncError, checked_digest, checked_name, checked_id, encoded, require
 from ._sync_ssh import SSHEndpoint as FullEndpoint, read_message, write_message, _fields
-from .incremental_sync import COMMAND, PROFILE, LocalEndpoint, validate_intent, check_capabilities
+from ._incremental_sync import COMMAND, PROFILE, LocalEndpoint, validate_intent, check_capabilities
 
 BATCH_JSON_MAX = 64 << 10
 HEADS_JSON_MAX = 10 << 20

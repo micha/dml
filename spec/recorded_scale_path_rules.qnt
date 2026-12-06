@@ -1,7 +1,7 @@
 module recorded_scale_path_rules {
   import recorded_scale_path_histories as h from "./recorded_scale_path_histories"
   import recorded_scale_ssh_rules as base from "./recorded_scale_ssh_rules"
-  import filesystem_sync_rules as r from "./filesystem_sync_rules"
+  import recorded_transport_rules as r from "./recorded_transport_rules"
 
   type Observation = r::Observation
 

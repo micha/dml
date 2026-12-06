@@ -9,6 +9,10 @@ not an as-built contract. The design was implemented and independently reviewed;
 validation, and [validation evidence](incremental-sync-validation.md) records
 actual final checks and the reviewed S3 preflight/source-verification refinements.
 
+This records the original additive milestone. The later legacy-removal change
+removed DMLB/M1 APIs and profiles rather than migrating them; see the current
+[entry-point policy](spec-next/README.md#transfer-entry-points-and-compatibility).
+
 ## Selected design
 
 An additive `dml-incremental-sync-v1` application/profile and restricted SSH token

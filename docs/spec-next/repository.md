@@ -68,7 +68,7 @@ namespace. The value has no record envelope or padding:
 | Byte offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Profile `1`: guarded head/DMLB v1; profile `2`: guarded head/[full DMLL v1](transfer.md#disk-backed-full-closure-transfer); profile `3`: [incremental application/DMLL v1](transfer.md#native-incremental-inventory-and-receipt-isolation). All use SHA-256. |
+| 4 | 1 | Profile `3`: [incremental DMLL guarded publication](transfer.md#receipted-guarded-publication), using SHA-256. No other profile is accepted. |
 | 5 | 1 | Expectation tag: `0` for absent, `1` for expected commit |
 | 6 | 16 | Raw expected commit ID, or all zeros for absence |
 | 22 | 16 | Raw selected commit ID |
@@ -76,17 +76,16 @@ namespace. The value has no record envelope or padding:
 | 70 | 1–128 | Destination head name bytes, no terminator |
 
 The IDs in the value are literals, not object references. Receipt metadata
-MUST NOT retain objects or be exported in a commit bundle. Valid receipts
+MUST NOT retain objects or be included in a DMLL stream. Valid receipts
 are not counted as refs or objects by integrity checks; a malformed key or
 value is an invalid entry. Lookup of a malformed receipt at the selected
 operation ID rejects rather than treating it as absent. Integrity checks validate
 structure, not what a caller sent or whether the listed IDs still exist.
 
-The profile is part of the matched intent. All profiles share the same
-operation-ID namespace; no profile acknowledges another. Older schema-1 libraries
-that do not recognize a retained profile classify its row as invalid metadata
-and refuse collection. The repository schema and other key families are unchanged.
-External full-sync or incremental pieces, manifests, saved intents, native scratch
+The profile is part of the matched intent. Former profile-1 and profile-2 rows
+are invalid metadata, not migrated acknowledgments, and block collection.
+The repository schema and other key families are unchanged.
+External incremental pieces, manifests, saved intents, native scratch
 indexes and validated temporary spools are not LMDB repository entities or
 retention roots. Incremental inventory materializes bounded native frames in a
 read snapshot; it does not add stored inventory/progress metadata or native GC
@@ -156,7 +155,7 @@ LMDB serializes writers; a fetch committed before that write transaction is visi
 to its guards, and another writer cannot interleave within it.
 
 Definitions are metadata, not refs, objects, or retention roots. Valid definitions
-survive collection, do not retain history, and MUST NOT appear in DMLB/DMLL bundles
+survive collection, do not retain history, and MUST NOT appear in DMLL streams
 or native sync streams. A malformed key or value increments integrity
 `invalid_entries` and blocks collection. Repository schema remains 1; older
 schema-1 binaries that do not recognize this family treat it as unknown and refuse

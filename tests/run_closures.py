@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from daggerml import core
+from native_stream_helpers import export_commit, import_staged
 
 from replay_core import WORKFLOW_NATIVE_DEFAULTS, WorkflowNative
 from run_builtins import READ_ONLY
@@ -410,10 +411,10 @@ class History:
         before = self.inventory(path)
         source_path = self.directory / "source"
         with repository(source_path) as source:
-            bundle = core.repo_export_commit(source, bytes.fromhex(self.receipts[ref]))
+            bundle = export_commit(source, bytes.fromhex(self.receipts[ref]))
         with repository(path, create=True) as target_repo:
-            commit = core.repo_import_commit_staged(target_repo, bundle, pin.encode("ascii"))
-            exact = core.repo_export_commit(target_repo, commit) == bundle
+            commit = import_staged(target_repo, bundle, pin.encode("ascii"))
+            exact = export_commit(target_repo, commit) == bundle
         source = self.inventory(source_path)
         after = self.inventory(path)
         exact = exact and all(source.rows.get(key) == value for key, value in after.rows.items()

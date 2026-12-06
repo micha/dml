@@ -62,21 +62,12 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_open(path, create[, map_size])` | Path is `str`, `bytes`, or `os.PathLike`, converted using Python's filesystem encoding before calling C; `create` is `bool`. Returns a repository handle. Omitted or zero `map_size` uses the C default. |
 | `repo_close(repo)` | Consumes the repository handle on success. |
 | `repo_schema(repo)` | Repository schema version as an `int`; does not begin a transaction. |
-| `repo_export_commit(repo, root)` | [Bundle bytes](transfer.md#repository-behavior) for the specified commit ID. |
-| `repo_export_ref(repo, name)` | Bundle bytes for the head selected in the export snapshot. |
-| `repo_import_commit_staged(repo, bundle, name)` | Imported root commit ID. Accepts bundle `bytes` and [atomically creates](transfer.md#atomic-staging) the named head; does not replace an existing head. |
-| `repo_import_commit_expected(repo, bundle, name, expected)` | Imported root commit ID from [guarded head publication](transfer.md#guarded-publication). `expected` is the existing commit ID or `None` to require absence. |
-| `repo_import_commit_expected_receipt(repo, bundle, name, expected, operation_id)` | [Receipted guarded publication](transfer.md#receipted-guarded-publication). The operation ID is name-profile `bytes`. Returns the selected root commit ID after publication or matching receipt replay; this does not report the current head. |
-| `repo_lookup_push_receipt(repo, operation_id, ref_name, expected, root, bundle_sha256)` | [Read-only push receipt lookup](transfer.md#read-only-push-receipt-lookup). `operation_id` and `ref_name` are name-profile `bytes`; `expected` is a commit ID or `None` for original absence. `bundle_sha256` is exactly 32 raw bytes, not hex. Returns the original `root` as `bytes` on exact match, or raises the corresponding native-status exception. |
-| `repo_import_commit_tracking(repo, bundle, remote, name, expected)` | Imported root commit ID from [guarded tracking receive](transfer.md#guarded-tracking-receive). `expected` is the existing tracking tip ID or `None` to require absence. |
-| `repo_export_commit_file(repo, root, path, scratch_path)` | [Disk-backed DMLL export](transfer.md#disk-backed-full-closure-transfer). Exclusively creates `path`; returns the selected root ID. |
-| `repo_export_ref_file(repo, name, path, scratch_path)` | Selects and exports the head in one source read snapshot; returns its root ID. |
+| `repo_import_file(repo, path, scratch_path)` | Atomic [DMLL import](transfer.md#repository-behavior) without changing refs; returns the selected root ID. |
+| `repo_import_file_staged(repo, path, scratch_path, name)` | [Atomically imports and creates](transfer.md#atomic-staging) the named head; rejects any existing head, including same-tip. Returns the root ID. |
 | `repo_import_file_expected(repo, path, scratch_path, name, expected)` | Atomic DMLL guarded head receive; returns the root ID. |
-| `repo_import_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Same, with a native profile-2 historical push receipt. |
 | `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-only receive; permits rewind/divergence, never changes a local head. |
-| `repo_lookup_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | Read-only exact profile-2 receipt lookup. Digest is exactly 32 raw SHA-256 bytes of the entire original DMLL file. |
 | `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Complete atomic DMLL guarded head receive, with an isolated native [profile-3 receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
-| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | Read-only exact profile-3 lookup; same operands as profile 2, never matches another profile. |
+| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | [Read-only exact profile-3 lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
@@ -115,7 +106,9 @@ active repository transaction, and reserve their Python result bytes before
 calling mutating C operations. `txn_export_record_file` instead requires a live
 read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
-apply; these functions do not add Python network or resume semantics.
+apply; these functions do not add Python network or resume semantics. There is
+no public whole-stream exporter or buffer-based DMLB transfer API. Complete
+DMLL capture is application-owned; profile-1/2 receipt APIs are removed.
 
 Ref lists work in live read or write transactions and contain copied `bytes`.
 They inspect ref names and raw target widths, not target objects or closure;

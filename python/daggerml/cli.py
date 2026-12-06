@@ -11,7 +11,7 @@ import re
 import struct
 import sys
 
-from . import core, incremental_sync as sync, remotes
+from . import core, _incremental_sync as sync, remotes
 from ._incremental_files import capture
 from ._sync_files import Files, SyncError, encoded, read_json
 

@@ -18,7 +18,7 @@ dml_status dml_txn_validate_ref_target(dml_txn *txn, const dml_object_id *id, dm
 dml_status dml_txn_write_ref(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
                               const dml_object_id *target, bool create, dml_error *error);
 
-/* Compare with a validated bundle frame without creating or replacing a row.
+/* Compare with a validated transfer frame without creating or replacing a row.
  * Missing or differing bytes are repository integrity failures. */
 dml_status dml_txn_require_stored_object(dml_txn *txn, dml_record_type type,
                                          const dml_object_id *id, dml_bytes record,
@@ -29,7 +29,6 @@ typedef struct {
   const dml_object_id *expected;
   const dml_object_id *root;
   uint8_t bundle_hash[DML_SHA256_SIZE];
-  uint8_t profile; /* Zero/1: DMLB v1. 2: full DMLL v1. 3: incremental DMLL v1. */
 } dml_push_intent;
 
 /* The caller has validated the names. Matching is read-only in either mode,

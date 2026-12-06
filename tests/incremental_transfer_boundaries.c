@@ -4,6 +4,7 @@
 #include <lmdb.h>
 #include "dml/dml.h"
 #include "../src/sha256.h"
+#include "../examples/transfer_stream.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 #define OK(c) CHECK((c) == DML_OK)
@@ -76,6 +77,21 @@ static void alter_native(const char *path, dml_record_type type, const dml_objec
   }
   CHECK(mdb_txn_commit(txn) == MDB_SUCCESS); mdb_env_close(env);
 }
+static void receipt_profile(const char *path, uint8_t profile) {
+  MDB_env *env = NULL; MDB_txn *txn = NULL; MDB_dbi db;
+  CHECK(mdb_env_create(&env) == MDB_SUCCESS);
+  CHECK(mdb_env_open(env, path, 0, 0600) == MDB_SUCCESS);
+  CHECK(mdb_txn_begin(env, NULL, 0, &txn) == MDB_SUCCESS);
+  CHECK(mdb_dbi_open(txn, NULL, 0, &db) == MDB_SUCCESS);
+  const char key[] = "meta/push-receipts/incremental";
+  MDB_val k = {sizeof(key) - 1, (void *)key}, value;
+  CHECK(mdb_get(txn, db, &k, &value) == MDB_SUCCESS);
+  uint8_t *copy = malloc(value.mv_size); CHECK(copy != NULL);
+  memcpy(copy, value.mv_data, value.mv_size); copy[4] = profile;
+  MDB_val replacement = {value.mv_size, copy};
+  CHECK(mdb_put(txn, db, &k, &replacement, 0) == MDB_SUCCESS); free(copy);
+  CHECK(mdb_txn_commit(txn) == MDB_SUCCESS); mdb_env_close(env);
+}
 static void sentinel(const dml_object_id *id) {
   for (size_t i = 0; i < sizeof(id->bytes); ++i) CHECK(id->bytes[i] == 0xa5);
 }
@@ -111,7 +127,7 @@ int main(int argc, char **argv) {
   }
   dml_txn_abort(&txn);
   dml_object_id selected;
-  OK(dml_repo_export_commit_file(a, &ids[4], wire, scratch, &selected, NULL));
+  OK(example_export_stream(a, &ids[4], wire, NULL));
   /* Pin one old read snapshot, then collect in a writer on the same handle.
    * Materialization still sees its own snapshot; completed files outlive it. */
   OK(dml_txn_begin(a, DML_TXN_READ, &txn, NULL));
@@ -148,16 +164,13 @@ int main(int argc, char **argv) {
   a = open_repo(source); OK(dml_txn_begin(a, DML_TXN_READ, &txn, NULL));
   CHECK(dml_txn_export_record_file(txn, DML_REC_NODE, &parent, oversized, NULL) == DML_INTEGRITY_ERROR);
   absent(oversized); dml_txn_abort(&txn);
-  /* Profile 3 remains isolated from both preexisting receipt identities. */
+  /* Profile 3 binds the exact guarded intent and survives object collection. */
   size_t n; uint8_t *stream = bytes(wire, &n); uint8_t hash[DML_SHA256_SIZE]; dml_sha256(stream, n, hash); free(stream);
   const dml_bytes digest = {hash, sizeof(hash)};
   OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, &selected, NULL));
   CHECK(count(b, 1) == 5);
   OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL));
   memset(&selected, 0xa5, sizeof(selected));
-  CHECK(dml_repo_lookup_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL) == DML_INVALID_STATE); sentinel(&selected);
-  CHECK(dml_repo_lookup_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL) == DML_INVALID_STATE); sentinel(&selected);
-  CHECK(dml_repo_import_file_expected_receipt(b, wire, scratch, head, NULL, operation, &selected, NULL) == DML_INVALID_STATE); sentinel(&selected);
   CHECK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, &ids[4], operation, &selected, NULL) == DML_INVALID_STATE); sentinel(&selected);
   OK(dml_txn_begin(b, DML_TXN_WRITE, &txn, NULL));
   OK(dml_txn_ref_delete_expected(txn, head, &ids[4], NULL));
@@ -167,6 +180,24 @@ int main(int argc, char **argv) {
   OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, &selected, NULL));
   CHECK(count(b, 0) == 0);
   OK(dml_repo_close(&a, NULL)); OK(dml_repo_close(&b, NULL));
-  puts("bounded typed-frame export, snapshot/GC race, durable external bytes and profile-3 receipt isolation passed");
+  const uint8_t unsupported[] = {1, 2, 4};
+  for (size_t i = 0; i < sizeof(unsupported); ++i) {
+    receipt_profile(dest, unsupported[i]); b = open_repo(dest);
+    memset(&selected, 0xa5, sizeof(selected));
+    CHECK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL) == DML_INTEGRITY_ERROR);
+    sentinel(&selected);
+    CHECK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, &selected, NULL) == DML_INTEGRITY_ERROR);
+    sentinel(&selected);
+    dml_repo_integrity report;
+    OK(dml_txn_begin(b, DML_TXN_READ, &txn, NULL));
+    OK(dml_txn_check_integrity(txn, &report, NULL, NULL, NULL));
+    CHECK(report.invalid_entries == 1); dml_txn_abort(&txn);
+    OK(dml_txn_begin(b, DML_TXN_WRITE, &txn, NULL)); removed = 123456789;
+    CHECK(dml_txn_collect_garbage(txn, &removed, NULL) == DML_INTEGRITY_ERROR);
+    CHECK(removed == 123456789); dml_txn_abort(&txn); OK(dml_repo_close(&b, NULL));
+  }
+  receipt_profile(dest, 3); b = open_repo(dest); CHECK(count(b, 0) == 0);
+  OK(dml_repo_close(&b, NULL));
+  puts("bounded typed-frame export, snapshot/GC race, durable external bytes and profile-3-only receipts passed");
   return 0;
 }

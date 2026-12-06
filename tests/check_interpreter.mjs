@@ -81,7 +81,7 @@ function dispatch(directory) {
   action step = failures' = failures
 }\n`);
     assert.deepEqual(quintState(directory, source, 'failures'), [], 'Quint rejected dispatch observations');
-    console.log('Quint accepted dispatch, cleanup, scan, binding-error and bundle-parser observations.');
+    console.log('Quint accepted dispatch, cleanup, scan, binding-error and record-frame observations.');
 }
 
 function evidenceSource(directory, key, observation, request, comparison) {

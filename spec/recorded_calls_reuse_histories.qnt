@@ -88,7 +88,7 @@ module recorded_calls_reuse_histories {
     .append(inspect("matching", "matching-result"))
     .concat(List(
       reject("inspect", List("candidate"), "inspect: expected recorded implementation example.scale@2"),
-      reject("export_scale", List("candidate", "native:candidate", "candidate.dmlb"),
+      reject("export_scale", List("candidate", "native:candidate", "candidate.dmll"),
         "export-scale: expected recorded implementation example.scale@2"),
       reject("publish_requested_scale", List("plan", "plan", "candidate", "native:candidate", "ack"),
         "publish-requested-scale: expected recorded implementation example.scale@2"),

@@ -109,7 +109,8 @@ def replay_history(suite, directory, requests, *, ref_inspection_fixture=False, 
         path = directory / "remote-damage"
         path.mkdir()
         subprocess.run([suite.scanner, "--seed-remote-inspection", path], check=True)
-    with suite.history(directory) as replay:
+    fixture_args = {"requests": requests} if isinstance(suite, Suite) else {}
+    with suite.history(directory, **fixture_args) as replay:
         return {"attempts": [replay_step(replay.operations, directory, step, request)
                              for step, request in enumerate(requests, 1)]}
 

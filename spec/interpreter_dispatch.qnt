@@ -1,7 +1,7 @@
 module interpreter_dispatch {
   type Request = { op: str, args: List[str] }
   type Reply = { op: str, handle: str, status: str, code: int, detail: str, apiError: bool }
-  type Probe = { mode: str, steps: List[Request], replies: List[Reply], bundle: List[str] }
+  type Probe = { mode: str, steps: List[Request], replies: List[Reply], frame: List[str] }
   type CommandAttempt = { fields: List[str], length: int, value: str }
   type Change = { kind: str, key: str, before: str, after: str }
   type NativeAttempt = {
@@ -12,16 +12,16 @@ module interpreter_dispatch {
   type TransactionSlot = { alias: str, handle: str }
   type ProbeEvidence = {
     events: List[Request], commandAttempts: List[CommandAttempt], nativeAttempts: List[NativeAttempt],
-    transactionSlots: List[List[TransactionSlot]], bundleItems: List[str], failure: Failure
+    transactionSlots: List[List[TransactionSlot]], frameItems: List[str], failure: Failure
   }
   type DispatchEvidence = List[ProbeEvidence]
 
   pure def req(op: str, args: List[str]): Request = { op: op, args: args }
-  pure def commands(steps: List[Request]): Probe = { mode: "commands", steps: steps, replies: List(), bundle: List() }
+  pure def commands(steps: List[Request]): Probe = { mode: "commands", steps: steps, replies: List(), frame: List() }
   pure def native(steps: List[Request], replies: List[Reply]): Probe = {
-    mode: "native", steps: steps, replies: replies, bundle: List()
+    mode: "native", steps: steps, replies: replies, frame: List()
   }
-  pure def bundle(parts: List[str]): Probe = { mode: "bundle", steps: List(), replies: List(), bundle: parts }
+  pure def frame(parts: List[str]): Probe = { mode: "frame", steps: List(), replies: List(), frame: parts }
 
   pure val appendA = req("append_value", List("a"))
   pure val appendB = req("append_value", List("b"))
@@ -50,26 +50,24 @@ module interpreter_dispatch {
     returns("txn_begin", "second"), returns("txn_abort", ""), returns("repo_close", "")
   )
 
-  // Independent wire bytes: little-endian envelope, commit frame, one-byte payload.
-  pure val headerPrefix = List("444d4c42", "01000000", identifier)
-  pure val header = headerPrefix.append("01000000")
+  // Independent DMLL frame bytes; this observer does not decode packed records.
   pure val frameHeader = List("0600", "0000", "01000000", identifier)
-  pure val validBundle = header.concat(frameHeader).append("78")
+  pure val validFrame = frameHeader.append("78")
 
   var requests: List[Probe]
   action init = requests' = List(
     commands(commandSteps), commands(unknownSteps), commands(aritySteps),
     native(nativeSteps, nativeReplies),
     native(List(nativeOpen), List(raises("repo_open", "unexpected binding failure", false))),
-    bundle(validBundle), bundle(headerPrefix.append("010000")),
-    bundle(header.concat(List("0600", "0000", "01000000", "0001"))),
-    bundle(header.concat(frameHeader)), bundle(validBundle.append("78"))
+    frame(validFrame), frame(List("0600")),
+    frame(List("0600", "0000", "01000000", "0001")),
+    frame(frameHeader), frame(validFrame.append("78"))
   )
   action step = requests' = requests
 
   pure val empty: ProbeEvidence = {
     events: List(), commandAttempts: List(), nativeAttempts: List(), transactionSlots: List(),
-    bundleItems: List(), failure: { kind: "", cause: "", arguments: List() }
+    frameItems: List(), failure: { kind: "", cause: "", arguments: List() }
   }
   pure def enter(history: str): Request = req("enter", List(history))
   pure def close(history: str): Request = req("close", List(history))
@@ -136,10 +134,10 @@ module interpreter_dispatch {
       ("command_arity", badCommand(evidence[2], "history-3", "history-3,", "TypeError", List("missing", "1", "required"))),
       ("native_dispatch", evidence[3] == nativeSuccess),
       ("binding_exception", evidence[4] == bindingFailure),
-      ("valid_bundle", evidence[5] == { ...empty, bundleItems: List(identifier, "6", identifier, "78") }),
-      ("short_header", rejected(evidence[6], List(), "", List(List("length")))),
+      ("valid_frame", evidence[5] == { ...empty, frameItems: List("6", identifier, "78") }),
+      ("short_header", rejected(evidence[6], List(), "", List(List("frame", "header")))),
       ("short_frame_header", rejected(evidence[7], List(), "", List(List("frame", "header")))),
-      ("short_payload", rejected(evidence[8], List(), "", List(List("invalid", "exported", "bundle", "frame")))),
+      ("short_payload", rejected(evidence[8], List(), "", List(List("short", "exported", "record", "frame", "payload")))),
       ("trailing_bytes", rejected(evidence[9], List(), "", List(List("trailing"))))
     ).foldl(List(), (out, check) => if (check._2) out else out.append(check._1))
 }

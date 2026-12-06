@@ -111,6 +111,19 @@ for missing in sys.argv[2].split(','):
         raise RuntimeError(f'{missing} unexpectedly importable')
 if sys.argv[3] == 'core':
     from daggerml import core
+    removed = ('repo_export_commit', 'repo_export_ref', 'repo_import_commit',
+               'repo_import_commit_staged', 'repo_import_commit_expected',
+               'repo_import_commit_expected_receipt', 'repo_lookup_push_receipt',
+               'repo_import_commit_tracking', 'repo_export_commit_file',
+               'repo_export_ref_file', 'repo_import_file_expected_receipt',
+               'repo_lookup_file_push_receipt')
+    for name in removed:
+        if hasattr(core, name):
+            raise RuntimeError(f'removed native API unexpectedly installed: {name}')
+    for name in ('repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
+                 'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt'):
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native stream API missing: {name}')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
 '''
@@ -165,10 +178,10 @@ def installed_checks(checks, args, wheels):
     checks.run("install-core", [core_python, "-I", "-m", "pip", "install", "--no-deps", wheels["core"]])
     checks.run("install-adapter", [adapter_python, "-I", "-m", "pip", "install", wheels["adapter"]])
     provenance = checks.run("core-provenance", [core_python, "-I", "-c", PROVENANCE,
-                                               "daggerml,daggerml.core,daggerml.ssh_transfer,"
+                                               "daggerml,daggerml.core,daggerml._incremental_sync,daggerml.remote_adapter",
+                                               "boto3,daggerml._incremental_s3,daggerml.ssh_transfer,"
                                                "daggerml.s3_transfer,daggerml.full_sync,daggerml._sync_s3,"
-                                               "daggerml.incremental_sync,daggerml.remote_adapter",
-                                               "boto3,daggerml._incremental_s3", "core"])
+                                               "daggerml._push_receipt,daggerml.incremental_sync", "core"])
     checks.run("adapter-provenance", [adapter_python, "-I", "-c", PROVENANCE,
                                       "dml_remote_s3,boto3", "daggerml", "adapter"])
     dml = checks.script(core_python, "dml")

@@ -8,13 +8,13 @@ from base64 import b64encode
 from contextlib import closing
 import hashlib
 
-from daggerml import s3_transfer as legacy
 from daggerml._object_store import ObjectStoreEndpoint, METADATA_MAX
 from daggerml._sync_files import SyncError, copy_bytes, encoded, require
 
 
 def _field(response, section, key):
-    return legacy._field(response, section, key)
+    value = response.get(section) if isinstance(response, dict) else None
+    return value.get(key) if isinstance(value, dict) else None
 
 
 def _error(error, stage, publication=False):
@@ -34,7 +34,6 @@ class _S3Store:
         self.bucket, self.prefix, self.region, self.client = bucket, prefix, region, client
         self.identity = hashlib.sha256(encoded({"backend": "s3", "bucket": bucket,
                                                "prefix": prefix, "region": region})).hexdigest()
-        self.helper = legacy.S3Remote(bucket, prefix, region=region, _client=client)
         if hasattr(client, "meta"):
             head = client.meta.service_model.operation_model("HeadObject")
             require("ChecksumMode" in head.input_shape.members, "S3 checksum capability", "unsupported_profile")
@@ -104,23 +103,56 @@ class _S3Store:
 
     def get_metadata(self):
         try:
-            result = self.helper._get(self.prefix + "/metadata.json", METADATA_MAX, "metadata read")
-        except legacy.S3Error as error:
-            raise SyncError(error.status, "S3 metadata") from error
-        return (None, None) if result is None else (result[1], result[0])
+            response = self.client.get_object(Bucket=self.bucket, Key=self.prefix + "/metadata.json")
+        except Exception as error:
+            failure = getattr(error, "response", {})
+            if (_field(failure, "ResponseMetadata", "HTTPStatusCode") == 404
+                    and _field(failure, "Error", "Code") == "NoSuchKey"):
+                return None, None
+            raise SyncError("transport_error", "metadata read") from error
+        body = response.get("Body")
+        require(body is not None, "metadata body")
+        try:
+            with closing(body):
+                size = response.get("ContentLength")
+                require(_field(response, "ResponseMetadata", "HTTPStatusCode") == 200
+                        and "ContentRange" not in response and type(size) is int and size >= 0, "metadata length")
+                require(size <= METADATA_MAX, "metadata length", "invalid_bounds")
+                data = body.read(size + 1)
+                require(isinstance(data, bytes) and len(data) == size, "metadata body")
+        except SyncError:
+            raise
+        except Exception as error:
+            raise SyncError("read_error", "metadata read") from error
+        return response.get("ETag"), data
 
     def cas_metadata(self, etag, data):
+        condition = {"IfNoneMatch": "*"} if etag is None else {"IfMatch": etag}
         try:
-            return self.helper._put(self.prefix + "/metadata.json", data, etag,
-                                    "metadata publication", publication=True)
-        except legacy.S3Error as error:
-            raise SyncError(error.status, "S3 metadata publication") from error
+            response = self.client.put_object(Bucket=self.bucket, Key=self.prefix + "/metadata.json", Body=data,
+                                             ChecksumSHA256=b64encode(hashlib.sha256(data).digest()).decode("ascii"),
+                                             **condition)
+        except (Exception, KeyboardInterrupt) as error:
+            failure = getattr(error, "response", {})
+            if _field(failure, "ResponseMetadata", "RetryAttempts") not in (None, 0):
+                raise SyncError("outcome_unknown", "metadata publication") from error
+            status = _field(failure, "ResponseMetadata", "HTTPStatusCode")
+            if status in (409, 412):
+                return False
+            if status == 404 and etag is not None:
+                raise SyncError("integrity_error", "metadata publication") from error
+            raise _error(error, "metadata publication", publication=True) from error
+        require(_field(response, "ResponseMetadata", "HTTPStatusCode") == 200
+                and _field(response, "ResponseMetadata", "RetryAttempts") in (None, 0),
+                "metadata publication", "outcome_unknown")
+        return True
 
 
 class S3Endpoint(ObjectStoreEndpoint):
     def __init__(self, bucket, prefix, region, map_size, cache=None, _client=None, manifest_cache=None):
-        from daggerml.incremental_sync import validate_target
+        from daggerml._incremental_sync import validate_target
         target = validate_target({"backend": "s3", "bucket": bucket, "prefix": prefix, "region": region})
-        client = legacy._aws_client(region) if _client is None else _client
+        require(_client is not None, "test fixture client", "invalid_argument")
+        client = _client
         super().__init__(_S3Store(bucket, prefix, region, client), target, map_size, cache, manifest_cache)
         self.bucket, self.prefix, self.client = bucket, prefix, client

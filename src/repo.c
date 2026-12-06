@@ -291,8 +291,8 @@ static const char push_receipt_prefix[] = "meta/push-receipts/";
 #define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1)
 #define PUSH_RECEIPT_KEY_MAX (sizeof(push_receipt_prefix) - 1 + DML_NAME_MAX_SIZE)
 
-/* Profiles 1, 2 and 3 identify legacy DMLB, full DMLL and incremental DMLL. */
-static const uint8_t push_receipt_header[] = {'D', 'M', 'L', 'P', 1};
+/* Profile 3 identifies incremental DMLL guarded publication. */
+static const uint8_t push_receipt_header[] = {'D', 'M', 'L', 'P', 3};
 enum {
   PUSH_RECEIPT_TAG = sizeof(push_receipt_header),
   PUSH_RECEIPT_EXPECTED = PUSH_RECEIPT_TAG + 1,
@@ -505,7 +505,6 @@ static MDB_val push_receipt_key(dml_bytes id, uint8_t key[PUSH_RECEIPT_KEY_MAX])
 
 static MDB_val push_receipt_value(const dml_push_intent *intent, uint8_t value[PUSH_RECEIPT_VALUE_MAX]) {
   memcpy(value, push_receipt_header, sizeof(push_receipt_header));
-  value[4] = intent->profile == 3 ? 3 : (intent->profile == 2 ? 2 : 1);
   value[PUSH_RECEIPT_TAG] = intent->expected != NULL;
   if (intent->expected != NULL) memcpy(value + PUSH_RECEIPT_EXPECTED, intent->expected->bytes, DML_OBJECT_ID_SIZE);
   else memset(value + PUSH_RECEIPT_EXPECTED, 0, DML_OBJECT_ID_SIZE);
@@ -519,7 +518,7 @@ static bool valid_push_receipt(const MDB_val *value) {
   const uint8_t *bytes = value->mv_data;
   static const uint8_t absent[DML_OBJECT_ID_SIZE] = {0};
   return value->mv_size > PUSH_RECEIPT_HEAD && value->mv_size <= PUSH_RECEIPT_VALUE_MAX &&
-         memcmp(bytes, push_receipt_header, 4) == 0 && (bytes[4] >= 1 && bytes[4] <= 3) &&
+         memcmp(bytes, push_receipt_header, sizeof(push_receipt_header)) == 0 &&
          bytes[PUSH_RECEIPT_TAG] <= 1 && (bytes[PUSH_RECEIPT_TAG] == 1 ||
            memcmp(bytes + PUSH_RECEIPT_EXPECTED, absent, sizeof(absent)) == 0) &&
          dml_name_validate((dml_bytes){bytes + PUSH_RECEIPT_HEAD, value->mv_size - PUSH_RECEIPT_HEAD}, NULL) == DML_OK;

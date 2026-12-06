@@ -4,6 +4,7 @@
 #include <lmdb.h>
 #include "dml/dml.h"
 #include "../src/sha256.h"
+#include "../examples/transfer_stream.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 #define OK(c) CHECK((c) == DML_OK)
@@ -73,11 +74,10 @@ int main(int argc, char **argv) {
   path(bad, sizeof(bad), argv[1], "bad"); path(scratch, sizeof(scratch), argv[1], "scratch");
   dml_repo *a = open_repo(source, true, 32 * 1024 * 1024), *b = open_repo(dest, true, 32 * 1024 * 1024);
   dml_object_id root = seed(a), out;
-  OK(dml_repo_export_ref_file(a, head, wire, scratch, &out, NULL)); CHECK(memcmp(out.bytes, root.bytes, 16) == 0);
-  dml_txn *active = NULL; OK(dml_txn_begin(a, DML_TXN_READ, &active, NULL));
-  CHECK(dml_repo_export_commit_file(a, &root, bad, scratch, &out, NULL) == DML_INVALID_STATE); dml_txn_abort(&active);
-  CHECK(dml_repo_export_ref_file(a, (dml_bytes){(const uint8_t *)"missing", 7}, bad, scratch, &out, NULL) == DML_NOT_FOUND);
-  CHECK(dml_repo_export_commit_file(a, &root, wire, scratch, &out, NULL) == DML_STORAGE_ERROR);
+  OK(example_export_stream(a, &root, wire, NULL));
+  dml_txn *active = NULL; OK(dml_txn_begin(b, DML_TXN_READ, &active, NULL));
+  CHECK(dml_repo_import_file_staged(b, wire, scratch, head, &out, NULL) == DML_INVALID_STATE);
+  dml_txn_abort(&active);
   size_t len; uint8_t *data = read_file(wire, &len);
   write_file(bad, data, 31); reject(b, bad, scratch, DML_INVALID_BOUNDS);
   write_file(bad, data, len - 1); reject(b, bad, scratch, DML_INVALID_BOUNDS);
@@ -116,14 +116,28 @@ int main(int argc, char **argv) {
   OK(dml_repo_import_file_expected(b, wire, scratch, head, NULL, &out, NULL)); CHECK(rows(b, 1) == 7);
   CHECK(dml_repo_import_file_expected(b, wire, scratch, head, NULL, &out, NULL) == DML_INVALID_STATE);
   OK(dml_repo_import_file_expected(b, wire, scratch, head, &root, &out, NULL));
-  OK(dml_repo_import_file_expected_receipt(b, wire, scratch, head, &root,
+  CHECK(dml_repo_import_file_staged(b, wire, scratch, head, &out, NULL) == DML_INVALID_STATE);
+  OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, &root,
     (dml_bytes){(const uint8_t *)"file-receipt", 12}, &out, NULL)); CHECK(rows(b, 1) == 7);
   uint8_t digest[DML_SHA256_SIZE]; dml_sha256(data, len, digest);
   const dml_bytes receipt = {(const uint8_t *)"file-receipt", 12};
-  OK(dml_repo_lookup_file_push_receipt(b, receipt, head, &root, &root,
+  OK(dml_repo_lookup_incremental_file_push_receipt(b, receipt, head, &root, &root,
     (dml_bytes){digest, sizeof(digest)}, &out, NULL));
-  CHECK(dml_repo_lookup_push_receipt(b, receipt, head, &root, &root,
-    (dml_bytes){digest, sizeof(digest)}, &out, NULL) == DML_INVALID_STATE);
+  /* Independent datum frames may be swapped without changing the root graph.
+   * Receipt identity still binds their exact stream order, not only the root. */
+  size_t second = 24 + u32(data + 32 + first + 4);
+  uint8_t *reordered = malloc(len); CHECK(reordered != NULL);
+  memcpy(reordered, data, 32);
+  memcpy(reordered + 32, data + 32 + first, second);
+  memcpy(reordered + 32 + second, data + 32, first);
+  memcpy(reordered + 32 + first + second, data + 32 + first + second, len - 32 - first - second);
+  write_file(bad, reordered, len); free(reordered);
+  memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_incremental_file_expected_receipt(b, bad, scratch, head, &root, receipt, &out, NULL) == DML_INVALID_STATE);
+  for (size_t i = 0; i < sizeof(out.bytes); ++i) CHECK(out.bytes[i] == 0xa5);
+  CHECK(rows(b, 1) == 7);
+  /* The reordered closure itself is valid; only its saved receipt collides. */
+  OK(dml_repo_import_file_expected(b, bad, scratch, head, &root, &out, NULL));
   OK(dml_repo_close(&b, NULL)); b = open_repo(dest, false, 32 * 1024 * 1024); CHECK(rows(b, 1) == 7);
   OK(dml_repo_close(&b, NULL)); OK(dml_repo_close(&a, NULL));
   /* Damage the stored deep datum, not its ref or direct commit dependency.
