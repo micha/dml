@@ -51,6 +51,11 @@ objects. Generic filesystem push and fetch do not perform this workflow's
 exact plan and result selection. The separate [explicit record-stream-file workflow](../../README.md#save-a-scale-request-before-sending-it)
 uses its own local staging and publication commands.
 
+The example uses a fixed 64-MiB LMDB capacity for local repository opens,
+including source capture and filesystem endpoints. Keeping that capacity
+consistent avoids extending the source's `data.mdb` during capture on Windows.
+SSH server capacity is configured separately by `dml serve`.
+
 See the walkthroughs for [filesystem paths](../../README.md#hand-off-a-saved-scale-request-by-filesystem-path)
 and [SSH](../../README.md#hand-off-a-saved-scale-request-over-ssh).
 

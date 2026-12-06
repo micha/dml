@@ -40,7 +40,7 @@ from uuid import uuid4
 
 from daggerml import core, _incremental_sync as sync
 from daggerml._record_stream import export_stream
-from daggerml._sync_files import Files, MAP_SIZE, SyncError, timeout
+from daggerml._sync_files import Files, SyncError, timeout
 
 
 ENTRY = b"recorded-calls-v1"
@@ -87,6 +87,9 @@ SUM = b"example.sum@1"
 SCALE_V1 = b"example.scale@1"
 SCALE_V2 = b"example.scale@2"
 MAIN = b"main"
+# Preserve the example's original capacity for every local open. On Windows,
+# a larger writable LMDB map extends data.mdb even with only read transactions.
+MAP_SIZE = 64 << 20
 
 
 class _ScaleRequest(NamedTuple):
@@ -158,7 +161,7 @@ class _IntentReuseTable(NamedTuple):
 
 @contextmanager
 def _repository(path, *, create):
-    repo = core.repo_open(path, create)
+    repo = core.repo_open(path, create, MAP_SIZE)
     try:
         yield repo
     finally:
