@@ -3,8 +3,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import warnings
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from packaging_audit import audit_wheel
 
@@ -44,7 +45,13 @@ class WheelAuditTests(unittest.TestCase):
     def audit(self, contents, kind="core"):
         with ZipFile(self.path, "w") as wheel:
             for name, content in contents.items():
-                wheel.writestr(name, content)
+                # String names are normalized by ZipInfo.__init__ on Windows.
+                # Preserve the deliberately malformed spelling in negative cases.
+                member = ZipInfo()
+                member.filename = member.orig_filename = name
+                wheel.writestr(member, content)
+        with ZipFile(self.path) as wheel:
+            self.assertEqual([member.orig_filename for member in wheel.infolist()], list(contents))
         return audit_wheel(self.path, kind)
 
     def test_core_native_so_and_pyd(self):
@@ -190,12 +197,22 @@ class WheelAuditTests(unittest.TestCase):
 
     def test_unsafe_paths_rejected(self):
         for name in ("../outside.py", "/absolute.py", "daggerml/../outside.py",
-                     "daggerml\\test.py", "C:/outside.py", "daggerml//cli.py"):
+                     "daggerml\\test.py", "C:/outside.py", "daggerml//cli.py",
+                     "daggerml/new_runtime.py\0hidden"):
             with self.subTest(name=name):
                 contents = members()
                 contents[name] = "bad"
                 with self.assertRaisesRegex(ValueError, "unsafe wheel"):
                     self.audit(contents)
+
+    def test_raw_backslash_name_rejected_under_windows_normalization(self):
+        contents = members()
+        contents["daggerml\\otherwise_valid_module.py"] = "# malformed path\n"
+        # Exercise the Windows zipfile normalization branch on Unix too. The
+        # normalized name is an allowed module: only its raw spelling is unsafe.
+        with patch("zipfile.os.sep", "\\"):
+            with self.assertRaisesRegex(ValueError, "unsafe wheel archive member"):
+                self.audit(contents)
 
     def test_duplicate_archive_member_rejected(self):
         self.audit(members())
