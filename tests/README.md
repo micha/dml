@@ -92,13 +92,16 @@ Checks run outside the checkout with `PYTHONPATH` unset:
 - Build both wheels and audit ZIP metadata/payload with
   [`packaging_audit.py`](packaging_audit.py): core has **no `Requires-Dist`
   headers**, its `dml` entry point and native extension, and no headers, static
-  libraries or tests; adapter declares bounded Boto3, not daggerml, and includes
+  libraries, tests or former `_incremental_s3` bridge; adapter declares bounded
+  Boto3, not daggerml, and includes
   its module and console entry point. `wheel-audit-controls` in the Quint Meson
   gate runs [`test_check_packaging.py`](test_check_packaging.py) with synthetic
   positive/negative wheels, including marked dependencies and payload leaks.
-- Venv A installs only the core wheel with `--no-deps`; imports must originate
-  there, Boto3 must be absent, and installed `dml --json version` must match
-  canonical installed package/library versions.
+- Venv A installs only the core wheel with `--no-deps`; current incremental and
+  retained legacy command modules (including full sync's private `_sync_s3`)
+  must import from that venv without Boto3. Boto3 and `daggerml._incremental_s3`
+  must be absent, and installed `dml --json version` must match canonical
+  installed package/library versions.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the
   installed executable rejects arguments, bad handshakes and invalid targets,
@@ -581,6 +584,12 @@ interrupted upload and publication, exact historical acknowledgment, corruption
 and tracking without a local head change. Run with `scripts/check.sh --quint`,
 or `meson test -C build/core-check-quint --print-errorlogs s3-remote`.
 
+`legacy-s3-sdk-diagnostics` separately runs [`test_s3_sdk.py`](test_s3_sdk.py)
+without an installed SDK or AWS access. Import and service-model fixtures check
+`sdk_unavailable`, `sdk_incompatible` and the compatible client path. Both failure
+diagnostics name the explicit `boto3>=1.35.69,<2` requirement, not a removed extra.
+This focused presentation check does not replace real-SDK loopback coverage.
+
 The [design model](../spec/s3_remote_design.qnt) checks finite publication
 interleavings separately. With Java available, run
 `quint verify spec/s3_remote_design.qnt --backend=tlc --search-observations`.
@@ -683,7 +692,10 @@ The separate [incremental contract](../docs/spec-next/incremental-sync.md) adds:
   old/other-head/historical-manifest no-repair, bounded final candidate/old-piece
   rechecks with a three-item batch limit, late missing/checksum/size faults despite
   warm caches, stale/checksum/CAS/lost-ACK cases, and damaged selected source
-  rejected despite complete native receiver reuse.
+  rejected despite complete native receiver reuse. Its 22 Quint scenarios use
+  [`incremental_s3_bridge.py`](incremental_s3_bridge.py), the test-only
+  embedded-client bridge to the installed `ObjectStoreEndpoint`. The bridge is
+  not part of either wheel; production S3 sessions use `dml-remote-s3`.
 
 The native single-C-call and boundary suites listed above cover the bounded
 record exporter and isolated profile-3 receipts. Quint judges replay observations;

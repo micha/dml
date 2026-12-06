@@ -137,6 +137,14 @@ class WheelAuditTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "development/test file"):
                     self.audit(contents)
 
+    def test_removed_incremental_s3_bridge_rejected(self):
+        for name in ("_incremental_s3", "incremental_s3_bridge"):
+            with self.subTest(name=name):
+                contents = members()
+                contents[f"daggerml/{name}.py"] = "# test-only bridge must not ship\n"
+                with self.assertRaisesRegex(ValueError, "test-only incremental S3 bridge"):
+                    self.audit(contents)
+
     def test_unexpected_runtime_payload_rejected(self):
         for leak in ("boto3/__init__.py", "daggerml/nested/runtime.py",
                      "daggerml-0.1.0.data/scripts/dml-remote-testcas"):

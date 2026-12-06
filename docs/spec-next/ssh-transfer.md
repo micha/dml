@@ -6,7 +6,11 @@ This document owns `python -m daggerml.ssh_transfer`, deployment of its
 restricted OpenSSH endpoint, and the request and reply framing.
 [Commit transfer](transfer.md) owns the binary bundle and repository receive rules;
 [tracked scale handoff](recorded-scale-transfer.md) owns exact request and
-result selection and local publication.
+result selection and local publication. This command is frozen transitional
+compatibility under the
+[entry-point lifecycle policy](README.md#transfer-entry-points-and-compatibility).
+New incremental SSH workflows use [`dml`](cli.md) or
+[`daggerml.incremental_sync`](incremental-sync.md), a separate wire profile.
 
 ## Commands
 

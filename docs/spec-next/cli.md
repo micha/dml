@@ -8,8 +8,9 @@ This document owns the unified CLI's command syntax, selection, output and exit
 contract. [Repositories](repository.md), [Python](python.md),
 [incremental sync](incremental-sync.md) and [remote adapters](remote-adapters.md)
 own native invariants, decoders, saved-state/transport semantics and executable
-protocols. The older `python -m daggerml.{ssh_transfer,s3_transfer,full_sync,incremental_sync}`
-entry points remain installed and unchanged.
+protocols. The `python -m daggerml.incremental_sync` entry point remains available;
+older `ssh_transfer`, `s3_transfer` and `full_sync` module commands are retained
+under the [compatibility policy](README.md#transfer-entry-points-and-compatibility).
 
 Normative sections describe implemented behavior. Examples are informative.
 

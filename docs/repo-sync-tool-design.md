@@ -1,11 +1,16 @@
 # Repository and Sync Tool Design
 
+Status: all four delivery slices implemented; retained as an informative design
+and delivery record. The standalone adapter conformance suite and installed wheel
+CI checks are also implemented.
+
 ## Authority boundary
 
-This document is an **informative pre-implementation design plan** for completing
-DML's local repository tooling, named remotes, executable remote-adapter seam,
-and unified `dml` CLI. It does not define implemented behavior or modify current
-contracts.
+This document records the design for DML's local repository tooling, named
+remotes, executable remote-adapter seam, and unified `dml` CLI. It does not define
+implemented behavior or modify current contracts. Architectural descriptions
+below record the delivered direction; the linked as-built contracts own exact
+syntax, bounds and lifecycle behavior.
 
 - As-built storage, transfer, and Python contracts live in
   [docs/spec-next/README.md](spec-next/README.md).
@@ -14,7 +19,7 @@ contracts.
 
 ## Goals and constraints
 
-1. **Zero third-party dependencies in `daggerml`.** The Python package MUST remain
+1. **Zero third-party dependencies in `daggerml`.** The Python package remains
    C11 core + CPython stdlib only so transport SDKs (`boto3`, HTTP/cloud clients)
    never conflict with a research environment's pinned dependencies.
 2. **Core owns repository invariants.** Atomic ref and metadata transitions,
@@ -24,7 +29,7 @@ contracts.
 3. **Explicit guards everywhere.** Keep explicit expected tips, no silent retries
    on `outcome_unknown`, no head moves on `fetch`, and no silent mixing of
    tracking history when a remote is retargeted.
-4. **Incremental, verifiable delivery.** Ship in four independent vertical slices,
+4. **Incremental, verifiable delivery.** Delivered in four independent vertical slices,
    using Quint/TLC for stateful ordering/atomicity designs and `scripts/check.sh --quint`
    plus native tests for implementation replay.
 
@@ -32,8 +37,8 @@ contracts.
 
 ### 1. Local repository primitives (C core + `daggerml.core`)
 
-Extend `include/dml/repo.h` and `python/dml_core.c` with the local inspection and
-pruning operations currently missing:
+`include/dml/repo.h` and `python/dml_core.c` provide local inspection and
+pruning operations:
 
 - Read-only enumeration of local heads (`refs/heads/*`) and tracking refs
   (`refs/remotes/<remote>/<name>`) in deterministic key order.
@@ -46,8 +51,8 @@ pruning operations currently missing:
 
 ### 2. Named remotes in LMDB (`meta/remotes/<name>`)
 
-Store repository-local remote definitions inside LMDB under a dedicated metadata
-key family `meta/remotes/<name>`, following the same rules as `meta/push-receipts/`:
+Repository-local remote definitions are stored inside LMDB under the dedicated
+metadata key family `meta/remotes/<name>`, following the same rules as `meta/push-receipts/`:
 
 - `<name>` satisfies `dml_name_validate()` and selects both the saved endpoint
   and the `refs/remotes/<name>/*` tracking namespace.
@@ -70,11 +75,11 @@ key family `meta/remotes/<name>`, following the same rules as `meta/push-receipt
 
 ### 3. Two-mode executable remote adapters (`$PATH` discovery)
 
-Keep `filesystem` (in-process `LocalEndpoint`) and `ssh` (stdlib OpenSSH client
-speaking `dml-incremental-sync-v1`) built in with zero third-party Python
+`filesystem` (in-process `LocalEndpoint`) and `ssh` (stdlib OpenSSH client
+speaking `dml-incremental-sync-v1`) are built in with zero third-party Python
 dependencies.
 
-Resolve all other backends on `$PATH` as `dml-remote-<backend>`, where `<backend>`
+All other backends resolve on `$PATH` as `dml-remote-<backend>`, where `<backend>`
 strictly satisfies `dml_name_validate()` (ASCII alphanumerics and `._-`, no path
 separators). Each sync session spawns **one long-lived adapter process** speaking
 newline-delimited JSON messages + raw binary payload bytes over stdin/stdout
@@ -99,7 +104,7 @@ runtime_options}`, and the adapter validates them and declares one of **two mode
   and `close`.
 
 For `cas-store` adapters, `daggerml` runs one shared **`ObjectStoreEndpoint`**
-(extracted from `python/daggerml/_incremental_s3.py`) that owns all preflight
+(in `python/daggerml/_object_store.py`) that owns all preflight
 checks, manifest validation, scratch-LMDB closure and fast-forward verification,
 receipt handling, and lost-CAS recovery.
 
@@ -109,8 +114,8 @@ sequential streaming `put`/`get`.
 
 ### 4. Unified `dml` CLI
 
-Expose an installed `dml` console script (`[project.scripts]` in `pyproject.toml`)
-combining local repository administration and named-remote sync over the
+The installed `dml` console script (`[project.scripts]` in `pyproject.toml`)
+combines local repository administration and named-remote sync over the
 incremental-sync engine:
 
 - **Local repository:** `init`, `check`, `gc`, `heads`, `tracking`,
@@ -119,31 +124,43 @@ incremental-sync engine:
   supported by the backend), `prepare`, `push`, `fetch`, `resume`, `lookup`,
   `serve`.
 
-Existing `python -m daggerml.{ssh_transfer,s3_transfer,full_sync,incremental_sync}`
-modules remain available during the transition. Once `dml-remote-s3` is in place,
-the `s3 = ["boto3"]` optional dependency can be removed from `daggerml`'s
-`pyproject.toml`.
+The `python -m daggerml.incremental_sync` entry point remains available. Older
+`ssh_transfer`, `s3_transfer` and `full_sync` commands follow the
+[compatibility policy](spec-next/README.md#transfer-entry-points-and-compatibility).
+The `s3 = ["boto3"]` optional dependency has already been removed from
+`daggerml`'s `pyproject.toml`; only the separately packaged `dml-remote-s3`
+declares Boto3. Legacy S3 commands need an explicit Boto3 installation in their
+own environment. The former private `_incremental_s3` embedded-client bridge is
+not shipped; replay keeps that bridge under `tests/`.
 
 ## Delivery slices
 
+All slices below are implemented; these summaries describe the delivered scope,
+not a remaining task list. Current contracts are
+[local repositories](spec-next/repository.md), [Python bindings](spec-next/python.md),
+[remote adapters](spec-next/remote-adapters.md) and [the CLI](spec-next/cli.md).
+The [validation policy](validation-policy.md) owns the current gates, including
+installed wheel checks; historical design/model checks are not substitutes.
+
 1. **Slice 1 — Core repository inspection and pruning primitives.**
-   Add C + Python head/tracking enumeration, guarded tracking-ref deletion, and
+   Added C + Python head/tracking enumeration, guarded tracking-ref deletion,
    Python exposure of `txn_check_integrity`, `repo_schema`, `uri_canonicalize`,
    and remaining datum kinds. No new LMDB key families.
 2. **Slice 2 — LMDB-stored named remotes.**
-   Add `meta/remotes/<name>` C + Python APIs, integrity/GC handling, atomic
+   Added `meta/remotes/<name>` C + Python APIs, integrity/GC handling, atomic
    tracking-ref guards on remove/retarget, and `docs/lmdb-entity-diagram.html`
-   updates. Model remove/retarget/tracking-ref interleavings in Quint/TLC first.
+   updates. Finite remove/retarget/tracking-ref interleavings were modeled in
+   Quint/TLC before implementation.
 3. **Slice 3 — Executable remote-adapter protocol and `ObjectStoreEndpoint`.**
-   Extract `ObjectStoreEndpoint`, implement the two-mode stdin/stdout subprocess
-   driver (`dml-remote-<backend>`) with `head_batch`/`has_batch`, port S3 to a
-   standalone `dml-remote-s3` adapter, and ship a reusable adapter conformance
-   suite. Model `cas-store` / `repository` crash & `outcome_unknown` paths in
-   Quint/TLC.
+   Extracted `ObjectStoreEndpoint`, implemented the two-mode stdin/stdout
+   subprocess driver (`dml-remote-<backend>`) with `head_batch`/`has_batch`, and
+   ported S3 to standalone `dml-remote-s3`. A reusable black-box adapter
+   conformance suite followed. Finite `cas-store` / `repository` crash and
+   `outcome_unknown` paths were modeled in Quint/TLC.
 4. **Slice 4 — Unified `dml` CLI.**
-   Add the `dml` console entry point for local repository ops, named remotes,
-   inspection, and incremental sync, validated by Quint/process replay against an
-   installed wheel.
+   Added the `dml` console entry point for local repository ops, named remotes,
+   inspection and incremental sync, with Quint/process replay against an
+   installed wheel and dedicated cross-platform wheel CI checks.
 
 ## Out of scope
 

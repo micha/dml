@@ -35,7 +35,21 @@ a promise of a new core function or signature.
 
 ## Remote push and fetch
 
-**Status:** Filesystem, restricted SSH, and direct AWS S3 slices are implemented.
-See the [bundle contract](spec-next/transfer.md), [SSH contract](spec-next/ssh-transfer.md),
-[S3 contract](spec-next/s3-transfer.md), and [remote push and fetch epic](epics/remote-push-fetch.md)
-for scope and evidence.
+**Status:** Implemented: bundle transfer over filesystem/restricted SSH/direct
+AWS S3, [resumable full sync](spec-next/full-sync.md),
+[typed incremental sync](spec-next/incremental-sync.md),
+[LMDB named remotes](spec-next/repository.md#named-remotes),
+[two-mode executable adapters](spec-next/remote-adapters.md), and the
+[unified `dml` CLI](spec-next/cli.md). Incremental S3 uses the separately packaged
+`dml-remote-s3`; `daggerml` has no third-party runtime dependencies or S3 extra.
+The older bundle and M1 commands are frozen transitional compatibility under the
+[entry-point lifecycle policy](spec-next/README.md#transfer-entry-points-and-compatibility).
+
+Still deferred: additional remote adapters; remote/CAS GC and external staging
+cleanup; receipt expiry/pruning; remote ref deletion, force push, atomic multi-ref
+updates and automatic pull/merge; and the historical execution-snapshot protocol.
+These are not part of the completed tooling slices in the
+[repository/sync delivery record](repo-sync-tool-design.md#delivery-slices).
+The [remote push and fetch epic](epics/remote-push-fetch.md) records the earlier
+bundle scope and evidence, not the complete current interface. The
+[as-built ownership map](spec-next/README.md#concept-ownership) owns current contracts.

@@ -7,7 +7,11 @@ S3 repository layout, and its publication and recovery contract.
 [Commit transfer](transfer.md) owns DMLB, validation, and local guarded
 tracking receive and apply. [Repository and transactions](repository.md)
 owns local LMDB state. S3 metadata and bundles are not LMDB records or native
-push receipts.
+push receipts. This is a frozen transitional compatibility command; see the
+[entry-point lifecycle policy](README.md#transfer-entry-points-and-compatibility)
+for retained modules and removal/migration decisions. New incremental S3
+workflows use the [standalone adapter](remote-adapters.md#standalone-aws-s3-adapter),
+not this command's DMLB layout.
 
 ## Remote and layout
 
@@ -135,11 +139,11 @@ conditional conflict rejects that submission, not prior attempts.
   Incremental sync instead uses the separately installed
   [dml-remote-s3 adapter](remote-adapters.md#standalone-aws-s3-adapter).
   The legacy command uses Boto3's ordinary AWS credential provider chain
-  (an AWS profile or workload role, for example). Its unchanged missing-SDK
-  diagnostic still names the removed `daggerml[s3]` extra: install Boto3 in that
-  legacy command's environment instead (an adapter's separate environment does
-  not supply it). Do not put credentials in
-  the repository or intent. Use the correct AWS region and normal TLS trust;
+  (an AWS profile or workload role, for example). Missing or incompatible SDKs
+  report `S3 SDK (install boto3>=1.35.69,<2)` with status `sdk_unavailable` or
+  `sdk_incompatible`, respectively. Install Boto3 in that legacy command's
+  environment; an adapter's separate environment does not supply it. Do not put
+  credentials in the repository or intent. Use the correct AWS region and normal TLS trust;
   S3 endpoint URL overrides and region redirect retries are not supported.
   The client uses a single SDK attempt per request, 10-second connect and
   120-second socket read timeouts, not an overall workflow deadline.

@@ -158,7 +158,7 @@ def _aws_client(region):
         import boto3
         from botocore.config import Config
     except ImportError as error:
-        raise S3Error("sdk_unavailable", "S3 SDK (install daggerml[s3])") from error
+        raise S3Error("sdk_unavailable", "S3 SDK (install boto3>=1.35.69,<2)") from error
     try:
         client = boto3.client("s3", region_name=region, config=Config(
             retries={"mode": "standard", "total_max_attempts": 1}, connect_timeout=10, read_timeout=120,
@@ -168,7 +168,7 @@ def _aws_client(region):
     except Exception as error:
         raise S3Error("client_setup_error", "S3 SDK") from error
     if not {"IfMatch", "IfNoneMatch", "ChecksumSHA256"}.issubset(put.input_shape.members):
-        raise S3Error("sdk_incompatible", "S3 SDK (install daggerml[s3])")
+        raise S3Error("sdk_incompatible", "S3 SDK (install boto3>=1.35.69,<2)")
     return client
 
 

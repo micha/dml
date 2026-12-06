@@ -10,6 +10,10 @@ owns native DMLL validation/publication and its receipt profile;
 Legacy DMLB, filesystem, SSH and S3 commands/profiles remain unchanged.
 The separate [incremental profile](incremental-sync.md) owns cross-snapshot
 missing-record negotiation; it does not alter this M1 exact-stream contract.
+This application is frozen transitional compatibility under the
+[entry-point lifecycle policy](README.md#transfer-entry-points-and-compatibility).
+Its private `_sync_s3` implementation remains installed; new incremental S3
+workflows use the [executable adapter](remote-adapters.md#standalone-aws-s3-adapter).
 
 ## Selection and publication
 
