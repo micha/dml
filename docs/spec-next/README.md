@@ -2,9 +2,10 @@
 
 ## Authority boundary
 
-This document owns navigation and the implemented scope. The technical contracts
-belong to the documents below. [Agreed design direction](../design-decisions.md)
-and the [historical draft](../spec/overview.md) do not define implemented behavior.
+This document owns navigation, the implemented scope, and transfer entry-point
+compatibility policy. The technical contracts belong to the documents below.
+[Agreed design direction](../design-decisions.md) and the
+[historical draft](../spec/overview.md) do not define implemented behavior.
 
 ## Concept ownership
 
@@ -18,6 +19,7 @@ and the [historical draft](../spec/overview.md) do not define implemented behavi
 | Incremental typed inventory, cross-snapshot/native record reuse, missing-record transport and S3 publication preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable two-mode remote adapters, subprocess lifecycle, shared CAS-store validator and standalone S3 IO adapter | [Remote adapters](remote-adapters.md) |
 | Unified installed `dml` commands, explicit local/named-remote selection, output schemas and exit status | [Unified CLI](cli.md) |
+| Current and retained transfer entry points, private S3 helpers and removal/migration policy | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
 | Authenticated one-ref SSH exchange and restricted endpoint deployment | [SSH push and fetch](ssh-transfer.md) |
 | Direct AWS S3 repository layout, guarded exchange, and receipt recovery | [Direct S3 push and fetch](s3-transfer.md) |
 | Exact scale request and result handoff, offline tracked publication, and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
@@ -73,6 +75,30 @@ using ordinary DAGs; this does not add native node types or a general evaluator.
 The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 contains the earlier application layers and validation evidence. It does not extend
 this branch's implemented scope or establish current test coverage.
+
+## Transfer entry points and compatibility
+
+New repository workflows use the [unified `dml` CLI](cli.md) or
+[`daggerml.incremental_sync`](incremental-sync.md). Incremental S3 resolves the
+separately installed [`dml-remote-s3` adapter](remote-adapters.md#standalone-aws-s3-adapter);
+`daggerml` itself declares no third-party runtime dependencies.
+
+| Entry point or module | Status and boundary |
+| --- | --- |
+| `dml`, `daggerml.incremental_sync`, executable remote adapters | Current interface for new incremental-sync workflows. |
+| `daggerml.ssh_transfer`, `daggerml.s3_transfer` | Installed, frozen transitional compatibility commands for the separate DMLB protocols. |
+| `daggerml.full_sync` | Installed, frozen transitional compatibility command for the separate M1 exact-stream protocol. |
+| `daggerml._sync_s3` | Retained private implementation of full-sync S3, not a public entry point. |
+| Former `daggerml._incremental_s3` | Not installed or supported as an API; its embedded-client bridge exists only under `tests/` for replay. |
+
+Frozen paths receive correctness and security fixes, not new transport features.
+Any removal or migration of the retained compatibility paths must be a deliberate,
+documented pre-`v1.0.0` decision with migration guidance. This cleanup sets no
+removal date and does not silently migrate saved state, wire profiles, receipt
+identities or remote layouts. Installing `dml-remote-s3` does not make its SDK
+available in a separate legacy command's environment: legacy S3 commands need
+Boto3 installed alongside `daggerml`, as specified by the
+[direct S3 deployment contract](s3-transfer.md#deployment-and-limits).
 
 ## Development policy
 

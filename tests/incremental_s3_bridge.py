@@ -1,16 +1,16 @@
-"""Compatibility S3 endpoint for embedded/mock clients; CLI uses dml-remote-s3.
+"""Test-only S3 fixture bridge for incremental-sync Quint observations.
 
-All repository validation lives in ObjectStoreEndpoint. This private shim keeps
-existing client-based consumers working without making boto3 a core dependency.
+All repository validation lives in the installed ObjectStoreEndpoint. This
+client-based bridge is not packaged; production S3 uses dml-remote-s3.
 """
 
 from base64 import b64encode
 from contextlib import closing
 import hashlib
 
-from . import s3_transfer as legacy
-from ._object_store import ObjectStoreEndpoint, METADATA_MAX
-from ._sync_files import MANIFEST_MAX, SyncError, copy_bytes, encoded, require
+from daggerml import s3_transfer as legacy
+from daggerml._object_store import ObjectStoreEndpoint, METADATA_MAX
+from daggerml._sync_files import SyncError, copy_bytes, encoded, require
 
 
 def _field(response, section, key):
@@ -119,7 +119,7 @@ class _S3Store:
 
 class S3Endpoint(ObjectStoreEndpoint):
     def __init__(self, bucket, prefix, region, map_size, cache=None, _client=None, manifest_cache=None):
-        from .incremental_sync import validate_target
+        from daggerml.incremental_sync import validate_target
         target = validate_target({"backend": "s3", "bucket": bucket, "prefix": prefix, "region": region})
         client = legacy._aws_client(region) if _client is None else _client
         super().__init__(_S3Store(bucket, prefix, region, client), target, map_size, cache, manifest_cache)

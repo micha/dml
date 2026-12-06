@@ -11,7 +11,10 @@ wire protocol, process lifecycle and shared CAS-store validation.
 owns complete DMLL validation, bounded record export and atomic publication;
 [repositories](repository.md) owns native objects, retention and GC.
 [Full sync](full-sync.md) owns the separate, unchanged M1 exact-stream profile.
-Legacy DMLB commands and receipt identities are unchanged.
+Legacy DMLB commands and receipt identities are unchanged; their entry points
+follow the [compatibility policy](README.md#transfer-entry-points-and-compatibility).
+The former private `_incremental_s3` embedded-client bridge is test-only, not an
+installed alternative to executable S3 adapters.
 
 ## Selection, identity and publication
 

@@ -250,6 +250,14 @@ if get_option('quint_tests')
   endif
 
   test(
+    'legacy-s3-sdk-diagnostics', python,
+    args: ['-B', files('tests/test_s3_sdk.py')],
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
+  test(
     'incremental-sync-s3', python,
     args: ['-B', files('tests/run_incremental_s3.py'), quint.full_path(),
            files('spec/incremental_s3_rules.qnt')] + quint_args,

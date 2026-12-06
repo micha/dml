@@ -101,14 +101,14 @@ for name in sys.argv[1].split(','):
     if not path.is_relative_to(root):
         raise RuntimeError(f'{name} imported outside venv: {path}')
     print(json.dumps({'module': name, 'file': str(path), 'venv': str(root)}))
-missing = sys.argv[2]
-try:
-    importlib.import_module(missing)
-except ModuleNotFoundError as error:
-    if error.name != missing:
-        raise
-else:
-    raise RuntimeError(f'{missing} unexpectedly importable')
+for missing in sys.argv[2].split(','):
+    try:
+        importlib.import_module(missing)
+    except ModuleNotFoundError as error:
+        if error.name != missing:
+            raise
+    else:
+        raise RuntimeError(f'{missing} unexpectedly importable')
 if sys.argv[3] == 'core':
     from daggerml import core
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
@@ -165,7 +165,10 @@ def installed_checks(checks, args, wheels):
     checks.run("install-core", [core_python, "-I", "-m", "pip", "install", "--no-deps", wheels["core"]])
     checks.run("install-adapter", [adapter_python, "-I", "-m", "pip", "install", wheels["adapter"]])
     provenance = checks.run("core-provenance", [core_python, "-I", "-c", PROVENANCE,
-                                               "daggerml,daggerml.core", "boto3", "core"])
+                                               "daggerml,daggerml.core,daggerml.ssh_transfer,"
+                                               "daggerml.s3_transfer,daggerml.full_sync,daggerml._sync_s3,"
+                                               "daggerml.incremental_sync,daggerml.remote_adapter",
+                                               "boto3,daggerml._incremental_s3", "core"])
     checks.run("adapter-provenance", [adapter_python, "-I", "-c", PROVENANCE,
                                       "dml_remote_s3,boto3", "daggerml", "adapter"])
     dml = checks.script(core_python, "dml")
