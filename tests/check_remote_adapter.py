@@ -21,6 +21,9 @@ import time
 import traceback
 
 PROTOCOL = "dml-remote-adapter-v1"
+JSON_MAX = 4096
+BATCH_JSON_MAX = 64 << 10
+HEADS_JSON_MAX = 10 << 20
 EMPTY = {"profile": "dml-incremental-sync-v1", "inventory_scope": "typed-sha256",
          "version": 1, "heads": {}, "receipts": {}}
 BINARY = b'\n\r\x00{"ok":"not a frame"}\n' + bytes(range(128, 256)) + bytes(range(128))
@@ -94,15 +97,16 @@ class Wire:
 
     def call(self, op, payload=None, **fields):
         frame = encode({"op": op, **fields})
-        limit = 65536 if op in ("has_batch", "head_batch") else 4096
+        limit = BATCH_JSON_MAX if op in ("has_batch", "head_batch") else JSON_MAX
         check(len(frame) <= limit, "test request exceeds frame bound")
         self.process.stdin.write(frame + b"\n")
         if payload is not None:
             for start in range(0, len(payload), 65536):
                 self.process.stdin.write(payload[start:start + 65536])
         self.process.stdin.flush()
-        line = self.process.stdout.readline(limit + 2)
-        check(line.endswith(b"\n") and len(line) <= limit + 1, "truncated/oversized reply")
+        reply_limit = HEADS_JSON_MAX if op == "list_heads" else limit
+        line = self.process.stdout.readline(reply_limit + 2)
+        check(line.endswith(b"\n") and len(line) <= reply_limit + 1, "truncated/oversized reply")
         value = decode(line[:-1])
         equal(line[:-1].decode("ascii"), encode(value).decode("ascii"), "noncanonical reply")
         check(isinstance(value, dict), "reply is not an object")

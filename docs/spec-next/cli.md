@@ -179,6 +179,11 @@ that same name as fetch's tracking namespace. No command accepts an ad hoc sync
 endpoint. `tip` observes one head, not a reservation. `ls-remote` requests
 `list_heads` through filesystem, restricted SSH, repository or CAS adapters;
 unsupported enumeration returns `unsupported_profile`, never guessed heads.
+SSH and repository-adapter head-list replies have a 10-MiB wire bound; a server
+whose complete list exceeds it reports `invalid_bounds` after clean completion.
+CAS adapters retain their separate 1-MiB `metadata.json` bound. See the owning
+[incremental SSH](incremental-sync.md#filesystem-and-restricted-ssh-layout) and
+[adapter framing](remote-adapters.md#framing-and-lifecycle-normative) contracts.
 
 Prepare captures the explicit immutable local source offline into a **new** state
 directory and seals the endpoint, selection, destination guard and operation ID.

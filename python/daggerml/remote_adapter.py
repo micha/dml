@@ -20,6 +20,7 @@ JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
 BATCH_MAX = 256
 METADATA_MAX = 1 << 20
+HEADS_JSON_MAX = 10 << 20
 from .ssh_transfer import _CORE_FAILURES
 _ERRORS = {value.decode("ascii") for value in _CORE_FAILURES} | {
     "unsupported_profile", "protocol_error", "transport_error", "outcome_unknown",
@@ -156,7 +157,8 @@ class AdapterSession:
         self.process.stdin.flush()
 
     def _reply(self, operation):
-        limit = BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
+        limit = (HEADS_JSON_MAX if operation == "list_heads" else
+                 BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX)
         line = self.process.stdout.readline(limit + 2)
         require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
         value = decoded(line[:-1])

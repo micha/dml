@@ -89,7 +89,8 @@ def observe(backend, mode, directory):
         return path, manifest, intent
 
     def endpoint(options=None):
-        return transport.open_adapter(backend, {"directory": str(remote)}, options or {}, 10, app.MAP_SIZE)
+        timeout = 60 if mode.startswith("list-heads") else 10
+        return transport.open_adapter(backend, {"directory": str(remote)}, options or {}, timeout, app.MAP_SIZE)
 
     initial, _, _ = state("initial", "base", None, "initial")
     setup, _ = invoke(lambda: app.resume(initial, args))
@@ -97,6 +98,16 @@ def observe(backend, mode, directory):
     paused = "unobserved"
     status, result, recovery, collision = "unobserved", None, "unobserved", "unobserved"
     tracking, head, listed, ordered = "not_found", "unobserved", [], True
+    listed_count, listed_bytes, listed_exact = 0, 0, True
+    expected_heads = {}
+    if mode in ("list-heads-large", "list-heads-invalid-bounds", "list-heads-over-limit"):
+        saved = json.loads((remote / "state.json").read_bytes())
+        pointer = saved["heads"]["review"]
+        count = 8192 if mode == "list-heads-large" else 65536
+        # Insert in reverse order so exact sorted output is independently tested.
+        saved["heads"].update({f"head-{index:05}" + "x" * 118: pointer for index in reversed(range(count))})
+        (remote / "state.json").write_bytes(transport._encoded(saved))
+        expected_heads = dict(sorted((name, value["root"]) for name, value in saved["heads"].items()))
     before_native = file_hash(local / "data.mdb", 1 << 40)[0]
     before = snapshot(remote)
     start = len(trace(remote))
@@ -111,7 +122,7 @@ def observe(backend, mode, directory):
         return process
 
     fault = mode.removeprefix("fetch-") if mode.startswith("fetch-") else mode
-    if mode not in ("workflow", "fallback", "list-heads", "list-heads-unsupported", "batch-bound", "batch-order", "receipt", "missing-executable", "invalid-backend", "invalid-options"):
+    if mode not in ("workflow", "fallback", "list-heads", "list-heads-large", "list-heads-invalid-bounds", "list-heads-unsupported", "batch-bound", "batch-order", "receipt", "missing-executable", "invalid-backend", "invalid-options"):
         options["fault"] = fault
     if mode == "fallback":
         options["batch"] = False
@@ -166,11 +177,17 @@ def observe(backend, mode, directory):
                 "local_repository": str(local), "remote_label": "upstream"})
             status, result = invoke(lambda: app.resume(fetched, args))
             lookup_trace = []
-        elif mode in ("list-heads", "list-heads-unsupported"):
+        elif mode.startswith("list-heads"):
             def listing():
-                nonlocal listed
+                nonlocal listed, listed_count, listed_bytes, listed_exact
                 with endpoint(options) as remote_endpoint:
-                    listed = [f"{name}:{aliases.get(value, value)}" for name, value in remote_endpoint.list_heads().items()]
+                    result = remote_endpoint.list_heads()
+                    if mode == "list-heads-large":
+                        listed_count = len(result)
+                        listed_bytes = len(transport._encoded({"ok": result}))
+                        listed_exact = (result == expected_heads and list(result) == list(expected_heads))
+                    else:
+                        listed = [f"{name}:{aliases.get(value, value)}" for name, value in result.items()]
             status, _ = invoke(listing)
             lookup_trace = []
         elif mode == "batch-order":
@@ -265,7 +282,9 @@ def observe(backend, mode, directory):
                               and not any(process_alive(row["pid"]) for row in trace(remote)),
             "runtimeNotSaved": b"runtime_options" not in durable and b'"fault"' not in durable
                                and b"temporary-secret" not in durable and b"different-secret" not in durable,
-            "listed": listed, "integrity": integrity}
+            "listed": listed, "listedCount": listed_count, "listedBytes": listed_bytes,
+            "sourceHeadsBytes": len(transport._encoded({"ok": expected_heads})) if expected_heads else 0,
+            "listedExact": listed_exact, "integrity": integrity}
 
 
 @contextmanager

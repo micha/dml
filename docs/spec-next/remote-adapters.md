@@ -41,9 +41,12 @@ child; failures MUST NOT trigger automatic publication retries.
 Requests are canonical sorted-key compact ASCII JSON objects followed by `\n`.
 Replies are exactly `{"ok":VALUE}` or `{"error":STATUS}`. Duplicate members,
 noncanonical encodings, unknown statuses/fields, stdout noise, overlong headers,
-truncation and unexpected process exits reject. Single-operation headers are at
-most 4096 bytes (excluding newline); `has_batch`/`head_batch` headers and replies
-are at most 64 KiB. Payloads are **exactly** the declared raw binary length,
+truncation and unexpected process exits reject. All request headers and replies
+are at most 4096 bytes (excluding newline), with only these exceptions:
+`has_batch`/`head_batch` requests and replies are at most 64 KiB, and `list_heads`
+replies are at most 10 MiB. A `list_heads` request retains the 4096-byte bound.
+An overlong wire reply is a transport failure, not a framed rejection.
+Payloads are **exactly** the declared raw binary length,
 without delimiters; embedded newline/JSON/NUL bytes have no framing meaning.
 Payload transfers use at most 64-KiB copy blocks; whole manifests are not buffered.
 
@@ -102,6 +105,10 @@ Digest/ID checks and complete downloaded SHA-256 verification remain independent
 in the driver. `has_batch` uses at most `min(batch_max,256)` items, with exact
 reply count/type/order. Missing optional batching falls back to scalar `has`;
 missing `list_heads` reports `unsupported_profile`, never inferred heads.
+The complete encoded `{"ok":HEADS}` envelope MUST fit the 10-MiB reply bound.
+This is separate from CAS-store `metadata.json`'s unchanged 1-MiB bound.
+If it cannot, the adapter MUST reply `{"error":"invalid_bounds"}` and support
+clean close; only after clean close is this rejection authoritative.
 
 ## CAS-store mode
 

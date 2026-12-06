@@ -1,7 +1,7 @@
 """Negative controls: the public black-box runner must reject broken adapters."""
 import argparse
 from contextlib import contextmanager, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -83,10 +83,53 @@ def final_cleanup_failure():
     print("final cleanup failure cannot report success: passed")
 
 
+def wire_frame_bounds():
+    """The independent checker must not share the client's old scalar limit."""
+    maximum = 10 << 20
+    class BoundedInput(BytesIO):
+        def readline(self, size=-1):
+            self.read_bound = size
+            return super().readline(size)
+    def wire(reply):
+        result = Wire.__new__(Wire)
+        result.process = SimpleNamespace(stdin=BytesIO(), stdout=BoundedInput(reply))
+        return result
+    heads = {f"head-{index:05}" + "x" * 118: "a" * 32 for index in range(8192)}
+    frame = checker.encode({"ok": heads})
+    assert (1 << 20) < len(frame) <= maximum
+    session = wire(frame + b"\n")
+    assert session.call("list_heads") == heads
+    assert session.process.stdout.read_bound == maximum + 2
+    # The frame limit excludes LF, including its exact upper boundary.
+    frame = checker.encode({"ok": "x" * (maximum - len(checker.encode({"ok": ""})))})
+    assert len(frame) == maximum
+    assert len(wire(frame + b"\n").call("list_heads")) > (1 << 20)
+    for operation, frame in (("list_heads", frame + b" "),
+                             ("capabilities", checker.encode({"ok": "x" * 4096})),
+                             ("has_batch", checker.encode({"ok": "x" * 65536}))):
+        session = wire(frame + b"\n")
+        try:
+            session.call(operation)
+        except AssertionError as error:
+            assert "truncated/oversized reply" in str(error), error
+        else:
+            raise AssertionError(f"accepted over-limit {operation} reply")
+    session = wire(b'{"ok":null}\n')
+    try:
+        session.call("list_heads", padding="x" * 4096)
+    except AssertionError as error:
+        assert "request exceeds frame bound" in str(error), error
+        assert not session.process.stdin.getvalue()
+    else:
+        raise AssertionError("list_heads request inherited its reply bound")
+    print("independent list_heads reply/request bounds: passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--testcas-exe", type=Path, required=True)
     args = parser.parse_args()
+    wire_frame_bounds()
     cleanup_order()
     staged_cleanup_retry()
     final_cleanup_failure()

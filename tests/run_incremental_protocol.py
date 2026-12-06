@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -18,6 +19,115 @@ from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_c
 MODES = ("lying-inventory", "missing-after-probe", "corrupt-after-probe", "typed-row", "thin-native",
          "second-parent", "divergent", "cache-filesystem-fetch",
          "m1-capability", "m1-manifest", "inventory-ack", "inventory-bad-ack", "inventory-truncated", "inventory-nonzero", "ssh-features", "ssh-fallback")
+FRAME_MODES = ("ssh-list-heads-large", "ssh-list-heads-server-overlimit", "ssh-list-heads-wire-overlimit", "scalar-reply-overlimit",
+               "batch-reply-overlimit", "scalar-request-overlimit", "batch-request-overlimit", "heads-request-overlimit")
+
+
+def frame_relay(mode):
+    source, destination = sys.stdin.buffer, sys.stdout.buffer
+    if read_message(source) != {"op": "capabilities", "profile": app.PROFILE}:
+        return 8
+    caps = {**app.capabilities("44" * 32), "features": ["has_batch", "list_heads"], "batch_max": 256}
+    if mode == "scalar-reply-overlimit":
+        value, maximum = caps, 4096
+    else:
+        write_message(destination, {"ok": caps})
+        request = read_message(source, 64 << 10)
+        if mode == "batch-reply-overlimit":
+            if request != {"op": "has_batch", "kind": "pieces", "items": [{"digest": "11" * 32, "size": 1}]}:
+                return 8
+            value, maximum = [False], 64 << 10
+        else:
+            if request != {"op": "list_heads"}:
+                return 8
+            value, maximum = {}, 10 << 20
+    # Deliberately bypass the production writer: valid JSON plus whitespace
+    # exceeds the wire bound by one byte, including its reply envelope.
+    data = encoded({"ok": value})
+    destination.write(data + b" " * (maximum + 1 - len(data)) + b"\n")
+    destination.flush()
+    try:
+        request = read_message(source)
+    except SyncError:
+        return 0
+    if request != {"op": "close"}:
+        return 8
+    write_message(destination, {"ok": None})
+    return 0
+
+
+def heads_repository(path, count):
+    ids, _ = seed(path)
+    # Max-length names make the over-limit fixture practical without changing
+    # native or application name limits. Reverse insertion checks ordering.
+    expected = {f"head-{index:05d}-" + "x" * 117: ids["base"].hex() for index in range(count)}
+    with repo(path) as handle:
+        txn = core.txn_begin(handle, core.TXN_WRITE)
+        try:
+            for name in reversed(expected):
+                core.txn_ref_create(txn, name.encode("ascii"), ids["base"])
+            for name, tip in ids.items():
+                core.txn_ref_delete_expected(txn, name.encode("ascii"), tip)
+            core.txn_commit(txn)
+        finally:
+            core.txn_abort(txn)
+    return expected
+
+
+def observe_frame(mode, directory, scanner):
+    real = mode in ("ssh-list-heads-large", "ssh-list-heads-server-overlimit", "scalar-request-overlimit", "batch-request-overlimit", "heads-request-overlimit")
+    expected, result, batch = {}, {}, []
+    status, clean, reaped = "ok", False, False
+    peer = None
+    path = directory / "repository"
+    script = str(Path(__file__).absolute())
+
+    def inventory():
+        return hashlib.sha256(subprocess.run([scanner, path], check=True, capture_output=True).stdout).hexdigest()
+
+    if real:
+        count = 8000 if mode == "ssh-list-heads-large" else 64000 if mode == "ssh-list-heads-server-overlimit" else 1
+        expected = heads_repository(path, count)
+        before = inventory()
+    try:
+        if mode.endswith("request-overlimit"):
+            if mode == "heads-request-overlimit":
+                request = encoded({"op": "list_heads"})
+                request += b" " * (4097 - len(request))
+            else:
+                request = encoded({"op": "tip", "ref": "x" * 4096} if mode == "scalar-request-overlimit" else
+                                  {"op": "has_batch", "kind": "pieces", "items": [{"digest": "x" * (64 << 10), "size": 1}]})
+            child = subprocess.run([sys.executable, "-B", script, "--serve", str(path)],
+                                   input=encoded({"op": "capabilities", "profile": app.PROFILE}) + b"\n" + request + b"\n",
+                                   capture_output=True, timeout=60)
+            reaped = True
+            replies = [json.loads(line) for line in child.stdout.splitlines()]
+            last = replies[-1] if replies else {}
+            status = last.get("error", "missing-error")
+            clean = child.returncode == 0 and len(replies) == 2 and last == {"error": status, "terminal": True}
+        else:
+            command = (sys.executable, "-B", script, "--serve", str(path)) if real else (
+                sys.executable, "-B", script, "--frame-relay", mode)
+            with SSHEndpoint("fixture", None, 60, ssh_command=command) as peer:
+                app.check_capabilities(peer.capabilities())
+                if mode == "ssh-list-heads-large":
+                    # The valid >4-KiB batch request still fits its 64-KiB bound.
+                    batch = peer.has_batch("pieces", [(f"{index:064x}", 1) for index in range(256)])
+                elif mode == "batch-reply-overlimit":
+                    batch = peer.has_batch("pieces", [("11" * 32, 1)])
+                result = peer.list_heads()
+    except SyncError as error:
+        status = error.status
+    finally:
+        if peer is not None:
+            reaped = peer.process.poll() is not None
+            clean = reaped and peer.process.returncode == 0
+    return {"mode": mode, "status": status, "fixtureBytes": len(encoded({"ok": expected})) if real else 0,
+            "replyBytes": len(encoded({"ok": result})) if result else 0, "headCount": len(result),
+            "headsExact": bool(result) and result == expected,
+            "headsSorted": bool(result) and list(result) == sorted(expected),
+            "batchCount": len(batch), "batchAllAbsent": bool(batch) and all(value is False for value in batch),
+            "clean": clean, "reaped": reaped, "unchanged": not real or before == inventory()}
 
 
 def relay(mode):
@@ -164,6 +274,13 @@ def observe(mode, directory, scanner):
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--relay":
         raise SystemExit(relay(sys.argv[2]))
+    if len(sys.argv) > 2 and sys.argv[1] == "--frame-relay":
+        raise SystemExit(frame_relay(sys.argv[2]))
+    if len(sys.argv) > 2 and sys.argv[1] == "--serve":
+        from daggerml._incremental_ssh import serve
+        os.environ["SSH_ORIGINAL_COMMAND"] = app.COMMAND
+        serve(sys.argv[2], app.MAP_SIZE)
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     add_quint_arguments(parser)
     parser.add_argument("scanner", type=Path)
@@ -176,11 +293,17 @@ def main():
             work = directory / mode
             work.mkdir()
             rows.append(observe(mode, work, args.scanner.absolute()))
-        observations = [{"attempts": rows}]
+        frames = []
+        for mode in FRAME_MODES:
+            work = directory / mode
+            work.mkdir()
+            frames.append(observe_frame(mode, work, args.scanner.absolute()))
+        observations = [{"attempts": rows, "frames": frames}]
         verdict_dir = directory / "verdicts"
         verdict_dir.mkdir()
         verdicts = evaluate(quint_command(args), args.rules.absolute(), verdict_dir, observations)
-        check_verdicts([[{"op": mode, "args": []} for mode in MODES]], observations, verdicts)
+        check_verdicts([[{"op": mode, "args": []} for mode in (*MODES, *FRAME_MODES)]],
+                       [{"attempts": rows + frames}], verdicts)
     print("incremental inventory and protocol boundaries accepted by Quint")
 
 
