@@ -206,6 +206,22 @@ if get_option('quint_tests')
   adapter_testnative = executable('dml-remote-testnative', 'tests/remote_adapter_launcher.c', install: false)
   cli_ssh = executable('cli-ssh', 'tests/cli_ssh_launcher.c', install: false)
   test(
+    'staging-admin-boundaries', python,
+    args: ['-B', files('tests/run_staging_boundaries.py'), quint.full_path(),
+           files('spec/staging_boundary_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'staging-admin-workflow', python,
+    args: ['-B', files('tests/run_staging_workflow.py'), quint.full_path(), lmdb_inventory,
+           files('spec/staging_workflow_rules.qnt'), '--ssh-exe', cli_ssh] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'cli-workflow', python,
     args: ['-B', files('tests/run_cli_workflow.py'), quint.full_path(), lmdb_inventory,
            files('spec/cli_workflow_histories.qnt', 'spec/cli_workflow_rules.qnt'),

@@ -68,6 +68,12 @@ composes guarded ref/remote transactions, decodes local history/objects, and
 resolves named remotes for incremental sync. Resume and read-only lookup use only
 sealed saved state, never current remote definitions; runtime options remain
 external. `dml serve` delegates to the fixed-repository incremental SSH endpoint.
-The CLI adds no native storage keys or general remote execution layer.
+Private stdlib-only `_staging_admin.py` owns [local sidecar inspection and guarded cleanup](spec/incremental-sync.md#external-staging-administration),
+without opening LMDB or reaching caller-owned saved state. It uses no-follow
+filesystem handles, a closed temporary grammar and exact full-inventory tokens;
+quiescence is an operator precondition, not a process lock. Local filesystem fetch
+recovery lives in `LocalEndpoint`, before transfer/publication, and reconstructs
+only the exact saved native selection. No SSH/adapter recovery or cleanup wire
+operation is added. The CLI adds no native storage keys or general remote execution layer.
 The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 preserves the earlier implementations and evidence without defining current behavior.

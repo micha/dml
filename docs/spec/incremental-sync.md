@@ -126,7 +126,9 @@ fetch also verifies availability/hash/size of the selected remote manifest and
 **every** selected frame, including locally reused frames. CAS stores use full-object
 checksum HEAD; filesystem/SSH sources rehash external files. Availability uses
 bounded ordered batches when negotiated, with scalar fallback. Local reuse cannot conceal
-missing/corrupt selected source staging. These are additional linear control
+corrupt selected source staging. Missing built-in filesystem source staging can
+be [reconstructed from native records](#external-staging-administration); missing
+SSH/adapter/CAS source staging still rejects. These are additional linear control
 checks, not unchanged-record body downloads. Later offline inspect/apply uses
 only the published local repository and needs no source or staging.
 Missing native records do not count as availability. Damaged native or completed
@@ -157,8 +159,10 @@ with sufficient capacity. Encoded limits, bounded buffers and virtual map size
 are not constant total RSS guarantees: mapped pages, LMDB spill bookkeeping,
 allocator/SDK state and OS cache are separate. External pieces grow with
 distinct staged/captured records, manifests with captured streams, native LMDB
-with retained objects and receipts. There is no cache expiry, staging cleanup,
-remote GC or automatic unrelated deletion.
+with retained objects and receipts. There is no cache expiry, remote GC or
+automatic unrelated deletion. Explicit local-only
+[external staging administration](#external-staging-administration) is separate
+from native collection/compaction and caller-owned operation state.
 
 ## Filesystem and restricted SSH layout
 
@@ -172,7 +176,127 @@ Both require an initialized native repository. Only this profile uses:
 These immutable files are external staging, not LMDB entities or retention refs.
 Older staging layouts are not queried or migrated.
 
-### Restricted OpenSSH deployment (informative)
+## External staging administration
+
+The local [`staging` commands](cli.md#external-staging-inspection-and-cleanup)
+inspect and optionally remove only the selected repository's
+`.dml-incremental-sync-v1` sidecar. They MUST NOT open LMDB, read/hash/write
+`data.mdb`, inspect/change `lock.mdb`, mutate objects/refs/metadata/receipts, or
+contact a remote. An ordinary `data.mdb` directory entry is checked only as a
+selection marker; this is not repository/schema or graph validation. No schema,
+core API or installed fault-injection state is added.
+
+Caller-owned `--state` directories (sealed intent, binding, captured push payload
+and fetch cache), explicit CAS manifest caches, S3/CAS objects and other staging
+profiles are outside this operation. There is no remote cleanup command or new
+SSH/repository-adapter wire operation. Removing a caller's saved state manually
+can lose the only push capture or the information needed for ambiguous-outcome
+lookup; sidecar cleanup does neither.
+
+### Inspection and recognized entries
+
+Inspection MUST NOT intentionally write, create or unlink anything. OS access-time
+updates from ordinary reads are not a no-atime guarantee. It reports presence,
+counts and logical byte lengths of SHA-256-valid completed pieces/manifests,
+recognized temporary files/directories, and sorted issues. A completed piece must
+also have a bounded, well-shaped typed frame header; a completed manifest must
+satisfy the version-2 header, row/count/total grammar. This is not a native object
+integrity audit or proof that every manifest dependency is present.
+
+The sidecar root permits only `pieces`, `manifests` and the following current
+DML temporary directories. Each temporary suffix is exactly eight lowercase
+letters, digits or underscores. The directory/file grammar is closed:
+
+| Directory | Permitted files/directories |
+|---|---|
+| `pieces`, `manifests` | Completed lowercase 64-hex digest files; `.incoming-SUFFIX` regular files |
+| `.capture-SUFFIX` | `capture.dmll`, `manifest`; `dml-inventory-SUFFIX`, `.dml-records-SUFFIX` directories |
+| `.inventory-SUFFIX` | `frame` |
+| `.publish-SUFFIX` | `input.dmll`, `scratch` (regular native scratch file, not the repository) |
+| `.receive-SUFFIX` | `piece` |
+| `.manifest-SUFFIX` | `manifest` |
+| `.capture-SUFFIX/dml-inventory-SUFFIX` | `rows`, `piece` |
+| `.capture-SUFFIX/.dml-records-SUFFIX` | `frame`, `index.sqlite`, `index.sqlite-journal` |
+
+Temporary contents may be partial and are not decoded. Their bytes and identities
+are nevertheless included in the guard; each file is limited to the 1-TiB stream
+bound. Unknown directories are opaque, never recursively explored. Unexpected
+names, wrong types, malformed completed files, hardlinked regular files, symlinks,
+Windows reparse points and unreadable files block the **entire** cleanup. This
+includes the sidecar root, its permanent subdirectories and temporary children.
+Repository path components must also be ordinary non-link directories; parent
+aliases such as a platform's `/tmp` symlink must be spelled by their resolved
+ordinary path. No link/reparse point is followed. Unix traversal uses anchored
+no-follow directory descriptors; Windows uses no-follow handles and holds every
+ancestor directory without delete sharing. No `rmtree` or generic recursive
+deletion is used.
+
+### Quiescence, guards and partial failure
+
+Before cleanup the operator MUST stop **every** local/SSH/adapter sync process
+that can use this sidecar, and keep its path entries trusted and stable until the
+command ends. `--quiescent` is an explicit operator assertion, **not** a process
+lock, active-session detector, cancellation request or authorization mechanism.
+A recent-looking temporary file can be active or interrupted; its name/age never
+proves quiescence. Read-only inspection need not stop writers but may reject an
+observed unstable scan.
+
+A safe, stable inspection yields an opaque SHA-256 token over the absolute
+sidecar path, repository identity, presence and full recognized inventory,
+including file/directory identities, sizes, timestamps and file content hashes.
+Cleanup MUST rescan everything and match `--expected` before its first deletion.
+An absent sidecar is a guarded zero-removal no-op, not an implicit creation.
+Observed changes or unsafe entries reject. Identical-byte/identity ABA is not a
+generation guarantee. This is not an atomic filesystem snapshot or a security
+boundary against a hostile actor replacing entries between validation and unlink;
+operator quiescence and stable administrator-controlled paths are preconditions.
+
+After preflight, cleanup unlinks only enumerated recognized regular files and
+removes only enumerated empty recognized temporary directories, rechecking
+attachment/identity as it proceeds. It leaves the sidecar root and any `pieces`
+and `manifests` directories. File handles are closed before unlink; temporary
+directory handles are closed before removal, including on Windows. An external
+open handle may still deny deletion on Windows: the command fails rather than
+forcing closure, moving files or claiming success. Interruption, storage errors
+and observed mid-flight changes can leave a **partial subset removed**; there is
+no rollback or automatic retry. Reinspect and explicitly clean the remainder
+with its new token. `removed_bytes` counts removed logical file lengths, not
+allocated blocks or guaranteed immediately reusable disk space; open handles,
+filesystem allocation and durability can differ.
+
+### Resuming after cleanup
+
+Cleanup is not publication, GC, receipt pruning or a retention operation. It
+cannot authorize early refs, repair native rows or make incomplete streams valid.
+A paused push retains its immutable capture in the caller's separate `--state`.
+Filesystem and restricted-SSH push resume upload the manifest, re-inventory native
+records and retransmit missing frames before full validation/atomic publication.
+
+For a **built-in local filesystem fetch**, resume first validates the saved
+receiver/destination bindings. Missing source manifests are recaptured from the
+exact saved native root, not a possibly moved current ref; the root, complete
+stream hash and manifest hash MUST match the sealed selection. Missing source
+frames can be rematerialized from native records. Existing corrupt completed
+files are never overwritten; missing/GCed/damaged native records reject. Recovery
+is external staging only and never starts a native write transaction. All selected
+source availability checks, complete stream assembly and atomic guarded tracking
+publication still apply. A concurrent/interrupted cleanup or rematerialization
+may cause clean rejection, never a partial native publication.
+
+**Restricted SSH and repository adapters deliberately do not gain historical-root
+recovery privileges.** After server-side staging cleanup, a paused SSH fetch can
+fail closed; its saved state does not authorize a new wire operation or arbitrary
+unreachable-root capture. Start a fresh fetch of the current explicitly selected
+head (which recaptures it), or restore the required verified staging. CAS stores
+retain their independent selected-source/preflight integrity rules. Do not clean
+server staging while expecting an old SSH fetch selection to remain resumable.
+
+Push `lookup` after an ambiguous final reply remains independent of all source,
+sidecar and caller payload files: the sealed intent and existing receiver binding
+suffice to inspect the historical receipt. Cleanup never prunes that receipt,
+infers cancellation, reuses an operation ID or resubmits publication.
+
+## Restricted OpenSSH deployment (informative)
 
 Use a dedicated service account and a forced command fixed to one initialized
 repository, for example one administrator-controlled `authorized_keys` line:

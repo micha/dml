@@ -208,6 +208,12 @@ def installed_checks(checks, args, wheels):
     checks.run("installed-maintenance-workflow", [core_python, "-EB", ROOT / "tests/run_maintenance_workflow.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/maintenance_workflow_rules.qnt",
                "--dml", dml, "--evidence", checks.logs / "maintenance-observations.json", *extra])
+    checks.run("installed-staging-admin-boundaries", [core_python, "-EB", ROOT / "tests/run_staging_boundaries.py",
+               *quint, ROOT / "spec/staging_boundary_rules.qnt", *extra])
+    checks.run("installed-staging-admin-workflow", [core_python, "-EB", ROOT / "tests/run_staging_workflow.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/staging_workflow_rules.qnt",
+               "--ssh-exe", helper["cli-ssh"], "--dml", dml,
+               "--evidence", checks.logs / "staging-observations.json", *extra])
     checks.run("installed-push-receipts-workflow", [core_python, "-EB", ROOT / "tests/run_push_receipts.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/push_receipts_workflow_rules.qnt",
                "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],

@@ -112,6 +112,65 @@ quint verify spec/maintenance_workflow_design.qnt --backend=tlc --invariant=safe
   --init=controlInit --step=badLiveSourcePublication
 ```
 
+## External staging administration
+
+`staging-admin-workflow` runs [`run_staging_workflow.py`](run_staging_workflow.py)
+against the public CLI, with independent
+[`staging_workflow_rules.qnt`](../spec/staging_workflow_rules.qnt) verdicts.
+Its 63 observations cover exact completed/temporary counts, byte lengths, report
+schemas, issue paths/reasons, full file-removal inventories, stale/missing guards,
+quiescence and local-only selector requirements. Full raw native inventories,
+`data.mdb` bytes, lock bytes, neighboring files and caller state are observed
+independently. Paused filesystem and restricted-SSH pushes survive destination
+cleanup and retransmit, including a filesystem receiver with a retained native
+base closure. A local filesystem fetch reconstructs the exact saved native
+selection even after the source head moves. An old paused SSH fetch rejects after source cleanup without publishing,
+and a fresh explicitly selected fetch succeeds. Changed-ref keys and values are
+checked exactly, including tracking-only fetch. Historical receipt lookup works
+after sidecar/caller payload removal and source retirement. Test-only method
+patches inject deletion failure and interruption after one unlink; no success
+output appears, and reinspection plus a fresh token permits cleanup of the subset.
+A patched native-open boundary and non-LMDB marker fixture establish that staging
+commands do not open LMDB.
+
+`staging-admin-boundaries` separately runs
+[`run_staging_boundaries.py`](run_staging_boundaries.py) with
+[`staging_boundary_rules.qnt`](../spec/staging_boundary_rules.qnt). Its 45
+observations include digest-valid malformed frames/manifests, name/type grammar,
+opaque foreign directories, sidecar/permanent/completed/temporary/ancestor link
+containment, path-bound guards and absent/empty no-ops. A real held file handle
+exercises POSIX unlink semantics or Windows deletion denial followed by explicit
+close/reinspection/retry; Linux results do not count as Windows evidence. These
+are observations of the real filesystem, not emulated cleanup. Synthetic controls
+also reject unsafe observations. Both suites run in `scripts/check.sh --quint`
+and repeat against the installed wheel in `tests/check_packaging.py`.
+
+Before implementation, Quint 0.34.0 with TLC/Java 21 explored the initial
+[`staging_admin_design.qnt`](../spec/staging_admin_design.qnt) safety design
+(6,700 distinct / 24,480 generated states, depth 11), reaching all 13 observations;
+ten independently selected negative actions each produced a counterexample.
+After clarifying local-only native recovery with no SSH/adapter wire privilege,
+the revised model explored 13,000 distinct / 46,944 generated states, depth 11,
+reaching all 14 observations, with all eleven negative controls rejecting
+(including complete-but-wrong-current-tip recovery).
+Bounds are two pieces, one manifest/temp tree/unsafe-entry class, two path
+identities, one cleanup and saved operation, optional historical receipt and
+intact/missing/damaged native source. Tokens abstract exact path-bound scans;
+validated atomic native publication and operator quiescence after accepted
+preflight are assumptions. Interrupted deletion may remove an owned subset.
+These finite safety checks do not prove implementation correctness, hostile
+filesystem-race resistance, ABA generation identity, crash durability or liveness.
+
+```sh
+# Quint 0.34.0+ and Java 21, from a separate temporary evidence directory:
+quint verify /path/to/spec/staging_admin_design.qnt --backend=tlc --invariant=safety --search-observations
+# Expected counterexample (choose each bad* action independently):
+quint verify /path/to/spec/staging_admin_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
+```
+
+For operation safety and limitations, use the owning
+[external staging contract](../docs/spec/incremental-sync.md#external-staging-administration).
+
 ## Installed wheel packaging
 
 [`check_packaging.py`](check_packaging.py) is the separate CI Packaging job on
@@ -156,7 +215,7 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   returns canonical capabilities using offline dummy credentials, and closes
   with the exact frame, EOF and successful exit.
 - On **every OS**, A runs the complete installed `run_cli_workflow.py --dml`,
-  `run_maintenance_workflow.py --dml`, and receipt workflows with Quint verdicts,
+  `run_maintenance_workflow.py --dml`, staging workflow/boundaries, and receipt workflows with Quint verdicts,
   then `check_remote_adapter.py` through the
   native/CAS fixture driver (single/two-target, batching/scalar fallback and the
   opaque repository fixture). SSH is a portable executable fixture, not OpenSSH.

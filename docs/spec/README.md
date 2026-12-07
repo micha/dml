@@ -18,7 +18,7 @@ or current validation gates.
 | Nodes, DAGs, trees, commits, names, borrowed views | [Snapshot and history objects](objects.md) |
 | Initialization, storage keys, transactions, refs, named remotes, receipt administration, retention, integrity, GC, statistics, compact copies | [Local repository and transactions](repository.md) |
 | Native record export, DMLL streams, atomic import, guarded receipts, local apply | [Commit transfer](transfer.md) |
-| Incremental inventory, manifests, staging/resume, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
+| Incremental inventory, manifests, staging/resume, local external-staging inspection/cleanup, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validator, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
@@ -47,6 +47,9 @@ named remote lifecycle and explicit incremental sync. Filesystem, restricted
 SSH and executable adapters negotiate missing typed records across snapshots
 while preserving complete all-parent closure validation and guarded publication.
 Fetch only changes tracking refs; inspected local apply is separate and offline.
+Local-only external-staging inspection and exact-token/quiescent cleanup never
+open LMDB or delete caller-owned saved state. Native filesystem fetches can
+reconstruct absent source staging; SSH/adapter wire privileges remain unchanged.
 The [tracked scale example](recorded-scale-transfer.md) adds application-level
 selection and optional offline publication receipts. The separately packaged S3
 adapter owns its SDK dependency; daggerml remains runtime dependency-free.
