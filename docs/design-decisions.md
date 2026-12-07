@@ -82,7 +82,16 @@ no historical/unreachable-root recovery operation; cleanup can require a fresh
 fetch of the current selected head. This preserves the existing untrusted wire
 privilege boundary rather than treating a saved client intent as authorization.
 
-Still deferred: additional remote adapters; remote/CAS GC and remote staging
+Explicit [guarded CAS GC](spec/incremental-sync.md#explicit-cas-garbage-collection)
+is implemented separately from routine sync. It retains every live head and
+retained receipt, validates complete live closures before any deletion, and
+requires an exact inspected inventory/metadata token plus operator quiescence.
+Foreign keys, missing metadata and damaged live data block collection. Optional
+bounded list/one-key delete IO belongs to CAS adapters; routine publishers need no
+delete authority. Partial/unknown sweeps require reinspection, never automatic retry.
+No lock, generation identity, version purge or physical-space promise is added.
+
+Still deferred: additional remote adapters; remote native GC and remote staging
 cleanup; caller-state cleanup; automatic receipt expiry/pruning; force push, atomic multi-ref
 updates and automatic pull/merge; and the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the

@@ -168,6 +168,24 @@ This deletes only the guarded remote head, never local heads/tracking, remote
 objects/staging or historical receipts. It is not cancellation or remote GC.
 After `outcome_unknown`, inspect explicitly; deletion never retries automatically.
 See the [remote deletion contract](docs/spec/cli.md#guarded-remote-head-deletion).
+CAS/S3 immutable collection is separate and never implicit:
+
+```sh
+dml -R ./local --json gc --remote origin --inspect
+# Stop ALL endpoint users; use the exact safe inspection token:
+dml -R ./local --json gc --remote origin --expected "$gc_token" --quiescent
+```
+
+This validates and retains every live head and retained receipt's complete
+closure, blocks foreign keys/missing metadata/damaged live data, and deletes only
+unreachable digest-named pieces/manifests, never `metadata.json`. Prune unwanted
+historical receipts separately before inspection. Quiescence is an operator
+promise, not a lock; interrupted/unknown sweeps require reinspection, not blind
+retry. Routine push/fetch/metadata operations never list/delete and need no S3
+delete permission; use a dedicated prefix-scoped GC administrator. Native remote
+repositories are unsupported. See the [CAS GC contract and JSON/exit schemas](docs/spec/cli.md#guarded-remote-cas-garbage-collection)
+and [S3 permission boundary](docs/spec/remote-adapters.md#s3-deployment-and-limits).
+
 `check` is read-only and returns failure for damage. Local accounting, logical
 collection and physical compaction are separate explicit operations:
 

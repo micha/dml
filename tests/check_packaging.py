@@ -159,7 +159,7 @@ def protocol(checks, executable):
     caps = {"protocol": "dml-remote-adapter-v1", "mode": "cas-store", "checksum": "sha256",
             "identity": sha256(canonical({"backend": "s3", **target})).hexdigest(),
             "limits": {"object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256},
-            "features": ["head_batch"]}
+            "features": ["head_batch", "list_page", "delete_object"]}
     require(result.stdout == canonical({"ok": caps}) + b"\n" + b'{"ok":null}\n',
             "adapter capabilities: expected canonical capabilities, close, then EOF")
     print("Installed adapter protocol: argument/rejection/capabilities/close/EOF checks passed", flush=True)
@@ -227,6 +227,10 @@ def installed_checks(checks, args, wheels):
     checks.run("installed-remote-head-delete-cas", [core_python, "-EB", ROOT / "tests/run_remote_head_delete_cas.py",
                *quint, ROOT / "spec/remote_head_delete_cas_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
                "--evidence", checks.logs / "head-delete-cas-observations.json", *extra])
+    checks.run("installed-cas-gc-workflow", [core_python, "-EB", ROOT / "tests/run_cas_gc_workflow.py",
+               *quint, ROOT / "spec/cas_gc_workflow_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
+               "--testrepo-exe", helper["dml-remote-testrepo"], "--dml", dml,
+               "--evidence", checks.logs / "cas-gc-observations.json", *extra])
     # This driver invokes check_remote_adapter.py from the core venv against
     # native repository and CAS fixtures, single/two-target and scalar fallback.
     checks.run("installed-native-cas-conformance", [core_python, "-EB",
@@ -245,7 +249,7 @@ def installed_checks(checks, args, wheels):
     finally:
         if evidence.exists():
             shutil.copytree(evidence, checks.logs / "s3-evidence", dirs_exist_ok=True)
-    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=26)
+    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=28)
               for label in ("two-target", "single-target")}
     return {"s3_loopback": counts}
 

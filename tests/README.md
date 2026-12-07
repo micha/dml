@@ -171,6 +171,70 @@ quint verify /path/to/spec/staging_admin_design.qnt --backend=tlc --invariant=sa
 For operation safety and limitations, use the owning
 [external staging contract](../docs/spec/incremental-sync.md#external-staging-administration).
 
+## Explicit guarded CAS GC
+
+`cas-gc-workflow` runs [`run_cas_gc_workflow.py`](run_cas_gc_workflow.py) against
+real CLI subprocesses, executable CAS sessions and the native core. Separate
+[`cas_gc_workflow_rules.qnt`](../spec/cas_gc_workflow_rules.qnt) rules decide
+statuses, schemas, logical byte/count reports, exact removed/preserved keys,
+local repository bytes and unchanged metadata. Its 55 observations cover live
+heads plus historical receipt pins, head update/deletion and exact receipt
+pruning, shared all-parent pieces, orphan reclamation, missing initialization,
+foreign/malformed/traversal-looking names, old/non-CAS endpoints, CLI guard and
+quiescence requirements, damaged/missing live data, and digest-valid manifests
+with wrong stream/root or missing native dependencies. Malformed pagination
+covers duplicate/unordered keys, invalid sizes, empty truncation, repeated
+cursors and duplicates across pages. Real executable faults change/disappear
+metadata during scanning and after the first acknowledged delete; denied,
+partial, lost-acknowledgement and failed-close sweeps emit no success counts.
+Fresh inspection and a new guard safely finish or report the remainder. Historical
+lookup never lists/deletes. Synthetic rules reject altered observations. This
+suite runs in the final Quint gate and against the isolated installed core wheel.
+
+The [black-box adapter runner](#standalone-black-box-adapter-conformance) adds
+independent bounded wire list/delete checks and live-preserving guarded CAS
+collection followed by a native fetch/readback; old optional capabilities reject.
+The installed split-venv S3 loopback exercises real Boto3/Botocore SigV4
+`ListObjectsV2` and one-key `DeleteObject`, denied listing/deletion, lost DELETE
+acknowledgement, literal-percent foreign key escaping and adjacent-prefix
+containment. Routine operations are audited to make no list/delete calls and
+remain usable with deletion denied. Standalone SDK-shaped unit controls cover
+continuation/truncation/size/order/duplicate/escape rejection, exact immutable
+operands and definite versus ambiguous deletion failures. These are hermetic
+observations, not real AWS, IAM, TLS or arbitrary concurrent-administrator evidence.
+
+Before runtime implementation, [`cas_gc_design.qnt`](../spec/cas_gc_design.qnt)
+was checked with Quint 0.34.0 and TLC/Java 21: **197,775 generated / 78,895 distinct
+states, depth 22**, all 15 observations reached. Bounds are three closures with
+seven immutable keys (including a shared piece), two heads, a historical receipt,
+one publisher/head update/delete, one pruner and an inspected one-key sweep with
+partial/unknown interruption. Strong ETags, SHA-256/size validation and truthful
+operator quiescence after the final check are assumptions, not locks. All eleven
+synthetic `bad*` safety controls found counterexamples. Two mechanistic controls
+also found counterexamples: an in-flight publisher in the check/delete gap
+without quiescence (`badRaceStep`, `currentPinsPreserved`), and publication after
+inspection when the original ETag check is omitted (`badETagStep`, `originalETag`).
+The positive model and both mechanistic controls were independently rerun during
+cross-review. This is finite safety evidence, not an implementation proof,
+liveness/ABA/crash-durability guarantee or versioned-object purge.
+
+```sh
+# Quint 0.34.0+ and Java 21, from a separate temporary evidence directory:
+quint verify /path/to/spec/cas_gc_design.qnt --backend=tlc --invariant=safety --search-observations
+# Expected counterexamples, not passing implementation checks:
+quint verify /path/to/spec/cas_gc_design.qnt --backend=tlc --invariant=currentPinsPreserved --step=badRaceStep
+quint verify /path/to/spec/cas_gc_design.qnt --backend=tlc --invariant=originalETag --step=badETagStep
+# Repeat with --invariant=safety for badNoQuiescence, badToken, badForeign,
+# badAbsent, badIncomplete, badLivePin, badReceiptPin, badETag,
+# badConcurrentPublish, badPartialSuccess and badDamagedPin.
+```
+
+Operational authority is the [CAS retention/quiescence contract](../docs/spec/incremental-sync.md#explicit-cas-garbage-collection),
+[bounded adapter IO/IAM contract](../docs/spec/remote-adapters.md#optional-collection-io)
+and [CLI schemas/exit codes](../docs/spec/cli.md#guarded-remote-cas-garbage-collection).
+The LMDB diagram was reviewed: external CAS objects, temporary SQLite indexes and
+scratch repositories add no native persisted entity or depicted boundary.
+
 ## Installed wheel packaging
 
 [`check_packaging.py`](check_packaging.py) is the separate CI Packaging job on
@@ -834,8 +898,10 @@ environment) and no SDK in that consumer environment. For example:
 ```
 
 **Use fresh, disposable targets.** The checker writes immutable objects,
-`metadata.json`, heads and historical receipts; it does not delete or restore
-remote data. Target JSON omits `backend`. Optional `--wire-target-json` separates
+`metadata.json`, heads and historical receipts. It explicitly deletes guarded
+test heads/receipts and, when optional CAS GC is supported, unreachable test
+immutable keys; selected/live and retained history remain protected. It does not
+restore remote data. Target JSON omits `backend`. Optional `--wire-target-json` separates
 low-level wire probes from workflow publication. If omitted, both layers share
 one target; the CAS wire layer finishes with canonical empty incremental metadata
 before the workflow starts. `--executable` is optional when the trusted executable
@@ -847,7 +913,11 @@ alternative options must retain the same endpoint identity.
 The low-level layer checks capabilities/identity, strict canonical frames, binary
 payloads/checksums, immutable writes, ordered full-size batches, invalid bounds,
 framed rejections and clean close. CAS mode additionally checks absent/current/
-stale metadata conditions. Its strict conditional-store profile intentionally
+stale metadata conditions, bounded whole-prefix pagination and exact one-key
+immutable deletion when advertised. The workflow adds inspected/quiescent
+collection, live preservation, exact logical counts and post-GC native fetch.
+All routine workflow calls are audited to perform no list/delete IO. Its strict
+conditional-store profile intentionally
 requires `{"published":false}` for a non-null expectation against absent metadata,
 followed by independent proof of continued absence. This is stronger than the
 [wire contract](../docs/spec/remote-adapters.md#cas-store-mode), which also
@@ -864,9 +934,10 @@ adapter. Unsupported optional features are reported, not silently assumed.
 The portable gate runs `remote-adapter-black-box` against the native LocalEndpoint
 wire fixture, the shared CAS fixture (each with separate and shared targets),
 their scalar-fallback profiles (also absent optional native head enumeration),
-and the explicitly opaque repository fixture. `remote-adapter-black-box-controls`
+an old CAS profile without collection capabilities, and the explicitly opaque
+repository fixture. `remote-adapter-black-box-controls`
 requires broken framing/checksum/immutability/batching/close/identity/CAS adapters
-to fail; `remote-adapter-fixtures` independently checks fixture rejection,
+and malformed/denied optional-GC controls to fail (18 negative configurations); `remote-adapter-fixtures` independently checks fixture rejection,
 bad-upload preservation and truncated-upload temporary cleanup. Existing Quint
 adapter histories remain independent.
 These bounded cases do not prove arbitrary adapters, maximum-size transfers,
@@ -891,6 +962,12 @@ reports and captured stdout/stderr are retained under `--work`. External-service
 wire/signature enforcement is not inferred from the in-process fixture's
 observations. No fault/endpoint hooks are installed
 in either package, and this is not real AWS/IAM/TLS evidence.
+
+##### Earlier pre-GC S3 validation
+
+The following evidence predates optional CAS GC; its counts and external Floci
+result do not validate the new collection profile. D2 evidence is recorded
+[separately above](#explicit-guarded-cas-gc); no external service was run for D2.
 
 Local Linux/aarch64 validation used fresh CPython 3.13 split environments: A had
 only `daggerml` (no Boto3 or `Requires-Dist`), and B had `dml-remote-s3`/Boto3

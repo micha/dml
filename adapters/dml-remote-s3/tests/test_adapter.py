@@ -65,6 +65,27 @@ class Client:
         return {"ContentLength": len(data), "Body": BoundedBody(data), "ETag": '"opaque-etag"',
                 "ResponseMetadata": {"HTTPStatusCode": 200}}
 
+    def list_objects_v2(self, **kwargs):
+        self.calls.append(("list", kwargs))
+        if self.error:
+            raise self.error
+        if self.response is not None:
+            return self.response
+        keys = sorted(key for key in self.objects if key.startswith(kwargs["Prefix"]))
+        start = int(kwargs.get("ContinuationToken", "0"))
+        end = start + kwargs["MaxKeys"]
+        return {"Contents": [{"Key": key, "Size": len(self.objects[key])} for key in keys[start:end]],
+                "IsTruncated": end < len(keys), "KeyCount": len(keys[start:end]),
+                **({"NextContinuationToken": str(end)} if end < len(keys) else {}),
+                "ResponseMetadata": {"HTTPStatusCode": 200, "RetryAttempts": 0}}
+
+    def delete_object(self, **kwargs):
+        self.calls.append(("delete", kwargs))
+        if self.error:
+            raise self.error
+        self.objects.pop(kwargs["Key"], None)
+        return self.response or {"ResponseMetadata": {"HTTPStatusCode": 204, "RetryAttempts": 0}}
+
     def put_object(self, **kwargs):
         # SDK gets a bounded seekable spool, never a bytes-sized whole manifest.
         body = kwargs["Body"]
@@ -193,6 +214,88 @@ class AdapterTests(unittest.TestCase):
             before = len(self.client.calls)
             self.assert_status(status, lambda: self.remote.put("metadata.json", 2, None, BytesIO(b"{}"), expected, True))
             self.assertEqual(len(self.client.calls), before + 1)
+
+    def test_gc_list_prefix_pagination_and_foreign_keys(self):
+        for key in ("metadata.json", "pieces/" + "a" * 64, "foreign ?/name", "../foreign"):
+            self.client.objects[TARGET["prefix"] + "/" + key] = b"x"
+        self.client.objects[TARGET["prefix"] + "-neighbor/keep"] = b"untouched"
+        page = self.remote.list_page(limit=2)
+        self.assertEqual(page, {"objects": [{"key": "../foreign", "size": 1},
+                                          {"key": "foreign ?/name", "size": 1}], "continuation": "2"})
+        self.assertEqual(self.client.calls[-1], ("list", {"Bucket": TARGET["bucket"],
+                         "Prefix": TARGET["prefix"] + "/", "MaxKeys": 2}))
+        self.assertEqual(self.remote.list_page(page["continuation"], 2), {
+            "objects": [{"key": "metadata.json", "size": 1}, {"key": "pieces/" + "a" * 64, "size": 1}],
+            "continuation": None})
+        self.assertEqual(self.client.calls[-1][1]["ContinuationToken"], "2")
+        self.assertEqual(set(self.remote.capabilities()["features"]), {"head_batch", "list_page", "delete_object"})
+        for limit in (0, 129, True):
+            self.assert_status("invalid_bounds", lambda: self.remote.list_page(limit=limit))
+        for cursor in ("", "a b", "a\n", "x" * 2049, 1):
+            self.assert_status("invalid_argument", lambda: self.remote.list_page(cursor))
+
+    def test_gc_list_rejects_truncation_escape_order_duplicates_and_shapes(self):
+        base = {"Contents": [{"Key": TARGET["prefix"] + "/metadata.json", "Size": 1}],
+                "IsTruncated": False, "KeyCount": 1, "ResponseMetadata": {"HTTPStatusCode": 200}}
+        for change in ({"IsTruncated": True}, {"IsTruncated": 1},
+                       {"NextContinuationToken": "unexpected"}, {"KeyCount": 2}, {"KeyCount": None},
+                       {"Name": "neighbor-bucket"}, {"Prefix": "neighbor/"}, {"MaxKeys": True},
+                       {"CommonPrefixes": [{"Prefix": "hidden/"}]},
+                       {"Contents": [{"Key": "test/project-neighbor/escape", "Size": 1}]},
+                       {"Contents": [{"Key": TARGET["prefix"] + "/bad", "Size": True}]},
+                       {"Contents": base["Contents"] * 2},
+                       {"Contents": [], "IsTruncated": True, "NextContinuationToken": "next"},
+                       {"IsTruncated": True, "NextContinuationToken": "same"},
+                       {"IsTruncated": True, "NextContinuationToken": "bad token"}):
+            self.client.response = {**base, **change}
+            if "Contents" in change and "KeyCount" not in change:
+                self.client.response["KeyCount"] = len(change["Contents"])
+            self.assert_status("integrity_error", lambda: self.remote.list_page("same"))
+        self.client.response = {**base, "KeyCount": 2, "Contents": [{"Key": TARGET["prefix"] + "/z", "Size": 1},
+                                                   {"Key": TARGET["prefix"] + "/a", "Size": 1}]}
+        self.assert_status("integrity_error", lambda: self.remote.list_page())
+        self.client.response = None
+        self.client.error = ServiceError(403)
+        self.assert_status("transport_error", lambda: self.remote.list_page())
+
+    def test_gc_delete_exact_keys_single_call_and_outcomes(self):
+        key = "pieces/" + "a" * 64
+        self.client.objects[TARGET["prefix"] + "/" + key] = b"orphan"
+        self.assertIsNone(self.remote.delete_object(key))
+        self.assertEqual(self.client.calls[-1], ("delete", {"Bucket": TARGET["bucket"],
+                         "Key": TARGET["prefix"] + "/" + key}))
+        before = len(self.client.calls)
+        for invalid in ("metadata.json", "other/" + "a" * 64, "pieces/" + "A" * 64,
+                        "pieces/" + "a" * 63, "../pieces/" + "a" * 64, "/" + key):
+            self.assert_status("invalid_argument", lambda: self.remote.delete_object(invalid))
+        self.assertEqual(len(self.client.calls), before)
+        for error, status in ((ServiceError(403), "write_rejected"),
+                              (ServiceError(503), "outcome_unknown"),
+                              (ServiceError(403, retries=1), "outcome_unknown"),
+                              (ConnectionResetError(), "outcome_unknown")):
+            self.client.error = error
+            before = len(self.client.calls)
+            self.assert_status(status, lambda: self.remote.delete_object(key))
+            self.assertEqual(len(self.client.calls), before + 1)
+        self.client.error = None
+        for response in ({"HTTPStatusCode": 200}, {"HTTPStatusCode": 204, "RetryAttempts": 1}):
+            self.client.response = {"ResponseMetadata": response}
+            self.assert_status("outcome_unknown", lambda: self.remote.delete_object(key))
+
+    def test_gc_framing_listing_and_delete(self):
+        key = "manifests/" + "b" * 64
+        self.client.objects[TARGET["prefix"] + "/" + key] = b"orphan"
+        commands = [{"op": "capabilities", "protocol": app.PROTOCOL, "backend": "s3",
+                     "target": TARGET, "runtime_options": {}},
+                    {"op": "list_page", "continuation": None, "limit": 128},
+                    {"op": "delete_object", "key": key}, {"op": "close"}]
+        output = BytesIO()
+        self.assertEqual(app.serve(BytesIO(b"".join(app.encoded(row) + b"\n" for row in commands)),
+                                   output, lambda region: self.client), 0)
+        replies = [json.loads(row) for row in output.getvalue().splitlines()]
+        self.assertEqual(replies[1:], [{"ok": {"objects": [{"key": key, "size": 6}], "continuation": None}},
+                                      {"ok": None}, {"ok": None}])
+        self.assertEqual([name for name, _ in self.client.calls], ["list", "delete"])
 
     def test_get_streaming_exact_bytes_metadata_etag(self):
         data = b"payload" * 20000

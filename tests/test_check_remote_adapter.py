@@ -104,7 +104,13 @@ def wire_frame_bounds():
     frame = checker.encode({"ok": "x" * (maximum - len(checker.encode({"ok": ""})))})
     assert len(frame) == maximum
     assert len(wire(frame + b"\n").call("list_heads")) > (1 << 20)
-    for operation, frame in (("list_heads", frame + b" "),
+    list_maximum = 1 << 20
+    list_frame = checker.encode({"ok": "x" * (list_maximum - len(checker.encode({"ok": ""})))})
+    assert len(list_frame) == list_maximum
+    session = wire(list_frame + b"\n")
+    assert len(session.call("list_page", continuation=None, limit=128)) > 65536
+    assert session.process.stdout.read_bound == list_maximum + 2
+    for operation, frame in (("list_heads", frame + b" "), ("list_page", list_frame + b" "),
                              ("capabilities", checker.encode({"ok": "x" * 4096})),
                              ("has_batch", checker.encode({"ok": "x" * 65536}))):
         session = wire(frame + b"\n")
@@ -141,7 +147,11 @@ def main():
                 "close-nonzero": "nonzero close exit", "runtime-identity": "runtime-dependent identity",
                 "broken-cas": "absent nonnull expectation",
                 "delete-head-drop-receipts": "head deletion preserves exact receipts",
-                "delete-head-lost-reply": "expected 'ok', got 'outcome_unknown'"}
+                "delete-head-lost-reply": "expected 'ok', got 'outcome_unknown'",
+                "gc-list-duplicate": "listing page bound",
+                "gc-list-empty-truncated": "listing continuation",
+                "gc-list-cross-page-duplicate": "listing order/progress",
+                "gc-delete-denied": "write_rejected"}
     with TemporaryDirectory(prefix="dml-conformance-controls-") as temporary:
         env = dict(os.environ, DML_TEST_ADAPTER_PYTHON=sys.executable,
                    DML_TEST_ADAPTER_FIXTURE=str(Path(__file__).with_name("remote_adapter_fixture.py").absolute()))

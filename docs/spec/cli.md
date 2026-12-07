@@ -207,6 +207,69 @@ outcome is resolved. The separate [receipt prune](#push-receipt-inspection-and-g
 command deliberately relinquishes historical acknowledgement; staging cleanup
 does not.
 
+## Guarded remote CAS garbage collection
+
+```text
+dml -R REPO --json gc --remote REMOTE --inspect
+dml -R REPO --json gc --remote REMOTE --expected TOKEN --quiescent
+```
+
+Bare `gc` remains local native collection. `--remote` selects a named CAS-store
+endpoint once; filesystem, restricted SSH and executable repository modes return
+`unsupported_profile`, never remote native GC. Older CAS adapters without both
+optional collection IO capabilities also reject. Neither command changes local
+heads/tracking/remote definitions or caller-owned state. Inspection never deletes,
+initializes metadata or writes a durable manifest cache.
+
+`--inspect` is mutually exclusive with execution guards. Execution requires both
+an exact lowercase 64-hex `--expected` token from a safe inspection and explicit
+`--quiescent`; missing/malformed guards, mixed forms or remote-only flags without
+`--remote` are usage exit **2** before endpoint access. `--manifest-cache`,
+`--ssh-config` and `--piece-budget` are rejected for remote GC. Adapter runtime
+options and the session `--timeout` remain available; `--map-size` bounds each
+scratch native closure validation. There is no force, automatic, age-based,
+unconditional or all-remotes form. Stop every namespace user as required by the
+[retention/quiescence contract](incremental-sync.md#explicit-cas-garbage-collection).
+
+Successful inspection has exactly these fields (values are informative):
+
+```json
+{"collectible":true,"foreign_count":0,"foreign_keys":[],"foreign_keys_truncated":false,"heads":1,"live":{"bytes":2000,"count":6},"metadata_etag":"\"opaque-etag\"","profile":"dml-cas-gc-v1","receipts":1,"token":"<64 lowercase hex>","unreachable":{"bytes":100,"count":2}}
+```
+
+`live` and `unreachable` count distinct recognized immutable keys and their
+listed logical bytes, excluding metadata and foreign keys. All current heads
+and retained receipts pin complete validated closures. `foreign_count` counts
+all unrecognized/malformed key names; `foreign_keys` is the first at most **128**
+in UTF-8 byte order, with `foreign_keys_truncated` indicating omitted findings.
+A complete foreign-key inspection exits **0**, but `collectible:false` and
+`token:null` prevent execution. The token binds target, metadata ETag/content and
+the full ordered namespace including sizes, not only the reported sample.
+An initialized empty store has zero counters and a valid token; absent metadata
+is `not_found` (exit **1**, no stdout), never an empty-store report. Invalid
+metadata/live manifests/pieces/closures fail closed. A changing scan or malformed
+pagination may instead reject without a report.
+
+Execution repeats the entire scan and live validation before deleting anything.
+Stale token, foreign keys or observed metadata ETag drift/disappearance yield
+`invalid_state` (exit **1**); initial metadata absence is `not_found`. It never
+adopts a newer guard. Successful completion and clean adapter close emit exactly:
+
+```json
+{"metadata_etag":"\"opaque-etag\"","removed":2,"removed_bytes":100}
+```
+
+`removed` counts acknowledged eligible one-key deletion calls; `removed_bytes`
+sums their inspected logical lengths, not physical/billed storage reclaimed.
+A validated empty sweep succeeds with zero removals. Service permission denial
+can be `write_rejected`; ambiguous deletion/timeout/framing/close/exit after any
+delete was attempted is `outcome_unknown`. Errors are exit **1** with **no success
+stdout/counts**, even after partial deletion. There is no rollback or hidden
+retry: reinspect while quiescent and supply the new exact token. The shared
+[validation/IO contract](remote-adapters.md#shared-repository-authority) owns
+integrity checks and the immutable-key deletion whitelist; `metadata.json` is
+never a deletion operand.
+
 ## Guarded remote head deletion
 
 ```text
@@ -405,7 +468,9 @@ strings):
 | stats | object of the 23 [native statistics fields](repository.md#repository-statistics), each an integer |
 | compact | `{"path":<absolute destination string>}` |
 | check | `{"report":<nine-counter object>}`; with flag also `"unreachable":[{"type":<type>,"id":<ID>},...]` |
-| gc | `{"removed":<integer>}` |
+| gc (local) | `{"removed":<integer>}` |
+| gc --remote --inspect | [CAS GC inspection object](#guarded-remote-cas-garbage-collection) |
+| gc --remote --expected --quiescent | `{"metadata_etag":<quoted opaque ETag>,"removed":<integer>,"removed_bytes":<integer>}` |
 | receipt list | array of receipt inspection records (above) |
 | receipt inspect | one receipt inspection record |
 | receipt prune | `{"operation_id":<name>}` after committed guarded deletion |

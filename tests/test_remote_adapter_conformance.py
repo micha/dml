@@ -20,7 +20,8 @@ def main():
         cases = [("testcas", args.testcas_exe, separate, False, {}) for separate in (False, True)]
         cases += [("testnative", args.testnative_exe, separate, False, {}) for separate in (False, True)]
         cases += [("testrepo", args.testrepo_exe, True, True, {})]
-        cases += [("testcas", args.testcas_exe, False, False, {"batch": False}),
+        cases += [("testcas", args.testcas_exe, False, False, {"gc": False}),
+                  ("testcas", args.testcas_exe, False, False, {"batch": False}),
                   ("testnative", args.testnative_exe, False, False, {"batch": False, "list_heads": False, "head_delete": False})]
         for index, (backend, executable, separate, opaque, options) in enumerate(cases):
             directory = work / str(index)
