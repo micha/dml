@@ -64,8 +64,14 @@ def snapshot(path):
 
 def junction(target, path):
     if os.name == "nt":
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)],
-                       check=True, capture_output=True)
+        # MinGW Python renders Paths with '/', which cmd's built-in mklink
+        # interprets as option syntax. Use native spelling at this boundary.
+        command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "mklink", "/J",
+                   str(path).replace("/", "\\"), str(target).replace("/", "\\")]
+        child = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        if child.returncode:
+            raise RuntimeError(f"junction creation failed ({child.returncode}): {command!r}\n"
+                               f"stdout: {child.stdout}\nstderr: {child.stderr}")
     else:
         path.symlink_to(target, target_is_directory=True)
 
@@ -101,6 +107,8 @@ class Observer:
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 code = call(argv)
             child = subprocess.CompletedProcess(argv, code, stdout.getvalue(), stderr.getvalue())
+        self.last_command = {"label": label, "argv": argv, "code": child.returncode,
+                             "stdout": child.stdout, "stderr": child.stderr}
         marker_after = marker.read_bytes() if marker.exists() else b""
         lock_after = lock.read_bytes() if lock.exists() else b""
         after = snapshot(sidecar)
@@ -363,6 +371,11 @@ def main():
                             DML_TEST_CLI_SSH_FIXTURE=str(Path(__file__).with_name("cli_ssh_fixture.py").absolute()))
         try:
             workflow(observer)
+        except BaseException:
+            print("Partial staging workflow observations:\n" + json.dumps(
+                {"attempts": observer.rows, "last_command": getattr(observer, "last_command", None)},
+                indent=2, ensure_ascii=True), file=sys.stderr)
+            raise
         finally:
             observations = [{"attempts": observer.rows}]
             if args.evidence:
