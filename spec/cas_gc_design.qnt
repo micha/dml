@@ -188,4 +188,3 @@ module cas_gc_design {
   action badETagStep = any { inspect(true), collect(true, true),
     publisher("publish"), unsafeCheck, delete, s' = s }
 }
-

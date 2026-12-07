@@ -8,12 +8,61 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from daggerml import remotes
-from daggerml._incremental_files import Manifest
-from daggerml._sync_files import HEADER, encoded
+from daggerml._incremental_files import Manifest, capture
+from daggerml._sync_files import Files, HEADER, MAP_SIZE, SyncError, encoded
 from run_cli_workflow import repo, seed
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
+
+
+def selected_manifest(state):
+    # Preflight caches other published manifests too. Directory order is never
+    # selection authority (and differs across operating systems/filesystems).
+    intent = json.loads((state / "intent.json").read_bytes())
+    digest = intent["manifest_sha256"]
+    manifest = Manifest(state / "data" / "manifests" / digest, digest)
+    manifest.check_intent(intent)
+    return manifest
+
+
+def manifest_selection_controls(work):
+    """Observer regression using two real, native-captured valid manifests."""
+    with TemporaryDirectory(prefix="manifest-selection-", dir=work) as temporary:
+        directory = Path(temporary)
+        producer, state = directory / "producer", directory / "state"
+        ids, _ = seed(producer)
+        files = Files(state / "data")
+        historical = capture(producer, ids["base"], files, MAP_SIZE)
+        selected = capture(producer, ids["side"], files, MAP_SIZE)
+        intent = {"root": selected.root, "manifest_sha256": selected.digest,
+                  "stream_sha256": selected.stream_hash}
+        (state / "intent.json").write_bytes(encoded(intent))
+        assert historical.digest != selected.digest and historical.root != selected.root
+        # Both orderings are explicit, including the historical-first ordering
+        # that exposed the original observer bug in Linux and Windows CI.
+        for ordering in ((historical.path, selected.path), (selected.path, historical.path)):
+            with patch.object(Path, "iterdir", lambda _path, rows=ordering: iter(rows)):
+                actual = selected_manifest(state)
+                assert (actual.digest, actual.root) == (selected.digest, selected.root)
+        original = selected.path.read_bytes()
+        selected.path.write_bytes(historical.path.read_bytes())
+        try:
+            selected_manifest(state)
+        except SyncError as error:
+            assert error.status == "integrity_error", error
+        else:
+            raise AssertionError("observer accepted wrong bytes under the selected manifest digest")
+        selected.path.write_bytes(original)
+        (state / "intent.json").write_bytes(encoded({**intent, "root": historical.root}))
+        try:
+            selected_manifest(state)
+        except SyncError as error:
+            assert error.status == "integrity_error", error
+        else:
+            raise AssertionError("observer accepted a manifest with the wrong sealed root")
+    print("observer manifest selection: historical-first/reversed cache and wrong-byte/root controls passed")
 
 
 def workflow(work, args):
@@ -51,7 +100,7 @@ def workflow(work, args):
         state = work / operation
         setup(["push", "origin", ref, "--source-id", ids[root].hex(), "--expected", expected,
                "--operation-id", operation, "--state", state])
-        manifest = Manifest(next((state / "data" / "manifests").iterdir()))
+        manifest = selected_manifest(state)
         aliases[f"manifests/{manifest.digest}"] = root + ":manifest"
         for kind, _identifier, digest, _size in manifest.records():
             aliases.setdefault("pieces/" + digest, root + ":" + str(kind))
@@ -239,6 +288,7 @@ def main():
                           DML_TEST_ADAPTER_PYTHON=sys.executable,
                           DML_TEST_ADAPTER_FIXTURE=str(Path(__file__).with_name("remote_adapter_fixture.py").absolute()))
         try:
+            manifest_selection_controls(work)
             rows = workflow(work, args)
         finally:
             os.environ.clear()
