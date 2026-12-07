@@ -104,6 +104,48 @@ Tracking refs have no create/update CLI: only guarded fetch receives them.
 local head are checked together with all-parent fast-forward validation. Fetch
 and inspection never implicitly apply; no force, merge or automatic retry exists.
 
+## Push receipt inspection and guarded pruning
+
+```text
+receipt list [--remote REMOTE]
+receipt inspect OPERATION_ID [--remote REMOTE]
+receipt prune OPERATION_ID [--remote REMOTE] --expected TOKEN
+```
+
+Without `--remote`, these operate on the exact local repository. With it, the
+named endpoint is resolved once and negotiated; filesystem, restricted SSH,
+repository adapters advertising `push_receipts`, and CAS stores are supported.
+Missing optional support returns `unsupported_profile`, never a fallback wipe.
+List is sorted by operation ID. List/inspect read historical metadata only: they
+neither stage payload nor certify current heads, graph integrity or retention.
+
+Each inspection record has exactly `operation_id`, `token`, `ref`, `expected`
+(commit ID or JSON null), `root`, and `stream_sha256`. The opaque lowercase-hex
+token is the complete native DMLP value or canonical CAS saved intent; it is not
+just a root, hash or operation ID. Treat it as endpoint-specific. Prune requires
+that exact inspected token and compares/deletes atomically. It never changes
+heads, objects, immutable staging or neighboring receipts. There is no force,
+all-receipts, expiry or unconditional deletion form. CAS deletion shrinks bounded
+metadata and releases that receipt's historical preflight pin, not any live head.
+Native ownership and statuses are defined in
+[receipt metadata](repository.md#push-receipt-inspection-and-guarded-pruning).
+
+**Pruning permanently relinquishes historical acknowledgement.** Recover and
+quiesce ambiguous/in-flight pushes first. Prune does not cancel publication;
+absence afterward is not proof that a push failed. Operation IDs MUST remain
+permanently unique even after pruning. No tombstones or generation guards exist;
+identical-byte delete/recreate is indistinguishable. Explicit retry after pruning
+may fail under the original head guard, or recreate an acknowledgement if that
+original publication is still admissible; it is not historical recovery.
+
+Missing inspection/deletion returns `not_found`; a valid mismatched token returns
+`invalid_state`; malformed stored metadata returns `integrity_error`. Malformed
+CLI token syntax or an omitted guard is usage exit 2. Definite CAS conflict returns
+`conflict` without hidden resubmission. Once remote prune might have been sent,
+framing/timeout/failed-close errors return `outcome_unknown` (exit 1, no success
+stdout). Inspect again explicitly: absence is not a second successful prune nor
+proof which writer deleted it. Repeated completed prune returns `not_found`.
+
 ## History and object inspection
 
 ```text
@@ -229,6 +271,9 @@ strings):
 | schema | `{"schema":<integer>}` |
 | check | `{"report":<nine-counter object>}`; with flag also `"unreachable":[{"type":<type>,"id":<ID>},...]` |
 | gc | `{"removed":<integer>}` |
+| receipt list | array of receipt inspection records (above) |
+| receipt inspect | one receipt inspection record |
+| receipt prune | `{"operation_id":<name>}` after committed guarded deletion |
 | heads, ls-remote | `[{"name":<name>,"id":<ID>},...]` |
 | ref get/create/update/delete | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |
 | tracking list | `[{"remote":<name>,"name":<name>,"id":<ID>},...]` |

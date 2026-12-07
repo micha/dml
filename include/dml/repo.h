@@ -37,6 +37,8 @@ typedef void (*dml_unreachable_visitor)(void *context, dml_record_type type,
                                        const dml_object_id *id);
 typedef dml_status (*dml_remote_visitor)(void *context, dml_bytes name,
                                         dml_bytes backend, dml_bytes target, dml_error *error);
+typedef dml_status (*dml_push_receipt_visitor)(void *context, dml_bytes operation_id,
+                                              dml_bytes receipt, dml_error *error);
 typedef dml_status (*dml_ref_visitor)(void *context, dml_bytes name,
                                      const dml_object_id *target, dml_error *error);
 typedef dml_status (*dml_tracking_ref_visitor)(void *context, dml_bytes remote,
@@ -137,6 +139,28 @@ dml_status dml_txn_remote_get(dml_txn *txn, dml_bytes name, dml_buffer *backend,
  * poison writes. */
 dml_status dml_txn_remote_list(dml_txn *txn, dml_remote_visitor visitor, void *context,
                                 dml_error *error);
+/* Historical DMLP v1 metadata only: no current ref/object access or retention.
+ * Get copies the exact validated stored bytes into a required initially empty
+ * output buffer; failure leaves it unchanged. List visits operation IDs in
+ * lexicographic key order, including earlier uncommitted changes. Borrowed slices
+ * last only for the callback, which must not mutate the transaction. Visitor
+ * errors propagate unchanged; earlier callbacks may have run. Missing get rows
+ * return NOT_FOUND; malformed selected metadata returns INTEGRITY_ERROR.
+ * Both accept read/write transactions; read failures never poison writes.
+ * All receipt administration operations reject unsupported database flags. */
+dml_status dml_txn_push_receipt_get(dml_txn *txn, dml_bytes operation_id,
+                                     dml_buffer *receipt, dml_error *error);
+dml_status dml_txn_push_receipt_list(dml_txn *txn, dml_push_receipt_visitor visitor,
+                                      void *context, dml_error *error);
+/* Delete only the exact validated bytes previously inspected, in this write
+ * transaction. Invalid expected bytes return INVALID_ARGUMENT; absence NOT_FOUND,
+ * malformed stored metadata INTEGRITY_ERROR, mismatch INVALID_STATE. Every write
+ * failure poisons the transaction. No tombstone, expiry, cancellation or object
+ * deletion: commit permanently relinquishes this historical acknowledgement.
+ * Quiesce/recover ambiguous pushes before pruning; NEVER reuse operation IDs.
+ * Equal byte values are equal guards, not ref/receipt generation checks. */
+dml_status dml_txn_push_receipt_delete_expected(dml_txn *txn, dml_bytes operation_id,
+                                                 dml_bytes expected, dml_error *error);
 /* Commit consumes the handle on success or failure; abort is null-safe. */
 dml_status dml_txn_commit(dml_txn **txn, dml_error *error);
 void dml_txn_abort(dml_txn **txn);

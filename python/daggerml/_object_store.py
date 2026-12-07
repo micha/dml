@@ -95,8 +95,9 @@ class ObjectStoreEndpoint:
 
     def _preflight(self, intent):
         # Global keys MUST NOT let staging repair ANY published history,
-        # including another head or a historical receipt's manifest. Check all
-        # of them BEFORE any PUT, independently of incoming/cache bytes.
+        # including another head or a retained historical receipt's manifest.
+        # Explicit pruning releases that receipt's pin, never a live head's.
+        # Check all remaining pointers BEFORE any PUT, independently of cache.
         validate_intent(intent)
         require(intent["target"] == self.target and intent["action"] == "push", "S3 intent target", "invalid_argument")
         _, state = self._snapshot()
@@ -200,6 +201,48 @@ class ObjectStoreEndpoint:
         result = self._receipt(state, intent)
         require(result is not None, "S3 receipt as of metadata read", "not_found")
         return result
+
+    def list_receipts(self):
+        from ._push_receipts import inspection
+        _, state = self._snapshot()
+        return [inspection(name, encoded(intent))
+                for name, intent in sorted(state["receipts"].items())]
+
+    def inspect_receipt(self, operation_id):
+        from ._push_receipts import inspection
+        from ._sync_files import checked_name
+        checked_name(operation_id)
+        _, state = self._snapshot()
+        intent = state["receipts"].get(operation_id)
+        require(intent is not None, "receipt as of metadata read", "not_found")
+        return inspection(operation_id, encoded(intent))
+
+    def prune_receipt(self, operation_id, token):
+        from ._push_receipts import inspection, token_bytes
+        # Guard identity is the complete canonical stored intent, not a root,
+        # operation ID alone, or an ETag adopted after a conflicting write.
+        value = token_bytes(token)
+        require(value.startswith(b"{"), "CAS receipt token format", "invalid_argument")
+        inspection(operation_id, value)
+        expected = validate_intent(decoded(value))
+        require(expected["action"] == "push" and expected["target"] == self.target
+                and expected["operation_id"] == operation_id,
+                "receipt prune target/identity", "invalid_argument")
+        etag, state = self._snapshot()
+        actual = state["receipts"].get(operation_id)
+        require(actual is not None, "receipt as of metadata read", "not_found")
+        require(encoded(actual) == value, "receipt differs from expected", "invalid_state")
+        del state["receipts"][operation_id]
+        # No graph read, PUT, head motion or immutable deletion. This metadata
+        # CAS reclaims capacity and removes only this receipt's preflight pin.
+        if self.store.cas_metadata(etag, encoded(state)):
+            return
+        latest_etag, latest = self._snapshot()
+        require(etag is None or latest_etag is not None, "disappeared metadata")
+        actual = latest["receipts"].get(operation_id)
+        require(actual is not None, "receipt as of conflicting metadata read", "not_found")
+        require(encoded(actual) == value, "receipt differs from expected", "invalid_state")
+        raise SyncError("conflict", "receipt metadata pruning")
 
     def tip(self, ref):
         from ._sync_files import checked_name

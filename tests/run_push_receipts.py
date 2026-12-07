@@ -1,0 +1,211 @@
+"""Observe receipt CLI and real CAS lifecycle; Quint owns behavioral verdicts."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from tempfile import TemporaryDirectory
+
+from daggerml import core, remotes
+from daggerml import _incremental_sync as sync
+from daggerml._sync_files import encoded
+from run_cli_workflow import Observer, seed, repo, transaction
+from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
+
+
+def native_token(intent):
+    expected = bytes.fromhex(intent["expected"]) if intent["expected"] else bytes(16)
+    return (b"DMLP\x01" + bytes([intent["expected"] is not None]) + expected
+            + bytes.fromhex(intent["root"]) + bytes.fromhex(intent["stream_sha256"])
+            + intent["ref"].encode("ascii")).hex()
+
+
+def workflow(o, backend):
+    work = o.directory / backend
+    work.mkdir()
+    source, destination = work / "source", work / "remote"
+    ids, _ = seed(source)
+    o.aliases.update({value.hex(): name for name, value in ids.items()})
+    if backend in ("filesystem", "ssh", "testnative"):
+        with repo(destination, True):
+            pass
+    targets = {"filesystem": {"repository": str(destination)}, "ssh": {"host": "cli-fixture"},
+               "testrepo": {"directory": str(destination)}, "testnative": {"directory": str(destination)},
+               "testcas": {"directory": str(destination)}}
+    with repo(source) as handle:
+        remotes.add_remote(handle, b"upstream", backend.encode(), targets[backend])
+    o.env["DML_TEST_CLI_SSH_REPO"] = str(destination)
+    o.env["DML_TEST_CLI_SSH_LOG"] = str(work / "ssh.jsonl")
+    metadata = destination / ("state.json" if backend == "testrepo" else "objects/metadata.json")
+    native = backend in ("filesystem", "ssh", "testnative")
+    watch = [destination] if native else []
+    def snapshot():
+        if native:
+            rows = {}
+            for line in o.inventory([destination])[0].splitlines():
+                key, value = line.split()
+                name = bytes.fromhex(key.decode()).decode("ascii")
+                rows[name.replace("meta/push-receipts/", "receipts/", 1)] = value.decode()
+            size = 0
+            files = destination / ".dml-incremental-sync-v1"
+        else:
+            state = json.loads(metadata.read_bytes()) if metadata.exists() else {}
+            rows = {}
+            for key, value in state.items():
+                if key in ("heads", "receipts"):
+                    rows.update({key + "/" + name: encoded(item).hex() for name, item in value.items()})
+                else:
+                    rows[key] = encoded(value).hex()
+            size = metadata.stat().st_size if metadata.exists() else 0
+            files = destination / "objects"
+        immutable = {str(path.relative_to(files)): hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in files.rglob("*") if path.is_file() and path != metadata}
+        return rows, size, immutable
+    def observe(label, operands, local=False, **kwargs):
+        before, size_before, files_before = snapshot()
+        row = o.observe(backend + "-" + label, ["receipt", *operands] if not label.startswith("push") and label not in ("lookup", "retry") else operands,
+                        destination if local else source, watch=watch,
+                        metadata_watch=None if native else metadata, **kwargs)
+        row["output"] = [bytes.fromhex(value).decode("utf-8").replace('"', '') for value in row["output"]]
+        after, size_after, files_after = snapshot()
+        row.update(backend=backend, scenario=label,
+                   removed=[o.normalize(key + "=" + before[key]) for key in sorted(before.keys() - after.keys())],
+                   added=sorted(after.keys() - before.keys()),
+                   modified=sorted(key for key in before.keys() & after.keys() if before[key] != after[key]),
+                   filesChanged=sorted(key for key in files_before.keys() | files_after.keys()
+                                       if files_before.get(key) != files_after.get(key)),
+                   metadataBefore=size_before, metadataAfter=size_after)
+        return row
+    state = work / "first-state"
+    push = ["push", "upstream", "review", "--source-id", ids["base"].hex(), "--expected", "absent",
+            "--operation-id", "first", "--state", state]
+    observe("push", push)
+    intent = sync.load_state(state)
+    token = native_token(intent) if native else encoded(intent).hex()
+    # Independently construct exact stored identity from the saved INPUT intent,
+    # never from the inspected implementation result. Longest aliases first.
+    o.aliases = {token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base"}
+    if backend in ("testrepo", "testnative"):
+        options = ("--runtime-option", "receipts=false")
+        observe("unsupported-list", ["list", "--remote", "upstream"], globals=options)
+        observe("unsupported-inspect", ["inspect", "first", "--remote", "upstream"], globals=options)
+        observe("unsupported-prune", ["prune", "first", "--remote", "upstream", "--expected", token], globals=options)
+    observe("list", ["list", "--remote", "upstream"])
+    observe("inspect", ["inspect", "first", "--remote", "upstream"])
+    if native:
+        observe("local-inspect", ["inspect", "first"], local=True)
+    wrong_intent = {**intent, "stream_sha256": "0" * 64}
+    wrong = native_token(wrong_intent) if native else encoded(wrong_intent).hex()
+    observe("stale", ["prune", "first", "--remote", "upstream", "--expected", wrong])
+    observe("unguarded", ["prune", "first", "--remote", "upstream"])
+    observe("bad-token", ["prune", "first", "--remote", "upstream", "--expected", "zz"])
+    # Same-tip new operation: neighboring identity must survive exact prune.
+    observe("push-neighbor", ["push", "upstream", "review", "--source-id", ids["base"].hex(),
+             "--expected", ids["base"].hex(), "--operation-id", "neighbor", "--state", work / "neighbor-state"])
+    if backend == "testcas":
+        observe("concurrent", ["prune", "first", "--remote", "upstream", "--expected", token],
+                globals=("--runtime-option", 'fault="cas-concurrent-receipt"'))
+    if backend in ("testrepo", "testcas"):
+        observe("unknown-before", ["prune", "first", "--remote", "upstream", "--expected", token],
+                globals=("--runtime-option", 'fault="crash-before-publish"'))
+        observe("recover-before", ["inspect", "first", "--remote", "upstream"])
+        observe("unknown", ["prune", "first", "--remote", "upstream", "--expected", token],
+                globals=("--runtime-option", 'fault="crash-after-publish"'))
+    else:
+        observe("prune", ["prune", "first", "--remote", "upstream", "--expected", token])
+    observe("absent", ["inspect", "first", "--remote", "upstream"])
+    observe("repeat", ["prune", "first", "--remote", "upstream", "--expected", token])
+    shutil.rmtree(state / "data")
+    observe("lookup", ["lookup", "--state", state], state_watch=state)
+    # Absence does not infer original failure: no receipt and no saved payload
+    # cannot acknowledge/recover that original publication automatically.
+    observe("retry", ["resume", "--state", state], state_watch=state)
+    neighbor = sync.load_state(work / "neighbor-state")
+    neighbor_token = native_token(neighbor) if native else encoded(neighbor).hex()
+    o.aliases = {neighbor_token: "token-neighbor", **o.aliases}
+    observe("neighbor", ["inspect", "neighbor", "--remote", "upstream"])
+    if backend == "testcas":
+        # Exercise the real metadata ceiling, then reclaim enough capacity for
+        # a same-tip publication. These are fixture-owned external setup rows.
+        packed = json.loads(metadata.read_bytes())
+        for index in range((1 << 20) // len(encoded(intent)) + 1):
+            name = f"bulk{index:04d}"
+            packed["receipts"][name] = {**intent, "operation_id": name}
+        while len(encoded(packed)) > (1 << 20):
+            packed["receipts"].pop(next(reversed(packed["receipts"])))
+        metadata.write_bytes(encoded(packed))
+        bulk_token = encoded(packed["receipts"]["bulk0000"]).hex()
+        o.aliases = {bulk_token: "token-bulk", **o.aliases}
+        observe("push-capacity", ["push", "upstream", "review", "--source-id", ids["base"].hex(),
+                "--expected", ids["base"].hex(), "--operation-id", "capacity", "--state", work / "capacity"])
+        observe("capacity-prune", ["prune", "bulk0000", "--remote", "upstream", "--expected", bulk_token])
+        observe("push-capacity-reclaimed", ["resume", "--state", work / "capacity"])
+        # Pruning removes receipt-only pinning but NEVER the live head pin.
+        # Add a synthetic valid historical intent referencing absent content;
+        # native validated live publication remains real, not mocked.
+        before = json.loads(metadata.read_bytes())
+        # Reset only our synthetic capacity fixture between independent cases.
+        before["receipts"] = {name: value for name, value in before["receipts"].items()
+                              if not name.startswith("bulk")}
+        historical = {**intent, "operation_id": "historical", "manifest_sha256": "1" * 64}
+        before["receipts"]["historical"] = historical
+        metadata.write_bytes(encoded(before))
+        historical_token = encoded(historical).hex()
+        o.aliases = {historical_token: "token-historical", **o.aliases}
+        candidate = ["push", "upstream", "review", "--source-id", ids["merge"].hex(),
+                     "--expected", ids["base"].hex(), "--operation-id", "candidate", "--state", work / "candidate"]
+        observe("push-pinned", candidate)
+        observe("release", ["prune", "historical", "--remote", "upstream", "--expected", historical_token])
+        observe("push-released", ["resume", "--state", work / "candidate"])
+        live = json.loads(metadata.read_bytes())["heads"]["review"]
+        (destination / "objects/manifests" / live["manifest_sha256"]).unlink()
+        observe("push-live-damage", ["push", "upstream", "other", "--source-id", ids["next"].hex(),
+                "--expected", "absent", "--operation-id", "live-damage", "--state", work / "live-damage"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_quint_arguments(parser)
+    parser.add_argument("scanner", type=Path)
+    parser.add_argument("rules", type=Path)
+    for name in ("testrepo", "testcas", "testnative", "ssh"):
+        parser.add_argument("--" + name + "-exe", type=Path, required=True)
+    parser.add_argument("--dml", type=Path)
+    parser.add_argument("--evidence", type=Path)
+    args = parser.parse_args()
+    args.scanner = args.scanner.absolute()
+    args.dml = args.dml.absolute() if args.dml else None
+    with TemporaryDirectory(prefix="dml-receipt-workflow-") as tmp:
+        directory = Path(tmp)
+        executables = directory / "bin"
+        executables.mkdir()
+        for name in ("testrepo", "testcas", "testnative", "ssh"):
+            source = getattr(args, name + "_exe")
+            target = "ssh" if name == "ssh" else "dml-remote-" + name
+            shutil.copy2(source, executables / (target + (".exe" if os.name == "nt" else "")))
+        o = Observer(directory, args)
+        o.env.update(PATH=str(executables) + os.pathsep + os.environ["PATH"],
+                     DML_TEST_ADAPTER_PYTHON=sys.executable,
+                     DML_TEST_ADAPTER_FIXTURE=str(Path(__file__).with_name("remote_adapter_fixture.py").absolute()),
+                     DML_TEST_NATIVE_ADAPTER_FIXTURE=str(Path(__file__).with_name("remote_adapter_native_fixture.py").absolute()),
+                     DML_TEST_PYTHON=sys.executable,
+                     DML_TEST_CLI_SSH_FIXTURE=str(Path(__file__).with_name("cli_ssh_fixture.py").absolute()))
+        # Native launcher selects its separate fixture using this existing env.
+        for backend in ("filesystem", "ssh", "testrepo", "testnative", "testcas"):
+            if backend == "testnative":
+                o.env["DML_TEST_ADAPTER_FIXTURE"] = str(Path(__file__).with_name("remote_adapter_native_fixture.py").absolute())
+            elif backend == "testcas":
+                o.env["DML_TEST_ADAPTER_FIXTURE"] = str(Path(__file__).with_name("remote_adapter_fixture.py").absolute())
+            workflow(o, backend)
+        observations = [{"attempts": o.rows}]
+        if args.evidence:
+            args.evidence.write_text(json.dumps(observations, indent=2) + "\n")
+        verdicts = evaluate(quint_command(args), args.rules.absolute(), directory, observations)
+        check_verdicts([[{"op": row["label"], "args": []} for row in o.rows]], observations, verdicts)
+    print(f"guarded push receipts: {len(o.rows)} subprocess observations accepted by Quint")
+
+
+if __name__ == "__main__":
+    main()

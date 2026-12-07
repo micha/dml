@@ -14,7 +14,14 @@ module incremental_native_rules {
       rows.select(a => a.op == h::inspect and a.status == "invalid_state").length() == 3,
       r::hasMatch(rows, a => a.op == h::receive and a.status == "invalid_state"),
       r::hasMatch(rows, a => a.op == h::inspect and a.status == "not_found"),
-      r::hasMatch(rows, a => a.op == "txn_collect_garbage" and a.count > 0) }
+      r::hasMatch(rows, a => a.op == "txn_collect_garbage" and a.count > 0),
+      Set("ok", "not_found", "invalid_argument").forall(status => r::hasMatch(rows,
+        a => a.op == "txn_push_receipt_get" and a.status == status)),
+      Set("ok", "invalid_state", "not_found", "invalid_argument").forall(status => r::hasMatch(rows,
+        a => a.op == "txn_push_receipt_delete_expected" and a.status == status)),
+      r::hasMatch(rows, a => a.op == "txn_push_receipt_list" and a.count == 2),
+      r::hasMatch(rows, a => a.op == "txn_push_receipt_list" and a.count == 0),
+      r::hasMatch(rows, a => a.op == "txn_commit" and a.status == "invalid_state") }
   }
   pure val controlsPass = {
     val a: r::Attempt = { op: "txn_export_record_file", args: List("txn", "datum", "first", "frame"),

@@ -168,6 +168,37 @@ class LocalEndpoint:
             finally:
                 core.txn_abort(txn)
 
+    def list_receipts(self):
+        from ._push_receipts import inspection
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_READ)
+            try:
+                return [inspection(name.decode("ascii"), value)
+                        for name, value in core.txn_push_receipt_list(txn)]
+            finally:
+                core.txn_abort(txn)
+
+    def inspect_receipt(self, operation_id):
+        from ._push_receipts import inspection
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_READ)
+            try:
+                value = core.txn_push_receipt_get(txn, checked_name(operation_id).encode("ascii"))
+                return inspection(operation_id, value)
+            finally:
+                core.txn_abort(txn)
+
+    def prune_receipt(self, operation_id, token):
+        from ._push_receipts import token_bytes
+        name, expected = checked_name(operation_id).encode("ascii"), token_bytes(token)
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_WRITE)
+            try:
+                core.txn_push_receipt_delete_expected(txn, name, expected)
+                core.txn_commit(txn)
+            finally:
+                core.txn_abort(txn)
+
     def lookup(self, intent):
         validate_intent(intent)
         require(intent["action"] == "push", "lookup action", "invalid_argument")

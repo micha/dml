@@ -555,6 +555,12 @@ static dml_status visit_ref(void *context, dml_bytes name, const dml_object_id *
 static dml_status visit_remote(void *context, dml_bytes name, dml_bytes backend,
                                 dml_bytes target, dml_error *error);
 
+static dml_status visit_receipt_metadata(void *context, dml_bytes id, dml_bytes value, dml_error *error) {
+  (void)context; (void)id; (void)value; (void)error;
+  CHECK(0); /* Unsupported flags MUST reject before callbacks. */
+  return DML_OK;
+}
+
 static void check_bad_flags_listing(const char *path) {
   dml_repo *repo = NULL;
   dml_txn *txn = NULL;
@@ -564,8 +570,15 @@ static void check_bad_flags_listing(const char *path) {
   CHECK(dml_txn_ref_list(txn, visit_ref, &visits, NULL) == DML_INTEGRITY_ERROR);
   CHECK(dml_txn_tracking_ref_list(txn, NULL, visit_tracking_ref, &visits, NULL) == DML_INTEGRITY_ERROR);
   CHECK(dml_txn_remote_list(txn, visit_remote, NULL, NULL) == DML_INTEGRITY_ERROR);
-  CHECK(visits.count == 0);
+  CHECK(dml_txn_push_receipt_list(txn, visit_receipt_metadata, NULL, NULL) == DML_INTEGRITY_ERROR);
+  dml_buffer receipt = {0};
+  CHECK(dml_txn_push_receipt_get(txn, bytes("op"), &receipt, NULL) == DML_INTEGRITY_ERROR);
+  CHECK(receipt.data == NULL && receipt.len == 0 && visits.count == 0);
   OK(dml_txn_commit(&txn, NULL));
+  uint8_t expected[71] = {'D', 'M', 'L', 'P', 1, 0}; expected[70] = 'a';
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  CHECK(dml_txn_push_receipt_delete_expected(txn, bytes("op"), (dml_bytes){expected, sizeof(expected)}, NULL) == DML_INTEGRITY_ERROR);
+  CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
   OK(dml_repo_close(&repo, NULL));
 }
 

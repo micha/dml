@@ -54,6 +54,15 @@ def _expected(text):
     return None if text == 'absent' else _id(text)
 
 
+def _receipt_token(text):
+    from ._push_receipts import token_bytes
+    try:
+        token_bytes(text)
+    except SyncError as error:
+        raise argparse.ArgumentTypeError('expected the exact lowercase hexadecimal receipt token from inspection') from error
+    return text
+
+
 def _positive(text):
     try:
         value = int(text)
@@ -335,6 +344,24 @@ def _sync(args):
     return {'id': sync.resume(args.state, args)}
 
 
+def _receipts(args):
+    def execute(remote):
+        action = args.receipt_command
+        if action == 'list':
+            return remote.list_receipts()
+        if action == 'inspect':
+            return remote.inspect_receipt(args.operation_id)
+        remote.prune_receipt(args.operation_id, args.expected)
+        return {'operation_id': args.operation_id}
+    if args.remote is None:
+        return execute(sync.LocalEndpoint(args.repo, args.map_size))
+    target = _resolve(args)
+    _cache_guard(target, args)
+    with sync.endpoint(target, args) as remote:
+        sync.check_capabilities(remote.capabilities())
+        return execute(remote)
+
+
 def _execute(args):
     command = args.command
     if command == 'version':
@@ -351,6 +378,8 @@ def _execute(args):
         return None, 0
     if command in ('tip', 'ls-remote', 'prepare', 'push', 'fetch', 'resume', 'lookup'):
         return _sync(args), 0
+    if command == 'receipt':
+        return _receipts(args), 0
     if command == 'init':
         with _repo(args.path, args, True) as repo:
             return {'path': str(Path(args.path).absolute()), 'schema': core.repo_schema(repo)}, 0
@@ -445,6 +474,17 @@ def _parser():
     commands.add_parser('init').add_argument('path', metavar='PATH')
     commands.add_parser('serve').add_argument('path', metavar='REPO_PATH')
     commands.add_parser('check').add_argument('--unreachable', action='store_true')
+    receipts = commands.add_parser('receipt', help='inspect or explicitly relinquish historical push acknowledgements')
+    receipt = receipts.add_subparsers(dest='receipt_command', required=True)
+    for name in ('list', 'inspect', 'prune'):
+        command = receipt.add_parser(name, help=('guarded deletion; NOT cancellation; never reuse operation IDs'
+                                                if name == 'prune' else None))
+        command.add_argument('--remote', type=_name, help='named endpoint (default: exact local repository)')
+        if name != 'list':
+            command.add_argument('operation_id', type=_name)
+        if name == 'prune':
+            command.add_argument('--expected', type=_receipt_token, required=True, metavar='TOKEN',
+                                 help='exact token returned by receipt inspection; no blind deletion')
     ref = commands.add_parser('ref').add_subparsers(dest='ref_command', required=True)
     for name in ('get', 'create', 'update', 'delete'):
         command = ref.add_parser(name)

@@ -191,7 +191,7 @@ login, unrestricted credentials/subsystems and client-controlled environment or
 startup configuration. Keep `PermitTunnel no`; with `ForceCommand`, separately
 disable forwarding, PTY and user RC scripts. Verify host keys out of band and
 provision known-hosts before connecting. A permitted identity can read/push any
-head and query receipts; there is no per-ref authorization. Isolate trust domains
+head and inspect or guarded-prune receipts; there is no per-ref authorization. Isolate trust domains
 and apply normal SSH session/resource limits. Content IDs are not authentication.
 The client uses strict host-key checking and batch authentication and disables
 sharing, forwarding and PTY allocation; identity/user/port belong in trusted
@@ -206,8 +206,9 @@ An acknowledgment is authoritative only after clean close, stdout EOF and exit
 zero. After attempted publication, framing/timeout/exit failure is
 `outcome_unknown`; no automatic publication retry occurs. Before publication it
 is `transport_error`. One deadline covers the SSH session. Bounds are: ordinary requests and replies are at most 4096 bytes;
-`has_batch` requests and replies are at most 64 KiB; only the `list_heads`
-reply may be at most 10 MiB (10,485,760 bytes). Each bound includes the JSON
+`has_batch` requests/replies, `prune_receipt` requests and `inspect_receipt`
+replies are at most 64 KiB; `list_heads` and `list_receipts` replies may be at most
+10 MiB (10,485,760 bytes). Each bound includes the JSON
 envelope and excludes the newline. `list_heads` requests retain the ordinary
 4096-byte bound. Enumeration is not paginated: if the complete reply exceeds
 10 MiB, the server sends a bounded terminal `invalid_bounds` error and exits
@@ -218,15 +219,19 @@ the separate 1-MiB CAS `metadata.json` limit.
 The first `capabilities` request requires this exact profile. Its base reply has
 `profile`, `inventory_scope: typed-sha256`, `identity`, and the piece, manifest,
 count and total bounds. New endpoints additionally advertise `features` containing
-`has_batch` and `list_heads`, and `batch_max:256`. New clients accept an older
+`has_batch`, `list_heads` and `push_receipts`, and `batch_max:256`. New clients accept an older
 base-only reply and use scalar probes; unsupported head enumeration rejects
 without guessing. Unknown/missing/extra fields otherwise reject. The additional
 request is `{op: inventory, manifest_sha256: DIGEST}`, acknowledged with JSON
 `null` only after materialization and snapshot close. `has`/`put`/`get` retain
 kind/digest/size fields but require JSON **null** `scope` for both pieces and
 manifests. The remaining select/tip/publish/lookup/close operations and conservative
-lost-final-reply classification follow these same rules. Unsupported profiles
-reject without downgrade.
+lost-final-reply classification follow these same rules. The optional
+`push_receipts` feature adds `list_receipts` (no fields), `inspect_receipt`
+(`operation_id`) and `prune_receipt` (`operation_id,token`), with the
+[CLI inspection schema](cli.md#push-receipt-inspection-and-guarded-pruning) and
+JSON null prune acknowledgement. Prune is a mutation for lost-reply classification;
+missing support rejects before sending it. Unsupported profiles reject without downgrade.
 
 ## CAS-store layout and integrity boundary
 
@@ -280,7 +285,12 @@ The promise is **missing-only required record payload**, not sublinear control
 work. Each new push reads bounded metadata, scans all distinct published manifests
 and their rows, and HEAD-checks distinct published records before staging.
 Final destination/candidate checks add further HEADs. Retained receipts grow
-this control scope and the bounded metadata object; no pruning is provided.
+this control scope and the bounded metadata object. Explicit
+[guarded receipt pruning](cli.md#push-receipt-inspection-and-guarded-pruning)
+releases selected receipt-only pointers and metadata capacity. All live heads and
+remaining receipts still receive complete preflight checks, with no missing-piece
+repair. Prune itself reads metadata only and never deletes immutable content;
+remote GC remains unimplemented.
 
 `--manifest-cache PATH` explicitly enables a durable **CAS publication-control**
 manifest cache shared across fresh operation states. Files are locally rehashed
@@ -301,7 +311,7 @@ removed out of protocol. No real AWS/IAM/TLS result follows from loopback tests.
 ## Commands
 
 Use [`dml` commands and operands](cli.md#sync-and-saved-state): `prepare`, `push`,
-`fetch`, `resume`, `lookup`, `tip`, `ls-remote`, and restricted `serve`.
+`fetch`, `resume`, `lookup`, `tip`, `ls-remote`, `receipt list/inspect/prune`, and restricted `serve`.
 `daggerml._incremental_sync` is private implementation/test plumbing, not a public
 CLI. Global `--map-size`, `--ssh-config`, `--timeout`, `--piece-budget`,
 `--manifest-cache`, and `--runtime-option KEY=JSON` are runtime controls, not saved

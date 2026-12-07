@@ -382,10 +382,42 @@ module python_binding_histories {
     check("txn_remote_list", List("txn"), { ...remoteRows,
       items: List(Exact("73757276697665732d7265616473"), Exact("706c7567696e"), Exact("7b7d")) }), abort, close("source")))
 
+  pure val receiptBytes = "444d4c50010000000000000000000000000000000000d371ef52cac51307726f79c02f367a5652cd940a9bf2684337190db16f4193c5059a2edaa7cc57b980a08d9a641c563d6d61696e"
+  pure val receiptRows = { ...ok, shape: List("list:1", "tuple:2", "bytes", "bytes"), count: 1,
+    items: List(Exact("6f70"), Exact(receiptBytes)) }
+  pure val receiptBoundary = writer("source").concat(List(check("txn_commit", List("txn"), ok),
+    check("repo_import_incremental_file_expected_receipt", List("source", simpleStream, "scratch", "main", "none", "op", "root"),
+      { ...bytesResult, writes: true }), begin("source", "write"),
+    check("txn_push_receipt_get", List("py:repo:source", "op", "bad"), remoteWrongHandle),
+    check("txn_push_receipt_list", List("py:repo:source"), remoteWrongHandle),
+    check("txn_push_receipt_delete_expected", List("py:repo:source", "op", receiptBytes), remoteWrongHandle),
+    check("txn_push_receipt_get", List("txn", "py:str:6f70", "bad"), typeError),
+    check("txn_push_receipt_get", List("txn", "py:bytearray:6f70", "bad"), typeError),
+    check("txn_push_receipt_delete_expected", List("txn", "op", "py:bytearray:00"), typeError),
+    check("txn_push_receipt_delete_expected", List("txn", "op", "py:none"), typeError),
+    check("txn_push_receipt_get", List("py:worker:txn", "op", "bad"), workerRejected),
+    check("txn_push_receipt_list", List("py:worker:txn"), workerRejected),
+    check("txn_push_receipt_delete_expected", List("py:worker:txn", "op", receiptBytes), workerRejected),
+    check("txn_push_receipt_get", List("txn", "missing", "bad"), nativeError("not_found", "")),
+    check("txn_push_receipt_get", List("txn", "bad/name", "bad"), nativeError("invalid_argument", "")),
+    check("txn_push_receipt_get", List("txn", "op", "copied-receipt"), { ...bytesResult, value: Exact(receiptBytes) }),
+    check("txn_push_receipt_list", List("txn"), receiptRows), check("retain_result", List("receipts"), ok),
+    check("txn_push_receipt_delete_expected", List("txn", "op", "copied-receipt"), ok),
+    check("txn_push_receipt_get", List("txn", "op", "bad"), nativeError("not_found", "")),
+    check("txn_push_receipt_list", List("txn"), emptyRows), commit,
+    begin("source", "read"), check("txn_push_receipt_list", List("txn"), emptyRows),
+    check("txn_push_receipt_delete_expected", List("txn", "op", "copied-receipt"), nativeError("invalid_state", "")),
+    check("txn_abort", List("py:keep:txn"), ok),
+    check("txn_push_receipt_get", List("txn", "op", "bad"), nativeError("invalid_argument", "")),
+    check("txn_push_receipt_list", List("txn"), nativeError("invalid_argument", "")),
+    check("txn_push_receipt_delete_expected", List("txn", "op", "copied-receipt"), nativeError("invalid_state", "")),
+    release("txn", "txn"), close("source"),
+    check("retained_refs", List("receipts"), receiptRows)))
+
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
-    remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison)
+    remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary)
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))
   action step = histories' = histories

@@ -93,10 +93,46 @@ retention roots. Incremental inventory materializes bounded native frames in a
 read snapshot; it does not add stored inventory/progress metadata or native GC
 roots. See [native inventory](transfer.md#native-incremental-inventory-and-receipt-isolation).
 
-The receiver creates at most one receipt per operation ID. There is no
-receipt expiry, pruning, deletion or overwrite API. Receipts survive head
-changes and explicit garbage collection; successful fresh IDs accumulate in
-the LMDB map. The existing map-size limit applies.
+The receiver creates at most one retained receipt per operation ID. Receipts
+survive head changes and explicit garbage collection. There is no expiry or
+overwrite API; explicit guarded pruning below is separate from object GC.
+Successful fresh IDs consume LMDB map capacity until deliberately pruned.
+
+### Push receipt inspection and guarded pruning
+
+These transactional APIs inspect only receipt metadata, never refs, graph
+objects, stream files or external staging. All three reject unsupported LMDB
+database flags with `integrity_error`:
+
+- `dml_txn_push_receipt_get()` accepts a read or write transaction and copies the
+  exact validated DMLP version-1 value into one required, initially empty
+  `dml_buffer`. The caller owns the returned bytes. Failure leaves the output
+  unchanged; absence is `not_found`, malformed selected metadata `integrity_error`.
+- `dml_txn_push_receipt_list()` visits operation IDs and exact validated values in
+  lexicographic storage-key order, including earlier uncommitted writes. Invalid
+  suffixes, malformed values or unsupported database flags reject with
+  `integrity_error`. The required visitor receives borrowed bytes for its callback
+  only and MUST NOT mutate the transaction. Visitor failure propagates unchanged;
+  earlier callbacks may already have external effects. Get/list errors do not
+  poison a write transaction or end it.
+- `dml_txn_push_receipt_delete_expected()` requires a writable, nonpoisoned
+  transaction, a valid operation ID and the exact previously inspected value.
+  Invalid expected DMLP bytes are `invalid_argument`; an absent row is `not_found`,
+  malformed stored value `integrity_error`, and different valid bytes
+  `invalid_state`. It compares and deletes the selected row in that same write
+  transaction. All write failures poison the transaction, so a failed batch or
+  commit rolls back earlier deletions. Successful deletion becomes durable only
+  on commit and changes no other receipts, refs, objects or external files.
+
+Pruning permanently relinquishes the historical acknowledgment; it is not
+cancellation, proof of failure, a tombstone, or permission to reuse the operation
+ID. Callers MUST keep operation IDs permanently unique and quiesce/recover any
+ambiguous in-flight push before pruning. A missing receipt describes only the
+read snapshot: an in-flight push can still create one, and a post-prune retry
+again faces the original publication guards. Same-tip publication can create a
+new receipt. Guards compare byte values, not receipt generations; identical
+value deletion/recreation is indistinguishable. No timestamps, expiry or new
+storage schema are introduced.
 
 ## Named remotes
 

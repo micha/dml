@@ -104,7 +104,7 @@ class Wire:
             for start in range(0, len(payload), 65536):
                 self.process.stdin.write(payload[start:start + 65536])
         self.process.stdin.flush()
-        reply_limit = HEADS_JSON_MAX if op == "list_heads" else limit
+        reply_limit = HEADS_JSON_MAX if op in ("list_heads", "list_receipts") else limit
         line = self.process.stdout.readline(reply_limit + 2)
         check(line.endswith(b"\n") and len(line) <= reply_limit + 1, "truncated/oversized reply")
         value = decode(line[:-1])
@@ -210,7 +210,7 @@ def capabilities(value, mode):
     check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
-    known = {"has_batch", "list_heads"} if actual == "repository" else {"head_batch"}
+    known = {"has_batch", "list_heads", "push_receipts"} if actual == "repository" else {"head_batch"}
     check(isinstance(features, list) and all(isinstance(item, str) for item in features)
           and len(set(features)) == len(features) and set(features) <= known, "capability features")
     minima = ({"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
@@ -557,6 +557,24 @@ class Runner:
             app.save_state(unknown, {**original, "operation_id": "conformance-unknown"})
             self.worker("lookup", "not_found", state=str(unknown), no_payload=True)
             equal(resume(initial, no_payload=True), ids["base"].hex(), "historical idempotent resume")
+            if self.caps["mode"] == "cas-store" or "push_receipts" in self.caps["features"]:
+                rows = self.worker("list_receipts")
+                names = [row["operation_id"] for row in rows]
+                equal(names, sorted(set(names)), "receipt enumeration order")
+                receipt = self.worker("inspect_receipt", operation_id=original["operation_id"])
+                equal(receipt["root"], ids["base"].hex(), "historical inspection root")
+                equal(receipt["ref"], "review", "historical inspection ref")
+                # Another valid receipt is an exact, syntactically valid mismatch.
+                wrong = next(row["token"] for row in rows if row["operation_id"] != original["operation_id"])
+                self.worker("prune_receipt", "invalid_state" if self.caps["mode"] == "repository" else "invalid_argument",
+                            operation_id=original["operation_id"], token=wrong)
+                self.worker("prune_receipt", operation_id=original["operation_id"], token=receipt["token"])
+                self.worker("inspect_receipt", "not_found", operation_id=original["operation_id"])
+                self.worker("lookup", "not_found", state=str(initial), no_payload=True)
+                self.worker("prune_receipt", "not_found", operation_id=original["operation_id"], token=receipt["token"])
+                remaining = self.worker("list_receipts")
+                equal([row for row in rows if row["operation_id"] != original["operation_id"]], remaining,
+                      "receipt pruning preserves neighbors")
             tip("next")
         self.case("client.historical-receipts-collision-and-idempotence", historical)
         def secrets():
@@ -676,7 +694,16 @@ def worker(request):
         else:
             with remote_adapter.open_adapter(request["backend"], request["target"], args.runtime_options,
                                              args.timeout, args.map_size) as endpoint:
-                value = endpoint.tip(request["ref"]) if operation == "tip" else endpoint.list_heads()
+                if operation == "tip":
+                    value = endpoint.tip(request["ref"])
+                elif operation == "list_receipts":
+                    value = endpoint.list_receipts()
+                elif operation == "inspect_receipt":
+                    value = endpoint.inspect_receipt(request["operation_id"])
+                elif operation == "prune_receipt":
+                    value = endpoint.prune_receipt(request["operation_id"], request["token"])
+                else:
+                    value = endpoint.list_heads()
     except (core.Error, SyncError) as error:
         status = error.status if isinstance(error, SyncError) else error.args[0]
     finally:

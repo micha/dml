@@ -22,7 +22,8 @@ fault checks, native transfer boundary and fault checks, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
 guarded local apply, disk-backed DMLL native API replay and boundaries,
 new-process resumable incremental filesystem workflows, bounded native
-record export and incremental receipts, cross-snapshot native-inventory push/fetch,
+record export and incremental receipts, cross-snapshot native-inventory push/fetch, exact receipt inspection/guarded pruning and
+metadata-capacity/concurrent-CAS/recovery workflows,
 and separate incremental manifest/SSH/S3 workflow checks (including all-published
 preflight, control-cache/dedup and selected-source integrity),
 recorded scale handoff and local publication retry

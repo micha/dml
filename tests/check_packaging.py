@@ -204,6 +204,11 @@ def installed_checks(checks, args, wheels):
                ROOT / "spec/cli_workflow_rules.qnt", "--testrepo-exe", helper["dml-remote-testrepo"],
                "--testcas-exe", helper["dml-remote-testcas"], "--ssh-exe", helper["cli-ssh"],
                "--dml", dml, "--evidence", checks.logs / "cli-observations.json", *extra])
+    checks.run("installed-push-receipts-workflow", [core_python, "-EB", ROOT / "tests/run_push_receipts.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/push_receipts_workflow_rules.qnt",
+               "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],
+               "--testnative-exe", helper["dml-remote-testnative"], "--ssh-exe", helper["cli-ssh"],
+               "--dml", dml, "--evidence", checks.logs / "receipt-observations.json", *extra])
     # This driver invokes check_remote_adapter.py from the core venv against
     # native repository and CAS fixtures, single/two-target and scalar fallback.
     checks.run("installed-native-cas-conformance", [core_python, "-EB",

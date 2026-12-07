@@ -524,6 +524,94 @@ static bool valid_push_receipt(const MDB_val *value) {
          dml_name_validate((dml_bytes){bytes + PUSH_RECEIPT_HEAD, value->mv_size - PUSH_RECEIPT_HEAD}, NULL) == DML_OK;
 }
 
+static dml_status read_push_receipt(dml_txn *txn, MDB_val *key, MDB_val *value, dml_error *error) {
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading receipt database flags");
+  if (flags != 0) return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported receipt database flags");
+  code = mdb_get(txn->native, txn->repo->dbi, key, value);
+  if (code == MDB_NOTFOUND) return dml_set_error(error, DML_NOT_FOUND, code, "push receipt was not found");
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading push receipt");
+  if (!valid_push_receipt(value)) return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "malformed push receipt");
+  return DML_OK;
+}
+
+dml_status dml_txn_push_receipt_get(dml_txn *txn, dml_bytes id, dml_buffer *receipt, dml_error *error) {
+  if (txn == NULL || receipt == NULL || receipt->data != NULL || receipt->len != 0) {
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "receipt get requires an empty output buffer");
+  }
+  dml_status status = dml_name_validate(id, error);
+  if (status != DML_OK) return status;
+  uint8_t key_data[PUSH_RECEIPT_KEY_MAX];
+  MDB_val key = push_receipt_key(id, key_data), value;
+  status = read_push_receipt(txn, &key, &value, error);
+  if (status != DML_OK) return status;
+  uint8_t *copy = malloc(value.mv_size);
+  if (copy == NULL) return dml_set_error(error, DML_OUT_OF_MEMORY, 0, "copying push receipt");
+  memcpy(copy, value.mv_data, value.mv_size);
+  *receipt = (dml_buffer){copy, value.mv_size};
+  dml_error_clear(error);
+  return DML_OK;
+}
+
+dml_status dml_txn_push_receipt_list(dml_txn *txn, dml_push_receipt_visitor visitor,
+                                      void *context, dml_error *error) {
+  if (txn == NULL || visitor == NULL) return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid receipt list arguments");
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading receipt database flags");
+  if (flags != 0) return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported receipt database flags");
+  MDB_cursor *cursor = NULL;
+  code = mdb_cursor_open(txn->native, txn->repo->dbi, &cursor);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "opening receipt list cursor");
+  const size_t prefix_len = sizeof(push_receipt_prefix) - 1;
+  MDB_val key = {prefix_len, (void *)push_receipt_prefix}, value;
+  dml_status status = DML_OK;
+  for (code = mdb_cursor_get(cursor, &key, &value, MDB_SET_RANGE); code == MDB_SUCCESS;
+       code = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) {
+    if (key.mv_size < prefix_len || memcmp(key.mv_data, push_receipt_prefix, prefix_len) != 0) break;
+    dml_bytes id = {(const uint8_t *)key.mv_data + prefix_len, key.mv_size - prefix_len};
+    if (dml_name_validate(id, NULL) != DML_OK || !valid_push_receipt(&value)) {
+      status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "malformed push receipt key or value");
+      break;
+    }
+    status = visitor(context, id, (dml_bytes){value.mv_data, value.mv_size}, error);
+    if (status != DML_OK) break;
+  }
+  mdb_cursor_close(cursor);
+  if (status == DML_OK && code != MDB_SUCCESS && code != MDB_NOTFOUND) return storage_error(error, code, "listing push receipts");
+  if (status == DML_OK) dml_error_clear(error);
+  return status;
+}
+
+dml_status dml_txn_push_receipt_delete_expected(dml_txn *txn, dml_bytes id,
+                                                 dml_bytes expected, dml_error *error) {
+  if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
+    return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
+  }
+  dml_status status = dml_name_validate(id, error);
+  MDB_val guard = {expected.len, (void *)expected.data};
+  if (status == DML_OK && (expected.data == NULL || !valid_push_receipt(&guard))) {
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected receipt must be valid DMLP version 1 bytes");
+  }
+  uint8_t key_data[PUSH_RECEIPT_KEY_MAX];
+  MDB_val key, value;
+  if (status == DML_OK) {
+    key = push_receipt_key(id, key_data);
+    status = read_push_receipt(txn, &key, &value, error);
+  }
+  if (status == DML_OK && (value.mv_size != expected.len || memcmp(value.mv_data, expected.data, expected.len) != 0)) {
+    status = dml_set_error(error, DML_INVALID_STATE, 0, "push receipt differs from expected bytes");
+  }
+  if (status == DML_OK) {
+    int code = mdb_del(txn->native, txn->repo->dbi, &key, NULL);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "deleting push receipt");
+  }
+  if (status != DML_OK) txn->poisoned = 1;
+  else dml_error_clear(error);
+  return status;
+}
+
 dml_status dml_txn_match_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
                                       bool *matches, dml_error *error) {
   *matches = false;

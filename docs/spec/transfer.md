@@ -81,8 +81,10 @@ for an ambiguous retry. Reassembling the same graph with another valid frame
 order changes the digest. Do not change the expectation or operation ID to
 recover an unknown outcome. A receipt is historical acknowledgment, not proof
 of the current tip, object retention, execution correctness or authentication.
-Receipts have no expiry or deletion API and survive garbage collection without
-retaining objects. See [receipt metadata](repository.md#push-receipt-metadata).
+Receipts have no expiry and survive garbage collection without retaining
+objects. Explicit [guarded pruning](repository.md#push-receipt-inspection-and-guarded-pruning)
+relinquishes that acknowledgment, without cancelling a push or allowing operation
+ID reuse. See [receipt metadata](repository.md#push-receipt-metadata).
 
 ### Read-only push receipt lookup
 
@@ -95,6 +97,9 @@ collected. A missing row is `not_found` **as of that read**, not proof that a
 push failed or an in-flight push cannot commit. Different valid intent is
 `invalid_state`; malformed metadata is `integrity_error`. Failure leaves the
 output unchanged. Lookup uses normal LMDB locking, not filesystem read-only open.
+For metadata-only get/list and exact-byte transactional deletion, see
+[receipt inspection and guarded pruning](repository.md#push-receipt-inspection-and-guarded-pruning).
+Pruning is separate from retry lookup and does not prove publication failed.
 
 ### Guarded tracking receive
 

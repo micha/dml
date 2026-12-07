@@ -31,6 +31,35 @@ module incremental_native_histories {
     h::close("dest"), h::open("dest", "existing"),
     lookup("push-A", "none", "oldHead", digest, "historical"),
     publish(h::minimal, "none", "push-A", "historical-retry")
+  )).concat(h::integrity("dest")).concat(List(
+    // Opaque native metadata inspection and exact guarded pruning, one call/step.
+    h::begin("dest", "write", "receipts"),
+    call("txn_push_receipt_list", List("receipts")),
+    call("txn_push_receipt_get", List("receipts", "push-A", "ack-A")),
+    call("txn_push_receipt_get", List("receipts", "same-tip", "ack-same")),
+    call("txn_push_receipt_get", List("receipts", "unused", "missing-ack")),
+    call("txn_push_receipt_get", List("receipts", "bad/name", "bad-ack")), h::commit("receipts"),
+    h::begin("dest", "write", "aborted-prune"),
+    call("txn_push_receipt_delete_expected", List("aborted-prune", "push-A", "ack-A")),
+    call("txn_push_receipt_get", List("aborted-prune", "push-A", "deleted-in-txn")), h::abort("aborted-prune"),
+    h::begin("dest", "write", "poisoned-prune"),
+    call("txn_push_receipt_delete_expected", List("poisoned-prune", "push-A", "ack-A")),
+    call("txn_push_receipt_delete_expected", List("poisoned-prune", "same-tip", "ack-A")), h::commit("poisoned-prune"),
+    h::begin("dest", "read", "restored"),
+    call("txn_push_receipt_get", List("restored", "push-A", "restored-ack")),
+    call("txn_push_receipt_delete_expected", List("restored", "push-A", "ack-A")), h::abort("restored"),
+    h::begin("dest", "write", "invalid-guard"),
+    call("txn_push_receipt_delete_expected", List("invalid-guard", "push-A", "00")), h::commit("invalid-guard"),
+    h::begin("dest", "write", "prune"),
+    call("txn_push_receipt_delete_expected", List("prune", "push-A", "ack-A")), h::commit("prune"),
+    lookup("push-A", "none", "oldHead", digest, "deliberately-forgotten"),
+    h::begin("dest", "write", "missing-prune"),
+    call("txn_push_receipt_delete_expected", List("missing-prune", "push-A", "ack-A")), h::commit("missing-prune"),
+    h::begin("dest", "write", "neighbor"),
+    call("txn_push_receipt_get", List("neighbor", "same-tip", "surviving-ack")),
+    call("txn_push_receipt_delete_expected", List("neighbor", "same-tip", "ack-same")), h::commit("neighbor"),
+    h::begin("dest", "read", "empty-receipts"),
+    call("txn_push_receipt_list", List("empty-receipts")), h::abort("empty-receipts")
   )).concat(h::integrity("dest")).concat(h::finish)
   var histories: List[List[h::Request]]
   action init = histories' = List(requests)

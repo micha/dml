@@ -136,6 +136,26 @@ module transfer_rules {
       if (op == "txn_abort") ok(ended, repo)
       else if (s.poisoned or s.mode != "write") outcome(ended, repo, "invalid_state")
       else ok(save(ended, repo, s.staged), repo)
+    } else if (op == "txn_push_receipt_get") {
+      if (args[1] == "bad/name") outcome(s, repo, "invalid_argument")
+      else {
+        val value = lookup(s.staged, receiptKeys.get(args[1]))
+        if (value == "") outcome(s, repo, "not_found")
+        else withId(ok(s, repo), args[2], value)
+      }
+    } else if (op == "txn_push_receipt_list") {
+      val names = List("push-A", "same-tip", "unused").select(name => lookup(s.staged, receiptKeys.get(name)) != "")
+      val hexNames = Map("push-A" -> "707573682d41", "same-tip" -> "73616d652d746970", "unused" -> "756e75736564")
+      { ...ok(s, repo), count: names.length(), items: names.foldl(List(), (out, name) =>
+          out.concat(List(hexNames.get(name), s.staged.get(receiptKeys.get(name))))) }
+    } else if (op == "txn_push_receipt_delete_expected") {
+      val expected = idOf(s, args[2])
+      val before = lookup(s.staged, receiptKeys.get(args[1]))
+      val status = if (s.mode != "write" or s.poisoned) "invalid_state"
+        else if (expected == "" or expected == "00") "invalid_argument"
+        else if (before == "") "not_found" else if (before != expected) "invalid_state" else "ok"
+      if (status != "ok") outcome({ ...s, poisoned: s.mode == "write" }, repo, status)
+      else ok({ ...s, staged: s.staged.keys().exclude(Set(receiptKeys.get(args[1]))).mapBy(k => s.staged.get(k)) }, repo)
     } else if (op == "txn_put_datum" or op == "txn_put_object") {
       val datum = op == "txn_put_datum"
       val row = byPacked.get(args[if (datum) 1 else 2])

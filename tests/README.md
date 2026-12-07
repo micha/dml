@@ -204,6 +204,53 @@ To rerun just this test after configuring the opt-in build:
 meson test -C build/core-check-quint --print-errorlogs interpreter-conformance
 ```
 
+## Push receipt inspection and guarded pruning
+
+`push-receipts-workflow` observes the public CLI against local/filesystem,
+restricted SSH fixture, opaque repository adapter, real native repository adapter
+and shared CAS adapter. Quint checks exact independently constructed tokens,
+JSON/exit contracts, selected-row-only deletion, unchanged heads/unrelated
+metadata/immutable files, stale/omitted guards, unknown outcomes before and after
+mutation, inspection recovery, repeated pruning, lost historical lookup and
+refusal to infer original failure. CAS cases exercise an actual concurrent
+metadata writer, near-1-MiB capacity exhaustion/reclamation, historical preflight
+pin release and continued live-head damage rejection without staging repair.
+Synthetic rule controls reject blind tokens, extra row/head changes and unsafe
+post-prune acknowledgement. Packaging repeats this complete workflow against
+the installed wheel on every OS; black-box adapter conformance also checks
+historical receipt administration without payload/source access.
+
+Core receipt replay remains one C API call per step in
+`incremental_native_{histories,rules}.qnt`; application workflows remain separate.
+Native boundary/fault checks cover owned output/callback lifetime, malformed
+values/keys/unsupported database flags, exact guard mismatch, snapshot isolation,
+write poisoning/abort/commit failure, allocation/deletion faults and GC isolation.
+No fault state is installed.
+
+Before implementation, Quint 0.34.0 with TLC/Java 21 checked
+[`push_receipt_pruning_design.qnt`](../spec/push_receipt_pruning_design.qnt):
+127,059 distinct states / 23,084,379 generated, depth 22, no safety violation;
+all five observations reached, and `badPrune`, `badCommit`, `badGc` each produced
+a counterexample. Bounds are two IDs, two valid exact values plus malformed
+metadata, one read snapshot and one serialized staged writer with poison/rollback.
+[`push_receipt_cas_design.qnt`](../spec/push_receipt_cas_design.qnt) checked
+754 distinct / 2,540 generated states, all seven observations reached;
+`badGuard`, `badOverwrite`, `badRepair`, `badAbsence` each produced a counterexample.
+Its bounds are two IDs/intent identities, two live closures, one concurrent writer
+and one pruning CAS. Strong atomic ETags and immutable validated content are
+assumptions; out-of-protocol deletion after preflight and liveness are not claimed.
+Pruning is value-CAS, not cancellation/tombstones/generation identity or ID reuse.
+
+```sh
+# Quint 0.34.0+ and Java 21, from a separate temporary evidence directory:
+quint verify /path/to/spec/push_receipt_pruning_design.qnt --backend=tlc --invariant=safety --search-observations
+quint verify /path/to/spec/push_receipt_cas_design.qnt --backend=tlc --invariant=safety --search-observations
+# Negative controls: add --step=badPrune (native), --step=badGuard (CAS), etc.
+```
+
+These finite design checks complement, not replace, the pinned Quint 0.33.1
+TypeScript replay gate and installed-consumer checks.
+
 ## Replay the public binding against the installed wheel
 
 After [installing the binding](../README.md#install-the-python-binding) in a

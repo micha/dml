@@ -47,6 +47,9 @@ OPERATIONS = {
     "txn_remote_get": Operation(("txn", "name"), "remote"),
     "txn_remote_list": Operation(("txn",), "remotes"),
     "txn_remote_delete_expected": Operation(("txn", "name", "name", "text")),
+    "txn_push_receipt_get": Operation(("txn", "name"), "packed"),
+    "txn_push_receipt_list": Operation(("txn",), "receipts"),
+    "txn_push_receipt_delete_expected": Operation(("txn", "name", "packed")),
     "txn_ref_create": Operation(("txn", "name", "id")),
     "txn_ref_update": Operation(("txn", "name", "id")),
     "txn_ref_delete_expected": Operation(("txn", "name", "id")),
@@ -212,7 +215,7 @@ class CoreHistory:
             value = payload.hex()
         elif output == "count":
             count = result
-        elif output in ("refs", "remotes"):
+        elif output in ("refs", "remotes", "receipts"):
             count = len(result)
             items = [part.hex() for row in result for part in row]
         elif output == "remote":
