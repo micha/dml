@@ -94,9 +94,11 @@ same suite against the installed wheel and `dml` executable on every OS.
 
 Before implementation, Quint 0.34.0 with TLC/Java 21 completely explored the
 [core design](../spec/maintenance_design.qnt) (523,536 distinct states, depth 10)
-and [workflow ordering design](../spec/maintenance_workflow_design.qnt) (44,101
-distinct states, depth 12 after adding explicit ref release). Five core and three workflow negative controls found
-expected counterexamples. Bounds and exclusions are stated in the models:
+and initial [workflow ordering design](../spec/maintenance_workflow_design.qnt)
+(12,413 distinct states, depth 9). After adding explicit ref release during
+implementation, the workflow design was rechecked completely (44,101 distinct
+states, depth 12). Five core and three workflow negative controls found expected
+counterexamples. Bounds and exclusions are stated in the models:
 two object rows, bounded metadata/generations, one source-handle transaction and
 one destination; the workflow permits other-process source changes between copy,
 validation and publication. These are finite safety checks, not implementation,
