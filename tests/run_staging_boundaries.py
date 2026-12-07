@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 from tempfile import TemporaryDirectory
 
 from daggerml import cli
@@ -47,8 +48,14 @@ def link(target, path, directory=True):
         import subprocess
         # Junctions require no Developer Mode or symlink privilege. A junction
         # even at a purported file name must be rejected before type dispatch.
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)],
-                       capture_output=True, check=True)
+        # MinGW Python uses '/', but cmd's built-in mklink needs native
+        # backslashes to distinguish paths from command options.
+        command = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "mklink", "/J",
+                   str(path).replace("/", "\\"), str(target).replace("/", "\\")]
+        child = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        if child.returncode:
+            raise RuntimeError(f"junction creation failed ({child.returncode}): {command!r}\n"
+                               f"stdout: {child.stdout}\nstderr: {child.stderr}")
     else:
         path.symlink_to(target, target_is_directory=directory)
 
@@ -85,6 +92,8 @@ class Observer:
         with redirect_stdout(output), redirect_stderr(error):
             code = cli.main(["-R", str(path), "--json", "staging", *command])
         stdout, stderr = output.getvalue(), error.getvalue()
+        self.last_command = {"label": label, "command": command, "code": code,
+                             "stdout": stdout, "stderr": stderr}
         value = json.loads(stdout) if stdout else {}
         after = snapshot(path)
         def protected(rows):
@@ -231,6 +240,11 @@ def main():
         observer = Observer(work)
         try:
             workflow(observer)
+        except BaseException:
+            print("Partial staging boundary observations:\n" + json.dumps(
+                {"attempts": observer.rows, "last_command": getattr(observer, "last_command", None)},
+                indent=2, ensure_ascii=True), file=sys.stderr)
+            raise
         finally:
             observations = [{"attempts": observer.rows}]
             if args.evidence:

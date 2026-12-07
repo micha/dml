@@ -5,6 +5,7 @@ staging users and keep path entries stable throughout cleanup. Never recurse
 through an unrecognized directory, follow a link/reparse point, or use rmtree.
 """
 
+from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
@@ -50,30 +51,8 @@ def _changed():
     raise SyncError("invalid_state", "staging changed")
 
 
-def _lstat(path):
-    if os.name == "nt":
-        # Python lstat can resolve non-name-surrogate reparse tags. Query the
-        # entry attributes first and never ask stat to traverse such an entry.
-        import ctypes
-        from ctypes import wintypes
-        from types import SimpleNamespace
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
-        kernel.GetFileAttributesW.restype = wintypes.DWORD
-        attributes = kernel.GetFileAttributesW(str(path))
-        if attributes == 0xffffffff:
-            raise ctypes.WinError(ctypes.get_last_error())
-        if attributes & 0x400:
-            return SimpleNamespace(st_mode=0, st_dev=0, st_ino=0, st_nlink=0,
-                                   st_size=0, st_mtime_ns=0, st_ctime_ns=0,
-                                   st_file_attributes=attributes)
-    return os.lstat(path)
-
-
-def _win_handle(path, directory):
-    # OPEN_REPARSE_POINT applies to the final component. Every ancestor is
-    # separately checked and held open without DELETE sharing before descending.
-    # No C helper or third-party runtime dependency is required.
+@lru_cache(maxsize=1)
+def _win_api():
     import ctypes
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -82,6 +61,8 @@ def _win_handle(path, directory):
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    kernel.GetFileAttributesW.restype = wintypes.DWORD
     class Information(ctypes.Structure):
         _fields_ = [("attributes", wintypes.DWORD), ("creation", wintypes.FILETIME),
                     ("access", wintypes.FILETIME), ("write", wintypes.FILETIME),
@@ -90,21 +71,81 @@ def _win_handle(path, directory):
                     ("index_high", wintypes.DWORD), ("index_low", wintypes.DWORD)]
     kernel.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.POINTER(Information)]
     kernel.GetFileInformationByHandle.restype = wintypes.BOOL
-    handle = kernel.CreateFileW(str(path), 0x80 if directory else 0x80000000,
-                                3 if directory else 7, None, 3, 0x02200000, None)
+    return kernel, Information
+
+
+def _win_info(handle):
+    # Use the SAME Win32 identity/timestamp representation for entry probes and
+    # open file descriptors. MSYS2 CRT fstat and Python lstat need not agree on
+    # inode/device numbers or timestamp precision; mixing them falsely reports
+    # stable files as changed. Never weaken the comparison to accommodate that.
+    import ctypes
+    from types import SimpleNamespace
+    kernel, Information = _win_api()
+    info = Information()
+    if not kernel.GetFileInformationByHandle(handle, ctypes.byref(info)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    ticks = lambda value: ((value.dwHighDateTime << 32) | value.dwLowDateTime) * 100
+    mode = stat.S_IFDIR if info.attributes & 0x10 else stat.S_IFREG
+    return SimpleNamespace(st_dev=info.volume, st_ino=(info.index_high << 32) | info.index_low,
+                           st_mode=mode | (0o444 if info.attributes & 1 else 0o666),
+                           st_nlink=info.links, st_size=(info.size_high << 32) | info.size_low,
+                           st_mtime_ns=ticks(info.write), st_ctime_ns=ticks(info.creation),
+                           st_file_attributes=info.attributes)
+
+
+def _win_open(path, access, sharing):
+    # OPEN_REPARSE_POINT applies to the final component. Every ancestor is
+    # separately checked and pinned before descending. Metadata probes use only
+    # FILE_READ_ATTRIBUTES; payload handles alone request GENERIC_READ.
+    import ctypes
+    kernel, _ = _win_api()
+    handle = kernel.CreateFileW(str(path), access, sharing, None, 3, 0x02200000, None)
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
+    return handle
+
+
+def _lstat(path):
+    if os.name != "nt":
+        return os.lstat(path)
+    import ctypes
+    from types import SimpleNamespace
+    kernel, _ = _win_api()
+    # Python lstat can resolve non-name-surrogate reparse tags. Check attributes
+    # first, and use OPEN_REPARSE_POINT even for the subsequent metadata probe.
+    attributes = kernel.GetFileAttributesW(str(path))
+    if attributes == 0xffffffff:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if attributes & 0x400:
+        return SimpleNamespace(st_mode=0, st_dev=0, st_ino=0, st_nlink=0,
+                               st_size=0, st_mtime_ns=0, st_ctime_ns=0,
+                               st_file_attributes=attributes)
+    handle = _win_open(path, 0x80, 7)
     try:
-        info = Information()
-        if not kernel.GetFileInformationByHandle(handle, ctypes.byref(info)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        require(not(info.attributes & 0x400) and bool(info.attributes & 0x10) == directory,
+        return _win_info(handle)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _file_info(fd):
+    if os.name != "nt":
+        return os.fstat(fd)
+    import msvcrt
+    return _win_info(msvcrt.get_osfhandle(fd))
+
+
+def _win_handle(path, directory):
+    kernel, _ = _win_api()
+    handle = _win_open(path, 0x80 if directory else 0x80000000, 3 if directory else 7)
+    try:
+        info = _win_info(handle)
+        require(not _link(info) and stat.S_ISDIR(info.st_mode) == directory,
                 "staging reparse/type", "invalid_state")
         if directory:
-            return handle, lambda: kernel.CloseHandle(handle)
+            return handle, lambda: kernel.CloseHandle(handle), info
         import msvcrt
-        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
-        return fd
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
     except BaseException:
         kernel.CloseHandle(handle)
         raise
@@ -118,7 +159,7 @@ class _Directory:
         self.info, self.closed = before, False
         if os.name == "nt":
             self.fd = None
-            self.handle, self._close = _win_handle(path, True)
+            self.handle, self._close, opened = _win_handle(path, True)
         else:
             self.fd = os.open(name if parent else path,
                               os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
@@ -126,7 +167,8 @@ class _Directory:
             self._close = lambda: os.close(self.fd)
         try:
             after = parent.stat(name) if parent else _lstat(path)
-            opened = os.fstat(self.fd) if self.fd is not None else after
+            if self.fd is not None:
+                opened = os.fstat(self.fd)
             if _identity(before) != _identity(after) or _node(before) != _node(opened):
                 _changed()
         except BaseException:
@@ -254,7 +296,7 @@ class _Scan:
             return
         try:
             with directory.file(name) as stream:
-                if _identity(os.fstat(stream.fileno())) != _identity(info):
+                if _identity(_file_info(stream.fileno())) != _identity(info):
                     _changed()
                 digest, remaining = hashlib.sha256(), info.st_size
                 while remaining:
@@ -276,7 +318,7 @@ class _Scan:
                     except (SyncError, UnicodeError, ValueError):
                         self.issue(relative, "malformed")
                         return
-                if _identity(os.fstat(stream.fileno())) != _identity(info):
+                if _identity(_file_info(stream.fileno())) != _identity(info):
                     _changed()
             if _identity(directory.stat(name)) != _identity(info):
                 _changed()
