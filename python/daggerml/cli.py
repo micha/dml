@@ -63,6 +63,12 @@ def _receipt_token(text):
     return text
 
 
+def _staging_token(text):
+    if not re.fullmatch(r'[0-9a-f]{64}', text):
+        raise argparse.ArgumentTypeError('expected the exact lowercase SHA-256 staging inspection token')
+    return text
+
+
 def _positive(text):
     try:
         value = int(text)
@@ -380,6 +386,11 @@ def _execute(args):
         return _sync(args), 0
     if command == 'receipt':
         return _receipts(args), 0
+    if command == 'staging':
+        from . import _staging_admin
+        if args.staging_command == 'inspect':
+            return _staging_admin.inspect(args.repo), 0
+        return _staging_admin.cleanup(args.repo, args.expected, args.quiescent), 0
     if command == 'init':
         with _repo(args.path, args, True) as repo:
             return {'path': str(Path(args.path).absolute()), 'schema': core.repo_schema(repo)}, 0
@@ -482,6 +493,13 @@ def _parser():
     commands.add_parser('init').add_argument('path', metavar='PATH')
     commands.add_parser('serve').add_argument('path', metavar='REPO_PATH')
     commands.add_parser('check').add_argument('--unreachable', action='store_true')
+    staging = commands.add_parser('staging', help='local external sidecar only; never client --state or remote cleanup')
+    stages = staging.add_subparsers(dest='staging_command', required=True)
+    stages.add_parser('inspect', help='read-only inventory, issues and exact cleanup token; no LMDB open')
+    cleanup = stages.add_parser('cleanup', help='remove recognized sidecar files only after stopping every staging user')
+    cleanup.add_argument('--expected', type=_staging_token, required=True, metavar='TOKEN')
+    cleanup.add_argument('--quiescent', action='store_true', required=True,
+                         help='assert all sync users are stopped and paths remain trusted/stable; NOT a process lock')
     receipts = commands.add_parser('receipt', help='inspect or explicitly relinquish historical push acknowledgements')
     receipt = receipts.add_subparsers(dest='receipt_command', required=True)
     for name in ('list', 'inspect', 'prune'):
@@ -573,6 +591,9 @@ def _validate(args):
             json.dumps(args.runtime_options[key], allow_nan=False).encode('utf-8')
         except (ValueError, UnicodeError, RecursionError) as error:
             raise UsageError('--runtime-option requires a finite JSON value') from error
+    if args.command == 'staging' and (args.manifest_cache is not None or args.ssh_config is not None
+                                      or args.runtime_options or args.piece_budget is not None):
+        raise UsageError('staging is local-only and rejects sync runtime options')
     if args.command in ('resume', 'lookup'):
         if (args.state is None) == (args.state_positional is None):
             raise UsageError('supply exactly one state directory, positional or --state')

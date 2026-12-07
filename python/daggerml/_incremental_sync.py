@@ -152,6 +152,24 @@ class LocalEndpoint:
         manifest = Manifest(self.files.path("manifests", digest), digest)
         materialize(self.path, self.files, manifest, self.map_size)
 
+    def recover_fetch(self, intent):
+        """Recover absent LOCAL source staging from the exact saved native root.
+
+        This is deliberately not an SSH/adapter wire operation. The caller has
+        already checked the saved receiver binding. Never consult a moving ref,
+        replace corrupt completed files, repair native rows, or publish here.
+        """
+        validate_intent(intent)
+        require(intent["action"] == "fetch", "recovery action", "invalid_argument")
+        digest = intent["manifest_sha256"]
+        if not self.files.has("manifests", digest):
+            manifest = capture(self.path, checked_id(intent["root"]), self.files, self.map_size)
+        else:
+            manifest = Manifest(self.files.path("manifests", digest), digest)
+        manifest.check_intent(intent)
+        if any(not self.files.has("pieces", piece, size) for piece, size in manifest.rows()):
+            materialize(self.path, self.files, manifest, self.map_size)
+
     def tip(self, ref):
         with repository(self.path, self.map_size) as repo:
             txn = core.txn_begin(repo, core.TXN_READ)
@@ -377,6 +395,12 @@ def resume(state, args, lookup=False):
             remote.preflight(intent)
             _copy_push(remote, files, manifest, args.piece_budget)
             return remote.publish(intent)
+        # Local administration may remove quiescent source sidecar files. Only
+        # built-in filesystem sources can reconstruct them from the exact saved
+        # native root; no new untrusted wire operation or CAS repair is implied.
+        recover = getattr(remote, "recover_fetch", None)
+        if recover is not None:
+            recover(intent)
         manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
         manifest.check_intent(intent)
         materialize(intent["local_repository"], files, manifest, args.map_size)

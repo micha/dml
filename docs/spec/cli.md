@@ -57,7 +57,8 @@ emits its report and `repository: integrity_error`.
 
 Read-only commands MUST NOT start a write transaction or change repository
 contents. Opening LMDB still uses its ordinary lock file and is not a
-filesystem-read-only environment. Remote `tip` and `ls-remote` do not stage or
+filesystem-read-only environment. `staging` is the exception: it does not open
+LMDB or touch its data/lock files at all. Remote `tip` and `ls-remote` do not stage or
 publish. Lookup is read-only for saved state and receiver metadata. `serve` is a
 binary protocol endpoint, not ordinary JSON/text CLI output, and rejects `--json`.
 
@@ -71,6 +72,8 @@ stats
 check [--unreachable]
 gc
 compact DEST
+staging inspect
+staging cleanup --expected TOKEN --quiescent
 heads
 ref get NAME
 ref create NAME COMMIT_ID
@@ -133,6 +136,76 @@ is a separate offline operator procedure after closing every process's handles.
 Both commands open source `data.mdb` read-only, including on Windows; normal
 LMDB reader locking can still create or update `lock.mdb`. `compact` writes only
 its explicit destination. Neither command initializes a missing repository.
+
+## External staging inspection and cleanup
+
+```text
+dml -R REPO --json staging inspect
+dml -R REPO --json staging cleanup --expected TOKEN --quiescent
+```
+
+These commands select only the exact local repository's
+`.dml-incremental-sync-v1` sidecar, never a named remote or caller `--state`.
+No LMDB open or transaction is performed; `--map-size` has no effect. Sync-specific
+`--manifest-cache`, `--ssh-config`, `--piece-budget` and nonempty
+`--runtime-option` selectors are usage errors. There is no `--remote`, `--state`,
+force, age-based, automatic or remote staging cleanup form. See the authoritative
+[staging scope, closed temporary grammar and containment contract](incremental-sync.md#external-staging-administration).
+
+**Stop all sidecar users before cleanup**, including restricted-SSH service
+sessions and adapter processes. The required `--quiescent` flag asserts that
+this is done and paths will remain trusted/stable; it does not enforce a lock or
+detect active processes. Do not clean server staging if an old paused SSH fetch
+must remain resumable. Local filesystem fetches can reconstruct absent staging
+from the exact retained native selection; SSH/repository-adapter wire protocols
+are unchanged and may reject after server cleanup. A fresh explicitly selected
+fetch recaptures the current head. Paused filesystem/SSH pushes keep their own
+caller capture and can retransmit. Mid-flight interruption can reject safely;
+no partial ref publication is authorized.
+
+`inspect` emits exactly these members (example values are informative):
+
+```json
+{"cleanup_allowed":true,"issues":[],"manifests":{"bytes":1663,"count":1},"path":"/repo/.dml-incremental-sync-v1","pieces":{"bytes":1052,"count":15},"present":true,"profile":"dml-external-staging-admin-v1","temporary":{"bytes":0,"directories":0,"files":0,"paths":[]},"token":"<64 lowercase hex digits>"}
+```
+
+`pieces` and `manifests` count only digest/header/grammar-valid completed files,
+not native retained records. `temporary.paths` lists recognized top-level temporary
+directories and incoming files, sorted by relative path; file/directory counters
+include their recognized descendants. Logical byte counters include files only.
+`issues` is sorted by relative `path` then `reason`, where `.` denotes the sidecar
+root and separators are `/`. Reasons are `unexpected`, `malformed`, `hardlink`,
+`symlink`, `reparse` or `unreadable`. Unsafe directories are opaque. A complete
+inspection with issues still exits **0**, but `cleanup_allowed` is false and
+`token` is JSON null. This is an inventory finding, not an integrity verdict.
+An unstable scan or inaccessible directory can instead fail without stdout.
+Absent staging reports `present:false`, zero counters, empty arrays and a token;
+inspection never creates the sidecar.
+
+`cleanup` requires the exact safe inspection token, a lowercase 64-hex digest,
+and a new full preflight scan. A stale or mismatched token, or unsafe current
+inventory, returns `sync: invalid_state` (exit **1**) before any deletion. Missing
+`--expected`, missing `--quiescent`, malformed token or extra selectors are usage
+exit **2**. After successful removal, it emits exactly:
+
+```json
+{"path":"/repo/.dml-incremental-sync-v1","removed_bytes":2715,"removed_directories":0,"removed_files":16}
+```
+
+Only recognized files and empty temporary directories are removed; permanent
+sidecar directories remain. Counts describe this completed invocation, not a
+guarantee of allocated disk space reclaimed. An unchanged empty/absent sidecar
+can succeed with zero removals. Filesystem errors return `repository: storage_error`
+(or `not_found`); observed path changes use `sync: invalid_state`; interruption
+uses `sync: interrupted`, all exit **1** with no success stdout. These failures
+may follow **partial deletion**, with no rollback/retry: inspect again and supply
+the new token. Windows open handles are not forcibly closed or bypassed.
+
+Neither command changes receipt history or requires source/payload access for
+subsequent ambiguous-outcome `lookup`. Keep the sealed caller state until its
+outcome is resolved. The separate [receipt prune](#push-receipt-inspection-and-guarded-pruning)
+command deliberately relinquishes historical acknowledgement; staging cleanup
+does not.
 
 ## Push receipt inspection and guarded pruning
 

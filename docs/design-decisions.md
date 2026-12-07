@@ -43,7 +43,11 @@ collects objects, or copies external incremental-sync state. Source opens for
 CLI `stats` and `compact` are read-only so Windows does not extend `data.mdb`.
 Statistics classify key shapes and are not an integrity audit or free-space
 promise. In-place replacement, automatic maintenance and remote GC are not
-provided by these operations.
+provided by these operations. Explicit [external staging administration](spec/incremental-sync.md#external-staging-administration)
+is a separate local-only filesystem operation: closed entry grammar, no-follow
+containment, exact inspected token and operator-asserted quiescence, without any
+LMDB open. Caller-owned saved state remains separate. Interrupted deletion may
+leave a subset and requires reinspection, not rollback or hidden retries.
 
 ## Remote push and fetch
 
@@ -64,8 +68,14 @@ acknowledgement, does not cancel in-flight publication, and never permits ID reu
 CAS prune reclaims bounded metadata and historical pins while preserving live-head
 integrity; it does not implement remote GC.
 
-Still deferred: additional remote adapters; remote/CAS GC and external staging
-cleanup; automatic receipt expiry/pruning; remote ref deletion, force push, atomic multi-ref
+Local filesystem fetch resume can reconstruct absent sidecar staging from its
+exact saved native root. Restricted SSH and repository adapters deliberately gain
+no historical/unreachable-root recovery operation; cleanup can require a fresh
+fetch of the current selected head. This preserves the existing untrusted wire
+privilege boundary rather than treating a saved client intent as authorization.
+
+Still deferred: additional remote adapters; remote/CAS GC and remote staging
+cleanup; caller-state cleanup; automatic receipt expiry/pruning; remote ref deletion, force push, atomic multi-ref
 updates and automatic pull/merge; and the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
 [repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).

@@ -170,7 +170,21 @@ Compaction validates a separate storage snapshot, preserving metadata and any
 intact unreachable objects that have not been collected. It never replaces an
 open repository or copies external sync staging. `stats` and `compact` open the
 source read-only without resizing it, including on Windows; normal LMDB locking
-still applies. See the [maintenance contract](docs/spec/repository.md#repository-statistics)
+still applies. External staging is a separate local-only maintenance choice:
+
+```sh
+dml -R ./local --json staging inspect
+# Stop ALL sync users of this sidecar, then supply the exact inspected token:
+dml -R ./local --json staging cleanup --expected "$staging_token" --quiescent
+```
+
+This never opens LMDB or cleans caller-owned `--state`. Unknown files/links block
+cleanup. Interrupted deletion can be partial: inspect again, never retry blindly.
+Paused filesystem/SSH pushes can retransmit, and local filesystem fetches can
+reconstruct their exact retained native selection. A paused SSH fetch may reject
+after server-side cleanup; start a fresh explicitly selected fetch instead. See
+[external staging safety](docs/spec/incremental-sync.md#external-staging-administration)
+and the [maintenance contract](docs/spec/repository.md#repository-statistics)
 and [CLI contract](docs/spec/cli.md) for all commands,
 JSON schemas, exit codes, runtime options, map capacity and safety guards.
 `dml` is the sole public sync CLI; legacy transfer modules/formats are removed.
