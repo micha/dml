@@ -21,7 +21,9 @@ alongside repository-local metadata.
   opaque UTF-8, not endpoint schemas. Ref enumeration validates row shape without
   loading targets; checking and collection instead share the same typed graph scan
   from ref roots. Valid remote definitions and push receipts are not roots or
-  bundle payloads; malformed metadata blocks collection.
+  bundle payloads; malformed metadata blocks collection. Receipt get/list copies
+  or visits validated historical bytes; guarded delete compares exact bytes in
+  the caller's writer without loading graph objects or retaining them.
 - [transfer.h](../include/dml/transfer.h): buffered commit export/import with an
   exact dependency closure, [atomic staging](spec/transfer.md#atomic-staging),
   and guarded receive for [push](spec/transfer.md#guarded-publication) and
@@ -42,6 +44,9 @@ targets and discovers non-filesystem/non-SSH backends through the
 owns binary framing, capability negotiation, deadline and child reaping, while
 `_object_store.py` owns repository validation, preflight, immutable readback,
 scratch native validation and exact metadata receipts for every CAS backend.
+`_push_receipts.py` projects opaque native/CAS receipt values for list/inspection;
+CAS pruning performs one guarded metadata CAS and releases only the selected
+historical preflight pin, never a live-head check or immutable object.
 The standalone `adapters/dml-remote-s3` package owns Boto3 and IO only; daggerml
 has zero third-party runtime dependencies. Built-in LocalEndpoint and OpenSSH
 remain stdlib-only. No adapter adds LMDB keys or holds a native write transaction

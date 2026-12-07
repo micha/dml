@@ -20,12 +20,12 @@ def serve(path, map_size):
     while True:
         try:
             request = read_message(source, BATCH_JSON_MAX,
-                                   limit_for=lambda value: BATCH_JSON_MAX if value.get("op") == "has_batch" else JSON_MAX)
+                                   limit_for=lambda value: BATCH_JSON_MAX if value.get("op") in ("has_batch", "prune_receipt") else JSON_MAX)
             operation = request.get("op")
             if operation == "capabilities":
                 _fields(request, "profile")
                 require(request["profile"] == PROFILE, "SSH profile", "unsupported_profile")
-                result = {**remote.capabilities(), "features": ["has_batch", "list_heads"], "batch_max": 256}
+                result = {**remote.capabilities(), "features": ["has_batch", "list_heads", "push_receipts"], "batch_max": 256}
                 negotiated = True
             else:
                 require(negotiated, "SSH negotiation", "unsupported_profile")
@@ -64,6 +64,15 @@ def serve(path, map_size):
                 elif operation == "list_heads":
                     _fields(request)
                     result = remote.list_heads()
+                elif operation == "list_receipts":
+                    _fields(request)
+                    result = remote.list_receipts()
+                elif operation == "inspect_receipt":
+                    _fields(request, "operation_id")
+                    result = remote.inspect_receipt(request["operation_id"])
+                elif operation == "prune_receipt":
+                    _fields(request, "operation_id", "token")
+                    result = remote.prune_receipt(request["operation_id"], request["token"])
                 elif operation == "inventory":
                     _fields(request, "manifest_sha256")
                     remote.inventory(checked_digest(request["manifest_sha256"]))
@@ -80,8 +89,8 @@ def serve(path, map_size):
                     result = remote.tip(request["ref"])
                 else:
                     raise SyncError("protocol_error", "SSH operation")
-            maximum = BATCH_JSON_MAX if operation == "has_batch" else JSON_MAX
-            if operation == "list_heads":
+            maximum = BATCH_JSON_MAX if operation in ("has_batch", "inspect_receipt") else JSON_MAX
+            if operation in ("list_heads", "list_receipts"):
                 maximum = HEADS_JSON_MAX
                 require(len(encoded({"ok": result})) <= maximum, "SSH head list", "invalid_bounds")
             write_message(output, {"ok": result}, maximum)
@@ -108,7 +117,7 @@ class SSHEndpoint(FullEndpoint):
             self.batch_max = result.pop("batch_max", None)
             require(isinstance(self.features, list) and all(isinstance(item, str) for item in self.features)
                     and len(set(self.features)) == len(self.features)
-                    and set(self.features) <= {"has_batch", "list_heads"}
+                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts"}
                     and type(self.batch_max) is int and 0 < self.batch_max <= 256,
                     "SSH optional capabilities", "unsupported_profile")
         return check_capabilities(result)
@@ -135,6 +144,45 @@ class SSHEndpoint(FullEndpoint):
             checked_name(name)
             checked_id(tip)
         return dict(sorted(result.items()))
+
+    def list_receipts(self):
+        from ._push_receipts import validate_listing
+        require("push_receipts" in getattr(self, "features", []), "SSH receipts", "unsupported_profile")
+        try:
+            return validate_listing(self.request("list_receipts", reply_max=HEADS_JSON_MAX))
+        except SyncError as error:
+            if error.status in ("protocol_error", "invalid_argument", "integrity_error"):
+                raise self._unknown(error) from error
+            raise
+
+    def inspect_receipt(self, operation_id):
+        from ._push_receipts import validate_inspection
+        require("push_receipts" in getattr(self, "features", []), "SSH receipts", "unsupported_profile")
+        result = self.request("inspect_receipt", reply_max=BATCH_JSON_MAX, operation_id=checked_name(operation_id))
+        try:
+            validate_inspection(result)
+            require(result["operation_id"] == operation_id, "SSH receipt ID", "protocol_error")
+            return result
+        except SyncError as error:
+            raise self._unknown(error) from error
+
+    def prune_receipt(self, operation_id, token):
+        from ._push_receipts import token_bytes
+        token_bytes(token)
+        checked_name(operation_id)
+        require("push_receipts" in getattr(self, "features", []), "SSH receipts", "unsupported_profile")
+        # Sticky before the first byte: EOF, malformed reply, or failed close
+        # after a possibly committed delete is outcome_unknown, never retried.
+        self.publication_attempted = True
+        try:
+            write_message(self.process.stdin, {"op": "prune_receipt", "operation_id": operation_id,
+                                              "token": token}, BATCH_JSON_MAX)
+            require(self._reply() is None, "SSH receipt prune", "protocol_error")
+        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+            from ._sync_ssh import _RemoteError
+            if isinstance(error, _RemoteError):
+                raise
+            raise self._unknown(error) from error
 
     def set_scope(self, stream_hash):
         checked_digest(stream_hash)

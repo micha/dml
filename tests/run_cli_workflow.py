@@ -133,7 +133,7 @@ class Observer:
         parsed = json.loads(stdout) if stdout and (json_mode or stdout.startswith(("{", "["))) else None
         output = flat(parsed) if parsed is not None else ([stdout] if stdout else [])
         canonical = not json_mode or not stdout or child.stdout == json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False) + "\n"
-        status = re.findall(r"\b(?:invalid_[a-z_]+|not_found|unsupported_[a-z_]+|out_of_memory|map_full|storage_error|integrity_error|outcome_unknown|paused|protocol_error|transport_error|write_rejected|usage)\b", child.stderr)
+        status = re.findall(r"\b(?:invalid_[a-z_]+|not_found|unsupported_[a-z_]+|out_of_memory|map_full|storage_error|integrity_error|outcome_unknown|paused|protocol_error|transport_error|write_rejected|conflict|usage)\b", child.stderr)
         after = self.inventory(paths)
         data_after = [hashlib.sha256((p / "data.mdb").read_bytes()).hexdigest()
                       if (p / "data.mdb").exists() else "" for p in paths]

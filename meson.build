@@ -197,6 +197,16 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'push-receipts-workflow', python,
+    args: ['-B', files('tests/run_push_receipts.py'), quint.full_path(), lmdb_inventory,
+           files('spec/push_receipts_workflow_rules.qnt'),
+           '--testrepo-exe', adapter_testrepo, '--testcas-exe', adapter_testcas,
+           '--testnative-exe', adapter_testnative, '--ssh-exe', cli_ssh] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'remote-adapters', python,
     args: ['-B', files('tests/run_remote_adapter.py'), quint.full_path(),
            files('spec/remote_adapter_histories.qnt', 'spec/remote_adapter_rules.qnt'),
@@ -600,7 +610,7 @@ with tempfile.TemporaryDirectory() as tmp:
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_fault_malloc', '-Dcalloc=dml_fault_calloc', '-Drealloc=dml_fault_realloc',
-             '-Dmdb_put=dml_fault_put', '-Dmdb_txn_commit=dml_fault_commit'] + transfer_features + force_fault_header,
+             '-Dmdb_put=dml_fault_put', '-Dmdb_del=dml_fault_del', '-Dmdb_txn_commit=dml_fault_commit'] + transfer_features + force_fault_header,
   )
   transfer_faults = executable(
     'transfer_faults', 'tests/transfer_faults.c',

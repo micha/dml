@@ -42,8 +42,9 @@ Replies are exactly `{"ok":VALUE}` or `{"error":STATUS}`. Duplicate members,
 noncanonical encodings, unknown statuses/fields, stdout noise, overlong headers,
 truncation and unexpected process exits reject. All request headers and replies
 are at most 4096 bytes (excluding newline), with only these exceptions:
-`has_batch`/`head_batch` requests and replies are at most 64 KiB, and `list_heads`
-replies are at most 10 MiB. A `list_heads` request retains the 4096-byte bound.
+`has_batch`/`head_batch` requests and replies, `prune_receipt` requests and
+`inspect_receipt` replies are at most 64 KiB; `list_heads`/`list_receipts` replies
+are at most 10 MiB. A `list_heads` request retains the 4096-byte bound.
 An overlong wire reply is a transport failure, not a framed rejection.
 Payloads are **exactly** the declared raw binary length,
 without delimiters; embedded newline/JSON/NUL bytes have no framing meaning.
@@ -67,7 +68,7 @@ A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,
 EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
-write of `publish` or `cas_metadata`, **any** protocol/transport/close/exit failure
+write of `publish`, `prune_receipt` or `cas_metadata`, **any** protocol/transport/close/exit failure
 reports `outcome_unknown`, even after a plausible success or rejection reply.
 Recognized framed rejections are authoritative only after clean close. An
 unconfirmed/absent receipt does not establish that publication failed.
@@ -79,7 +80,7 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?]}
+ features: [has_batch?, list_heads?, push_receipts?]}
 ```
 
 The repository/server owns native closure, all-parent fast-forward validation,
@@ -98,6 +99,9 @@ implement these requests (field names are normative; braces below omit `op`):
 | `get` | `kind, digest, size` | `{size}`, then bytes |
 | `publish` | `intent` | exact intent root |
 | `lookup` | `intent` | exact historical root, or `not_found`/collision rejection |
+| `list_receipts` (optional) | none | ordered receipt inspection array |
+| `inspect_receipt` (optional) | `operation_id` | receipt inspection record |
+| `prune_receipt` (optional) | `operation_id, token` | `null` after exact guarded commit |
 
 `kind` is `pieces` or `manifests`; `size` MAY be null for unknown read/probe size.
 Digest/ID checks and complete downloaded SHA-256 verification remain independent
@@ -108,6 +112,15 @@ The complete encoded `{"ok":HEADS}` envelope MUST fit the 10-MiB reply bound.
 This is separate from CAS-store `metadata.json`'s unchanged 1-MiB bound.
 If it cannot, the adapter MUST reply `{"error":"invalid_bounds"}` and support
 clean close; only after clean close is this rejection authoritative.
+
+`push_receipts` advertises all three receipt operations. The driver rejects
+missing support before sending a mutation. Records and opaque exact-value tokens
+follow the [receipt inspection contract](cli.md#push-receipt-inspection-and-guarded-pruning).
+Enumeration MUST be complete, sorted and unique and fit the 10-MiB envelope;
+otherwise return bounded `invalid_bounds` without partial results. Pruning MUST
+compare exact validated stored identity in the same atomic write as deletion,
+without head/object/staging/unrelated-receipt mutation. No automatic retry,
+tombstone or cancellation is implied; IDs remain permanently caller-unique.
 
 ## CAS-store mode
 
@@ -144,7 +157,7 @@ definite unretried recognized 4xx. Ambiguous writes report `outcome_unknown`.
 
 `_object_store.ObjectStoreEndpoint` owns the incremental metadata profile, strict
 JSON/ETag validation, target-bound exact receipts and head enumeration. Before
-any staging PUT it checks **all** published heads and historical receipts, using
+any staging PUT it checks **all** published heads and retained historical receipts, using
 verified manifests and a disposable SQLite dedup index with a 1-MiB page cache.
 Distinct piece HEADs are issued in groups of at most `min(batch_max,256)`.
 The explicit manifest cache is rehashed locally and independently checked remotely.
@@ -162,6 +175,18 @@ one metadata reread for an exact historical receipt or stale-guard detection,
 never a hidden CAS retry. Lookup is metadata-only and requires the **entire** saved
 intent, even after head advancement or payload removal. These rules are shared by
 all CAS adapters, not reimplemented in cloud SDK packages.
+
+CAS receipt inspection/listing reads bounded metadata only. A prune token is the
+complete canonical stored intent bytes (hex encoded), including target and ID.
+Pruning reads one body/ETag, validates exact selected intent bytes, removes only
+that row, and attempts one original-ETag CAS. Success reclaims metadata capacity
+and that receipt's historical preflight pin; it never changes live heads or
+immutable files. A definite lost CAS permits one reread: absence is `not_found`,
+a different value `invalid_state`, an unchanged matching row `conflict`.
+There is no stale-snapshot overwrite or hidden CAS retry. Ambiguous CAS/close
+remains `outcome_unknown`. Removing a receipt does not authorize live-head repair
+or implement remote GC. Inspection success is historical acknowledgement only;
+pruning relinquishes it, not proof of original failure or permission to reuse IDs.
 
 ## Standalone AWS S3 adapter
 

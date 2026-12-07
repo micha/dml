@@ -146,11 +146,18 @@ dml -R ./local --json inspect head main
 dml -R ./local push origin review --source-id "$source_id" --expected absent \
   --operation-id "$operation_id" --state ./push-state
 dml lookup --state ./push-state
+dml -R ./local --json receipt inspect "$operation_id" --remote origin
+# Only after recovery/quiescence, use the exact token emitted by inspection:
+dml -R ./local receipt prune "$operation_id" --remote origin --expected "$receipt_token"
 ```
 
 Push retains state for explicit resume/lookup. Fetch updates only a local tracking
 ref; inspection and guarded `apply` are separate. Remote removal/retargeting never
-blindly prunes tracking refs. `check` is read-only and returns failure for damage;
+blindly prunes tracking refs. `receipt list/inspect/prune` provides explicit
+historical acknowledgement administration, locally or on a named endpoint.
+Pruning relinquishes acknowledgement, never cancels a push or permits operation-ID
+reuse; CAS pruning reclaims metadata, not live heads or immutable data.
+`check` is read-only and returns failure for damage;
 `gc` is explicit. See the [CLI contract](docs/spec/cli.md) for all commands,
 JSON schemas, exit codes, runtime options, map capacity and safety guards.
 `dml` is the sole public sync CLI; legacy transfer modules/formats are removed.

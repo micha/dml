@@ -48,7 +48,7 @@ def main():
         return remote.has(kind, digest, size)
 
     # Runtime options deliberately do not participate in endpoint identity.
-    features = (["has_batch"] if options.get("batch", True) else [])
+    features = (["push_receipts"] if options.get("receipts", True) else []) + (["has_batch"] if options.get("batch", True) else [])
     if options.get("list_heads", True):
         features.append("list_heads")
     reply({"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
@@ -98,6 +98,17 @@ def main():
                 result = remote.list_heads()
                 if len(encoded({"ok": result})) > HEADS_JSON_MAX:
                     raise SyncError("invalid_bounds", "native fixture head list")
+            elif operation == "list_receipts":
+                fields(request)
+                result = remote.list_receipts()
+                if len(encoded({"ok": result})) > HEADS_JSON_MAX:
+                    raise SyncError("invalid_bounds", "native fixture receipt list")
+            elif operation == "inspect_receipt":
+                fields(request, "operation_id")
+                result = remote.inspect_receipt(request["operation_id"])
+            elif operation == "prune_receipt":
+                fields(request, "operation_id", "token")
+                result = remote.prune_receipt(request["operation_id"], request["token"])
             elif operation == "select":
                 fields(request, "ref", "root")
                 checked_id(request["root"])

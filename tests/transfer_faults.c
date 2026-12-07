@@ -8,7 +8,7 @@
 /* Faults are linked into test copies, never the installed library. Private
  * scratch writes must succeed so late receiver faults reach publication. */
 static size_t fail_at, allocation_count;
-static bool fail_put, fail_commit, fail_receipt_put;
+static bool fail_put, fail_commit, fail_receipt_put, fail_receipt_delete;
 static size_t object_puts, head_puts, receipt_puts;
 static const char *fault_repo;
 static const dml_bytes stage_ref = {(const uint8_t *)"incoming", 8};
@@ -32,6 +32,10 @@ int dml_fault_put(MDB_txn *txn, MDB_dbi db, MDB_val *key, MDB_val *value, unsign
     if (fail_put || (receipt && fail_receipt_put)) return MDB_MAP_FULL;
   }
   return mdb_put(txn, db, key, value, flags);
+}
+int dml_fault_del(MDB_txn *txn, MDB_dbi db, MDB_val *key, MDB_val *value) {
+  if (fail_receipt_delete && receiving(txn) && prefix(key, "meta/push-receipts/")) return MDB_MAP_FULL;
+  return mdb_del(txn, db, key, value);
 }
 int dml_fault_commit(MDB_txn *txn) {
   if (fail_commit && receiving(txn)) { mdb_txn_abort(txn); return MDB_MAP_FULL; }
@@ -148,6 +152,39 @@ static void receipt_faults(dml_repo *repo, const char *wire, const char *scratch
   fail_put = fail_commit = true;
   dml_status s = dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, remote, NULL, operation, &out, NULL);
   fail_put = fail_commit = false; CHECK(s == DML_OK && memcmp(out.bytes, root->bytes, 16) == 0);
+  dml_txn *txn = NULL; dml_buffer a = {0}, b = {0}, missing = {0};
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  allocation_count = 0; fail_at = 1;
+  CHECK(dml_txn_push_receipt_get(txn, operation, &missing, NULL) == DML_OUT_OF_MEMORY);
+  fail_at = 0; CHECK(missing.data == NULL && missing.len == 0);
+  OK(dml_txn_push_receipt_get(txn, operation, &a, NULL));
+  OK(dml_txn_push_receipt_get(txn, same, &b, NULL));
+  OK(dml_txn_commit(&txn, NULL)); /* Read allocation failure did not poison. */
+  for (size_t i = 0; i < 2; ++i) {
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    OK(dml_txn_push_receipt_delete_expected(txn, operation, (dml_bytes){a.data, a.len}, NULL));
+    if (i == 0) {
+      fail_receipt_delete = true;
+      CHECK(dml_txn_push_receipt_delete_expected(txn, same, (dml_bytes){b.data, b.len}, NULL) == DML_MAP_FULL);
+      fail_receipt_delete = false;
+      CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+    } else {
+      fail_commit = true; CHECK(dml_txn_commit(&txn, NULL) == DML_MAP_FULL); fail_commit = false;
+    }
+    OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+    OK(dml_txn_push_receipt_get(txn, operation, &missing, NULL));
+    CHECK(missing.len == a.len && memcmp(missing.data, a.data, a.len) == 0);
+    dml_buffer_free(&missing); dml_txn_abort(&txn); ref_present(repo, remote, root, DML_OK);
+  }
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_push_receipt_delete_expected(txn, operation, (dml_bytes){a.data, a.len}, NULL));
+  OK(dml_txn_commit(&txn, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_push_receipt_get(txn, operation, &missing, NULL) == DML_NOT_FOUND);
+  OK(dml_txn_push_receipt_get(txn, same, &missing, NULL));
+  CHECK(missing.len == b.len && memcmp(missing.data, b.data, b.len) == 0);
+  dml_buffer_free(&missing); dml_txn_abort(&txn); dml_buffer_free(&a); dml_buffer_free(&b);
+  ref_present(repo, remote, root, DML_OK); object_present(repo, DML_REC_TREE, tree, DML_OK);
 }
 int main(int argc, char **argv) {
   CHECK(argc == 4);

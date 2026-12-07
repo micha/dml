@@ -728,6 +728,55 @@ static PyObject *txn_remote_list(PyObject *self, PyObject *capsule) {
   return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
 }
 
+static PyObject *txn_push_receipt_get(PyObject *self, PyObject *args) {
+  PyObject *capsule, *id_obj;
+  if (!PyArg_ParseTuple(args, "OO:txn_push_receipt_get", &capsule, &id_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes id;
+  if (handle == NULL || !read_bytes(id_obj, &id)) return NULL;
+  dml_buffer receipt = {0};
+  dml_error error = {0};
+  dml_status status = dml_txn_push_receipt_get(handle->txn, id, &receipt, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  PyObject *result = PyBytes_FromStringAndSize((const char *)receipt.data, (Py_ssize_t)receipt.len);
+  dml_buffer_free(&receipt);
+  return result;
+}
+
+static dml_status append_push_receipt(void *context, dml_bytes id, dml_bytes receipt, dml_error *error) {
+  (void)error;
+  PyObject *row = Py_BuildValue("(y#y#)", (const char *)id.data, (Py_ssize_t)id.len,
+                               (const char *)receipt.data, (Py_ssize_t)receipt.len);
+  if (row == NULL) return DML_OUT_OF_MEMORY;
+  int result = PyList_Append(context, row);
+  Py_DECREF(row);
+  return result == 0 ? DML_OK : DML_OUT_OF_MEMORY;
+}
+
+static PyObject *txn_push_receipt_list(PyObject *self, PyObject *capsule) {
+  txn_handle *handle = get_txn(capsule);
+  if (handle == NULL) return NULL;
+  PyObject *rows = PyList_New(0);
+  if (rows == NULL) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_push_receipt_list(handle->txn, append_push_receipt, rows, &error);
+  if (status == DML_OK) return rows;
+  Py_DECREF(rows);
+  return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
+}
+
+static PyObject *txn_push_receipt_delete_expected(PyObject *self, PyObject *args) {
+  PyObject *capsule, *id_obj, *expected_obj;
+  if (!PyArg_ParseTuple(args, "OOO:txn_push_receipt_delete_expected", &capsule, &id_obj, &expected_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes id, expected;
+  if (handle == NULL || !read_bytes(id_obj, &id) || !read_bytes(expected_obj, &expected)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_push_receipt_delete_expected(handle->txn, id, expected, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
 static PyObject *object_decode(PyObject *self, PyObject *record) {
   dml_bytes packed;
   if (!read_bytes(record, &packed)) return NULL;
@@ -1116,6 +1165,9 @@ static PyMethodDef methods[] = {
   {"txn_remote_create", txn_remote_create, METH_VARARGS, NULL},
   {"txn_remote_get", txn_remote_get, METH_VARARGS, NULL},
   {"txn_remote_list", txn_remote_list, METH_O, NULL},
+  {"txn_push_receipt_get", txn_push_receipt_get, METH_VARARGS, NULL},
+  {"txn_push_receipt_list", txn_push_receipt_list, METH_O, NULL},
+  {"txn_push_receipt_delete_expected", txn_push_receipt_delete_expected, METH_VARARGS, NULL},
   {"txn_remote_delete_expected", txn_remote_delete_expected, METH_VARARGS, NULL},
   {"txn_tracking_ref_list", txn_tracking_ref_list, METH_VARARGS, NULL},
   {"txn_tracking_ref_delete_expected", txn_tracking_ref_delete_expected, METH_VARARGS, NULL},

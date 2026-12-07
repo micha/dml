@@ -44,7 +44,7 @@ def read_message():
     if not line.endswith(b"\n") or len(line) > (64 << 10) + 1:
         raise ValueError("oversized fixture frame")
     request = json.loads(line)
-    bound = (64 << 10) if request.get("op") in ("has_batch", "head_batch") else JSON_MAX
+    bound = (64 << 10) if request.get("op") in ("has_batch", "head_batch", "prune_receipt") else JSON_MAX
     if len(line) > bound + 1 or encoded(request) + b"\n" != line:
         raise ValueError("noncanonical fixture frame")
     return request
@@ -114,11 +114,13 @@ def main():
 
     identity = sha256(encoded({"backend": backend, **request["target"],
                               **({"options": options} if fault == "runtime-identity" else {})})).hexdigest()
-    features = (["head_batch"] if mode == "cas-store" else ["has_batch", "list_heads"])
+    features = (["head_batch"] if mode == "cas-store" else ["has_batch", "list_heads", "push_receipts"])
     if options.get("batch") is False:
         features = [feature for feature in features if not feature.endswith("batch")]
     if options.get("list_heads") is False:
         features = [feature for feature in features if feature != "list_heads"]
+    if options.get("receipts") is False:
+        features = [feature for feature in features if feature != "push_receipts"]
     limits = ({"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX, "batch_max": BATCH_MAX}
               if mode == "cas-store" else {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
                 "count_max": 16777216, "total_max": 1 << 40, "batch_max": BATCH_MAX})
@@ -243,6 +245,12 @@ def main():
                     temporary.unlink()
                     rejected("write_rejected")
                     continue
+                if is_metadata and fault == "cas-concurrent-receipt":
+                    concurrent = json.loads(file.read_bytes())
+                    intent = dict(next(iter(concurrent["receipts"].values())))
+                    intent["operation_id"] = "concurrent"
+                    concurrent["receipts"]["concurrent"] = intent
+                    file.write_bytes(encoded(concurrent))
                 accepted = metadata()[0] == request["expected_etag"] if is_metadata else not file.exists()
                 if (is_metadata and fault == "broken-cas") or (not is_metadata and fault == "immutable-overwrite"):
                     accepted = True
@@ -330,6 +338,29 @@ def main():
                     rejected("invalid_bounds")
                 else:
                     reply(result)
+            elif op in ("list_receipts", "inspect_receipt", "prune_receipt"):
+                def inspection(name, intent):
+                    return {"operation_id": name, "token": encoded(intent).hex(),
+                            **{key: intent[key] for key in ("ref", "expected", "root", "stream_sha256")}}
+                if op == "list_receipts":
+                    reply([inspection(name, intent) for name, intent in sorted(state["receipts"].items())])
+                else:
+                    name = request["operation_id"]
+                    intent = state["receipts"].get(name)
+                    if intent is None:
+                        rejected("not_found")
+                    elif op == "inspect_receipt":
+                        reply(inspection(name, intent))
+                    elif request["token"] != encoded(intent).hex():
+                        rejected("invalid_state")
+                    else:
+                        if fault == "crash-before-publish":
+                            return 7
+                        del state["receipts"][name]
+                        atomic_json(state_path, state)
+                        if fault == "crash-after-publish":
+                            return 7
+                        reply(None)
             elif op == "select":
                 pointer = state["heads"].get(request["ref"])
                 if pointer is None:

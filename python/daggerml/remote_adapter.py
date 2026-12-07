@@ -129,7 +129,7 @@ class AdapterSession:
                 "adapter protocol/mode", "unsupported_profile")
         checked_digest(caps["identity"])
         features = caps["features"]
-        known = {"has_batch", "list_heads"} if mode == "repository" else {"head_batch"}
+        known = {"has_batch", "list_heads", "push_receipts"} if mode == "repository" else {"head_batch"}
         require(isinstance(features, list) and all(isinstance(item, str) for item in features)
                 and len(features) == len(set(features)) and set(features) <= known,
                 "adapter features", "unsupported_profile")
@@ -147,18 +147,18 @@ class AdapterSession:
 
     def _write(self, operation, fields):
         data = _encoded({"op": operation, **fields})
-        limit = BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
+        limit = BATCH_JSON_MAX if operation in ("has_batch", "head_batch", "prune_receipt") else JSON_MAX
         require(len(data) <= limit, "adapter header", "protocol_error")
         # Conservative at the first write: a partial publication header is also
         # ambiguous. The flag is sticky through close/EOF/exit validation.
-        if operation in ("publish", "cas_metadata"):
+        if operation in ("publish", "cas_metadata", "prune_receipt"):
             self.publication_sent = True
         self.process.stdin.write(data + b"\n")
         self.process.stdin.flush()
 
     def _reply(self, operation):
-        limit = (HEADS_JSON_MAX if operation == "list_heads" else
-                 BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX)
+        limit = (HEADS_JSON_MAX if operation in ("list_heads", "list_receipts") else
+                 BATCH_JSON_MAX if operation in ("has_batch", "head_batch", "inspect_receipt") else JSON_MAX)
         line = self.process.stdout.readline(limit + 2)
         require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
         value = decoded(line[:-1])
@@ -300,6 +300,28 @@ class SubprocessRepoEndpoint:
                 checked_name(name)
                 checked_id(tip)
             return dict(sorted(result.items()))
+
+    def list_receipts(self):
+        from ._push_receipts import validate_listing
+        require("push_receipts" in self.session.caps["features"], "adapter receipts", "unsupported_profile")
+        with self.session.guard():
+            return validate_listing(self.session.request("list_receipts"))
+
+    def inspect_receipt(self, operation_id):
+        from ._push_receipts import validate_inspection
+        require("push_receipts" in self.session.caps["features"], "adapter receipts", "unsupported_profile")
+        with self.session.guard():
+            result = validate_inspection(self.session.request("inspect_receipt", operation_id=checked_name(operation_id)))
+            require(result["operation_id"] == operation_id, "adapter receipt ID", "protocol_error")
+            return result
+
+    def prune_receipt(self, operation_id, token):
+        from ._push_receipts import token_bytes
+        token_bytes(token)
+        require("push_receipts" in self.session.caps["features"], "adapter receipts", "unsupported_profile")
+        with self.session.guard():
+            require(self.session.request("prune_receipt", operation_id=checked_name(operation_id), token=token) is None,
+                    "adapter receipt prune", "protocol_error")
 
     def _publication(self, operation, intent):
         with self.session.guard():

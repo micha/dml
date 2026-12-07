@@ -16,7 +16,7 @@ or current validation gates.
 | --- | --- |
 | Datum kinds, canonical records, content identity, buffers, errors | [Records and datums](records.md) |
 | Nodes, DAGs, trees, commits, names, borrowed views | [Snapshot and history objects](objects.md) |
-| Initialization, storage keys, transactions, refs, named remotes, retention, integrity, GC | [Local repository and transactions](repository.md) |
+| Initialization, storage keys, transactions, refs, named remotes, receipt administration, retention, integrity, GC | [Local repository and transactions](repository.md) |
 | Native record export, DMLL streams, atomic import, guarded receipts, local apply | [Commit transfer](transfer.md) |
 | Incremental inventory, manifests, staging/resume, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validator, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
@@ -38,7 +38,8 @@ local transactions. Read-only integrity/reachability checks and explicit GC are
 separate operations. Native transfer exports individual validated record frames;
 callers assemble dependency-first DMLL streams. Complete native imports are
 atomic, unpinned or staged, guarded to a head or tracking ref; incremental push
-receipts retain historical acknowledgment without retaining objects.
+receipts retain historical acknowledgment without retaining objects, with explicit
+exact-value inspection and guarded pruning.
 
 The [`dml` CLI](cli.md) combines local administration, inspection, guarded refs,
 named remote lifecycle and explicit incremental sync. Filesystem, restricted

@@ -83,6 +83,9 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_remote_get(txn, name)` | Owned `(backend_bytes, target_bytes)` tuple. |
 | `txn_remote_list(txn)` | Owned list of `(name_bytes, backend_bytes, target_bytes)` tuples in storage-key order. |
 | `txn_remote_delete_expected(txn, name, backend, target)` | Compare/delete the saved definition; any tracking namespace row blocks deletion. |
+| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP version-1 receipt `bytes`; metadata only. |
+| `txn_push_receipt_list(txn)` | Owned list of `(operation_id_bytes, receipt_bytes)` tuples in storage-key order. |
+| `txn_push_receipt_delete_expected(txn, operation_id, expected)` | Guarded metadata deletion in the caller's write transaction. Both operands are immutable `bytes`; `expected` is the complete previously inspected DMLP value. Caller still needs to commit. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
@@ -122,6 +125,14 @@ rejects the complete Python list, not a partial result. Native read failures do 
 poison write transactions. `REMOTE_TARGET_MAX_SIZE` is the integer constant 4096.
 The binding does not parse target JSON or enforce an endpoint schema; the
 [native contract](repository.md#named-remotes) owns byte validity and atomic guards.
+
+Receipt get/list accept live read or write transactions, see uncommitted changes,
+and return copied bytes independent of handle lifetime. Malformed selected
+metadata rejects the complete Python result, not a partial list. Read failures
+do not poison writes; a native delete failure does. Pruning changes no graph
+objects and relinquishes historical acknowledgment, not an in-flight operation.
+Never reuse operation IDs. See the owning
+[receipt administration contract](repository.md#push-receipt-inspection-and-guarded-pruning).
 
 BOOL accepts only `True` or `False`, not integers or general truthy objects.
 F64 accepts Python floats, not integer or general numeric coercions; native

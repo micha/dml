@@ -45,8 +45,15 @@ SSH/executable CAS adapters,
 DMLB and older bundle/M1 commands have been removed under the
 [entry-point lifecycle policy](spec/README.md#transfer-entry-points-and-compatibility).
 
+Explicit [receipt inspection and guarded pruning](spec/cli.md#push-receipt-inspection-and-guarded-pruning)
+is implemented across native metadata and sync endpoints. Guards identify exact
+values, not generations; no tombstones are added. Pruning relinquishes historical
+acknowledgement, does not cancel in-flight publication, and never permits ID reuse.
+CAS prune reclaims bounded metadata and historical pins while preserving live-head
+integrity; it does not implement remote GC.
+
 Still deferred: additional remote adapters; remote/CAS GC and external staging
-cleanup; receipt expiry/pruning; remote ref deletion, force push, atomic multi-ref
+cleanup; automatic receipt expiry/pruning; remote ref deletion, force push, atomic multi-ref
 updates and automatic pull/merge; and the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
 [repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).
