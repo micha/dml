@@ -312,7 +312,10 @@ reject false success, hidden retry, local mutation, receipt/object loss and
 unprotected repair.
 
 Before implementation, [the finite Quint design](../spec/remote_head_delete_design.qnt)
-was checked with Quint 0.34.0/TLC/Java 21: 171818 generated states, 50404 distinct,
+was checked with Quint 0.34.0/TLC/Java 21 (171818 generated states, 50404 distinct).
+A final semantic audit restricted all-published head/receipt preflight pins to
+CAS: native receipts are not graph-retention roots, and native GC is outside this
+model. The final model was rechecked: 139348 generated states, 39960 distinct,
 depth 11, no safety violation, all 10 reachability observations found. Bounds:
 two heads, three immutable closures, two receipts, one publisher/pruner/fetch and
 one delete, native-transaction or CAS mode. It assumes atomic storage, strong
