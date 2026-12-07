@@ -34,6 +34,9 @@ class Operation:
 OPERATIONS = {
     "repo_open": Operation(("path", "create"), "repo"),
     "repo_close": Operation(("repo",), ends="repo"),
+    "repo_open_readonly": Operation(("path",), "repo"),
+    "repo_compact": Operation(("repo", "path")),
+    "txn_stats": Operation(("txn",), "stats"),
     "repo_schema": Operation(("repo",), "count"),
     "uri_canonicalize": Operation(("text",), "packed"),
     "txn_begin": Operation(("repo", "mode"), "txn"),
@@ -224,6 +227,12 @@ class CoreHistory:
         elif output == "info":
             record_type, count = result
             value = str(record_type)
+        elif output == "stats":
+            fields = ("map_size", "page_size", "depth", "branch_pages", "leaf_pages", "overflow_pages",
+                      "entries", "snapshot_txn_id", "last_page_number", "last_txn_id", "max_readers",
+                      "num_readers", "schema", "datums", "nodes", "dags", "trees", "commits", "heads",
+                      "tracking", "named_remotes", "push_receipts", "unknown_malformed")
+            items = [str(result[field]) for field in fields]
         elif output == "integrity":
             report, unreachable = result if isinstance(result, tuple) else (result, [])
             items = [str(number) for number in (report.values() if isinstance(report, dict) else report)]
@@ -289,8 +298,10 @@ class CoreHistory:
         if status == "ok" and op == "txn_export_record_file":
             items = frame_items(self.path(args[3]).read_bytes())
         if status == "ok":
-            if op == "repo_open" and self.scanner is not None:
+            if op in ("repo_open", "repo_open_readonly") and self.scanner is not None:
                 self.before.setdefault(primary, {})
+            elif op == "repo_compact" and self.scanner is not None:
+                self.before.setdefault(args[1], {})
             elif op == "txn_begin":
                 self.txn_repos[out] = primary
         if spec.ends and (spec.ends == "txn" or status == "ok"):
@@ -298,6 +309,8 @@ class CoreHistory:
             if spec.ends == "txn":
                 del self.txn_repos[args[0]]
 
+        if op == "repo_compact":
+            primary = args[1]  # Destination additions; source observations remain otherChanges.
         changes, other_changes = [], []
         for repo, before in self.before.items():
             after = scan_inventory(self.scanner, self.path(repo))

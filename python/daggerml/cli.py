@@ -88,8 +88,8 @@ def _raw(value):
 
 
 @contextmanager
-def _repo(path, args, create=False):
-    repo = core.repo_open(path, create, args.map_size)
+def _repo(path, args, create=False, read_only=False):
+    repo = core.repo_open_readonly(path) if read_only else core.repo_open(path, create, args.map_size)
     try:
         yield repo
     finally:
@@ -383,9 +383,13 @@ def _execute(args):
     if command == 'init':
         with _repo(args.path, args, True) as repo:
             return {'path': str(Path(args.path).absolute()), 'schema': core.repo_schema(repo)}, 0
-    with _repo(args.repo, args) as repo:
+    with _repo(args.repo, args, read_only=command in ('stats', 'compact')) as repo:
         if command == 'schema':
             return {'schema': core.repo_schema(repo)}, 0
+        if command == 'compact':
+            result = {'path': str(Path(args.destination).absolute())}
+            core.repo_compact(repo, args.destination)
+            return result, 0
         if command == 'remote':
             return _remote(repo, args), 0
         if command == 'apply':
@@ -394,6 +398,8 @@ def _execute(args):
             return {'head': args.head, 'id': args.inspected}, 0
         write = command == 'gc' or command == 'ref' and args.ref_command != 'get' or command == 'tracking' and args.tracking_command == 'delete'
         with _txn(repo, write) as txn:
+            if command == 'stats':
+                return core.txn_stats(txn), 0
             if command == 'check':
                 if args.unreachable:
                     report, detached = core.txn_check_integrity(txn, True)
@@ -469,8 +475,10 @@ def _parser():
     parser.add_argument('--manifest-cache', metavar='PATH')
     parser.add_argument('--runtime-option', action='append', default=[], metavar='KEY=JSON')
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('version', 'schema', 'heads', 'gc'):
+    for name in ('version', 'schema', 'stats', 'heads', 'gc'):
         commands.add_parser(name)
+    commands.add_parser('compact', help='create a validated compact copy; never replace the source').add_argument(
+        'destination', metavar='DEST', help='new or empty local destination directory')
     commands.add_parser('init').add_argument('path', metavar='PATH')
     commands.add_parser('serve').add_argument('path', metavar='REPO_PATH')
     commands.add_parser('check').add_argument('--unreachable', action='store_true')

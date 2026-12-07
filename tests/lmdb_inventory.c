@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
   MDB_cursor *cursor = NULL;
   MDB_dbi dbi;
   int code = mdb_env_create(&env);
-  if (code == MDB_SUCCESS) code = mdb_env_open(env, argv[1], MDB_RDONLY, 0);
+  if (code == MDB_SUCCESS) code = mdb_env_open(env, argv[1], MDB_RDONLY, 0664);
   if (code == MDB_SUCCESS) code = mdb_txn_begin(env, NULL, MDB_RDONLY, &txn);
   if (code == MDB_SUCCESS) code = mdb_dbi_open(txn, NULL, 0, &dbi);
   if (code == MDB_SUCCESS) code = mdb_cursor_open(txn, dbi, &cursor);

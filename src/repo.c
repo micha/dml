@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 #include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
@@ -18,9 +19,13 @@
 
 #ifdef _WIN32
 #include <direct.h>
+#include <windows.h>
 #define dml_mkdir(path) _mkdir(path)
+#define dml_rmdir(path) _rmdir(path)
 #else
+#include <unistd.h>
 #define dml_mkdir(path) mkdir(path, 0777)
+#define dml_rmdir(path) rmdir(path)
 #endif
 
 struct dml_repo {
@@ -28,6 +33,8 @@ struct dml_repo {
   MDB_dbi dbi;
   uint32_t schema;
   size_t active_txns;
+  bool readonly;
+  char *path; /* Resolved at open, independent of later working-directory changes. */
 };
 
 struct dml_txn {
@@ -59,13 +66,16 @@ static int directory_empty(const char *path) {
   if (directory == NULL) {
     return -1;
   }
+  errno = 0;
   while ((entry = readdir(directory)) != NULL) {
     if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0) {
       closedir(directory);
       return 0;
     }
   }
-  closedir(directory);
+  int code = errno;
+  if (closedir(directory) != 0 && code == 0) code = errno;
+  if (code != 0) { errno = code; return -1; }
   return 1;
 }
 
@@ -159,8 +169,10 @@ static dml_status initialize_or_check(dml_repo *repo, int create,
   return DML_OK;
 }
 
-dml_status dml_repo_open(const char *path, const dml_repo_options *options,
-                         dml_repo **out, dml_error *error) {
+static char *canonical_path(const char *path);
+
+static dml_status repo_open(const char *path, const dml_repo_options *options,
+                             bool readonly, dml_repo **out, dml_error *error) {
   dml_repo_options defaults = {false, DML_REPO_DEFAULT_MAP_SIZE};
   dml_repo *repo;
   int exists;
@@ -221,28 +233,212 @@ dml_status dml_repo_open(const char *path, const dml_repo_options *options,
   if (repo == NULL) {
     return dml_set_error(error, DML_OUT_OF_MEMORY, 0, "allocating repository handle");
   }
+  repo->path = canonical_path(path);
+  if (repo->path == NULL) {
+    free(repo);
+    return dml_set_error(error, errno == ENOMEM ? DML_OUT_OF_MEMORY : DML_STORAGE_ERROR,
+      errno, "resolving repository path failed");
+  }
   code = mdb_env_create(&repo->env);
-  if (code == MDB_SUCCESS) {
+  if (code == MDB_SUCCESS && !readonly) {
     code = mdb_env_set_mapsize(repo->env,
                                options->map_size == 0 ? DML_REPO_DEFAULT_MAP_SIZE
                                                       : options->map_size);
   }
   if (code == MDB_SUCCESS) {
-    code = mdb_env_open(repo->env, path, 0, 0664);
+    code = mdb_env_open(repo->env, path, readonly ? MDB_RDONLY : 0, 0664);
   }
   if (code != MDB_SUCCESS) {
     if (repo->env != NULL) mdb_env_close(repo->env);
+    free(repo->path);
     free(repo);
     return storage_error(error, code, "opening LMDB environment");
   }
   status = initialize_or_check(repo, options->create, error);
   if (status != DML_OK) {
     mdb_env_close(repo->env);
+    free(repo->path);
     free(repo);
     return status;
   }
+  repo->readonly = readonly;
   *out = repo;
   return DML_OK;
+}
+
+dml_status dml_repo_open(const char *path, const dml_repo_options *options,
+                         dml_repo **out, dml_error *error) {
+  return repo_open(path, options, false, out, error);
+}
+
+dml_status dml_repo_open_readonly(const char *path, dml_repo **out, dml_error *error) {
+  return repo_open(path, NULL, true, out, error);
+}
+
+static bool path_separator(char c) {
+#ifdef _WIN32
+  return c == '/' || c == '\\';
+#else
+  return c == '/';
+#endif
+}
+
+static bool sync_sidecar_path(const char *path) {
+  static const char marker[] = ".dml-incremental-sync-v1";
+  while (*path != '\0') {
+    while (path_separator(*path)) path++;
+    const char *start = path;
+    while (*path != '\0' && !path_separator(*path)) path++;
+    if ((size_t)(path - start) == sizeof(marker) - 1 &&
+#ifdef _WIN32
+        _strnicmp(start, marker, sizeof(marker) - 1) == 0
+#else
+        memcmp(start, marker, sizeof(marker) - 1) == 0
+#endif
+    ) return true;
+  }
+  return false;
+}
+
+/* Resolve aliases before touching a destination, including Windows junctions.
+ * _fullpath alone is insufficient: it does not resolve junctions/symlinks. */
+static char *canonical_path(const char *path) {
+#ifdef _WIN32
+  HANDLE handle = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (handle == INVALID_HANDLE_VALUE) { errno = EIO; return NULL; }
+  DWORD length = GetFinalPathNameByHandleA(handle, NULL, 0, FILE_NAME_NORMALIZED);
+  char *resolved = length == 0 ? NULL : malloc((size_t)length + 1);
+  bool allocated = resolved != NULL;
+  if (allocated) {
+    DWORD written = GetFinalPathNameByHandleA(handle, resolved, length + 1, FILE_NAME_NORMALIZED);
+    if (written == 0 || written > length) { free(resolved); resolved = NULL; }
+  }
+  CloseHandle(handle);
+  if (resolved == NULL) errno = length == 0 || allocated ? EIO : ENOMEM;
+  return resolved;
+#else
+  return realpath(path, NULL);
+#endif
+}
+
+static char *canonical_parent(const char *path) {
+  size_t length = strlen(path);
+  char *parent = malloc(length + 2);
+  if (parent == NULL) return NULL;
+  memcpy(parent, path, length + 1);
+  while (length > 1 && path_separator(parent[length - 1])) parent[--length] = '\0';
+  size_t split = length;
+  while (split > 0 && !path_separator(parent[split - 1])) split--;
+  if (split == 0) { parent[0] = '.'; parent[1] = '\0'; }
+  else {
+    /* Keep the root separator, including C:\\ on Windows. */
+    if (split > 1 && parent[split - 2] != ':') split--;
+    parent[split] = '\0';
+  }
+  char *resolved = canonical_path(parent);
+  free(parent);
+  return resolved;
+}
+
+static char *child_path(const char *parent, const char *name) {
+  size_t length = strlen(parent), suffix = strlen(name);
+  if (length > SIZE_MAX - suffix - 2) return NULL;
+  char *path = malloc(length + suffix + 2);
+  if (path != NULL) (void)snprintf(path, length + suffix + 2, "%s/%s", parent, name);
+  return path;
+}
+
+static dml_status validate_compact_copy(const char *path, dml_error *error) {
+  dml_repo *copy = NULL;
+  dml_txn *txn = NULL;
+  dml_repo_integrity integrity;
+  dml_repo_stats stats;
+  dml_status status = dml_repo_open_readonly(path, &copy, error);
+  if (status == DML_OK) status = dml_txn_begin(copy, DML_TXN_READ, &txn, error);
+  if (status == DML_OK) status = dml_txn_stats(txn, &stats, error);
+  if (status == DML_OK) status = dml_txn_check_integrity(txn, &integrity, NULL, NULL, error);
+  if (status == DML_OK && (integrity.broken_refs || integrity.invalid_entries ||
+      integrity.invalid_objects || integrity.broken_reachable_edges ||
+      integrity.broken_unreachable_edges || integrity.broken_unreachable_objects))
+    status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "compact snapshot has integrity damage");
+  dml_txn_abort(&txn);
+  if (copy != NULL) (void)dml_repo_close(&copy, NULL);
+  return status;
+}
+
+dml_status dml_repo_compact(dml_repo *repo, const char *destination, dml_error *error) {
+  if (repo == NULL || destination == NULL || destination[0] == '\0')
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact requires repository and destination");
+  if (repo->active_txns != 0)
+    return dml_set_error(error, DML_INVALID_STATE, 0, "compact requires no active transactions");
+  if (sync_sidecar_path(destination))
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact cannot use incremental-sync staging");
+  int is_directory = 0;
+  int exists = path_kind(destination, &is_directory);
+  if (exists < 0 || (exists > 0 && !is_directory))
+    return dml_set_error(error, DML_INVALID_STATE, 0, "compact destination is not a directory");
+  int code;
+  const char *source = repo->path;
+  char *resolved = exists ? canonical_path(destination) : canonical_parent(destination);
+  if (resolved == NULL) {
+    return dml_set_error(error, DML_STORAGE_ERROR, errno, "resolving compact paths failed");
+  }
+#ifdef _WIN32
+  bool same = exists && _stricmp(source, resolved) == 0;
+#else
+  bool same = exists && strcmp(source, resolved) == 0;
+#endif
+  bool sidecar = sync_sidecar_path(source) || sync_sidecar_path(resolved);
+  free(resolved);
+  if (same || sidecar)
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact cannot use source or incremental-sync staging");
+  if (exists) {
+    int empty = directory_empty(destination);
+    if (empty != 1) return dml_set_error(error, empty == 0 ? DML_INVALID_STATE : DML_STORAGE_ERROR,
+      empty == 0 ? 0 : errno, "compact destination must be empty");
+  }
+  char *temporary = child_path(destination, ".dml-compact-tmp");
+  char *data = temporary == NULL ? NULL : child_path(temporary, "data.mdb");
+  char *lock = temporary == NULL ? NULL : child_path(temporary, "lock.mdb");
+  char *published = child_path(destination, "data.mdb");
+  if (temporary == NULL || data == NULL || lock == NULL || published == NULL) {
+    free(temporary); free(data); free(lock); free(published);
+    return dml_set_error(error, DML_OUT_OF_MEMORY, 0, "allocating compact paths");
+  }
+  dml_status status = DML_OK;
+  bool owned = false;
+  if (!exists && dml_mkdir(destination) != 0)
+    status = dml_set_error(error, DML_STORAGE_ERROR, errno, "creating compact destination failed");
+  if (status == DML_OK) {
+    if (dml_mkdir(temporary) != 0)
+      status = dml_set_error(error, DML_STORAGE_ERROR, errno, "reserving private compact directory failed");
+    else owned = true;
+  }
+  if (status == DML_OK) {
+    code = mdb_env_copy2(repo->env, temporary, MDB_CP_COMPACT);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "copying compact snapshot");
+  }
+  if (status == DML_OK) status = validate_compact_copy(temporary, error);
+  if (status == DML_OK) {
+    /* Publish without replacing any existing file. Windows requires a native
+     * path operation, NOT passing a UCRT file descriptor as an LMDB HANDLE. */
+#ifdef _WIN32
+    if (!MoveFileExA(data, published, MOVEFILE_WRITE_THROUGH))
+      status = dml_set_error(error, DML_STORAGE_ERROR, (int)GetLastError(), "publishing compact snapshot failed");
+#else
+    if (link(data, published) != 0)
+      status = dml_set_error(error, DML_STORAGE_ERROR, errno, "publishing compact snapshot failed");
+#endif
+  }
+  if (owned) {
+    (void)remove(data);
+    (void)remove(lock);
+    (void)dml_rmdir(temporary);
+  }
+  free(temporary); free(data); free(lock); free(published);
+  if (status == DML_OK) dml_error_clear(error);
+  return status;
 }
 
 dml_status dml_repo_schema(dml_repo *repo, uint32_t *out, dml_error *error) {
@@ -262,6 +458,9 @@ dml_status dml_txn_begin(dml_repo *repo, dml_txn_mode mode, dml_txn **out,
     return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid transaction arguments");
   }
   *out = NULL;
+  if (repo->readonly && mode == DML_TXN_WRITE) {
+    return dml_set_error(error, DML_INVALID_STATE, 0, "repository is read-only");
+  }
   txn = calloc(1, sizeof(*txn));
   if (txn == NULL) {
     return dml_set_error(error, DML_OUT_OF_MEMORY, 0, "allocating transaction handle");
@@ -663,6 +862,74 @@ static bool valid_tracking_suffix(dml_bytes key) {
   const size_t remote_len = (size_t)(split - key.data);
   return dml_name_validate((dml_bytes){key.data, remote_len}, NULL) == DML_OK &&
          dml_name_validate((dml_bytes){split + 1, key.len - remote_len - 1}, NULL) == DML_OK;
+}
+
+static bool canonical_object_suffix(dml_bytes suffix) {
+  if (suffix.len != DML_OBJECT_ID_HEX_SIZE) return false;
+  for (size_t i = 0; i < suffix.len; i++) {
+    if (!((suffix.data[i] >= '0' && suffix.data[i] <= '9') ||
+          (suffix.data[i] >= 'a' && suffix.data[i] <= 'f'))) return false;
+  }
+  return true;
+}
+
+static size_t *stats_family(dml_repo_stats *stats, dml_bytes key) {
+  if (key.len == sizeof(schema_key) - 1 && memcmp(key.data, schema_key, key.len) == 0)
+    return &stats->schema;
+  dml_bytes suffix = key;
+  if (strip_prefix(&suffix, head_prefix, sizeof(head_prefix) - 1))
+    return dml_name_validate(suffix, NULL) == DML_OK ? &stats->heads : &stats->unknown_malformed;
+  suffix = key;
+  if (strip_prefix(&suffix, tracking_prefix, sizeof(tracking_prefix) - 1))
+    return valid_tracking_suffix(suffix) ? &stats->tracking : &stats->unknown_malformed;
+  suffix = key;
+  if (strip_prefix(&suffix, remote_prefix, sizeof(remote_prefix) - 1))
+    return dml_name_validate(suffix, NULL) == DML_OK ? &stats->named_remotes : &stats->unknown_malformed;
+  suffix = key;
+  if (strip_prefix(&suffix, push_receipt_prefix, sizeof(push_receipt_prefix) - 1))
+    return dml_name_validate(suffix, NULL) == DML_OK ? &stats->push_receipts : &stats->unknown_malformed;
+  size_t *families[] = {&stats->datums, &stats->nodes, &stats->dags, &stats->trees, &stats->commits};
+  for (size_t i = 0; i < sizeof(families) / sizeof(*families); i++) {
+    suffix = key;
+    if (strip_prefix(&suffix, object_prefixes[i], strlen(object_prefixes[i])))
+      return canonical_object_suffix(suffix) ? families[i] : &stats->unknown_malformed;
+  }
+  return &stats->unknown_malformed;
+}
+
+dml_status dml_txn_stats(dml_txn *txn, dml_repo_stats *out, dml_error *error) {
+  if (txn == NULL || out == NULL)
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "statistics require transaction and output");
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading statistics database flags");
+  if (flags != 0)
+    return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported statistics database flags");
+  MDB_stat tree;
+  MDB_envinfo env;
+  code = mdb_stat(txn->native, txn->repo->dbi, &tree);
+  if (code == MDB_SUCCESS) code = mdb_env_info(txn->repo->env, &env);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading repository statistics");
+  dml_repo_stats stats = {
+    .map_size = env.me_mapsize, .page_size = tree.ms_psize, .depth = tree.ms_depth,
+    .branch_pages = tree.ms_branch_pages, .leaf_pages = tree.ms_leaf_pages,
+    .overflow_pages = tree.ms_overflow_pages, .entries = tree.ms_entries,
+    .snapshot_txn_id = mdb_txn_id(txn->native), .last_page_number = env.me_last_pgno,
+    .last_txn_id = env.me_last_txnid, .max_readers = env.me_maxreaders, .num_readers = env.me_numreaders,
+  };
+  MDB_cursor *cursor = NULL;
+  code = mdb_cursor_open(txn->native, txn->repo->dbi, &cursor);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "opening statistics cursor");
+  MDB_val key, value;
+  for (code = mdb_cursor_get(cursor, &key, &value, MDB_FIRST); code == MDB_SUCCESS;
+       code = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) {
+    ++*stats_family(&stats, (dml_bytes){key.mv_data, key.mv_size});
+  }
+  mdb_cursor_close(cursor);
+  if (code != MDB_NOTFOUND) return storage_error(error, code, "scanning statistics keys");
+  *out = stats;
+  dml_error_clear(error);
+  return DML_OK;
 }
 
 static dml_record_type classify_entry_key(dml_bytes *key, bool *valid_ref_name) {
@@ -1260,6 +1527,7 @@ dml_status dml_repo_close(dml_repo **repo_ptr, dml_error *error) {
   }
   *repo_ptr = NULL;
   mdb_env_close(repo->env);
+  free(repo->path);
   free(repo);
   return DML_OK;
 }

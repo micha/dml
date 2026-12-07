@@ -16,7 +16,13 @@ alongside repository-local metadata.
 - [repo.h](../include/dml/repo.h): repository and transaction handles, typed object
   storage, scoped node lookup, head/tracking ref inspection and guarded release,
   [named remote metadata](spec/repository.md#named-remotes), a read-only
-  integrity checker, and explicit transactional garbage collection. Native remote
+  integrity checker, explicit transactional garbage collection,
+  [transaction-scoped statistics](spec/repository.md#repository-statistics), and
+  [validated copy compaction](spec/repository.md#explicit-compaction). The separate
+  read-only open avoids source-file resizing; compaction stages a private LMDB
+  copy and validates it before no-overwrite publication, never replacing a live
+  repository or performing implicit collection. These add no storage keys.
+  Native remote
   create/delete owns the atomic exact-tracking-namespace guard; targets are bounded
   opaque UTF-8, not endpoint schemas. Ref enumeration validates row shape without
   loading targets; checking and collection instead share the same typed graph scan

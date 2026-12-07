@@ -15,11 +15,13 @@ Packaging job on the same four runners builds and checks installed wheels; see
 gate covers ref creation,
 atomic snapshot publication and rollback, caller-side conditional publication,
 native record-stream transfer and the staged result round trip, read-only integrity and
-reachability checks, and explicit transactional garbage collection. It also runs
+reachability checks, explicit transactional garbage collection, transaction-scoped
+statistics and validated local compact copies. It also runs
 [independent interpreter conformance](../tests/README.md#interpreter-conformance),
-public Python boundary and lifetime replay, native integrity and collection
-fault checks, native transfer boundary and fault checks, and separate Quint
+public Python boundary and lifetime replay, native integrity, collection and
+maintenance fault checks, native transfer boundary and fault checks, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
+local maintenance through the public binding and CLI (also the installed wheel),
 guarded local apply, disk-backed DMLL native API replay and boundaries,
 new-process resumable incremental filesystem workflows, bounded native
 record export and incremental receipts, cross-snapshot native-inventory push/fetch, exact receipt inspection/guarded pruning and

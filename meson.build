@@ -157,6 +157,25 @@ if get_option('quint_tests')
     depends: public_python_core,
     timeout: replay_timeout,
   )
+  test(
+    'quint-maintenance-core', python,
+    args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
+           files('spec/maintenance_histories.qnt', 'spec/maintenance_rules.qnt'),
+           '--quint-module', files('spec/maintenance_fixture.qnt'),
+           '--quint-module', files('spec/ref_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'workflow-maintenance', python,
+    args: ['-B', files('tests/run_maintenance_workflow.py'), quint.full_path(), lmdb_inventory,
+           files('spec/maintenance_workflow_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
   retention_modules = ['--quint-module', files('spec/retention_fixture.qnt'),
                        '--quint-module', files('spec/retention_rules.qnt')]
   foreach suite : [
@@ -286,6 +305,34 @@ if get_option('quint_tests')
   if meson.get_compiler('c').get_argument_syntax() == 'msvc'
     force_fault_header = ['/FI' + fault_header]
   endif
+  maintenance_fault_subject = static_library(
+    'maintenance_fault_subject', 'src/repo.c', 'src/repo_check.c',
+    include_directories: dml_inc,
+    dependencies: vendor_headers,
+    c_args: ['-Dmalloc=dml_maintenance_malloc', '-Dcalloc=dml_maintenance_calloc',
+             '-Drealloc=dml_maintenance_realloc', '-Dmdb_dbi_flags=dml_maintenance_flags',
+             '-Dmdb_stat=dml_maintenance_stat', '-Dmdb_env_info=dml_maintenance_info',
+             '-Dmdb_cursor_open=dml_maintenance_cursor_open',
+             '-Dmdb_cursor_get=dml_maintenance_cursor_get', '-Dmdb_env_copy2=dml_maintenance_copy'] + force_fault_header,
+  )
+  repo_maintenance = executable(
+    'repo_maintenance', 'tests/repo_maintenance.c',
+    objects: maintenance_fault_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+  )
+  test(
+    'native-repo-maintenance', python,
+    args: ['-c', '''
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run([sys.argv[1], Path(tmp)], check=True)
+''', repo_maintenance],
+  )
+
   repo_check_fault_subject = static_library(
     'repo_check_fault_subject', 'src/repo_check.c', 'src/object_id.c', 'src/repo.c',
     include_directories: dml_inc,
