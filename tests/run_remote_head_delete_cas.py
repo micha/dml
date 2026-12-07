@@ -30,6 +30,39 @@ SCENARIOS = (
 )
 
 
+def immutable_snapshot(objects, metadata):
+    # This fixture namespace is flat. Compare the selected metadata basename,
+    # not Path spellings: MSYS2/scandir may return a differently spelled parent.
+    # Every other sibling remains part of the exact immutable inventory.
+    return {path.name: sha256(path.read_bytes()).hexdigest()
+            for path in objects.iterdir() if path.name != metadata.name}
+
+
+def snapshot_controls(directory):
+    objects = directory / "snapshot-controls"
+    objects.mkdir()
+    metadata = objects / "metadata.json"
+    metadata.write_bytes(b"old metadata")
+    sentinel = objects / "sentinel"
+    sentinel.write_bytes(b"immutable")
+    # A deterministic analogue of equivalent Windows/MSYS2 parent spellings.
+    alias = objects / ".." / objects.name / metadata.name
+    assert alias != metadata and alias.samefile(metadata)
+    before = immutable_snapshot(objects, alias)
+    metadata.write_bytes(b"replacement metadata")
+    assert immutable_snapshot(objects, alias) == before
+    sentinel.write_bytes(b"changed immutable")
+    assert immutable_snapshot(objects, alias) != before
+    sentinel.write_bytes(b"immutable")
+    extra = objects / "unexpected"
+    extra.write_bytes(b"extra immutable")
+    assert immutable_snapshot(objects, alias) != before
+    extra.unlink()
+    sentinel.unlink()
+    assert immutable_snapshot(objects, alias) != before
+    shutil.rmtree(objects)
+
+
 def observe(directory, scenario):
     directory.mkdir()
     objects = directory / "objects"
@@ -50,8 +83,7 @@ def observe(directory, scenario):
     if scenario in ("deleted-released-pin", "surviving-head-pin"):
         state["receipts"] = {}
     metadata.write_bytes(encoded(state))
-    immutable = {path.name: sha256(path.read_bytes()).hexdigest()
-                 for path in objects.iterdir() if path != metadata}
+    immutable = immutable_snapshot(objects, metadata)
     guards = {"mismatch": NEW, "invalid-null": None, "invalid-absent": "absent",
               "invalid-uppercase": "A" * 32, "invalid-short": "1" * 31}
     fault = {} if scenario in ("missing", "mismatch", "success", "last", "deleted-receipt-pin",
@@ -81,6 +113,7 @@ def observe(directory, scenario):
     after = json.loads(metadata.read_bytes())
     requests = [json.loads(line) for line in (directory / "trace.jsonl").read_bytes().splitlines()]
     aliases = {OLD: "old", NEW: "new", OTHER: "other"}
+    immutable_after = immutable_snapshot(objects, metadata)
     return {"label": scenario, "status": status,
             "heads": [name + ":" + aliases.get(value["root"], value["root"])
                       for name, value in sorted(after["heads"].items())],
@@ -89,8 +122,9 @@ def observe(directory, scenario):
                                      if encoded(state["receipts"][name]) != encoded(after["receipts"][name])],
             "profilePreserved": ({key: value for key, value in after.items() if key not in ("heads", "receipts")}
                                  == {key: value for key, value in state.items() if key not in ("heads", "receipts")}),
-            "immutablePreserved": immutable == {path.name: sha256(path.read_bytes()).hexdigest()
-                                                 for path in objects.iterdir() if path != metadata},
+            "immutablePreserved": immutable == immutable_after,
+            "immutableBefore": [name + ":" + digest for name, digest in sorted(immutable.items())],
+            "immutableAfter": [name + ":" + digest for name, digest in sorted(immutable_after.items())],
             "operations": [row["op"] for row in requests],
             "reaped": reaped}
 
@@ -104,6 +138,7 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-head-delete-cas-") as tmp:
         directory = Path(tmp)
+        snapshot_controls(directory)
         executables = directory / "bin"
         executables.mkdir()
         shutil.copy2(args.testcas_exe, executables / ("dml-remote-testcas.exe" if os.name == "nt" else "dml-remote-testcas"))
