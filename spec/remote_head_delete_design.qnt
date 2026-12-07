@@ -5,6 +5,8 @@
 // are assumed. No automatic retry, tombstone, object deletion or cancellation.
 // Network failure is possible before/after commit and even after framed reject.
 // The exact ID guard is not a generation/ABA guard; deletion creates no receipt.
+// All-published head/receipt preflight pins apply ONLY to CAS metadata. Native
+// receipts are not graph-retention roots; native GC is outside this model.
 module remote_head_delete_design {
   type Metadata = { heads: str -> int, receipts: str -> int, revision: int }
   type State = { mode: str, meta: Metadata, captured: Metadata, phase: str,
@@ -106,7 +108,7 @@ module remote_head_delete_design {
       Set("first", "neighbor").map(name => meta.receipts.get(name))).exclude(Set(0))
   action preflight = {
     val protected = pins(s.meta)
-    all { s.phase == "done", not(s.checked),
+    all { s.mode == "cas", s.phase == "done", not(s.checked),
       s' = { ...s, checked: true, protected: protected,
         preflightSent: protected.intersect(s.missing) == Set(), op: "preflight",
         before: s.meta, beforeTracking: s.tracking }
