@@ -19,6 +19,7 @@ import socket
 from tempfile import NamedTemporaryFile
 from threading import Barrier, Condition, Lock, Thread
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
+from xml.sax.saxutils import escape
 
 BUCKET = "dml-full-fixture"
 REGION = "us-east-1"
@@ -137,7 +138,8 @@ class Handler(BaseHTTPRequestHandler):
         original_in, original_out = self.rfile, self.wfile
         self.rfile, self.wfile = Counter(original_in), Counter(original_out)
         self.header_bytes = 0
-        self.wire = {"method": self.command, "key": urlsplit(self.path).path.removeprefix(f"/{BUCKET}/"),
+        self.wire = {"method": self.command, "key": unquote(urlsplit(self.path).path).removeprefix(f"/{BUCKET}/"),
+                     "query": dict(parse_qsl(urlsplit(self.path).query)),
                      "if_match": self.headers.get("If-Match"),
                      "if_none": self.headers.get("If-None-Match"),
                      "authorization": self.headers.get("Authorization", ""),
@@ -186,9 +188,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_store(self):
         key = self.wire["key"]
-        assert self.path.startswith(f"/{BUCKET}/") and not key.startswith("/")
-        assert all(part not in ("", ".", "..") for part in key.split("/"))
-        path = self.server.objects / key
         signed, payload_hash = verify_sigv4(self.command, self.path, self.headers)
         with self.server.lock:
             self.wire["sigv4_valid"] = True
@@ -196,6 +195,48 @@ class Handler(BaseHTTPRequestHandler):
         if self.consume_fault("redirect"):
             self.reply(301, b"<Error><Code>PermanentRedirect</Code></Error>",
                        x_amz_bucket_region="us-west-2", Content_Type="application/xml")
+            return
+        query = self.wire["query"]
+        if self.command == "GET" and query.get("list-type") == "2":
+            assert urlsplit(self.path).path in (f"/{BUCKET}", f"/{BUCKET}/")
+            assert query.keys() <= {"list-type", "prefix", "max-keys", "continuation-token", "encoding-type"}
+            prefix, limit = query["prefix"], int(query["max-keys"])
+            assert prefix.endswith("/") and 1 <= limit <= 128
+            if self.consume_fault("gc-list-denied"):
+                self.reply(403, b"<Error><Code>AccessDenied</Code></Error>")
+                return
+            keys = sorted((file.relative_to(self.server.objects).as_posix()
+                           for file in self.server.objects.rglob("*") if file.is_file()
+                           and file.relative_to(self.server.objects).as_posix().startswith(prefix)), key=lambda key: key.encode("utf-8"))
+            start = int(query.get("continuation-token", "0"))
+            end = min(start + limit, len(keys))
+            quoted = query.get("encoding-type") == "url"
+            def text(value):
+                return escape(quote(value, safe="/") if quoted else value)
+            rows = "".join("<Contents><Key>" + text(key) + "</Key><Size>" + str((self.server.objects / key).stat().st_size)
+                           + "</Size></Contents>" for key in keys[start:end])
+            body = ('<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                    + "<Name>" + BUCKET + "</Name><Prefix>" + text(prefix) + "</Prefix>"
+                    + ("<EncodingType>url</EncodingType>" if quoted else "")
+                    + "<MaxKeys>" + str(limit) + "</MaxKeys><KeyCount>" + str(end - start) + "</KeyCount>"
+                    + "<IsTruncated>" + str(end < len(keys)).lower() + "</IsTruncated>" + rows
+                    + ("<NextContinuationToken>" + str(end) + "</NextContinuationToken>" if end < len(keys) else "")
+                    + "</ListBucketResult>").encode()
+            self.reply(200, body, Content_Type="application/xml")
+            return
+        assert urlsplit(self.path).path.startswith(f"/{BUCKET}/") and not key.startswith("/")
+        assert all(part not in ("", ".", "..") for part in key.split("/"))
+        path = self.server.objects / key
+        if self.command == "DELETE":
+            assert re.search(r"/(?:pieces|manifests)/[0-9a-f]{64}$", key), "unsafe GC delete key"
+            if self.consume_fault("gc-delete-denied"):
+                self.reply(403, b"<Error><Code>AccessDenied</Code></Error>")
+                return
+            path.unlink(missing_ok=True)
+            if self.consume_fault("gc-delete-lost-ack"):
+                self.disconnect()
+            else:
+                self.reply(204)
             return
         if self.command in ("GET", "HEAD"):
             assert payload_hash in ("UNSIGNED-PAYLOAD", hashlib.sha256(b"").hexdigest())
@@ -284,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 temp.unlink(missing_ok=True)
 
-    do_GET = do_HEAD = do_PUT = dispatch
+    do_GET = do_HEAD = do_PUT = do_DELETE = dispatch
 
 
 class StoreServer(ThreadingHTTPServer):

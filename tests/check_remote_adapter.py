@@ -1,7 +1,8 @@
 """Destructive black-box dml-remote-adapter-v1 conformance (stdlib + daggerml).
 
 Use EMPTY, DISPOSABLE targets. Test heads/receipts are guardedly removed;
-immutable objects are retained.
+CAS GC preserves selected/retained data and explicitly removes disposable
+unreachable immutable objects when supported.
 Layer A owns independent wire assertions; Layer B uses the installed client/core.
 No fixture layout, trace, SDK or cloud credentials are inspected by this runner.
 """
@@ -25,6 +26,7 @@ PROTOCOL = "dml-remote-adapter-v1"
 JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
 HEADS_JSON_MAX = 10 << 20
+LIST_JSON_MAX = 1 << 20
 EMPTY = {"profile": "dml-incremental-sync-v1", "inventory_scope": "typed-sha256",
          "version": 1, "heads": {}, "receipts": {}}
 BINARY = b'\n\r\x00{"ok":"not a frame"}\n' + bytes(range(128, 256)) + bytes(range(128))
@@ -105,7 +107,8 @@ class Wire:
             for start in range(0, len(payload), 65536):
                 self.process.stdin.write(payload[start:start + 65536])
         self.process.stdin.flush()
-        reply_limit = HEADS_JSON_MAX if op in ("list_heads", "list_receipts") else limit
+        reply_limit = (LIST_JSON_MAX if op == "list_page" else
+                       HEADS_JSON_MAX if op in ("list_heads", "list_receipts") else limit)
         line = self.process.stdout.readline(reply_limit + 2)
         check(line.endswith(b"\n") and len(line) <= reply_limit + 1, "truncated/oversized reply")
         value = decode(line[:-1])
@@ -211,7 +214,7 @@ def capabilities(value, mode):
     check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
-    known = {"has_batch", "list_heads", "push_receipts", "head_delete"} if actual == "repository" else {"head_batch"}
+    known = {"has_batch", "list_heads", "push_receipts", "head_delete"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
     check(isinstance(features, list) and all(isinstance(item, str) for item in features)
           and len(set(features)) == len(features) and set(features) <= known, "capability features")
     minima = ({"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
@@ -342,6 +345,46 @@ class Runner:
                         wire.error("invalid_bounds", "head_batch", keys=invalid)
             self.case("wire.cas.head-batch", batching)
         self.case("wire.cas.metadata-conditional-write", self.metadata)
+        if {"list_page", "delete_object"} <= set(self.caps["features"]):
+            def gc_io():
+                data = b"explicit GC wire orphan"
+                orphan = "manifests/" + sha256(data).hexdigest()
+                with self.wire() as wire:
+                    equal(wire.call("put_immutable", payload=data, key=orphan, size=len(data), sha256=sha256(data).hexdigest()),
+                          {"created": True}, "GC wire orphan create")
+                    cursor, found, cursors = None, [], set()
+                    while True:
+                        page = wire.call("list_page", continuation=cursor, limit=1)
+                        check(isinstance(page, dict) and page.keys() == {"objects", "continuation"}, "listing fields")
+                        rows = page["objects"]
+                        check(isinstance(rows, list) and len(rows) <= 1, "listing page bound")
+                        for row in rows:
+                            check(isinstance(row, dict) and row.keys() == {"key", "size"}
+                                  and isinstance(row["key"], str) and row["key"]
+                                  and type(row["size"]) is int and row["size"] >= 0, "listed object")
+                            check(not found or found[-1]["key"].encode("utf-8") < row["key"].encode("utf-8"), "listing order/progress")
+                            found.append(row)
+                        cursor = page["continuation"]
+                        if cursor is None:
+                            break
+                        check(rows and isinstance(cursor, str) and 0 < len(cursor) <= 2048
+                              and all(0x21 <= ord(char) <= 0x7e for char in cursor)
+                              and cursor not in cursors, "listing continuation")
+                        cursors.add(cursor)
+                    check(len(cursors) >= 2, "pagination was not exercised")
+                    check({row["key"] for row in found} == {key, orphan, "metadata.json"}, "exact relative namespace")
+                    equal(next(row["size"] for row in found if row["key"] == orphan), len(data), "listing exact size")
+                    equal(wire.call("delete_object", key=orphan), None, "single deletion acknowledgement")
+                    equal(wire.call("head", key=orphan), {"exists": False}, "deleted object absent")
+                    equal(wire.call("delete_object", key=orphan), None, "absent deletion is IO idempotent")
+                    read(wire)
+                for invalid in ("metadata.json", "foreign/" + DIGEST, "pieces/" + DIGEST.upper(), "../" + key):
+                    with self.wire() as wire:
+                        wire.error("invalid_argument", "delete_object", key=invalid)
+                for limit in (0, 129, True):
+                    with self.wire() as wire:
+                        wire.error(("invalid_argument", "invalid_bounds"), "list_page", continuation=None, limit=limit)
+            self.case("wire.cas.explicit-gc-io", gc_io)
 
     def metadata(self):
         original, final = encode({"wire": "binary\n\r\u0000"}), encode(EMPTY)
@@ -445,6 +488,11 @@ class Runner:
             check(not ({"has_batch", "head_batch"} & set(result["operations"])),
                   "client used unadvertised batching instead of scalar fallback")
         equal(result["status"], expected_status, f"client {operation} status")
+        if operation not in ("gc_inspect", "gc_collect"):
+            check(not ({"list_page", "delete_object"} & set(result["operations"])),
+                  "routine sync/admin unexpectedly used GC listing/deletion")
+        elif operation == "gc_inspect":
+            check("delete_object" not in result["operations"], "GC inspection performed deletion")
         if fields.get("no_payload"):
             check(set(result["operations"]) <= {"capabilities", "lookup", "get_metadata", "close"},
                   "historical receipt performed payload/HEAD I/O")
@@ -454,7 +502,7 @@ class Runner:
             check(result["operations"].count("cas_metadata") <= 1
                   and result["operations"].count("delete_head") <= 1, "head deletion retried mutation")
         if fields.get("no_mutation"):
-            check(not ({"delete_head", "cas_metadata", "put", "put_immutable", "publish"} & set(result["operations"])),
+            check(not ({"delete_head", "delete_object", "cas_metadata", "put", "put_immutable", "publish"} & set(result["operations"])),
                   "unsupported/invalid deletion attempted mutation")
         return result.get("value")
 
@@ -594,6 +642,45 @@ class Runner:
                       "receipt pruning preserves neighbors")
             tip("next")
         self.case("client.historical-receipts-collision-and-idempotence", historical)
+        if self.caps["mode"] == "cas-store":
+            def guarded_gc():
+                if not {"list_page", "delete_object"} <= set(self.caps["features"]):
+                    self.worker("gc_inspect", "unsupported_profile")
+                    return
+                receipts = self.worker("list_receipts")
+                heads = self.worker("list_heads")
+                data = b"unreachable black-box GC object"
+                key = "pieces/" + sha256(data).hexdigest()
+                with Wire(self, self.target) as wire:
+                    equal(wire.call("put_immutable", payload=data, key=key, size=len(data), sha256=sha256(data).hexdigest()),
+                          {"created": True}, "GC candidate staged")
+                report = self.worker("gc_inspect")
+                equal(report["profile"], "dml-cas-gc-v1", "GC report profile")
+                check(report["collectible"] and report["foreign_count"] == 0 and report["foreign_keys"] == []
+                      and report["unreachable"]["count"] >= 1 and report["unreachable"]["bytes"] >= len(data)
+                      and report["live"]["count"] > 0 and re.fullmatch(r"[0-9a-f]{64}", report["token"]), "GC inventory classification")
+                self.worker("gc_collect", "invalid_argument", expected=report["token"], quiescent=False)
+                self.worker("gc_collect", "invalid_state", expected="0" * 64, quiescent=True)
+                with Wire(self, self.target) as wire:
+                    equal(wire.call("head", key=key), {"exists": True, "size": len(data), "sha256": sha256(data).hexdigest()},
+                          "rejected collection preserved candidate")
+                result = self.worker("gc_collect", expected=report["token"], quiescent=True)
+                equal(result["removed"], report["unreachable"]["count"], "GC removed exact inspected count")
+                equal(result["removed_bytes"], report["unreachable"]["bytes"], "GC removed exact inspected bytes")
+                equal(self.worker("list_receipts"), receipts, "GC preserves exact receipt metadata")
+                equal(self.worker("list_heads"), heads, "GC preserves exact head metadata")
+                after = self.worker("gc_inspect")
+                equal(after["unreachable"], {"count": 0, "bytes": 0}, "GC reinspection remainder")
+                equal(after["live"], report["live"], "GC live content preserved")
+                with Wire(self, self.target) as wire:
+                    equal(wire.call("head", key=key), {"exists": False}, "GC orphan absent")
+                gc_local = self.work / "post-gc-local"
+                with repository(gc_local, app.MAP_SIZE, create=True) as repo:
+                    import_expected(repo, streams["merge"], b"main", None)
+                equal(self.worker("fetch", state=str(self.work / "post-gc-fetch"), root=ids["next"].hex(),
+                                  local=str(gc_local), expected=None), ids["next"].hex(), "post-GC fetch")
+                native_readback(gc_local, ids, records, "next", ids["merge"])
+            self.case("client.guarded-cas-gc", guarded_gc)
         def head_delete():
             if self.caps["mode"] == "repository" and "head_delete" not in self.caps["features"]:
                 self.worker("delete_head", "unsupported_profile", ref="review", expected=ids["next"].hex(),
@@ -763,6 +850,10 @@ def worker(request):
                     value = endpoint.prune_receipt(request["operation_id"], request["token"])
                 elif operation == "delete_head":
                     value = endpoint.delete_head(request["ref"], request["expected"])
+                elif operation == "gc_inspect":
+                    value = endpoint.gc_inspect()
+                elif operation == "gc_collect":
+                    value = endpoint.gc_collect(request["expected"], request["quiescent"])
                 else:
                     value = endpoint.list_heads()
     except (core.Error, SyncError) as error:

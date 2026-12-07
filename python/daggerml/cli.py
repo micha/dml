@@ -76,6 +76,12 @@ def _staging_token(text):
     return text
 
 
+def _gc_token(text):
+    if not re.fullmatch(r'[0-9a-f]{64}', text):
+        raise argparse.ArgumentTypeError('expected the exact lowercase SHA-256 CAS GC inspection token')
+    return text
+
+
 def _positive(text):
     try:
         value = int(text)
@@ -366,6 +372,20 @@ def _delete_remote_head(args):
     return {'remote': args.remote, 'name': args.name, 'id': args.expected}
 
 
+def _remote_gc(args):
+    target = _resolve(args)
+    # Only the shared CAS engine owns remote collection; never send native/SSH
+    # repositories a new privilege or silently fall back to local collection.
+    if target['backend'] in ('filesystem', 'ssh'):
+        raise SyncError('unsupported_profile', 'remote GC requires CAS store')
+    with sync.endpoint(target, args) as remote:
+        if not hasattr(remote, 'gc_inspect'):
+            raise SyncError('unsupported_profile', 'remote GC requires CAS store')
+        if args.inspect:
+            return remote.gc_inspect()
+        return remote.gc_collect(args.expected, args.quiescent)
+
+
 def _receipts(args):
     def execute(remote):
         action = args.receipt_command
@@ -402,6 +422,8 @@ def _execute(args):
         return _sync(args), 0
     if command == 'receipt':
         return _receipts(args), 0
+    if command == 'gc' and args.remote is not None:
+        return _remote_gc(args), 0
     if command == 'ref' and args.ref_command == 'delete' and args.remote is not None:
         return _delete_remote_head(args), 0
     if command == 'staging':
@@ -504,8 +526,13 @@ def _parser():
     parser.add_argument('--manifest-cache', metavar='PATH')
     parser.add_argument('--runtime-option', action='append', default=[], metavar='KEY=JSON')
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('version', 'schema', 'stats', 'heads', 'gc'):
+    for name in ('version', 'schema', 'stats', 'heads'):
         commands.add_parser(name)
+    gc = commands.add_parser('gc', help='explicit local collection or inspected, quiescent remote CAS collection')
+    gc.add_argument('--remote', type=_name, help='named CAS endpoint; never remote native GC')
+    gc.add_argument('--inspect', action='store_true', help='read-only CAS inventory and exact guard; no deletion')
+    gc.add_argument('--expected', type=_gc_token, metavar='TOKEN', help='exact CAS GC token from inspection')
+    gc.add_argument('--quiescent', action='store_true', help='assert ALL endpoint users stopped; NOT a lock')
     commands.add_parser('compact', help='create a validated compact copy; never replace the source').add_argument(
         'destination', metavar='DEST', help='new or empty local destination directory')
     commands.add_parser('init').add_argument('path', metavar='PATH')
@@ -619,6 +646,18 @@ def _validate(args):
     if args.command == 'staging' and (args.manifest_cache is not None or args.ssh_config is not None
                                       or args.runtime_options or args.piece_budget is not None):
         raise UsageError('staging is local-only and rejects sync runtime options')
+    if args.command == 'gc':
+        if args.remote is None:
+            if args.inspect or args.expected is not None or args.quiescent:
+                raise UsageError('GC inspection/guard/quiescence require --remote')
+        else:
+            if args.inspect:
+                if args.expected is not None or args.quiescent:
+                    raise UsageError('GC --inspect cannot be mixed with execution guards')
+            elif args.expected is None or not args.quiescent:
+                raise UsageError('remote GC requires --inspect or --expected TOKEN --quiescent')
+            if args.manifest_cache is not None or args.ssh_config is not None or args.piece_budget is not None:
+                raise UsageError('remote GC rejects manifest-cache, ssh-config and piece-budget')
     if args.command in ('resume', 'lookup'):
         if (args.state is None) == (args.state_positional is None):
             raise UsageError('supply exactly one state directory, positional or --state')

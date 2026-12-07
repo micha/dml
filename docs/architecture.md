@@ -59,6 +59,14 @@ uses `LocalEndpoint`'s existing native expected-delete transaction, optional
 `_object_store.py`. It removes only a remote head, preserving local tracking,
 historical receipts and immutable objects/staging. It adds no C API/storage key,
 S3 delete/list call, tombstone or automatic retry.
+Separate [explicit CAS GC](spec/incremental-sync.md#explicit-cas-garbage-collection)
+lives in `_object_store.py`: complete disk-indexed namespace/live-closure validation,
+exact metadata/inventory token and operator quiescence precede one-key deletion.
+Only optional CAS `list_page`/`delete_object` IO is added to `remote_adapter.py`
+and the standalone S3 package. Routine sync and metadata administration never
+use these privileges. GC retains every live head and retained receipt, blocks
+foreign names and never deletes metadata; interrupted subsets require reinspection.
+It adds no native keys, API or LMDB diagram entities/boundaries.
 The standalone `adapters/dml-remote-s3` package owns Boto3 and IO only; daggerml
 has zero third-party runtime dependencies. Built-in LocalEndpoint and OpenSSH
 remain stdlib-only. No adapter adds LMDB keys or holds a native write transaction

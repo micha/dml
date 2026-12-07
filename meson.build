@@ -260,6 +260,15 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'cas-gc-workflow', python,
+    args: ['-B', files('tests/run_cas_gc_workflow.py'), quint.full_path(),
+           files('spec/cas_gc_workflow_rules.qnt'), '--testcas-exe', adapter_testcas,
+           '--testrepo-exe', adapter_testrepo] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'remote-adapters', python,
     args: ['-B', files('tests/run_remote_adapter.py'), quint.full_path(),
            files('spec/remote_adapter_histories.qnt', 'spec/remote_adapter_rules.qnt'),
@@ -289,6 +298,11 @@ if get_option('quint_tests')
     args: ['-B', files('tests/test_check_remote_adapter.py'), '--testcas-exe', adapter_testcas],
     env: binding_env,
     depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    's3-store-fixture', python,
+    args: ['-B', files('tests/test_s3_fixture.py')],
     timeout: replay_timeout,
   )
   test(

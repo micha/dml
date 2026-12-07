@@ -195,7 +195,7 @@ with sufficient capacity. Encoded limits, bounded buffers and virtual map size
 are not constant total RSS guarantees: mapped pages, LMDB spill bookkeeping,
 allocator/SDK state and OS cache are separate. External pieces grow with
 distinct staged/captured records, manifests with captured streams, native LMDB
-with retained objects and receipts. There is no cache expiry, remote GC or
+with retained objects and receipts. There is no cache expiry, implicit GC or
 automatic unrelated deletion. Explicit local-only
 [external staging administration](#external-staging-administration) is separate
 from native collection/compaction and caller-owned operation state.
@@ -450,7 +450,7 @@ this control scope and the bounded metadata object. Explicit
 releases selected receipt-only pointers and metadata capacity. All live heads and
 remaining receipts still receive complete preflight checks, with no missing-piece
 repair. Prune itself reads metadata only and never deletes immutable content;
-remote GC remains unimplemented.
+[explicit CAS GC](#explicit-cas-garbage-collection) is separate.
 
 `--manifest-cache PATH` explicitly enables a durable **CAS publication-control**
 manifest cache shared across fresh operation states. Files are locally rehashed
@@ -462,16 +462,75 @@ credentials in cache/state, or automatic cleanup. Changing the runtime cache pat
 cannot change a saved selection, guard, endpoint identity or receipt intent.
 
 Under the [S3 trust boundary](remote-adapters.md#s3-deployment-and-limits),
-completed objects are immutable and retained: protocol writers do not delete,
-overwrite, expire or roll back them. Arbitrary administrator deletion after a
+completed objects are immutable and retained during routine sync: publishers do
+not delete, overwrite, expire or roll back them. Only separate explicitly guarded,
+quiescent [CAS collection](#explicit-cas-garbage-collection) may remove unreachable keys. Arbitrary administrator deletion after a
 checksum check is not supported. Metadata CAS is **not a cross-object transaction**.
 Historical receipt lookup remains metadata-only even if payloads have been
 removed out of protocol. No real AWS/IAM/TLS result follows from loopback tests.
 
+## Explicit CAS garbage collection
+
+This section owns CAS retention roots, operator quiescence and collection scope.
+The [shared validator and optional IO](remote-adapters.md#optional-collection-io)
+own the algorithm/wire bounds; the [CLI contract](cli.md#guarded-remote-cas-garbage-collection)
+owns commands, guards, schemas and exit codes.
+
+CAS GC is explicit and supports only initialized CAS-store namespaces, including
+S3. It is not native remote repository GC, local sidecar cleanup, caller-state
+cleanup or implicit sync maintenance. Routine push/fetch/tip/ls-remote/lookup,
+receipt administration and remote head deletion never list or delete immutable
+keys. Missing optional collection capabilities fail without downgrade.
+
+The live set is the union of **every current head and every retained receipt's
+complete manifest and piece closure**. Historical receipts therefore retain CAS
+objects even after head advancement/deletion; native receipt retention is a
+different contract. Exact head deletion releases only that head's pin. Guarded
+receipt pruning releases only that receipt's pin. Shared pieces remain live if
+any remaining manifest references them. Unpublished uploads and pruned,
+unreferenced history can become unreachable; no age/grace-period policy applies.
+
+Inspection is read-only: it scans the entire selected namespace, validates all
+live content and reports logical live/unreachable counts/bytes, metadata ETag,
+foreign names and an exact safe inspection token. Missing/invalid metadata or
+missing/damaged live content MUST refuse collection, never initialize an empty
+store or silently skip a root. Foreign, malformed or unrecognized **key names**
+block collection even if every live object is intact. Only exact
+`pieces/<64 lowercase hex>` and `manifests/<64 lowercase hex>` keys outside the
+live set are eligible. `metadata.json` is never deleted, even with zero heads and
+receipts. Unreachable bytes need not be valid records; their recognized immutable
+names establish scope, not liveness.
+
+Before collection the caller MUST stop **all** namespace users: publishers,
+resumes, fetch/read sessions, head/receipt administrators and other collectors.
+Keep them stopped until collection and clean adapter close finish. The required
+`--quiescent` assertion is an operator promise, not a process lock or active-user
+detector. ETag/token guards catch observed changes before deletion but cannot
+close the check/delete race, protect in-flight staged uploads, prevent an
+identical-byte ABA or authorize concurrent administrator mutation. An in-flight
+publisher can make a scanned orphan live between an ETag check and deletion if
+this precondition is violated. Do not resume old operations blindly afterward:
+explicit push resume rechecks/retransmits missing candidate records; old fetches
+whose selected history was released may reject and need a fresh selection.
+Historical lookup remains metadata-only until its receipt is explicitly pruned.
+
+Execution repeats complete inspection/validation against the original token and
+metadata ETag; it never adopts a changed guard or retries a delete. Full preflight
+must finish before any deletion. Interruption, service denial or transport/close
+ambiguity can leave an arbitrary swept subset, with the last deletion unknown.
+No rollback, cancellation, tombstone or inferred deletion count exists. Inspect
+again and use its **new** token while still quiescent; an unchanged old token is
+not permission for a blind retry. Success counts logical acknowledged key/bytes,
+not allocated or billed storage reclaimed. S3 versioned objects may retain old
+versions; no version purge is provided. Deployment requires a dedicated GC role,
+not new delete privileges for routine publishers; see the
+[S3 permission boundary](remote-adapters.md#s3-deployment-and-limits).
+
 ## Commands
 
 Use [`dml` commands and operands](cli.md#sync-and-saved-state): `prepare`, `push`,
-`fetch`, `resume`, `lookup`, `tip`, `ls-remote`, `receipt list/inspect/prune`, and restricted `serve`.
+`fetch`, `resume`, `lookup`, `tip`, `ls-remote`, `receipt list/inspect/prune`,
+explicit remote CAS `gc`, and restricted `serve`.
 `daggerml._incremental_sync` is private implementation/test plumbing, not a public
 CLI. Global `--map-size`, `--ssh-config`, `--timeout`, `--piece-budget`,
 `--manifest-cache`, and `--runtime-option KEY=JSON` are runtime controls, not saved

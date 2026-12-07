@@ -44,6 +44,58 @@ class FixtureTests(unittest.TestCase):
                              [{"error": "invalid_bounds"}] * 2 + [{"error": "protocol_error"}, {"ok": None}])
             self.assertFalse((directory.parent / "escape").exists())
 
+    def test_cas_gc_paginated_namespace_and_exact_delete_guards(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "remote"
+            objects = directory / "objects"
+            (objects / "pieces").mkdir(parents=True)
+            key = "pieces/" + "a" * 64
+            (objects / key).write_bytes(b"orphan")
+            (objects / "metadata.json").write_bytes(b"{}")
+            (objects / "foreign").write_bytes(b"protected")
+            operations = [({"op": "list_page", "continuation": None, "limit": 1}, b""),
+                          ({"op": "list_page", "continuation": "1", "limit": 1}, b""),
+                          ({"op": "list_page", "continuation": "2", "limit": 1}, b""),
+                          ({"op": "delete_object", "key": "metadata.json"}, b""),
+                          ({"op": "delete_object", "key": "foreign"}, b""),
+                          ({"op": "delete_object", "key": key}, b""), ({"op": "close"}, b"")]
+            result = self.exchange(directory, "testcas", operations)
+            replies = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(set(replies[0]["ok"]["features"]), {"head_batch", "list_page", "delete_object"})
+            self.assertEqual(replies[1:4], [{"ok": {"objects": [{"key": "foreign", "size": 9}], "continuation": "1"}},
+                                          {"ok": {"objects": [{"key": "metadata.json", "size": 2}], "continuation": "2"}},
+                                          {"ok": {"objects": [{"key": key, "size": 6}], "continuation": None}}])
+            self.assertEqual(replies[4:], [{"error": "invalid_argument"}, {"error": "invalid_argument"},
+                                          {"ok": None}, {"ok": None}])
+            self.assertEqual((objects / "metadata.json").read_bytes(), b"{}")
+            self.assertEqual((objects / "foreign").read_bytes(), b"protected")
+            self.assertFalse((objects / key).exists())
+
+    def test_cas_old_gc_capabilities_and_partial_delete_fault(self):
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "old"
+            handshake = {"op": "capabilities", "protocol": PROTOCOL, "backend": "testcas",
+                         "target": {"directory": str(directory)}, "runtime_options": {"gc": False}}
+            result = self.exchange(directory, "testcas", [({"op": "list_page", "continuation": None, "limit": 1}, b""),
+                                   ({"op": "delete_object", "key": "pieces/" + "a" * 64}, b""), ({"op": "close"}, b"")],
+                                   handshake=handshake)
+            replies = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual(replies[0]["ok"]["features"], ["head_batch"])
+            self.assertEqual(replies[1:], [{"error": "unsupported_profile"}] * 2 + [{"ok": None}])
+            directory = Path(temporary) / "partial"
+            (directory / "objects/pieces").mkdir(parents=True)
+            keys = ["pieces/" + char * 64 for char in "ab"]
+            for key in keys:
+                (directory / "objects" / key).write_bytes(b"orphan")
+            handshake.update(target={"directory": str(directory)}, runtime_options={"fault": "gc-delete-partial"})
+            result = self.exchange(directory, "testcas", [*[( {"op": "delete_object", "key": key}, b"") for key in keys],
+                                                         ({"op": "close"}, b"")], handshake=handshake)
+            replies = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual(replies[1:], [{"ok": None}, {"error": "write_rejected"}, {"ok": None}])
+            self.assertFalse((directory / "objects" / keys[0]).exists())
+            self.assertTrue((directory / "objects" / keys[1]).exists())
+
     def test_repository_bad_put_never_replaces_completed_object(self):
         with TemporaryDirectory() as temporary:
             directory = Path(temporary) / "remote"

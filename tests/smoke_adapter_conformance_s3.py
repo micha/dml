@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -71,6 +72,68 @@ def head_delete_faults(work, server, environment, runner):
     print("S3 guarded head deletion: success/conflict/concurrent unrelated writer/lost ACK passed", flush=True)
 
 
+def gc_faults(work, server, environment, runner):
+    """Real installed client+SDK listing and one-key DELETE failure boundaries."""
+    def encoded(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+    observations = []
+    for fault in (None, "gc-list-denied", "gc-delete-denied", "gc-delete-lost-ack", "foreign-percent"):
+        target = {"bucket": BUCKET, "region": REGION, "prefix": "gc-faults/" + uuid4().hex}
+        directory = server.objects / target["prefix"]
+        directory.mkdir(parents=True)
+        metadata = {"profile": "dml-incremental-sync-v1", "inventory_scope": "typed-sha256", "version": 1,
+                    "heads": {}, "receipts": {}}
+        original = encoded(metadata)
+        (directory / "metadata.json").write_bytes(original)
+        orphan = "pieces/" + sha256(b"orphan").hexdigest()
+        (directory / "pieces").mkdir()
+        (directory / orphan).write_bytes(b"orphan")
+        foreign = ["pieces%2F" + "a" * 64, "foreign%252Fname"]
+        if fault == "foreign-percent":
+            for key in foreign:
+                (directory / key).write_bytes(b"foreign")
+            neighbor = server.objects / (target["prefix"] + "-neighbor") / "keep"
+            neighbor.parent.mkdir()
+            neighbor.write_bytes(b"adjacent prefix")
+        def worker(operation, **fields):
+            request = {"operation": operation, "backend": "s3", "target": target,
+                       "runtime_options": {}, "timeout": 60, **fields}
+            completed = subprocess.run([sys.executable, "-EB", str(runner), "--_worker", encoded(request).decode()],
+                                       env=environment, capture_output=True, text=True, timeout=90)
+            if completed.returncode:
+                raise RuntimeError("S3 GC worker failed: " + completed.stderr)
+            row = json.loads(completed.stdout)
+            assert row["reaped"], row
+            return row
+        initial = worker("gc_inspect")
+        assert initial["status"] == "ok" and initial["value"]["unreachable"] == {"count": 1, "bytes": 6}, initial
+        if fault == "foreign-percent":
+            assert initial["value"]["foreign_keys"] == sorted(foreign), initial
+            assert initial["value"]["collectible"] is False and initial["value"]["token"] is None, initial
+        start = len(wire_snapshot(server))
+        with server.lock:
+            server.fault = None if fault == "foreign-percent" else fault
+        observed = (worker("gc_inspect") if fault == "gc-list-denied" else
+                    worker("gc_collect", expected=initial["value"]["token"] or "0" * 64, quiescent=True))
+        expected_status = {None: "ok", "gc-list-denied": "transport_error", "gc-delete-denied": "write_rejected",
+                           "gc-delete-lost-ack": "outcome_unknown", "foreign-percent": "invalid_state"}[fault]
+        assert observed["status"] == expected_status, observed
+        assert (directory / "metadata.json").read_bytes() == original
+        assert (directory / orphan).exists() == (fault in ("gc-list-denied", "gc-delete-denied", "foreign-percent"))
+        if fault == "foreign-percent":
+            assert all((directory / key).read_bytes() == b"foreign" for key in foreign)
+            assert neighbor.read_bytes() == b"adjacent prefix"
+        wire = wire_snapshot(server, start)
+        deletes = [row for row in wire if row["method"] == "DELETE"]
+        assert len(deletes) == (0 if fault in ("gc-list-denied", "foreign-percent") else 1), wire
+        assert all(row["key"] == target["prefix"] + "/" + orphan for row in deletes), wire
+        assert all(row["method"] in ("GET", "DELETE") and row.get("sigv4_valid") for row in wire), wire
+        assert worker("gc_inspect")["status"] == "ok"
+        observations.append({"fault": fault, **observed, "wire": wire})
+    (work / "gc-faults.json").write_text(json.dumps(observations, indent=2) + "\n")
+    print("S3 explicit GC: success/list denied/delete denied/lost DELETE ACK/literal-percent foreign keys passed", flush=True)
+
+
 def exercise(work, adapter, *, server=None, endpoint_url=None):
     runner = Path(__file__).with_name("check_remote_adapter.py").resolve()
     with s3_adapter_environment(work, server, adapter=adapter, endpoint_url=endpoint_url) as environment:
@@ -100,13 +163,19 @@ def exercise(work, adapter, *, server=None, endpoint_url=None):
             checks = {row["name"]: row["status"] for row in report["checks"]}
             if checks.get("client.guarded-head-delete") != "passed":
                 failures.append(f"S3 {label}: guarded head deletion not exercised")
+            if checks.get("client.guarded-cas-gc") != "passed" or checks.get("wire.cas.explicit-gc-io") != "passed":
+                failures.append(f"S3 {label}: guarded GC not exercised")
         if server is not None:
             head_delete_faults(work, server, env, runner)
+            gc_faults(work, server, env, runner)
             wire = wire_snapshot(server)
             if not wire or not all(row.get("sigv4_valid") for row in wire):
                 raise RuntimeError("loopback did not observe only authenticated SDK requests")
-            if not all(row["method"] in ("GET", "HEAD", "PUT") for row in wire):
-                raise RuntimeError("head deletion introduced an S3 deletion/listing API")
+            if not all(row["method"] in ("GET", "HEAD", "PUT", "DELETE") for row in wire):
+                raise RuntimeError("unexpected S3 operation")
+            if not all(re.search(r"/(?:pieces|manifests)/[0-9a-f]{64}$", row["key"])
+                       for row in wire if row["method"] == "DELETE"):
+                raise RuntimeError("GC deleted metadata/foreign object")
             if not all(row["if_none"] == "*" and row["if_match"] is None
                        for row in wire if row["method"] == "PUT" and not row["key"].endswith("/metadata.json")):
                 raise RuntimeError("immutable S3 object was not create-only")

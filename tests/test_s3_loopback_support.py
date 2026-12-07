@@ -19,7 +19,7 @@ from unittest.mock import patch
 import s3_loopback_support as fixture
 
 
-def signed_headers(port, path, body, *, omit=(), changes=None):
+def signed_headers(port, path, body, *, omit=(), changes=None, method="PUT"):
     headers = {"Host": f"127.0.0.1:{port}", "x-amz-date": "20261205T120000Z",
                "x-amz-content-sha256": hashlib.sha256(body).hexdigest(),
                "x-amz-checksum-sha256": b64encode(hashlib.sha256(body).digest()).decode(),
@@ -28,7 +28,11 @@ def signed_headers(port, path, body, *, omit=(), changes=None):
     signed = sorted(name.lower() for name in headers if name.lower() not in {*omit, "content-length"})
     normalized = {name.lower(): value for name, value in headers.items()}
     canonical = "".join(name + ":" + normalized[name] + "\n" for name in signed)
-    request = "\n".join(("PUT", path, "", canonical, ";".join(signed), normalized["x-amz-content-sha256"]))
+    address = fixture.urlsplit(path)
+    query = "&".join(fixture.quote(key, safe="-_.~") + "=" + fixture.quote(value, safe="-_.~")
+                     for key, value in sorted(fixture.parse_qsl(address.query, keep_blank_values=True)))
+    request = "\n".join((method, fixture.quote(fixture.unquote(address.path), safe="/-_.~"), query,
+                         canonical, ";".join(signed), normalized["x-amz-content-sha256"]))
     scope = "20261205/us-east-1/s3/aws4_request"
     to_sign = "\n".join(("AWS4-HMAC-SHA256", headers["x-amz-date"], scope, hashlib.sha256(request.encode()).hexdigest()))
     key = b"AWS4fixture-secret"
@@ -156,6 +160,44 @@ class SupportTests(unittest.TestCase):
             self.assertEqual(row["status"], 404)
             self.assertEqual(row["request_body_bytes"], len(body))
             self.assertEqual(row["response_body_bytes"], len(payload))
+
+    def test_gc_list_prefix_pagination_delete_and_denial(self):
+        from xml.etree import ElementTree as XML
+        with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
+            orphan = "repository/pieces/" + "a" * 64
+            for key, body in ((orphan, b"orphan"), ("repository/metadata.json", b"{}"),
+                              ("repository-neighbor/keep", b"protected")):
+                stored = server.objects / key
+                stored.parent.mkdir(parents=True, exist_ok=True)
+                stored.write_bytes(body)
+            def request(method, path):
+                headers = signed_headers(server.server_port, path, b"", method=method)
+                with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=20)) as connection:
+                    connection.request(method, path, b"", headers)
+                    reply = connection.getresponse()
+                    return reply.status, reply.read()
+            path = "/dml-full-fixture?list-type=2&prefix=repository%2F&max-keys=1"
+            status, data = request("GET", path)
+            self.assertEqual(status, 200)
+            root = XML.fromstring(data)
+            ns = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+            self.assertEqual(root.findtext("s3:IsTruncated", namespaces=ns), "true")
+            self.assertEqual(root.findtext("s3:Contents/s3:Key", namespaces=ns), "repository/metadata.json")
+            cursor = root.findtext("s3:NextContinuationToken", namespaces=ns)
+            status, data = request("GET", path + "&continuation-token=" + cursor)
+            root = XML.fromstring(data)
+            self.assertEqual(root.findtext("s3:Contents/s3:Key", namespaces=ns), orphan)
+            self.assertEqual(root.findtext("s3:IsTruncated", namespaces=ns), "false")
+            server.fault = "gc-delete-denied"
+            self.assertEqual(request("DELETE", "/dml-full-fixture/" + orphan)[0], 403)
+            self.assertTrue((server.objects / orphan).exists())
+            self.assertEqual(request("DELETE", "/dml-full-fixture/" + orphan)[0], 204)
+            self.assertFalse((server.objects / orphan).exists())
+            self.assertEqual((server.objects / "repository/metadata.json").read_bytes(), b"{}")
+            self.assertEqual((server.objects / "repository-neighbor/keep").read_bytes(), b"protected")
+            server.fault = "gc-list-denied"
+            self.assertEqual(request("GET", path)[0], 403)
+            self.assertTrue(all(row["sigv4_valid"] for row in fixture.wire_snapshot(server)))
 
     def test_wrapper_egress_violation_survives_caught_adapter_error(self):
         with TemporaryDirectory() as tmp:

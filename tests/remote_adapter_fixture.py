@@ -115,7 +115,9 @@ def main():
 
     identity = sha256(encoded({"backend": backend, **request["target"],
                               **({"options": options} if fault == "runtime-identity" else {})})).hexdigest()
-    features = (["head_batch"] if mode == "cas-store" else ["has_batch", "list_heads", "push_receipts", "head_delete"])
+    features = (["head_batch", "list_page", "delete_object"] if mode == "cas-store" else ["has_batch", "list_heads", "push_receipts", "head_delete"])
+    if options.get("gc") is False:
+        features = [feature for feature in features if feature not in ("list_page", "delete_object")]
     if options.get("batch") is False:
         features = [feature for feature in features if not feature.endswith("batch")]
     if options.get("list_heads") is False:
@@ -155,6 +157,8 @@ def main():
     else:
         reply(caps)
 
+    deleted_count = 0
+    terminal_listed = False
     while True:
         request = read_message()
         log(request)
@@ -194,7 +198,67 @@ def main():
                 sys.stdout.buffer.flush()
             return 7 if fault in ("close-nonzero", "publish-rejected-close-nonzero", "conflict-close-nonzero") else 0
         if mode == "cas-store":
-            if op == "head":
+            if op == "list_page":
+                if "list_page" not in features:
+                    rejected("unsupported_profile")
+                    continue
+                cursor, limit = request.get("continuation"), request.get("limit")
+                if (request.keys() != {"op", "continuation", "limit"}
+                        or type(limit) is not int or not 1 <= limit <= 128
+                        or (cursor is not None and (not isinstance(cursor, str) or not cursor.isascii() or not cursor.isdecimal()))):
+                    rejected("invalid_argument")
+                    continue
+                objects = directory / "objects"
+                rows = sorted(({"key": file.relative_to(objects).as_posix(), "size": file.stat().st_size}
+                               for file in objects.rglob("*") if file.is_file()), key=lambda row: row["key"].encode("utf-8"))
+                if fault == "gc-list-escaping":
+                    rows.insert(0, {"key": "../foreign", "size": 1})
+                start = int(cursor) if cursor is not None else 0
+                page = rows[start:start + limit]
+                next_cursor = str(start + limit) if start + limit < len(rows) else None
+                if fault == "gc-list-duplicate" and page:
+                    page = [page[0], page[0]]
+                elif fault == "gc-list-reversed":
+                    page.reverse()
+                elif fault == "gc-list-empty-truncated":
+                    page, next_cursor = [], "again"
+                elif fault == "gc-list-repeated-cursor":
+                    next_cursor = cursor or "1"
+                elif fault == "gc-list-cross-page-duplicate" and rows:
+                    page, next_cursor = rows[:1], "1" if cursor is None else None
+                elif fault == "gc-list-bad-size" and page:
+                    page[0]["size"] = True
+                reply({"objects": page, "continuation": next_cursor})
+                if next_cursor is None and not terminal_listed:
+                    terminal_listed = True
+                    file = path("metadata.json")
+                    if fault == "gc-etag-drift" and file.exists():
+                        file.write_bytes(file.read_bytes() + b" ")
+                    elif fault == "gc-metadata-disappear":
+                        file.unlink(missing_ok=True)
+            elif op == "delete_object":
+                key = request.get("key")
+                if "delete_object" not in features:
+                    rejected("unsupported_profile")
+                    continue
+                if (request.keys() != {"op", "key"} or not isinstance(key, str)
+                        or key.count("/") != 1 or key.split("/")[0] not in ("pieces", "manifests")
+                        or len(key.split("/")[1]) != 64
+                        or any(char not in "0123456789abcdef" for char in key.split("/")[1])):
+                    rejected("invalid_argument")
+                    continue
+                if fault == "gc-delete-denied" or (fault == "gc-delete-partial" and deleted_count == 1):
+                    rejected("write_rejected")
+                    continue
+                path(key).unlink(missing_ok=True)
+                deleted_count += 1
+                if fault == "gc-delete-drift" and deleted_count == 1:
+                    file = path("metadata.json")
+                    file.write_bytes(file.read_bytes() + b" ")
+                if fault == "gc-delete-unknown" and deleted_count == 2:
+                    return 7
+                reply(None)
+            elif op == "head":
                 reply(head(request["key"]))
             elif op == "head_batch":
                 keys = request["keys"]

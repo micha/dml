@@ -1,18 +1,23 @@
 """Shared typed-inventory validation and publication for immutable CAS stores."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 from pathlib import Path
+import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
 from daggerml import core
-from ._sync_files import (Files, SyncError, checked_digest, checked_id,
+from ._sync_files import (FRAME, Files, SyncError, checked_digest, checked_id,
                          copy_bytes, decoded, encoded, file_hash, repository, require)
 from ._incremental_files import PROFILE, Manifest
 from ._incremental_sync import capabilities, native_capability, validate_intent, validate_target
 
 METADATA_MAX = 1 << 20
+GC_PROFILE = "dml-cas-gc-v1"
+GC_LIST_MAX = 128
+GC_FOREIGN_MAX = 128
+GC_KEY = re.compile(r"(pieces|manifests)/([0-9a-f]{64})")
 
 
 class ObjectStoreEndpoint:
@@ -138,6 +143,161 @@ class ObjectStoreEndpoint:
                 with closing(index.execute("SELECT digest, size FROM pieces")) as rows:
                     for group in batches(rows, self.batch_max):
                         require(all(self.has_batch("pieces", group)), "missing published piece")
+
+    def _gc_stable(self, etag, state):
+        current_etag, current = self._snapshot()
+        require(current_etag == etag and current_etag is not None and current == state,
+                "GC metadata changed/disappeared; inspect again", "invalid_state")
+
+    @contextmanager
+    def _gc_plan(self):
+        # Optional administration is never negotiated or invoked by routine sync.
+        require(getattr(self.store, "gc_supported", False), "CAS GC capability", "unsupported_profile")
+        etag, state = self._snapshot()
+        require(etag is not None, "GC requires initialized metadata", "not_found")
+        try:
+            with TemporaryDirectory(prefix="dml-cas-gc-") as tmp:
+                with closing(sqlite3.connect(Path(tmp) / "inventory.sqlite")) as index:
+                    index.execute("PRAGMA cache_size=-1024")
+                    index.execute("PRAGMA temp_store=FILE")
+                    index.execute("PRAGMA journal_mode=OFF")
+                    index.execute("CREATE TABLE objects (key TEXT PRIMARY KEY, size INTEGER, kind TEXT, live INTEGER DEFAULT 0)")
+                    index.execute("CREATE TABLE continuations (token TEXT PRIMARY KEY)")
+                    index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT)")
+                    index.execute("CREATE TABLE pieces (digest TEXT PRIMARY KEY, size INTEGER, kind INTEGER, id BLOB)")
+                    token = hashlib.sha256(encoded({"profile": GC_PROFILE, "target": self.target,
+                                                   "metadata_etag": etag, "metadata": state}))
+                    continuation, previous = None, None
+                    while True:
+                        page = self.store.list_page(continuation, GC_LIST_MAX)
+                        require(isinstance(page, dict) and page.keys() == {"objects", "continuation"}
+                                and isinstance(page["objects"], list) and len(page["objects"]) <= GC_LIST_MAX,
+                                "GC list page", "protocol_error")
+                        following = page["continuation"]
+                        require(following is None or isinstance(following, str) and 0 < len(following) <= 2048
+                                and all(0x21 <= ord(char) <= 0x7e for char in following),
+                                "GC continuation", "protocol_error")
+                        require(following is None or bool(page["objects"]), "GC empty truncated page", "protocol_error")
+                        for row in page["objects"]:
+                            require(isinstance(row, dict) and row.keys() == {"key", "size"}
+                                    and isinstance(row["key"], str) and row["key"] and "\x00" not in row["key"]
+                                    and type(row["size"]) is int and 0 <= row["size"] <= (1 << 63) - 1,
+                                    "GC object entry", "protocol_error")
+                            key, size = row["key"], row["size"]
+                            try:
+                                ordered = key.encode("utf-8")
+                            except UnicodeError as error:
+                                raise SyncError("protocol_error", "GC object key") from error
+                            require(len(ordered) <= 1024 and (previous is None or previous < ordered),
+                                    "GC duplicate/unordered/oversize key", "protocol_error")
+                            previous = ordered
+                            match = GC_KEY.fullmatch(key)
+                            kind = match[1] if match else "metadata" if key == "metadata.json" else "foreign"
+                            index.execute("INSERT INTO objects (key,size,kind) VALUES (?,?,?)", (key, size, kind))
+                            token.update(encoded(row) + b"\n")
+                        if following is None:
+                            break
+                        require(index.execute("SELECT 1 FROM continuations WHERE token=?", (following,)).fetchone() is None,
+                                "GC repeated continuation", "protocol_error")
+                        index.execute("INSERT INTO continuations VALUES (?)", (following,))
+                        continuation = following
+                    metadata = index.execute("SELECT size FROM objects WHERE key='metadata.json'").fetchone()
+                    require(metadata is not None and 0 < metadata[0] <= METADATA_MAX, "GC metadata absent from listing")
+                    # Never use a caller/durable cache to hide missing or damaged
+                    # live remote data. Manifests and the dedup index are on disk;
+                    # distinct pieces are GET/hash checked in 64-KiB blocks.
+                    files = Files(Path(tmp) / "data")
+                    from itertools import chain
+                    from ._incremental_sync import _manifest_from_remote
+                    for pointer in chain(state["heads"].values(), state["receipts"].values()):
+                        digest = pointer["manifest_sha256"]
+                        identity = (pointer["root"], pointer["stream_sha256"])
+                        added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?,?,?)", (digest, *identity)).rowcount
+                        if not added:
+                            require(index.execute("SELECT root,stream FROM manifests WHERE digest=?", (digest,)).fetchone() == identity,
+                                    "GC published manifest identity")
+                            continue
+                        manifest = _manifest_from_remote(self, digest, files)
+                        manifest.check_intent(pointer)
+                        require(index.execute("SELECT size FROM objects WHERE key=?", (self._key("manifests", digest),)).fetchone()
+                                == (manifest.size,), "GC missing/mis-sized live manifest")
+                        index.execute("UPDATE objects SET live=1 WHERE key=?", (self._key("manifests", digest),))
+                        for kind, identifier, piece, size in manifest.records():
+                            typed = (size, kind, identifier)
+                            added = index.execute("INSERT OR IGNORE INTO pieces VALUES (?,?,?,?)", (piece, *typed)).rowcount
+                            if not added:
+                                require(index.execute("SELECT size,kind,id FROM pieces WHERE digest=?", (piece,)).fetchone() == typed,
+                                        "GC published typed piece identity")
+                    with closing(index.execute("SELECT digest,size,kind,id FROM pieces")) as rows:
+                        for digest, size, kind, identifier in rows:
+                            key = self._key("pieces", digest)
+                            require(index.execute("SELECT size FROM objects WHERE key=?", (key,)).fetchone() == (size,),
+                                    "GC missing/mis-sized live piece")
+                            path = files.path("pieces", digest)
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            with path.open("xb") as out:
+                                self.get("pieces", digest, out, size)
+                            with path.open("rb") as source:
+                                header = source.read(FRAME.size)
+                            require(len(header) == FRAME.size and FRAME.unpack(header)
+                                    == (kind, 0, size - FRAME.size, identifier), "GC typed piece header")
+                            index.execute("UPDATE objects SET live=1 WHERE key=?", (key,))
+                    # Hashing individual objects is not a closure verdict: also
+                    # reconstruct the declared ordered stream and independently
+                    # validate its complete all-parent closure with the core.
+                    with closing(index.execute("SELECT digest,root FROM manifests")) as rows:
+                        for digest, root in rows:
+                            manifest = Manifest(files.path("manifests", digest), digest)
+                            with TemporaryDirectory(prefix="closure-", dir=tmp) as closure:
+                                stream = Path(closure) / "live.dmll"
+                                manifest.assemble(files, stream)
+                                with repository(Path(closure) / "repo", self.map_size, create=True) as repo:
+                                    try:
+                                        actual = core.repo_import_file_expected(repo, stream, Path(closure) / "index", b"gc", None)
+                                    except core.Error as error:
+                                        if error.args[0] in ("map_full", "out_of_memory", "storage_error"):
+                                            raise
+                                        raise SyncError("integrity_error", "GC live native closure") from error
+                                    require(actual.hex() == root, "GC native root")
+                    self._gc_stable(etag, state)
+                    def summary(live):
+                        count, size = index.execute("SELECT count(*),coalesce(sum(size),0) FROM objects WHERE kind IN ('pieces','manifests') AND live=?",
+                                                    (live,)).fetchone()
+                        return {"count": count, "bytes": size}
+                    foreign_count = index.execute("SELECT count(*) FROM objects WHERE kind='foreign'").fetchone()[0]
+                    foreign = [row[0] for row in index.execute("SELECT key FROM objects WHERE kind='foreign' ORDER BY key LIMIT ?", (GC_FOREIGN_MAX,))]
+                    report = {"profile": GC_PROFILE, "metadata_etag": etag,
+                              "heads": len(state["heads"]), "receipts": len(state["receipts"]),
+                              "live": summary(1), "unreachable": summary(0),
+                              "foreign_count": foreign_count, "foreign_keys": foreign,
+                              "foreign_keys_truncated": foreign_count > GC_FOREIGN_MAX,
+                              "collectible": foreign_count == 0,
+                              "token": token.hexdigest() if foreign_count == 0 else None}
+                    yield report, index, etag, state
+        except sqlite3.Error as error:
+            raise SyncError("storage_error", "GC inventory index") from error
+
+    def gc_inspect(self):
+        with self._gc_plan() as (report, _, _etag, _state):
+            return report
+
+    def gc_collect(self, expected, quiescent):
+        checked_digest(expected)
+        require(quiescent is True, "GC requires quiescence", "invalid_argument")
+        with self._gc_plan() as (report, index, etag, state):
+            require(report["collectible"] and report["token"] == expected,
+                    "GC inspection differs; inspect again", "invalid_state")
+            removed, size = 0, 0
+            with closing(index.execute("SELECT key,size FROM objects WHERE kind IN ('pieces','manifests') AND live=0 ORDER BY key")) as rows:
+                for key, length in rows:
+                    # This check detects observed drift, but is NOT a lock.
+                    # Truthful quiescence is needed for the check/delete gap.
+                    self._gc_stable(etag, state)
+                    self.store.delete_object(key)
+                    removed += 1
+                    size += length
+            self._gc_stable(etag, state)
+            return {"metadata_etag": etag, "removed": removed, "removed_bytes": size}
 
     def inventory(self, digest):
         # S3 has no native receiver process. Its global immutable objects are

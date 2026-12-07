@@ -21,6 +21,9 @@ BATCH_JSON_MAX = 64 << 10
 BATCH_MAX = 256
 METADATA_MAX = 1 << 20
 HEADS_JSON_MAX = 10 << 20
+LIST_MAX = 128
+LIST_JSON_MAX = 1 << 20
+CONTINUATION_MAX = 2048
 from ._sync_files import CORE_FAILURES as _CORE_FAILURES
 _ERRORS = {value.decode("ascii") for value in _CORE_FAILURES} | {
     "unsupported_profile", "protocol_error", "transport_error", "outcome_unknown",
@@ -129,7 +132,7 @@ class AdapterSession:
                 "adapter protocol/mode", "unsupported_profile")
         checked_digest(caps["identity"])
         features = caps["features"]
-        known = {"has_batch", "list_heads", "push_receipts", "head_delete"} if mode == "repository" else {"head_batch"}
+        known = {"has_batch", "list_heads", "push_receipts", "head_delete"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
         require(isinstance(features, list) and all(isinstance(item, str) for item in features)
                 and len(features) == len(set(features)) and set(features) <= known,
                 "adapter features", "unsupported_profile")
@@ -151,13 +154,14 @@ class AdapterSession:
         require(len(data) <= limit, "adapter header", "protocol_error")
         # Conservative at the first write: a partial publication header is also
         # ambiguous. The flag is sticky through close/EOF/exit validation.
-        if operation in ("publish", "cas_metadata", "prune_receipt", "delete_head"):
+        if operation in ("publish", "cas_metadata", "prune_receipt", "delete_head", "delete_object"):
             self.publication_sent = True
         self.process.stdin.write(data + b"\n")
         self.process.stdin.flush()
 
     def _reply(self, operation):
-        limit = (HEADS_JSON_MAX if operation in ("list_heads", "list_receipts") else
+        limit = (LIST_JSON_MAX if operation == "list_page" else
+                 HEADS_JSON_MAX if operation in ("list_heads", "list_receipts") else
                  BATCH_JSON_MAX if operation in ("has_batch", "head_batch", "inspect_receipt") else JSON_MAX)
         line = self.process.stdout.readline(limit + 2)
         require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
@@ -350,6 +354,46 @@ class SubprocessBlobStore:
         self.session = session
         self.identity = session.caps["identity"]
         self.batch_max = session.caps["limits"]["batch_max"]
+        self.gc_supported = {"list_page", "delete_object"} <= set(session.caps["features"])
+
+    @staticmethod
+    def _continuation(value):
+        require(value is None or (isinstance(value, str) and 0 < len(value) <= CONTINUATION_MAX
+                and all(0x21 <= ord(ch) <= 0x7e for ch in value)),
+                "adapter listing continuation", "protocol_error")
+        return value
+
+    def list_page(self, continuation=None, limit=LIST_MAX):
+        require("list_page" in self.session.caps["features"], "adapter listing", "unsupported_profile")
+        self._continuation(continuation)
+        _integer(limit, 1, LIST_MAX)
+        with self.session.guard():
+            result = self.session.request("list_page", continuation=continuation, limit=limit)
+            _fields(result, {"objects", "continuation"})
+            rows = result["objects"]
+            require(isinstance(rows, list) and len(rows) <= limit, "adapter listing bound", "protocol_error")
+            previous = None
+            for row in rows:
+                _fields(row, {"key", "size"})
+                key = row["key"]
+                require(isinstance(key, str) and 0 < len(key.encode("utf-8")) <= 1024 and "\0" not in key,
+                        "adapter listed key", "protocol_error")
+                binary = key.encode("utf-8")
+                require(previous is None or previous < binary, "adapter listing order", "protocol_error")
+                previous = binary
+                _integer(row["size"], 0, (1 << 63) - 1)
+            cursor = self._continuation(result["continuation"])
+            require(cursor is None or (rows and cursor != continuation), "adapter listing progress", "protocol_error")
+            return result
+
+    def delete_object(self, key):
+        require("delete_object" in self.session.caps["features"], "adapter deletion", "unsupported_profile")
+        require(isinstance(key, str) and key.count("/") == 1 and key.split("/")[0] in ("pieces", "manifests"),
+                "adapter deletion key", "invalid_argument")
+        checked_digest(key.split("/")[1])
+        with self.session.guard():
+            require(self.session.request("delete_object", key=key) is None,
+                    "adapter deletion acknowledgement", "protocol_error")
 
     @staticmethod
     def _head(result):

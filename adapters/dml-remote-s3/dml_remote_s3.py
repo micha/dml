@@ -15,6 +15,9 @@ METADATA_MAX = 1 << 20
 BATCH_MAX = 256
 JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
+LIST_MAX = 128
+LIST_JSON_MAX = 1 << 20
+CONTINUATION_MAX = 2048
 BLOCK = 64 << 10
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -56,9 +59,9 @@ def read_message(source):
     return value
 
 
-def write_message(output, value, batch=False):
+def write_message(output, value, batch=False, listing=False):
     data = encoded(value)
-    require(len(data) <= (BATCH_JSON_MAX if batch else JSON_MAX))
+    require(len(data) <= (LIST_JSON_MAX if listing else BATCH_JSON_MAX if batch else JSON_MAX))
     output.write(data + b"\n")
     output.flush()
 
@@ -160,7 +163,7 @@ class S3Store:
         return {"protocol": PROTOCOL, "mode": "cas-store", "checksum": "sha256",
                 "identity": hashlib.sha256(encoded({"backend": "s3", **self.target})).hexdigest(),
                 "limits": {"object_max": OBJECT_MAX, "metadata_max": METADATA_MAX, "batch_max": BATCH_MAX},
-                "features": ["head_batch"]}
+                "features": ["head_batch", "list_page", "delete_object"]}
 
     def key(self, key):
         # Keys are opaque relative paths, never URLs or filesystem traversal.
@@ -197,6 +200,69 @@ class S3Store:
             self.key(key)
         with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="dml-s3-head") as executor:
             return list(executor.map(self.head, keys))
+
+    @staticmethod
+    def continuation(value):
+        require(value is None or (isinstance(value, str) and 0 < len(value) <= CONTINUATION_MAX
+                and all(0x21 <= ord(ch) <= 0x7e for ch in value)), "invalid_argument")
+        return value
+
+    def list_page(self, continuation=None, limit=LIST_MAX):
+        self.continuation(continuation)
+        require(type(limit) is int and 1 <= limit <= LIST_MAX, "invalid_bounds")
+        prefix = self.target["prefix"] + "/"
+        options = {"ContinuationToken": continuation} if continuation is not None else {}
+        try:
+            result = self.client.list_objects_v2(Bucket=self.target["bucket"], Prefix=prefix,
+                                                  MaxKeys=limit, **options)
+        except Exception as error:
+            raise failure(error) from error
+        require(isinstance(result, dict)
+                and _field(result, "ResponseMetadata", "HTTPStatusCode") == 200
+                and _field(result, "ResponseMetadata", "RetryAttempts") in (None, 0)
+                and type(result.get("IsTruncated")) is bool
+                and not result.get("CommonPrefixes"), "integrity_error")
+        contents = result.get("Contents", [])
+        require(isinstance(contents, list) and len(contents) <= limit, "integrity_error")
+        require(type(result.get("KeyCount")) is int and result["KeyCount"] == len(contents), "integrity_error")
+        for name, expected in (("Name", self.target["bucket"]), ("Prefix", prefix), ("MaxKeys", limit)):
+            if name in result:
+                require(type(result[name]) is type(expected) and result[name] == expected, "integrity_error")
+        rows, previous = [], None
+        for item in contents:
+            require(isinstance(item, dict), "integrity_error")
+            key, size = item.get("Key"), item.get("Size")
+            require(isinstance(key, str) and key.startswith(prefix) and "\0" not in key
+                    and len(key.encode("utf-8")) <= 1024 and len(key) > len(prefix)
+                    and type(size) is int and 0 <= size <= (1 << 63) - 1, "integrity_error")
+            relative = key[len(prefix):]
+            binary = relative.encode("utf-8")
+            require(previous is None or previous < binary, "integrity_error")
+            previous = binary
+            rows.append({"key": relative, "size": size})
+        cursor = result.get("NextContinuationToken")
+        if result["IsTruncated"]:
+            try:
+                self.continuation(cursor)
+            except AdapterError as error:
+                raise AdapterError("integrity_error") from error
+            require(cursor is not None and cursor != continuation and bool(rows), "integrity_error")
+        else:
+            require(cursor is None, "integrity_error")
+        return {"objects": rows, "continuation": cursor}
+
+    def delete_object(self, key):
+        # IO-only defence in depth: metadata and foreign keys are NEVER deletable.
+        require(isinstance(key, str) and re.fullmatch(r"(?:pieces|manifests)/[0-9a-f]{64}", key),
+                "invalid_argument")
+        absolute = self.key(key)
+        try:
+            result = self.client.delete_object(Bucket=self.target["bucket"], Key=absolute)
+        except (Exception, KeyboardInterrupt) as error:
+            raise failure(error, publication=True) from error
+        require(_field(result, "ResponseMetadata", "HTTPStatusCode") == 204
+                and _field(result, "ResponseMetadata", "RetryAttempts") in (None, 0), "outcome_unknown")
+        return None
 
     def get(self, key, output, metadata=False):
         key = self.key(key)
@@ -304,6 +370,12 @@ def serve(source, output, client_factory=aws_client):
                 elif operation == "head_batch":
                     fields(request, "keys")
                     result = remote.head_batch(request["keys"])
+                elif operation == "list_page":
+                    fields(request, "continuation", "limit")
+                    result = remote.list_page(request["continuation"], request["limit"])
+                elif operation == "delete_object":
+                    fields(request, "key")
+                    result = remote.delete_object(request["key"])
                 elif operation in ("get", "get_metadata"):
                     fields(request, *( ("key",) if operation == "get" else () ))
                     result = remote.get(request["key"] if operation == "get" else "metadata.json", output,
@@ -319,7 +391,8 @@ def serve(source, output, client_factory=aws_client):
                                         expected=request["expected_etag"], metadata=True)
                 else:
                     raise AdapterError("protocol_error")
-                write_message(output, {"ok": result}, batch=operation == "head_batch")
+                write_message(output, {"ok": result}, batch=operation == "head_batch",
+                              listing=operation == "list_page")
             except AdapterError as error:
                 write_message(output, {"error": error.status})
                 # After an error only a clean close is meaningful; this also

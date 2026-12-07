@@ -43,8 +43,8 @@ noncanonical encodings, unknown statuses/fields, stdout noise, overlong headers,
 truncation and unexpected process exits reject. All request headers and replies
 are at most 4096 bytes (excluding newline), with only these exceptions:
 `has_batch`/`head_batch` requests and replies, `prune_receipt` requests and
-`inspect_receipt` replies are at most 64 KiB; `list_heads`/`list_receipts` replies
-are at most 10 MiB. A `list_heads` request retains the 4096-byte bound.
+`inspect_receipt` replies are at most 64 KiB; `list_page` replies are at most
+1 MiB; `list_heads`/`list_receipts` replies are at most 10 MiB. A `list_heads` request retains the 4096-byte bound.
 An overlong wire reply is a transport failure, not a framed rejection.
 Payloads are **exactly** the declared raw binary length,
 without delimiters; embedded newline/JSON/NUL bytes have no framing meaning.
@@ -68,7 +68,7 @@ A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,
 EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
-write of `publish`, `prune_receipt`, `delete_head` or `cas_metadata`, **any** protocol/transport/close/exit failure
+write of `publish`, `prune_receipt`, `delete_head`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
 reports `outcome_unknown`, even after a plausible success or rejection reply.
 Recognized framed rejections are authoritative only after clean close. An
 unconfirmed/absent receipt does not establish that publication failed.
@@ -149,8 +149,8 @@ Removing a head releases only that live-head preflight pin. Every surviving head
 and retained receipt still protects its publication from later repair; deletion
 never bypasses subsequent all-published preflight. Pruning a retained receipt is
 a separate exact-token operation. No immutable data or staging is deleted.
-S3 uses the existing conditional `PutObject` on `metadata.json`; no
-`DeleteObject`, listing API, SDK dependency or permission is added.
+S3 head deletion uses the existing conditional `PutObject` on `metadata.json`;
+it never invokes listing or `DeleteObject`, or requires deletion permission.
 
 ## CAS-store mode
 
@@ -158,7 +158,8 @@ Capabilities:
 
 ```text
 {protocol, mode: cas-store, identity, checksum: sha256,
- limits: {object_max, metadata_max, batch_max}, features: [head_batch?]}
+ limits: {object_max, metadata_max, batch_max},
+ features: [head_batch?, list_page?, delete_object?]}
 ```
 
 Keys are relative to the selected target; metadata verbs always address
@@ -172,6 +173,8 @@ Keys are relative to the selected target; metadata verbs always address
 | `put_immutable` | `key,size,sha256`, then bytes | `{created:bool}` |
 | `get_metadata` | none | `{exists:false}` or `{exists:true,etag,size}`, then bytes |
 | `cas_metadata` | `expected_etag,size`, then bytes | `{published:bool}` |
+| `list_page` (optional) | `continuation,limit` | `{objects:[{key,size}],continuation}` |
+| `delete_object` (optional) | `key` | `null` after one acknowledged deletion |
 
 Immutable puts MUST be create-only (`If-None-Match:*`), never replacement.
 `created:false` requires independent exact full GET readback, just like creation.
@@ -182,6 +185,33 @@ quoted printable ASCII, at most 256 bytes; null expectation means required
 absence. CAS MUST perform exactly one conditional write against the original
 ETag. `published:false` is a definite conditional conflict; `write_rejected` is a
 definite unretried recognized 4xx. Ambiguous writes report `outcome_unknown`.
+
+### Optional collection IO
+
+Both `list_page` and `delete_object` features are required for explicit CAS GC;
+older adapters return `unsupported_profile`, never an inferred inventory or
+unconditional fallback. Routine push/fetch/tip/head enumeration/lookup/receipt
+administration/head deletion MUST NOT invoke either operation.
+
+`list_page` enumerates the **entire** selected namespace, including
+`metadata.json` and foreign keys, not only recognized immutable objects. `limit`
+is an integer 1–128; replies contain at most that many objects and fit the 1-MiB
+canonical envelope. Keys are nonempty, NUL-free UTF-8 strings of at most 1024
+bytes. Sizes are integers 0–9223372036854775807. Keys MUST be strictly ascending
+by UTF-8 bytes within and across pages; duplicate/unordered keys reject.
+Continuation is null initially and on completion, otherwise 1–2048 nonspace
+printable ASCII characters. A truncated page MUST be nonempty and advance to a
+previously unseen token. Continuation tokens are opaque, not keys or paths.
+The shared engine also checks cross-page ordering and token cycles with a disk
+index. Unknown names, including traversal-looking relative names, are inventory
+findings that block collection, never deletion operands.
+
+`delete_object` accepts **only** exact `pieces/<64 lowercase hex>` or
+`manifests/<64 lowercase hex>`. Both client and adapter MUST reject all other
+operands, especially `metadata.json`, before sending a deletion. One request
+performs one service deletion without retry; null acknowledges only that request,
+not an atomic sweep. Missing replies, malformed responses and failed close remain
+`outcome_unknown`. No batch result may imply unconfirmed removals.
 
 ### Shared repository authority
 
@@ -215,8 +245,33 @@ immutable files. A definite lost CAS permits one reread: absence is `not_found`,
 a different value `invalid_state`, an unchanged matching row `conflict`.
 There is no stale-snapshot overwrite or hidden CAS retry. Ambiguous CAS/close
 remains `outcome_unknown`. Removing a receipt does not authorize live-head repair
-or implement remote GC. Inspection success is historical acknowledgement only;
-pruning relinquishes it, not proof of original failure or permission to reuse IDs.
+or itself collect remote objects. Inspection success is historical acknowledgement
+only; pruning relinquishes it, not proof of original failure or permission to reuse IDs.
+
+Explicit collection is a separate shared-engine operation under the
+[CAS GC retention/quiescence contract](incremental-sync.md#explicit-cas-garbage-collection).
+It MUST refuse absent or invalid `metadata.json`, never treat absence as an empty
+initialized store. A disposable SQLite index (1-MiB page cache, file-backed
+temporary storage) indexes the complete ordered namespace, continuation tokens,
+distinct live manifests and typed pieces. Every live manifest is downloaded and
+hashed, matched to its pointer, and parsed completely; conflicting typed identities
+reject. Every distinct live piece is downloaded in bounded blocks, SHA-256/size
+checked, disk-spooled and matched to its typed frame header. No durable manifest
+or payload cache can substitute for remote verification. Each distinct manifest's
+ordered DMLL stream is reconstructed, its stream digest checked, and its complete
+all-parent closure/root independently imported into a fresh scratch native
+repository before **any** deletion. Scratch capacity follows CLI `--map-size`;
+capacity/storage failure rejects without deletion.
+
+The inspected token binds target, metadata ETag/content and the complete ordered
+key/size inventory. Execution repeats the full scan/validation, requires that exact
+token, and rereads metadata after validation, before each one-key deletion and at
+completion. Observed ETag drift/disappearance rejects without adopting a new guard.
+This is not a cross-key transaction or a lock. Foreign names block all deletion;
+only unreachable exact immutable keys are candidates, never `metadata.json`.
+Counters on successful completion describe acknowledged calls and listed logical
+bytes, not physical space recovered. Any failure can leave a partial sweep; no
+success counts are emitted until clean adapter close. Reinspect explicitly.
 
 ## Standalone AWS S3 adapter
 
@@ -253,15 +308,33 @@ AWS provider chain (profile or workload role), never in repositories or saved
 intents. Installing the adapter in a separate environment does not add any SDK
 runtime dependency to daggerml.
 
-The adapter uses `HeadObject`, `GetObject` and conditional `PutObject`, not
-listing, multipart, copying, deletion or version-specific calls. Grant
-`s3:GetObject` on `metadata.json`, `pieces/*` and `manifests/*`, and trusted
-publishers `s3:PutObject` there. To recognize absence, AWS must return `NoSuchKey`
+Routine operations use `HeadObject`, `GetObject` and conditional `PutObject`,
+never listing or deletion. Grant `s3:GetObject` on `metadata.json`, `pieces/*`
+and `manifests/*`, and trusted publishers `s3:PutObject` there. Routine publishers
+need **no `s3:DeleteObject`**. To recognize absence, AWS must return `NoSuchKey`
 rather than `403`; AWS ties that disclosure to `s3:ListBucket` on the bucket.
 Use a dedicated bucket if disclosing other keys is unacceptable. SSE-KMS also
 requires the corresponding KMS permissions. See the AWS
 [GetObject permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
 and [conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
+
+Use a **separate GC administrator** for explicit inspection/collection. It needs
+read access to all repository keys, `s3:ListBucket` restricted to the selected
+`PREFIX/`, and `s3:DeleteObject` restricted to **only** these two resource patterns:
+
+```json
+{"Effect":"Allow","Action":"s3:DeleteObject","Resource":["arn:aws:s3:::BUCKET/PREFIX/pieces/*","arn:aws:s3:::BUCKET/PREFIX/manifests/*"]}
+```
+
+Never grant GC deletion of `metadata.json`, `PREFIX/*` as a whole, unrelated
+prefixes or object versions. Listing uses one `ListObjectsV2` call per bounded
+page with exact `Prefix: PREFIX/` and `MaxKeys` at most 128; continuation,
+`IsTruncated`, `KeyCount`, ordering, sizes and prefix containment are checked.
+Deletion uses one `DeleteObject` per exact eligible key; no SDK retry, bulk delete,
+copy, multipart or version-specific call is used. Inspection does not attempt a
+delete and cannot establish deletion permission. Denied deletion leaves routine
+publishing/fetching usable. Versioned buckets may retain old versions/delete
+markers: logical counters do not promise billed-byte reclamation.
 
 Trust every writer, bucket administrator, credential configuration and path to
 the bucket. Do not delete, overwrite out of protocol, expire, archive out of
@@ -276,8 +349,10 @@ These are encoded-size limits, not peak-memory or scratch-storage bounds.
 Publishers contend on and rewrite the entire metadata object. Receipts have no
 automatic expiration/pruning and publication fails closed at capacity. Explicit
 [receipt pruning](#shared-repository-authority) and [guarded head deletion](#guarded-head-deletion)
-remove only selected metadata, not immutable objects. There is no remote
-GC (including orphan cleanup), force-push, atomic multi-ref operation,
+remove only selected metadata, not immutable objects. Separate explicit
+[guarded CAS GC](incremental-sync.md#explicit-cas-garbage-collection) can reclaim
+unreachable immutable keys under operator quiescence. There is no automatic GC,
+remote native/staging collection, force-push, atomic multi-ref operation,
 untrusted-writer policy or execution service.
 
 ## Black-box validation (informative)

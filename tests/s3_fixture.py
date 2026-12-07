@@ -3,6 +3,7 @@
 from base64 import b64encode
 from hashlib import sha256
 from io import BytesIO
+import re
 
 
 BUCKET = "fixture-bucket"
@@ -32,6 +33,8 @@ class Store:
         self.publish_fault = None
         self.upload_fault = None
         self.read_faults = {}
+        self.list_fault = None
+        self.delete_fault = None
 
     def path(self, key):
         if key != METADATA:
@@ -46,6 +49,40 @@ class Store:
         self.revision += 1
         self.etags[key] = f'"fixture-{self.revision}"'  # Opaque and not a hash of the body.
         return self.etags[key]
+
+    def list_objects_v2(self, *, Bucket, Prefix, MaxKeys, ContinuationToken=None, **kwargs):
+        # The fixture records all created absolute keys in etags; path() remains
+        # overridable (IncrementalStore uses a flat disk layout, not S3 paths).
+        if (Bucket != BUCKET or Prefix != PREFIX + "/" or kwargs
+                or type(MaxKeys) is not int or not 1 <= MaxKeys <= 128
+                or (ContinuationToken is not None and (not isinstance(ContinuationToken, str)
+                    or not ContinuationToken.isascii() or not ContinuationToken.isdecimal()))):
+            raise ValueError("unexpected LIST operands")
+        self.requests.append("list")
+        if self.list_fault == "denied":
+            raise ServiceError("AccessDenied", 403)
+        keys = sorted((key for key in self.etags if key.startswith(Prefix) and self.path(key).is_file()),
+                      key=lambda key: key.encode("utf-8"))
+        start = int(ContinuationToken) if ContinuationToken is not None else 0
+        end = min(start + MaxKeys, len(keys))
+        rows = [{"Key": key, "Size": self.path(key).stat().st_size} for key in keys[start:end]]
+        return {"Name": BUCKET, "Prefix": Prefix, "MaxKeys": MaxKeys, "Contents": rows,
+                "KeyCount": len(rows), "IsTruncated": end < len(keys),
+                **({"NextContinuationToken": str(end)} if end < len(keys) else {}),
+                "ResponseMetadata": {"HTTPStatusCode": 200, "RetryAttempts": 0}}
+
+    def delete_object(self, *, Bucket, Key, **kwargs):
+        if (Bucket != BUCKET or kwargs or not isinstance(Key, str)
+                or re.fullmatch(re.escape(PREFIX) + r"/(?:pieces|manifests)/[0-9a-f]{64}", Key) is None):
+            raise ValueError("unexpected DELETE operands")
+        self.requests.append("delete")
+        if self.delete_fault == "denied":
+            raise ServiceError("AccessDenied", 403)
+        self.path(Key).unlink(missing_ok=True)
+        self.etags.pop(Key, None)
+        if self.delete_fault == "lost_ack":
+            raise ConnectionResetError("fixture dropped the reply after deletion")
+        return {"ResponseMetadata": {"HTTPStatusCode": 204, "RetryAttempts": 0}}
 
     def get_object(self, *, Bucket, Key, **kwargs):
         if Bucket != BUCKET or kwargs:
