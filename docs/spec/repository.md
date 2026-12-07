@@ -1,13 +1,14 @@
 # Local repository and transactions
 
 Status: implemented immutable-object storage, transactional refs, read-only
-integrity checks, and explicit garbage collection; repository schema 1.
+integrity checks, statistics, explicit garbage collection and copy-compaction;
+repository schema 1.
 
 ## Authority boundary
 
 This document owns local repository initialization, persisted object, ref and metadata keys,
-direct reference checks, integrity and reachability, garbage collection, transaction
-behavior and repository/transaction handle ownership. For encoding, IDs, value
+direct reference checks, integrity and reachability, statistics, garbage collection,
+explicit copy-compaction, transaction behavior and repository/transaction handle ownership. For encoding, IDs, value
 buffers and errors, see [records.md](records.md). For snapshot/history fields and the shared
 name profile, see [objects.md](objects.md). For binary bundles and their transitive
 validation, see [Commit transfer](transfer.md). For documented scope, see [README.md](README.md).
@@ -57,6 +58,103 @@ that capacity while another opener has a mapped view can fail with
 `storage_error`; coordinate explicit capacity across concurrent openers and close
 other views before resizing. A read transaction does not make the environment
 open filesystem-read-only.
+
+`dml_repo_open_readonly(path, out, error)` opens only an existing, supported
+repository with LMDB `MDB_RDONLY`, using its persisted map capacity. It MUST NOT
+create repository data, initialize schema, resize `data.mdb` or permit a write
+transaction (`invalid_state`). LMDB's separate reader lock table may still be
+created or updated; this is not a promise to work on a filesystem mounted
+read-only. The output-slot and handle-ownership rules are the same as ordinary
+open. The unified CLI uses this opener for `stats` and `compact`.
+
+## Repository statistics
+
+`dml_txn_stats(txn, out, error)` returns one owned `dml_repo_stats` value in a
+read or write transaction, including earlier uncommitted changes. It MUST NOT
+write repository data, end the transaction or poison a writer, including on
+failure. The required output MUST remain unchanged on error. Unsupported LMDB
+database flags return `integrity_error` rather than interpreting another schema.
+
+The fields have two deliberately separate observation scopes:
+
+| Fields | Scope and meaning |
+| --- | --- |
+| `page_size`, `depth`, `branch_pages`, `leaf_pages`, `overflow_pages`, `entries` | Main-database page/tree statistics in the caller's transaction snapshot. Page counts exclude LMDB's free-list database and metadata pages. |
+| `snapshot_txn_id` | Caller transaction's LMDB ID. A writer's proposed ID is not evidence of a committed transaction and may be reused after abort. |
+| `schema`, `datums`, `nodes`, `dags`, `trees`, `commits`, `heads`, `tracking`, `named_remotes`, `push_receipts`, `unknown_malformed` | Counts of the key shapes below, in that same transaction. They sum to `entries`. |
+| `map_size` | Live environment's configured mapping capacity in bytes, not file length or allocated filesystem blocks. |
+| `last_page_number`, `last_txn_id` | Live environment's latest committed page high-water and transaction ID, observed separately from the caller's snapshot. |
+| `max_readers`, `num_readers` | Environment reader-slot limit and LMDB reader-slot high-water count; `num_readers` is **not** the current number of active transactions. |
+
+An old read snapshot can report unchanged entry/family/page counts and
+`snapshot_txn_id` while a concurrent writer advances `last_txn_id` and
+`last_page_number`. The environment fields do not form an atomic snapshot with
+the transaction fields. They MUST NOT be used to infer a transaction's exact
+physical file size, free pages, available write capacity or reclaimable bytes.
+No OS-specific allocation or sparse-file estimate is reported.
+
+Family classification checks **keys only**: the exact `meta/schema` key;
+canonical object prefixes plus exactly 32 lowercase hexadecimal ID bytes;
+valid head, tracking, named-remote and push-receipt names in their respective
+namespaces. Every other key belongs to `unknown_malformed`. A correctly shaped
+key with a corrupt value still counts in its family. Missing schema gives a zero
+schema-key count if the handle was opened before the damage. These observations
+are accounting, not record validation, reachability or an integrity certificate;
+use [integrity checking](#snapshot-integrity-and-reachability) for those questions.
+
+## Explicit compaction
+
+`dml_repo_compact(repo, destination, error)` explicitly creates a separate local
+LMDB copy with `MDB_CP_COMPACT`. It MUST NOT replace the source, collect garbage,
+resize the source map, repair records, prune metadata or retry a failed copy.
+It requires **no active transaction on the source handle**, read or write;
+otherwise it returns `invalid_state` before touching the destination. Other
+processes may keep using the source. LMDB captures one consistent committed
+snapshot during copy; later commits are not part of that copy.
+
+The destination MUST be a new or empty directory with an existing parent.
+Source/self aliases return `invalid_argument`; an occupied directory or a
+non-directory returns `invalid_state`. Paths containing the exact component
+`.dml-incremental-sync-v1`, including resolved aliases and paths below that
+component, MUST be rejected without modifying that staging state. A source
+inside that component is also rejected. Existing unrelated contents are never
+removed. Alias resolution includes Windows junctions; source identity is resolved
+at open, independent of later changes to the current working directory.
+
+Copying uses a private child of the destination. Before publication, the copied
+environment is opened **read-only** and its supported schema, database flags and
+full [integrity report](#snapshot-integrity-and-reachability) are checked. Any
+invalid entry/object, broken ref or broken reachable/detached closure blocks
+publication. Intact unreachable records are allowed and MUST be preserved,
+along with all refs, named remotes and exact push receipts. This validates the
+actual copied snapshot, not a separate pre-copy source snapshot that another
+writer could invalidate. Codec/schema errors retain their native status;
+integrity findings and unsupported flags return `integrity_error`, and storage
+or allocation failures retain their ordinary errors.
+
+Only after successful validation is `destination/data.mdb` published without
+replacing an existing file. On error, the call MUST NOT publish a new repository
+at the destination root or alter source data. New empty directories may remain;
+cleanup removes only artifacts owned by this attempt, and operating-system
+cleanup failures may leave private artifacts. The call never copies, deletes or
+cleans incremental-sync sidecars. Reader-lock-table activity and independent
+concurrent commits are not source-data changes by this operation.
+
+Paths are trusted, quiescent local filesystem inputs. Hostile path replacement,
+process crashes and directory-entry crash durability are outside this API's
+contract; it is not an atomic live-repository replacement protocol. The portable
+engine path is `mdb_env_copy2`, not treating a Windows UCRT descriptor as an LMDB
+native file handle. Read-only validation avoids re-expanding the compact file to
+map capacity on Windows; a later ordinary writable open can expand it again.
+
+Garbage collection frees logical records/pages for LMDB reuse but does not
+promise file shrinkage. To reclaim a file, callers can explicitly drop unwanted
+refs, commit GC, then compact to a new path and verify the result. Close **all**
+process handles before any caller-managed replacement. Replacement changes the
+repository file's inode/device identity; existing incremental-sync resume identity
+and staging may no longer match. Recover or retire that state explicitly through
+its owning workflow; compaction never migrates or resets it. See
+[incremental filesystem synchronization](incremental-sync.md).
 
 ## Push receipt metadata
 
@@ -496,5 +594,12 @@ close repository
 
 - [repo.c](../../src/repo.c): initialization, transactions, object and ref persistence.
 - [Public repository API](../../include/dml/repo.h).
+- [Finite core maintenance design](../../spec/maintenance_design.qnt) and
+  [separate workflow ordering design](../../spec/maintenance_workflow_design.qnt):
+  stated finite assumptions, safety invariants and negative controls, checked
+  with TLC before implementation (not an implementation proof).
+- [Core maintenance replay](../../spec/maintenance_rules.qnt),
+  [public maintenance workflow](../../spec/maintenance_workflow_rules.qnt) and
+  [native maintenance boundaries/faults](../../tests/repo_maintenance.c).
 
 The [feasibility checkpoint](README.md#what-exists-today) preserves earlier tests and results.

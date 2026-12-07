@@ -68,7 +68,7 @@ Pass `DML_QUINT_SCRIPT=` to switch an existing build back to `quint` on `PATH`.
 
 This builds the test executables in `build/core-check-quint/` and runs
 `quint-refs`, `quint-transfer`, `quint-gc`, `quint-staged-import`,
-`quint-python-binding`, the
+`quint-maintenance-core`, `workflow-maintenance`, `quint-python-binding`, the
 [filesystem, SSH and S3 transfer, provenance handoff, and recorded workflow integrations](tests/README.md#process-integration),
 [independent interpreter conformance](tests/README.md#interpreter-conformance),
 and focused native integrity, boundary, and fault tests.
@@ -157,8 +157,21 @@ blindly prunes tracking refs. `receipt list/inspect/prune` provides explicit
 historical acknowledgement administration, locally or on a named endpoint.
 Pruning relinquishes acknowledgement, never cancels a push or permits operation-ID
 reuse; CAS pruning reclaims metadata, not live heads or immutable data.
-`check` is read-only and returns failure for damage;
-`gc` is explicit. See the [CLI contract](docs/spec/cli.md) for all commands,
+`check` is read-only and returns failure for damage. Local accounting, logical
+collection and physical compaction are separate explicit operations:
+
+```sh
+dml -R ./local --json stats   # Capacity/page/key counts, not an integrity verdict.
+dml -R ./local gc             # Remove unreachable objects; does not shrink data.mdb.
+dml -R ./local compact ./local-compact  # New or empty destination; source unchanged.
+```
+
+Compaction validates a separate storage snapshot, preserving metadata and any
+intact unreachable objects that have not been collected. It never replaces an
+open repository or copies external sync staging. `stats` and `compact` open the
+source read-only without resizing it, including on Windows; normal LMDB locking
+still applies. See the [maintenance contract](docs/spec/repository.md#repository-statistics)
+and [CLI contract](docs/spec/cli.md) for all commands,
 JSON schemas, exit codes, runtime options, map capacity and safety guards.
 `dml` is the sole public sync CLI; legacy transfer modules/formats are removed.
 The opt-in

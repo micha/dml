@@ -33,6 +33,18 @@ options stay external; `dml` is the sole public sync CLI.
 The atomic publication example illustrates where semantics belong; it is not
 a promise of a new core function or signature.
 
+## Local storage maintenance
+
+**Status:** Implemented: [repository statistics and explicit copy compaction](spec/repository.md#repository-statistics)
+through C, the thin Python binding and the unified CLI. Logical `gc` and physical
+compaction remain separate operator choices. Compaction creates and validates a
+new storage snapshot; it never swaps files beneath live handles, implicitly
+collects objects, or copies external incremental-sync state. Source opens for
+CLI `stats` and `compact` are read-only so Windows does not extend `data.mdb`.
+Statistics classify key shapes and are not an integrity audit or free-space
+promise. In-place replacement, automatic maintenance and remote GC are not
+provided by these operations.
+
 ## Remote push and fetch
 
 **Status:** Implemented: native record-stream handoff and

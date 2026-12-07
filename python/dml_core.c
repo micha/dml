@@ -181,18 +181,7 @@ static PyObject *take_buffer(dml_buffer *buffer) {
   return result;
 }
 
-static PyObject *repo_open(PyObject *self, PyObject *args) {
-  PyObject *path, *create, *size = NULL;
-  if (!PyArg_ParseTuple(args, "OO|O:repo_open", &path, &create, &size)) return NULL;
-  if (!PyBool_Check(create)) {
-    PyErr_SetString(PyExc_TypeError, "create must be a bool");
-    return NULL;
-  }
-  dml_repo_options options = {.create = create == Py_True};
-  if (size != NULL) {
-    options.map_size = PyLong_AsSize_t(size);
-    if (PyErr_Occurred()) return NULL;
-  }
+static PyObject *open_repo_path(PyObject *self, PyObject *path, const dml_repo_options *options) {
   PyObject *encoded;
   if (!PyUnicode_FSConverter(path, &encoded)) return NULL;
   repo_handle *handle = PyMem_Calloc(1, sizeof(*handle));
@@ -208,13 +197,34 @@ static PyObject *repo_open(PyObject *self, PyObject *args) {
     return NULL;
   }
   dml_error error = {0};
-  dml_status status = dml_repo_open(PyBytes_AS_STRING(encoded), &options, &handle->repo, &error);
+  dml_status status = options == NULL
+    ? dml_repo_open_readonly(PyBytes_AS_STRING(encoded), &handle->repo, &error)
+    : dml_repo_open(PyBytes_AS_STRING(encoded), options, &handle->repo, &error);
   Py_DECREF(encoded);
   if (status != DML_OK) {
     Py_DECREF(capsule);
     return raise_status(self, status, &error);
   }
   return capsule;
+}
+
+static PyObject *repo_open(PyObject *self, PyObject *args) {
+  PyObject *path, *create, *size = NULL;
+  if (!PyArg_ParseTuple(args, "OO|O:repo_open", &path, &create, &size)) return NULL;
+  if (!PyBool_Check(create)) {
+    PyErr_SetString(PyExc_TypeError, "create must be a bool");
+    return NULL;
+  }
+  dml_repo_options options = {.create = create == Py_True};
+  if (size != NULL) {
+    options.map_size = PyLong_AsSize_t(size);
+    if (PyErr_Occurred()) return NULL;
+  }
+  return open_repo_path(self, path, &options);
+}
+
+static PyObject *repo_open_readonly(PyObject *self, PyObject *path) {
+  return open_repo_path(self, path, NULL);
 }
 
 static PyObject *repo_close(PyObject *self, PyObject *capsule) {
@@ -234,6 +244,47 @@ static PyObject *repo_schema(PyObject *self, PyObject *capsule) {
   dml_error error = {0};
   dml_status status = dml_repo_schema(handle->repo, &schema, &error);
   return status == DML_OK ? PyLong_FromUnsignedLong(schema) : raise_status(self, status, &error);
+}
+
+static PyObject *repo_compact(PyObject *self, PyObject *args) {
+  PyObject *owner, *path;
+  if (!PyArg_ParseTuple(args, "OO:repo_compact", &owner, &path)) return NULL;
+  repo_handle *repo = get_repo(owner);
+  if (repo == NULL) return NULL;
+  PyObject *encoded;
+  if (!PyUnicode_FSConverter(path, &encoded)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_repo_compact(repo->repo, PyBytes_AS_STRING(encoded), &error);
+  Py_DECREF(encoded);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
+static PyObject *txn_stats(PyObject *self, PyObject *owner) {
+  txn_handle *txn = get_txn(owner);
+  if (txn == NULL) return NULL;
+  dml_repo_stats stats;
+  dml_error error = {0};
+  dml_status status = dml_txn_stats(txn->txn, &stats, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  PyObject *result = PyDict_New();
+  if (result == NULL) return NULL;
+#define ADD_STAT(name) do { \
+  PyObject *number = PyLong_FromSize_t(stats.name); \
+  if (number == NULL) { Py_DECREF(result); return NULL; } \
+  int added = PyDict_SetItemString(result, #name, number); \
+  Py_DECREF(number); \
+  if (added < 0) { Py_DECREF(result); return NULL; } \
+} while (0)
+  ADD_STAT(map_size); ADD_STAT(page_size); ADD_STAT(depth);
+  ADD_STAT(branch_pages); ADD_STAT(leaf_pages); ADD_STAT(overflow_pages); ADD_STAT(entries);
+  ADD_STAT(snapshot_txn_id); ADD_STAT(last_page_number); ADD_STAT(last_txn_id);
+  ADD_STAT(max_readers); ADD_STAT(num_readers); ADD_STAT(schema);
+  ADD_STAT(datums); ADD_STAT(nodes); ADD_STAT(dags); ADD_STAT(trees); ADD_STAT(commits);
+  ADD_STAT(heads); ADD_STAT(tracking); ADD_STAT(named_remotes); ADD_STAT(push_receipts);
+  ADD_STAT(unknown_malformed);
+#undef ADD_STAT
+  return result;
 }
 
 static PyObject *uri_canonicalize(PyObject *self, PyObject *value) {
@@ -1148,6 +1199,9 @@ static PyMethodDef methods[] = {
   {"repo_open", repo_open, METH_VARARGS, NULL},
   {"repo_close", repo_close, METH_O, NULL},
   {"repo_schema", repo_schema, METH_O, NULL},
+  {"repo_open_readonly", repo_open_readonly, METH_O, NULL},
+  {"repo_compact", repo_compact, METH_VARARGS, NULL},
+  {"txn_stats", txn_stats, METH_O, NULL},
   {"uri_canonicalize", uri_canonicalize, METH_O, NULL},
   {"txn_begin", txn_begin, METH_VARARGS, NULL},
   {"txn_commit", txn_commit, METH_O, NULL},

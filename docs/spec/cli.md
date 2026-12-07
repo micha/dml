@@ -29,7 +29,9 @@ dml [-R PATH|--repo PATH] [--map-size BYTES] [--json]
 - `--map-size` is explicit LMDB capacity in bytes, default 67108864 (64 MiB),
   minimum 1048576. No command grows a map or automatically retries a transaction.
   This also configures local sync/scratch opens; remote server capacity is its
-  own configuration. Coordinate capacities across concurrent openers.
+  own configuration. `stats` and `compact` instead open their source read-only
+  with its persisted capacity; this option does not resize or reconfigure them.
+  Coordinate capacities across concurrent writable openers.
 - Names use the native ASCII name profile. IDs accept exactly 32 hexadecimal
   digits and are emitted lowercase. `absent` is permitted only where stated.
 - `--timeout` is finite positive seconds (default 120). Piece budgets are positive
@@ -65,8 +67,10 @@ binary protocol endpoint, not ordinary JSON/text CLI output, and rejects `--json
 version
 init PATH
 schema
+stats
 check [--unreachable]
 gc
+compact DEST
 heads
 ref get NAME
 ref create NAME COMMIT_ID
@@ -103,6 +107,32 @@ Tracking refs have no create/update CLI: only guarded fetch receives them.
 `apply` delegates to `repo_apply_tracking`: the inspected tracking ID and expected
 local head are checked together with all-parent fast-forward validation. Fetch
 and inspection never implicitly apply; no force, merge or automatic retry exists.
+
+## Repository statistics and compact copies
+
+`stats` uses one read transaction and emits the 23 numeric
+[repository statistics fields](repository.md#repository-statistics). Tree and
+key-family counters describe that transaction; environment capacity, high-water
+and reader-slot observations have the separately documented scope. Counts are
+not an integrity verdict or a prediction of reclaimable bytes. Use `check` for
+integrity and reachability.
+
+`compact DEST` delegates to [explicit native compaction](repository.md#explicit-compaction)
+without starting a caller transaction. It creates a separate validated compact
+copy in a new or empty local directory and emits its absolute `path` only after
+success. It preserves intact unreachable objects and repository metadata; it
+never runs `gc`, replaces the source, grows a map, copies external sync state,
+or contacts a remote. It is not a migration of receiver identity or resumable
+operation state. Occupied paths, source aliases and incremental-sync
+sidecar paths are rejected. No in-place, force, automatic cleanup, or replacement
+option exists. Filesystem path entries must remain trusted and stable as
+specified by the native contract; ordinary concurrent source commits are allowed,
+so the copy need not be the latest state when the command returns. Replacement
+is a separate offline operator procedure after closing every process's handles.
+
+Both commands open source `data.mdb` read-only, including on Windows; normal
+LMDB reader locking can still create or update `lock.mdb`. `compact` writes only
+its explicit destination. Neither command initializes a missing repository.
 
 ## Push receipt inspection and guarded pruning
 
@@ -269,6 +299,8 @@ strings):
 | version | `{"library":<string>,"package":<string>}` |
 | init | `{"path":<absolute string>,"schema":<integer>}` |
 | schema | `{"schema":<integer>}` |
+| stats | object of the 23 [native statistics fields](repository.md#repository-statistics), each an integer |
+| compact | `{"path":<absolute destination string>}` |
 | check | `{"report":<nine-counter object>}`; with flag also `"unreachable":[{"type":<type>,"id":<ID>},...]` |
 | gc | `{"removed":<integer>}` |
 | receipt list | array of receipt inspection records (above) |

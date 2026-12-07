@@ -24,8 +24,9 @@ that records fixed calls through this binding.
 - A repository handle permits one active transaction. The binding rejects a
   second begin with `RuntimeError` before calling C; a close with a live
   transaction is rejected by the core without consuming the repository.
-  Bundle export, import, and local apply require a handle without a live
-  transaction; they do not consume the handle.
+  Bundle export, import, local apply, and compaction require a handle without a
+  live transaction; they do not consume the handle. A read-only repository handle
+  rejects `TXN_WRITE` with `core.Error('invalid_state', ...)`.
 - A live transaction keeps its repository alive. `txn_commit` consumes the
   transaction on C success or failure, including when a read or poisoned
   transaction cannot commit. `txn_abort` consumes the transaction and is safe
@@ -60,8 +61,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | Function | Argument notes or result |
 | --- | --- |
 | `repo_open(path, create[, map_size])` | Path is `str`, `bytes`, or `os.PathLike`, converted using Python's filesystem encoding before calling C; `create` is `bool`. Returns a repository handle. Omitted or zero `map_size` uses the C default. |
+| `repo_open_readonly(path)` | Opens existing storage without creating a schema, resizing `data.mdb`, or configuring map capacity. Same path types and handle lifetime as `repo_open`; normal LMDB reader locking still applies. |
 | `repo_close(repo)` | Consumes the repository handle on success. |
 | `repo_schema(repo)` | Repository schema version as an `int`; does not begin a transaction. |
+| `repo_compact(repo, destination)` | Creates a separately validated [compact copy](repository.md#explicit-compaction) in a new or empty directory. Same path types as `repo_open`; returns `None`, preserves the source and never performs GC or replacement. Requires no active transaction. |
 | `repo_import_file(repo, path, scratch_path)` | Atomic [DMLL import](transfer.md#repository-behavior) without changing refs; returns the selected root ID. |
 | `repo_import_file_staged(repo, path, scratch_path, name)` | [Atomically imports and creates](transfer.md#atomic-staging) the named head; rejects any existing head, including same-tip. Returns the root ID. |
 | `repo_import_file_expected(repo, path, scratch_path, name, expected)` | Atomic DMLL guarded head receive; returns the root ID. |
@@ -72,6 +75,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
 | `txn_collect_garbage(txn)` | Number of objects removed by [collection](repository.md#explicit-garbage-collection) in the caller's write transaction. The caller still needs to commit. |
+| `txn_stats(txn)` | Owned `dict[str, int]` containing exactly the 23 [repository statistics fields](repository.md#repository-statistics). Accepts a live read or write transaction, including uncommitted writes; does not end, mutate, or poison it. Key counts do not validate values or graph integrity. |
 | `txn_check_integrity(txn[, include_unreachable])` | [Integrity findings](#integrity-results) in a live read transaction; omitted `include_unreachable` defaults to `False` and otherwise MUST be a `bool`. |
 | `txn_ref_create(txn, name, target)`, `txn_ref_update(txn, name, target)`, `txn_ref_delete_expected(txn, name, expected)` | Mutate a ref under the [C ref contract](repository.md#refs). |
 | `txn_ref_get(txn, name)` | Local head commit ID. |

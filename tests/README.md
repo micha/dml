@@ -1,7 +1,7 @@
 # Quint trace interpreter
 
 [`run_histories.py`](run_histories.py) is the shared entry point for the ref,
-transfer, staged-import, garbage-collection, and public Python binding suites. Quint
+transfer, staged-import, garbage-collection, local maintenance, and public Python binding suites. Quint
 histories, rules, fixtures, and design models live in [`spec/`](../spec/);
 replay runners and native checks live here. Run the suites through
 [`scripts/check.sh --quint`](../README.md#quint-behavior-checks).
@@ -63,6 +63,53 @@ The final gate is `scripts/check.sh --quint`; the parallel
 [Packaging matrix](#installed-wheel-packaging) repeats this workflow against the
 installed wheel.
 
+## Local statistics and compact copies
+
+`quint-maintenance-core` replays [one-call core histories](../spec/maintenance_histories.qnt)
+against the public binding. Its [independent rules](../spec/maintenance_rules.qnt)
+check committed versus aborted detached rows, transaction-local counts, active
+transaction rejection, exact cloned inventories and read-only handle behavior.
+The [native maintenance check](repo_maintenance.c) covers engine/fault boundaries.
+The separate [installed C consumer](installed_maintenance.c) uses only public
+installed headers and the archive. After [installing the C library](../README.md#install-and-link-the-c-library),
+a Unix compiler driver accepting `-pthread` can run it as follows:
+
+```sh
+run_dir=$(mktemp -d)
+cc -std=c11 -Ibuild/install/include tests/installed_maintenance.c \\
+  build/install/lib/libdml.a -pthread -o "$run_dir/maintenance"
+"$run_dir/maintenance" "$run_dir"
+```
+
+`workflow-maintenance` runs the [public binding and CLI observer](run_maintenance_workflow.py)
+with [Quint rules](../spec/maintenance_workflow_rules.qnt), separately from core
+replay. It checks JSON/text schemas, Python path/handle/thread boundaries,
+key-only accounting on damaged metadata, occupied/source/sidecar path rejection,
+intact detached payload and metadata preservation, independent source/clone
+integrity checks, and large rooted/detached writes followed by guarded head/tracking
+release, explicit GC and actual compact-file shrinkage. Raw inventories, `data.mdb` hashes, external
+sidecar hashes and destination files are observed independently; no fixed page
+size or platform-specific file size is assumed. The Packaging job repeats the
+same suite against the installed wheel and `dml` executable on every OS.
+
+Before implementation, Quint 0.34.0 with TLC/Java 21 completely explored the
+[core design](../spec/maintenance_design.qnt) (523,536 distinct states, depth 10)
+and [workflow ordering design](../spec/maintenance_workflow_design.qnt) (44,101
+distinct states, depth 12 after adding explicit ref release). Five core and three workflow negative controls found
+expected counterexamples. Bounds and exclusions are stated in the models:
+two object rows, bounded metadata/generations, one source-handle transaction and
+one destination; the workflow permits other-process source changes between copy,
+validation and publication. These are finite safety checks, not implementation,
+crash-durability, hostile-filesystem-race or liveness proofs. Reproduce with:
+
+```sh
+quint verify spec/maintenance_design.qnt --backend=tlc --invariant=safety
+quint verify spec/maintenance_workflow_design.qnt --backend=tlc --invariant=safety
+# Expected counterexample, not a passing implementation check:
+quint verify spec/maintenance_workflow_design.qnt --backend=tlc --invariant=safety \\
+  --init=controlInit --step=badLiveSourcePublication
+```
+
 ## Installed wheel packaging
 
 [`check_packaging.py`](check_packaging.py) is the separate CI Packaging job on
@@ -106,8 +153,9 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   installed executable rejects arguments, bad handshakes and invalid targets,
   returns canonical capabilities using offline dummy credentials, and closes
   with the exact frame, EOF and successful exit.
-- On **every OS**, A runs the complete installed `run_cli_workflow.py --dml`
-  histories with Quint verdicts, then `check_remote_adapter.py` through the
+- On **every OS**, A runs the complete installed `run_cli_workflow.py --dml`,
+  `run_maintenance_workflow.py --dml`, and receipt workflows with Quint verdicts,
+  then `check_remote_adapter.py` through the
   native/CAS fixture driver (single/two-target, batching/scalar fallback and the
   opaque repository fixture). SSH is a portable executable fixture, not OpenSSH.
 - On Unix, A runs [`smoke_adapter_conformance_s3.py`](smoke_adapter_conformance_s3.py)

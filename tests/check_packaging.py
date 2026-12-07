@@ -121,7 +121,8 @@ if sys.argv[3] == 'core':
         if hasattr(core, name):
             raise RuntimeError(f'removed native API unexpectedly installed: {name}')
     for name in ('repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
-                 'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt'):
+                 'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt',
+                 'repo_open_readonly', 'txn_stats', 'repo_compact'):
         if not hasattr(core, name):
             raise RuntimeError(f'current native stream API missing: {name}')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
@@ -204,6 +205,9 @@ def installed_checks(checks, args, wheels):
                ROOT / "spec/cli_workflow_rules.qnt", "--testrepo-exe", helper["dml-remote-testrepo"],
                "--testcas-exe", helper["dml-remote-testcas"], "--ssh-exe", helper["cli-ssh"],
                "--dml", dml, "--evidence", checks.logs / "cli-observations.json", *extra])
+    checks.run("installed-maintenance-workflow", [core_python, "-EB", ROOT / "tests/run_maintenance_workflow.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/maintenance_workflow_rules.qnt",
+               "--dml", dml, "--evidence", checks.logs / "maintenance-observations.json", *extra])
     checks.run("installed-push-receipts-workflow", [core_python, "-EB", ROOT / "tests/run_push_receipts.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/push_receipts_workflow_rules.qnt",
                "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],

@@ -33,6 +33,20 @@ typedef struct {
   size_t broken_unreachable_objects; /* Locally valid detached records with broken closure. */
 } dml_repo_integrity;
 
+/* All fields are owned numeric observations. Page/tree/entry/family fields and
+ * snapshot_txn_id describe the caller's transaction (including staged writes).
+ * map_size, last_page_number, last_txn_id and reader fields describe the live
+ * environment, observed separately; they are NOT transaction-snapshot fields.
+ * num_readers is LMDB's reader-slot high-water, NOT an active-reader count.
+ * Family counts classify canonical KEY SHAPES ONLY, not values or graph health. */
+typedef struct {
+  size_t map_size, page_size, depth, branch_pages, leaf_pages, overflow_pages;
+  size_t entries, snapshot_txn_id, last_page_number, last_txn_id;
+  size_t max_readers, num_readers;
+  size_t schema, datums, nodes, dags, trees, commits;
+  size_t heads, tracking, named_remotes, push_receipts, unknown_malformed;
+} dml_repo_stats;
+
 typedef void (*dml_unreachable_visitor)(void *context, dml_record_type type,
                                        const dml_object_id *id);
 typedef dml_status (*dml_remote_visitor)(void *context, dml_bytes name,
@@ -55,9 +69,27 @@ typedef dml_status (*dml_tracking_ref_visitor)(void *context, dml_bytes remote,
 /* Repository and transaction output slots must initially be null. */
 dml_status dml_repo_open(const char *path, const dml_repo_options *options,
                          dml_repo **out, dml_error *error);
+/* Open existing storage with MDB_RDONLY and its persisted map capacity. Never
+ * creates a repository, schema or writable transaction, nor extends data.mdb.
+ * LMDB's reader lock table may still be created/updated. */
+dml_status dml_repo_open_readonly(const char *path, dml_repo **out, dml_error *error);
 dml_status dml_repo_schema(dml_repo *repo, uint32_t *out, dml_error *error);
+/* Explicit copy-compact, never GC or in-place replacement. Requires no active
+ * transaction on this handle. Destination must be a new or empty directory;
+ * source aliases, occupied paths and incremental-sync sidecar paths are rejected.
+ * Copies one LMDB snapshot, including intact unreachable objects and metadata.
+ * Unsupported DB flags, schema or integrity damage reject publication. Source
+ * data is unchanged; errors never publish destination/data.mdb. Only owned
+ * private artifacts are cleaned (cleanup failures can leave private artifacts).
+ * Paths must be trusted/quiescent: hostile replacement and crash recovery are
+ * outside this API. Close all handles before any caller-managed replacement. */
+dml_status dml_repo_compact(dml_repo *repo, const char *destination, dml_error *error);
 dml_status dml_txn_begin(dml_repo *repo, dml_txn_mode mode, dml_txn **out,
                          dml_error *error);
+/* Read-only accounting in a read or write transaction. No graph validation or
+ * writes, and no poisoning on failure; out is unchanged on error. Unsupported
+ * database flags are rejected. See dml_repo_stats for observation scopes. */
+dml_status dml_txn_stats(dml_txn *txn, dml_repo_stats *out, dml_error *error);
 /* Scan a read transaction's snapshot; does not end the transaction or write.
  * DML_OK means the scan completed, not that the findings are clean. On error,
  * out is unchanged and no visitor calls are made. On success the optional

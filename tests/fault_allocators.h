@@ -1,6 +1,11 @@
 #ifndef DML_TEST_FAULT_ALLOCATORS_H
 #define DML_TEST_FAULT_ALLOCATORS_H
 
+/* repo.c also uses realpath; feature selection must precede this forced
+ * include's system headers, not just the source file's own includes. */
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
 #include <stdlib.h>
 
 /* These macros name our substitutes in the instrumented test builds only.
