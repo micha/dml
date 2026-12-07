@@ -188,8 +188,11 @@ cursors and duplicates across pages. Real executable faults change/disappear
 metadata during scanning and after the first acknowledged delete; denied,
 partial, lost-acknowledgement and failed-close sweeps emit no success counts.
 Fresh inspection and a new guard safely finish or report the remainder. Historical
-lookup never lists/deletes. Synthetic rules reject altered observations. This
-suite runs in the final Quint gate and against the isolated installed core wheel.
+lookup never lists/deletes. Synthetic rules reject altered observations. Observer infrastructure controls
+also force historical-first/reversed manifest-cache orderings and reject wrong
+bytes/root: only the sealed intent's exact manifest digest selects fixture
+identities, never filesystem enumeration order. This suite runs in the final
+Quint gate and against the isolated installed core wheel.
 
 The [black-box adapter runner](#standalone-black-box-adapter-conformance) adds
 independent bounded wire list/delete checks and live-preserving guarded CAS
