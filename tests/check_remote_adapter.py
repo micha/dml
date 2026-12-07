@@ -1,6 +1,7 @@
 """Destructive black-box dml-remote-adapter-v1 conformance (stdlib + daggerml).
 
-Use EMPTY, DISPOSABLE targets. Objects, heads and receipts are not removed.
+Use EMPTY, DISPOSABLE targets. Test heads/receipts are guardedly removed;
+immutable objects are retained.
 Layer A owns independent wire assertions; Layer B uses the installed client/core.
 No fixture layout, trace, SDK or cloud credentials are inspected by this runner.
 """
@@ -210,7 +211,7 @@ def capabilities(value, mode):
     check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
-    known = {"has_batch", "list_heads", "push_receipts"} if actual == "repository" else {"head_batch"}
+    known = {"has_batch", "list_heads", "push_receipts", "head_delete"} if actual == "repository" else {"head_batch"}
     check(isinstance(features, list) and all(isinstance(item, str) for item in features)
           and len(set(features)) == len(features) and set(features) <= known, "capability features")
     minima = ({"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
@@ -392,6 +393,14 @@ class Runner:
             with self.wire() as wire:
                 wire.error("invalid_state", "publish", intent=intent)
         self.case("wire.repository.absence-and-stale-publish", absence)
+        if "head_delete" in self.caps["features"]:
+            def guarded_delete():
+                with self.wire() as wire:
+                    wire.error("not_found", "delete_head", ref="conformance-absent", expected="0" * 32)
+                for guard in (None, "absent", "A" * 32, "0" * 31):
+                    with self.wire() as wire:
+                        wire.error("invalid_argument", "delete_head", ref="conformance-absent", expected=guard)
+            self.case("wire.repository.guarded-head-delete", guarded_delete)
         def binary():
             with self.wire() as wire:
                 equal(wire.call("put", payload=BINARY, kind="pieces", digest=DIGEST, size=len(BINARY)), None, "put")
@@ -439,6 +448,14 @@ class Runner:
         if fields.get("no_payload"):
             check(set(result["operations"]) <= {"capabilities", "lookup", "get_metadata", "close"},
                   "historical receipt performed payload/HEAD I/O")
+        if fields.get("metadata_only"):
+            check(set(result["operations"]) <= {"capabilities", "delete_head", "get_metadata", "cas_metadata", "close"},
+                  "head deletion performed payload/HEAD I/O")
+            check(result["operations"].count("cas_metadata") <= 1
+                  and result["operations"].count("delete_head") <= 1, "head deletion retried mutation")
+        if fields.get("no_mutation"):
+            check(not ({"delete_head", "cas_metadata", "put", "put_immutable", "publish"} & set(result["operations"])),
+                  "unsupported/invalid deletion attempted mutation")
         return result.get("value")
 
     def layer_b(self):
@@ -577,6 +594,46 @@ class Runner:
                       "receipt pruning preserves neighbors")
             tip("next")
         self.case("client.historical-receipts-collision-and-idempotence", historical)
+        def head_delete():
+            if self.caps["mode"] == "repository" and "head_delete" not in self.caps["features"]:
+                self.worker("delete_head", "unsupported_profile", ref="review", expected=ids["next"].hex(),
+                            metadata_only=True, no_mutation=True)
+                tip("next")
+                return
+            receipts = (self.worker("list_receipts") if self.caps["mode"] == "cas-store"
+                        or "push_receipts" in self.caps["features"] else None)
+            pending = self.work / "delete-fetch"
+            self.worker("fetch", "paused", state=str(pending), root=ids["next"].hex(),
+                        local=str(local), expected=ids["merge"].hex(), piece_budget=1)
+            before = sha256((local / "data.mdb").read_bytes()).hexdigest()
+            self.worker("delete_head", "invalid_state", ref="review", expected=ids["merge"].hex(), metadata_only=True)
+            tip("next")
+            for guard in (None, "absent", "A" * 32, "0" * 31):
+                self.worker("delete_head", "invalid_argument", ref="review", expected=guard,
+                            metadata_only=True, no_mutation=True)
+            equal(self.worker("delete_head", ref="review", expected=ids["next"].hex(), metadata_only=True),
+                  None, "guarded head deletion result")
+            self.worker("tip", "not_found", ref="review")
+            self.worker("delete_head", "not_found", ref="review", expected=ids["next"].hex(), metadata_only=True)
+            equal(self.worker("tip", ref="mirror"), ids["base"].hex(), "unrelated head preserved")
+            if receipts is not None:
+                equal(self.worker("list_receipts"), receipts, "head deletion preserves exact receipts")
+            equal(self.worker("lookup", state=str(later), no_payload=True), ids["next"].hex(),
+                  "deletion is not publication cancellation")
+            self.worker("delete_head", ref="mirror", expected=ids["base"].hex(), metadata_only=True)
+            if self.caps["mode"] == "cas-store":
+                with Wire(self, self.target) as wire:
+                    header = wire.call("get_metadata")
+                    check(header.get("exists") is True, "last deletion removed metadata")
+                    metadata = decode(wire.payload(header["size"]))
+                    equal(metadata["heads"], {}, "last deletion preserves empty heads object")
+            elif "list_heads" in self.caps["features"]:
+                equal(self.worker("list_heads"), {}, "all explicitly deleted heads absent")
+            equal(sha256((local / "data.mdb").read_bytes()).hexdigest(), before,
+                  "remote deletion leaves local heads/tracking unchanged")
+            equal(resume(pending), ids["next"].hex(), "selected fetch survives all head deletions")
+            native_readback(local, ids, records, "next", ids["merge"])
+        self.case("client.guarded-head-delete", head_delete)
         def secrets():
             for path in self.work.rglob("*.json"):
                 if path.name not in ("intent.json", "seal.json", "binding.json"):
@@ -642,7 +699,9 @@ def native_readback(path, ids, records, selected, head):
             report = core.txn_check_integrity(txn)
             check(all(report[key] == 0 for key in ("broken_refs", "invalid_entries", "invalid_objects", "broken_reachable_edges")), "native integrity")
             # Independent public core reads, not successful import/status alone.
-            expected_labels = {"base"} if selected == "base" else {"base", "side", "merge"}
+            expected_labels = ({"base"} if selected == "base" else
+                               {"base", "side", "merge", "next"} if selected == "next" else
+                               {"base", "side", "merge"})
             for (kind, identifier), (packed, label) in records.items():
                 if label not in expected_labels:
                     continue
@@ -702,6 +761,8 @@ def worker(request):
                     value = endpoint.inspect_receipt(request["operation_id"])
                 elif operation == "prune_receipt":
                     value = endpoint.prune_receipt(request["operation_id"], request["token"])
+                elif operation == "delete_head":
+                    value = endpoint.delete_head(request["ref"], request["expected"])
                 else:
                     value = endpoint.list_heads()
     except (core.Error, SyncError) as error:

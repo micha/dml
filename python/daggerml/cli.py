@@ -50,6 +50,13 @@ def _id(text):
     return text.lower()
 
 
+def _delete_expected(text):
+    # Preserve spelling until remote-only canonical guard validation; local ref
+    # deletion retains the existing case-insensitive ID interface.
+    _id(text)
+    return text
+
+
 def _expected(text):
     return None if text == 'absent' else _id(text)
 
@@ -350,6 +357,15 @@ def _sync(args):
     return {'id': sync.resume(args.state, args)}
 
 
+def _delete_remote_head(args):
+    target = _resolve(args)
+    _cache_guard(target, args)
+    with sync.endpoint(target, args) as remote:
+        sync.check_capabilities(remote.capabilities())
+        remote.delete_head(args.name, args.expected)
+    return {'remote': args.remote, 'name': args.name, 'id': args.expected}
+
+
 def _receipts(args):
     def execute(remote):
         action = args.receipt_command
@@ -386,6 +402,8 @@ def _execute(args):
         return _sync(args), 0
     if command == 'receipt':
         return _receipts(args), 0
+    if command == 'ref' and args.ref_command == 'delete' and args.remote is not None:
+        return _delete_remote_head(args), 0
     if command == 'staging':
         from . import _staging_admin
         if args.staging_command == 'inspect':
@@ -517,8 +535,11 @@ def _parser():
         command.add_argument('name', type=_name)
         if name in ('create', 'update'):
             command.add_argument('id', type=_id, metavar='COMMIT_ID')
+        if name == 'delete':
+            command.add_argument('--remote', type=_name, help='delete only this named endpoint head; never local tracking')
         if name in ('update', 'delete'):
-            command.add_argument('--expected', type=_id, required=True, metavar='ID')
+            command.add_argument('--expected', type=_delete_expected if name == 'delete' else _id,
+                                 required=True, metavar='ID')
     tracking = commands.add_parser('tracking').add_subparsers(dest='tracking_command', required=True)
     for name in ('list', 'get', 'delete'):
         command = tracking.add_parser(name)
@@ -591,6 +612,10 @@ def _validate(args):
             json.dumps(args.runtime_options[key], allow_nan=False).encode('utf-8')
         except (ValueError, UnicodeError, RecursionError) as error:
             raise UsageError('--runtime-option requires a finite JSON value') from error
+    if args.command == 'ref' and args.ref_command == 'delete':
+        if args.remote is not None and not re.fullmatch(r'[0-9a-f]{32}', args.expected):
+            raise UsageError('remote deletion requires an exact 32-digit lowercase hexadecimal --expected ID')
+        args.expected = args.expected.lower()
     if args.command == 'staging' and (args.manifest_cache is not None or args.ssh_config is not None
                                       or args.runtime_options or args.piece_budget is not None):
         raise UsageError('staging is local-only and rejects sync runtime options')

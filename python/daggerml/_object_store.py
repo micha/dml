@@ -256,6 +256,28 @@ class ObjectStoreEndpoint:
         _, state = self._snapshot()
         return {name: pointer["root"] for name, pointer in sorted(state["heads"].items())}
 
+    def delete_head(self, ref, expected):
+        from ._sync_files import checked_name
+        checked_name(ref)
+        checked_id(expected)
+        # Metadata-only: exact damaged/dangling heads remain removable, while
+        # retained receipts and every immutable object remain untouched.
+        etag, state = self._snapshot()
+        pointer = state["heads"].get(ref)
+        require(pointer is not None, "head as of metadata read", "not_found")
+        require(pointer["root"] == expected, "head differs from expected", "invalid_state")
+        del state["heads"][ref]
+        # Keep heads:{} even for the last head. Use the ORIGINAL ETag once;
+        # unrelated publication/pruning must never be overwritten or retried.
+        if self.store.cas_metadata(etag, encoded(state)):
+            return
+        latest_etag, latest = self._snapshot()
+        require(etag is None or latest_etag is not None, "disappeared metadata")
+        pointer = latest["heads"].get(ref)
+        require(pointer is not None, "head as of conflicting metadata read", "not_found")
+        require(pointer["root"] == expected, "head differs from expected", "invalid_state")
+        raise SyncError("conflict", "head metadata deletion")
+
     def select(self, ref, root):
         checked_id(root)
         from ._sync_files import checked_name

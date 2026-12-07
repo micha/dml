@@ -4,7 +4,7 @@
 
 This document owns the private incremental sync implementation behind the
 public [`dml` CLI](cli.md), typed inventory negotiation, versioned manifest, external staging,
-and filesystem/restricted SSH/executable-adapter workflows.
+and filesystem/restricted SSH/executable-adapter workflows, including guarded remote head deletion.
 [Remote adapters](remote-adapters.md) owns executable discovery, the two-mode
 wire protocol, process lifecycle and shared CAS-store validation.
 [Native transfer](transfer.md#disk-backed-full-closure-transfer)
@@ -53,6 +53,42 @@ An explicit retry can acknowledge an exact historical receipt without source,
 payload, graph or current-head access. Publication is not automatically retried
 after an ambiguous final response. Inspection and [guarded local apply](transfer.md#guarded-local-apply)
 are separate offline operations.
+
+## Guarded remote head deletion
+
+An explicit remote delete selects one head name and an exact 32-digit lowercase
+hexadecimal expected commit ID. An absent/blind guard, force option or automatic
+retry is not supported. Filesystem endpoints use `txn_ref_delete_expected` and
+commit in one native write transaction: absence is `not_found`, mismatch is
+`invalid_state`. The comparison uses the raw 16-byte ref value, so a correctly
+sized dangling head can be removed without loading its graph. Failure aborts the
+transaction. No native write transaction spans network IO.
+
+Restricted SSH advertises optional `head_delete` alongside `has_batch`,
+`list_heads` and `push_receipts`; `delete_head` takes exactly `ref` and `expected`
+and returns `null` after commit. Clients MUST reject missing support with
+`unsupported_profile` before sending deletion, never emulate it with publication.
+Executable repository adapters and CAS metadata deletion follow the
+[adapter contract](remote-adapters.md#guarded-head-deletion).
+
+Deletion removes only the selected remote head. It MUST NOT change local heads,
+tracking refs or remote definitions; remote objects, staging, manifests, pieces
+and historical receipts remain untouched. It does not cancel concurrent push or
+fetch, reclaim storage, or create a deletion receipt/tombstone. A previously
+selected fetch can still receive its immutable selection if retained content is
+available. A retained push receipt still acknowledges its original publication,
+not the head's continued presence; replaying that receipt does not recreate the
+head. A new explicitly guarded publication can recreate the name.
+
+From the first attempted mutation RPC/CAS write, any framing, transport,
+timeout, interruption, close or process-exit failure MUST report
+`outcome_unknown`, without success output or automatic retry. Framed rejection
+is authoritative only after clean close. Before a CAS write, a read/close failure
+is `transport_error`, even if a local mismatch was already detected. Inspect the
+remote explicitly after ambiguity; absence does not establish who deleted it.
+Repeating a completed deletion returns `not_found`, not a second success.
+Guards compare content IDs, not generations: delete/recreate at the same ID is
+indistinguishable. No generation or remote-GC guarantee is added.
 
 ## Saved state and explicit resume
 

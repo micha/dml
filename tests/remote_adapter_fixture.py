@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from tempfile import NamedTemporaryFile
@@ -114,13 +115,15 @@ def main():
 
     identity = sha256(encoded({"backend": backend, **request["target"],
                               **({"options": options} if fault == "runtime-identity" else {})})).hexdigest()
-    features = (["head_batch"] if mode == "cas-store" else ["has_batch", "list_heads", "push_receipts"])
+    features = (["head_batch"] if mode == "cas-store" else ["has_batch", "list_heads", "push_receipts", "head_delete"])
     if options.get("batch") is False:
         features = [feature for feature in features if not feature.endswith("batch")]
     if options.get("list_heads") is False:
         features = [feature for feature in features if feature != "list_heads"]
     if options.get("receipts") is False:
         features = [feature for feature in features if feature != "push_receipts"]
+    if options.get("head_delete") is False:
+        features = [feature for feature in features if feature != "head_delete"]
     limits = ({"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX, "batch_max": BATCH_MAX}
               if mode == "cas-store" else {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
                 "count_max": 16777216, "total_max": 1 << 40, "batch_max": BATCH_MAX})
@@ -245,21 +248,39 @@ def main():
                     temporary.unlink()
                     rejected("write_rejected")
                     continue
-                if is_metadata and fault == "cas-concurrent-receipt":
+                if is_metadata and fault in ("cas-concurrent-receipt", "cas-concurrent-head",
+                                               "cas-concurrent-delete-head", "cas-concurrent-prune"):
                     concurrent = json.loads(file.read_bytes())
-                    intent = dict(next(iter(concurrent["receipts"].values())))
-                    intent["operation_id"] = "concurrent"
-                    concurrent["receipts"]["concurrent"] = intent
+                    if fault == "cas-concurrent-receipt":
+                        intent = dict(next(iter(concurrent["receipts"].values())))
+                        intent["operation_id"] = "concurrent"
+                        concurrent["receipts"]["concurrent"] = intent
+                    elif fault == "cas-concurrent-head":
+                        concurrent["heads"]["review"]["root"] = "2" * 32
+                    elif fault == "cas-concurrent-delete-head":
+                        del concurrent["heads"]["review"]
+                    else:
+                        del concurrent["receipts"]["first"]
                     file.write_bytes(encoded(concurrent))
                 accepted = metadata()[0] == request["expected_etag"] if is_metadata else not file.exists()
                 if (is_metadata and fault == "broken-cas") or (not is_metadata and fault == "immutable-overwrite"):
                     accepted = True
                 if is_metadata and fault in ("cas-conflict", "conflict-close-nonzero"):
                     accepted = False
+                head_deletion = False
+                if is_metadata and fault in ("delete-head-drop-receipts", "delete-head-lost-reply") and file.exists():
+                    candidate = json.loads(temporary.read_bytes())
+                    previous = json.loads(file.read_bytes())
+                    head_deletion = bool(previous.get("heads", {}).keys() - candidate.get("heads", {}).keys())
+                    if head_deletion and fault == "delete-head-drop-receipts":
+                        candidate["receipts"] = {}
+                        temporary.write_bytes(encoded(candidate))
                 if accepted:
                     os.replace(temporary, file)
                 else:
                     temporary.unlink()
+                if head_deletion and fault == "delete-head-lost-reply":
+                    return 7
                 if is_metadata and fault in ("crash-after-publish", "bad-publish-reply"):
                     if fault == "bad-publish-reply":
                         sys.stdout.buffer.write(b"invalid-json\n")
@@ -338,6 +359,26 @@ def main():
                     rejected("invalid_bounds")
                 else:
                     reply(result)
+            elif op == "delete_head":
+                if request.keys() != {"op", "ref", "expected"} or not isinstance(request["ref"], str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", request["ref"]) is None or not isinstance(request["expected"], str) or re.fullmatch(r"[0-9a-f]{32}", request["expected"]) is None:
+                    rejected("invalid_argument")
+                    continue
+                if fault == "crash-before-publish":
+                    return 7
+                pointer = state["heads"].get(request["ref"])
+                if pointer is None:
+                    rejected("not_found")
+                elif pointer["root"] != request["expected"]:
+                    rejected("invalid_state")
+                else:
+                    del state["heads"][request["ref"]]
+                    atomic_json(state_path, state)
+                    if fault in ("crash-after-publish", "bad-publish-reply"):
+                        if fault == "bad-publish-reply":
+                            sys.stdout.buffer.write(b"invalid-json\n")
+                            sys.stdout.buffer.flush()
+                        return 7
+                    reply(None)
             elif op in ("list_receipts", "inspect_receipt", "prune_receipt"):
                 def inspection(name, intent):
                     return {"operation_id": name, "token": encoded(intent).hex(),

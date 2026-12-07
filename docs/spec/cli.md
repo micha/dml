@@ -207,6 +207,36 @@ outcome is resolved. The separate [receipt prune](#push-receipt-inspection-and-g
 command deliberately relinquishes historical acknowledgement; staging cleanup
 does not.
 
+## Guarded remote head deletion
+
+```text
+ref delete --remote REMOTE NAME --expected ID
+```
+
+`--remote` is accepted only by `ref delete`. The named endpoint is resolved once
+and negotiated, without changing any local head, tracking ref or remote
+definition. The expected ID MUST be exactly 32 lowercase hexadecimal digits;
+`absent`, uppercase, missing or malformed guards are usage exit 2 before endpoint
+access. Existing local `ref delete NAME --expected ID` remains local and retains
+its case-insensitive ID parsing.
+
+Filesystem, restricted SSH and executable repository adapters advertising
+`head_delete`, and shared CAS stores support this explicit operation. Missing
+optional capability is `unsupported_profile`, never an unconditional fallback.
+Successful JSON is exactly `{"remote":<name>,"name":<head>,"id":<deleted ID>}`
+(canonically sorted on stdout), emitted only after committed deletion and clean
+remote close. Success is exit 0; missing head is `not_found`, changed head is
+`invalid_state`, and a definite lost CAS can be `conflict` (exit 1, no stdout).
+After the first attempted mutation, framing/timeout/close/exit failures are
+`outcome_unknown`, also exit 1 with no stdout and no retry. Inspect explicitly,
+never infer success or retry with a replacement guard.
+
+Deletion does not collect objects, prune receipts, cancel publication or remove
+local tracking. Receipt lookup remains historical acknowledgement, not a current
+head query. For concurrency, exact-ID/ABA limits and native ownership see
+[guarded remote head deletion](incremental-sync.md#guarded-remote-head-deletion);
+for CAS pin preservation see [adapter authority](remote-adapters.md#guarded-head-deletion).
+
 ## Push receipt inspection and guarded pruning
 
 ```text
@@ -380,7 +410,8 @@ strings):
 | receipt inspect | one receipt inspection record |
 | receipt prune | `{"operation_id":<name>}` after committed guarded deletion |
 | heads, ls-remote | `[{"name":<name>,"id":<ID>},...]` |
-| ref get/create/update/delete | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |
+| ref get/create/update/delete (local) | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |
+| ref delete --remote | `{"remote":<name>,"name":<name>,"id":<deleted ID>}` |
 | tracking list | `[{"remote":<name>,"name":<name>,"id":<ID>},...]` |
 | tracking get/delete | `{"remote":<name>,"name":<name>,"id":<ID>}` |
 | apply | `{"head":<name>,"id":<inspected ID>}` |

@@ -6,6 +6,7 @@ unmodified. An optional external loopback service must already contain the
 fixture bucket. This supplements, not replaces, real AWS/IAM/TLS validation.
 """
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,58 @@ from uuid import uuid4
 
 from s3_loopback_support import (BUCKET, REGION, s3_adapter_environment, s3_server,
                                  wire_snapshot)
+
+
+def head_delete_faults(work, server, environment, runner):
+    """Real installed client+SDK: one original conditional PUT, never DELETE.
+
+    Fixture-owned metadata intentionally references unavailable payload. The
+    adapter is unmodified and the HTTP service's existing fault hooks are used.
+    """
+    def encoded(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+    observations = []
+    for fault in (None, "conflict", "unrelated", "lost_ack"):
+        target = {"bucket": BUCKET, "region": REGION, "prefix": "head-delete/" + uuid4().hex}
+        root = "1" * 32
+        pointer = {"root": root, "manifest_sha256": "a" * 64, "stream_sha256": "b" * 64}
+        intent = {"profile": "dml-incremental-sync-v1", "action": "push", "target": {"backend": "s3", **target},
+                  "ref": "review", "expected": None, **pointer, "operation_id": "retained"}
+        state = {"profile": intent["profile"], "inventory_scope": "typed-sha256", "version": 1,
+                 "heads": {"review": pointer, "other": pointer}, "receipts": {"retained": intent}}
+        path = server.objects / target["prefix"] / "metadata.json"
+        path.parent.mkdir(parents=True)
+        original = encoded(state)
+        path.write_bytes(original)
+        start = len(wire_snapshot(server))
+        with server.lock:
+            server.fault = fault
+        request = {"operation": "delete_head", "backend": "s3", "target": target,
+                   "runtime_options": {}, "timeout": 60, "ref": "review", "expected": root,
+                   "metadata_only": True}
+        completed = subprocess.run([sys.executable, "-EB", str(runner), "--_worker", encoded(request).decode()],
+                                   env=environment, capture_output=True, text=True, timeout=90)
+        if completed.returncode:
+            raise RuntimeError("S3 head-delete worker failed: " + completed.stderr)
+        observed = json.loads(completed.stdout)
+        expected_status = ("outcome_unknown" if fault == "lost_ack" else "conflict" if fault else "ok")
+        assert observed["status"] == expected_status and observed["reaped"], observed
+        expected = json.loads(original)
+        if fault in (None, "lost_ack"):
+            del expected["heads"]["review"]
+        elif fault == "unrelated":
+            expected["heads"]["unrelated"] = expected["heads"]["review"]
+        assert encoded(json.loads(path.read_bytes())) == encoded(expected), (fault, observed)
+        wire = wire_snapshot(server, start)
+        puts = [row for row in wire if row["method"] == "PUT"]
+        assert len(puts) == 1 and puts[0]["if_match"] == '"' + sha256(original).hexdigest() + '"', wire
+        assert puts[0]["if_none"] is None, wire
+        assert all(row["method"] in ("GET", "PUT") and row["key"] == target["prefix"] + "/metadata.json"
+                   and row.get("sigv4_valid") for row in wire), wire
+        assert sorted(child.name for child in path.parent.iterdir()) == ["metadata.json"]
+        observations.append({"fault": fault, **observed, "wire": wire})
+    (work / "head-delete-faults.json").write_text(json.dumps(observations, indent=2) + "\n")
+    print("S3 guarded head deletion: success/conflict/concurrent unrelated writer/lost ACK passed", flush=True)
 
 
 def exercise(work, adapter, *, server=None, endpoint_url=None):
@@ -44,10 +97,19 @@ def exercise(work, adapter, *, server=None, endpoint_url=None):
             report = json.loads((work / (label + ".json")).read_text())
             if not report["ok"]:
                 failures.append(f"S3 {label}: report rejected")
+            checks = {row["name"]: row["status"] for row in report["checks"]}
+            if checks.get("client.guarded-head-delete") != "passed":
+                failures.append(f"S3 {label}: guarded head deletion not exercised")
         if server is not None:
+            head_delete_faults(work, server, env, runner)
             wire = wire_snapshot(server)
             if not wire or not all(row.get("sigv4_valid") for row in wire):
                 raise RuntimeError("loopback did not observe only authenticated SDK requests")
+            if not all(row["method"] in ("GET", "HEAD", "PUT") for row in wire):
+                raise RuntimeError("head deletion introduced an S3 deletion/listing API")
+            if not all(row["if_none"] == "*" and row["if_match"] is None
+                       for row in wire if row["method"] == "PUT" and not row["key"].endswith("/metadata.json")):
+                raise RuntimeError("immutable S3 object was not create-only")
             print(json.dumps({"loopback_requests": len(wire),
                               "request_body_bytes": sum(row["request_body_bytes"] for row in wire),
                               "response_body_bytes": sum(row["response_body_bytes"] for row in wire)}), flush=True)

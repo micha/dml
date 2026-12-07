@@ -219,6 +219,14 @@ def installed_checks(checks, args, wheels):
                "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],
                "--testnative-exe", helper["dml-remote-testnative"], "--ssh-exe", helper["cli-ssh"],
                "--dml", dml, "--evidence", checks.logs / "receipt-observations.json", *extra])
+    checks.run("installed-remote-head-delete-workflow", [core_python, "-EB", ROOT / "tests/run_remote_head_delete.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/remote_head_delete_workflow_rules.qnt",
+               "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],
+               "--testnative-exe", helper["dml-remote-testnative"], "--ssh-exe", helper["cli-ssh"],
+               "--dml", dml, "--evidence", checks.logs / "head-delete-observations.json", *extra])
+    checks.run("installed-remote-head-delete-cas", [core_python, "-EB", ROOT / "tests/run_remote_head_delete_cas.py",
+               *quint, ROOT / "spec/remote_head_delete_cas_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
+               "--evidence", checks.logs / "head-delete-cas-observations.json", *extra])
     # This driver invokes check_remote_adapter.py from the core venv against
     # native repository and CAS fixtures, single/two-target and scalar fallback.
     checks.run("installed-native-cas-conformance", [core_python, "-EB",
@@ -237,7 +245,7 @@ def installed_checks(checks, args, wheels):
     finally:
         if evidence.exists():
             shutil.copytree(evidence, checks.logs / "s3-evidence", dirs_exist_ok=True)
-    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=25)
+    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=26)
               for label in ("two-target", "single-target")}
     return {"s3_loopback": counts}
 

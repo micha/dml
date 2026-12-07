@@ -157,6 +157,17 @@ blindly prunes tracking refs. `receipt list/inspect/prune` provides explicit
 historical acknowledgement administration, locally or on a named endpoint.
 Pruning relinquishes acknowledgement, never cancels a push or permits operation-ID
 reuse; CAS pruning reclaims metadata, not live heads or immutable data.
+Remote heads have a separate explicit exact-ID deletion operation:
+
+```sh
+# Inspect the endpoint first; supply its exact lowercase commit ID:
+dml -R ./local ref delete --remote origin review --expected "$remote_tip"
+```
+
+This deletes only the guarded remote head, never local heads/tracking, remote
+objects/staging or historical receipts. It is not cancellation or remote GC.
+After `outcome_unknown`, inspect explicitly; deletion never retries automatically.
+See the [remote deletion contract](docs/spec/cli.md#guarded-remote-head-deletion).
 `check` is read-only and returns failure for damage. Local accounting, logical
 collection and physical compaction are separate explicit operations:
 
