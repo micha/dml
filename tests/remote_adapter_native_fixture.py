@@ -55,6 +55,8 @@ def main():
     features = (["push_receipts"] if options.get("receipts", True) else []) + (["has_batch"] if options.get("batch", True) else [])
     if options.get("list_heads", True):
         features.append("list_heads")
+    if options.get("head_delete", True):
+        features.append("head_delete")
     reply({"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
            "limits": {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
                       "count_max": COUNT_MAX, "total_max": TOTAL_MAX, "batch_max": BATCH_MAX},
@@ -66,7 +68,7 @@ def main():
             if operation == "close":
                 fields(request)
                 reply(None)
-                return 0
+                return 7 if options.get("fault") == "close-nonzero" else 0
             if operation in ("has", "put", "get"):
                 fields(request, "kind", "digest", "size")
                 kind, digest, size = request["kind"], request["digest"], request["size"]
@@ -102,6 +104,18 @@ def main():
                 result = remote.list_heads()
                 if len(encoded({"ok": result})) > HEADS_JSON_MAX:
                     raise SyncError("invalid_bounds", "native fixture head list")
+            elif operation == "delete_head":
+                fields(request, "ref", "expected")
+                fault = options.get("fault")
+                if fault == "crash-before-publish":
+                    return 7
+                result = remote.delete_head(request["ref"], request["expected"])
+                if fault == "crash-after-publish":
+                    return 7
+                if fault == "bad-publish-reply":
+                    sys.stdout.buffer.write(b"invalid-json\n")
+                    sys.stdout.buffer.flush()
+                    return 7
             elif operation == "list_receipts":
                 fields(request)
                 result = remote.list_receipts()

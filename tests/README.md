@@ -289,6 +289,54 @@ For an installed-wheel replay, use the outside-checkout setup below and also run
   "$source/spec/named_remotes_workflow_rules.qnt"
 ```
 
+## Guarded remote head deletion
+
+`remote-head-delete-workflow` runs 107 public CLI subprocess observations against
+filesystem, restricted-SSH pipe, opaque repository, real-native repository and
+shared CAS endpoints. Quint owns exact JSON/status/exit verdicts and checks that
+only the selected remote head disappears: local heads/tracking, unrelated remote
+rows, receipts and immutable staging remain unchanged. Cases include missing and
+mismatched heads, malformed/uppercase/absent/omitted guards, optional capability
+fallback, raw native dangling-head cleanup, a paused fetch completed after remote
+deletion, and retained receipt lookup/resume that does not recreate the head.
+Test-only endpoint faults cover lost replies before/after commit, malformed
+replies and nonzero close after success/rejection. No fault state is installed.
+
+`remote-head-delete-cas` adds 27 real executable-CAS observations: one original-ETag
+write, unrelated receipt/prune races, selected-head advancement/deletion, definite
+CAS rejection, failure/close ambiguity, invalid guards, last-head `heads:{}`
+preservation, and post-delete preflight protecting surviving heads and retained
+receipts even when payload is missing. Both suites run in the Quint gate and
+against the isolated installed wheel during Packaging. Synthetic Quint controls
+reject false success, hidden retry, local mutation, receipt/object loss and
+unprotected repair.
+
+Before implementation, [the finite Quint design](../spec/remote_head_delete_design.qnt)
+was checked with Quint 0.34.0/TLC/Java 21: 171818 generated states, 50404 distinct,
+depth 11, no safety violation, all 10 reachability observations found. Bounds:
+two heads, three immutable closures, two receipts, one publisher/pruner/fetch and
+one delete, native-transaction or CAS mode. It assumes atomic storage, strong
+ETags and trusted immutable content; this is not unbounded verification or a
+liveness proof. All eight negative steps (`badBlindDelete`, `badOverwrite`,
+`badLostCAS`, `badRetry`, `badKnownFailure`, `badTracking`, `badObjectDeletion`,
+`badRepair`) produced the intended invariant counterexamples. Reproduce with:
+
+```sh
+quint verify spec/remote_head_delete_design.qnt --backend=tlc --invariant=safety --search-observations
+# Expected failure; repeat --step for each negative action listed above:
+quint verify spec/remote_head_delete_design.qnt --backend=tlc --invariant=safety --step=badLostCAS
+```
+
+The independent black-box conformance runner covers guarded deletion for native
+repository and CAS modes, including absent/mismatch, empty heads, unchanged
+receipts/tracking, selected fetch continuation and old-peer capability fallback.
+Two new negative controls catch receipt loss and lost mutation acknowledgement.
+Installed S3 SigV4 loopback adds success, original-ETag conflict, an unrelated
+writer and lost ACK; its wire audit allows only existing GET/HEAD/conditional PUT
+and unchanged create-only immutable writes, never DeleteObject/ListObjects.
+It uses the unmodified separately installed SDK adapter, not a mocked SDK, and
+does not establish real AWS, IAM, TLS or SSH authentication coverage.
+
 ## Interpreter conformance
 
 `interpreter-conformance` checks the replay tooling itself. The

@@ -53,6 +53,12 @@ scratch native validation and exact metadata receipts for every CAS backend.
 `_push_receipts.py` projects opaque native/CAS receipt values for list/inspection;
 CAS pruning performs one guarded metadata CAS and releases only the selected
 historical preflight pin, never a live-head check or immutable object.
+Explicit [remote head deletion](spec/incremental-sync.md#guarded-remote-head-deletion)
+uses `LocalEndpoint`'s existing native expected-delete transaction, optional
+`head_delete` SSH/repository RPCs, or one original-ETag metadata CAS in
+`_object_store.py`. It removes only a remote head, preserving local tracking,
+historical receipts and immutable objects/staging. It adds no C API/storage key,
+S3 delete/list call, tombstone or automatic retry.
 The standalone `adapters/dml-remote-s3` package owns Boto3 and IO only; daggerml
 has zero third-party runtime dependencies. Built-in LocalEndpoint and OpenSSH
 remain stdlib-only. No adapter adds LMDB keys or holds a native write transaction

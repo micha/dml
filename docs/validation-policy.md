@@ -24,7 +24,8 @@ workflow checks against the C handoff and Python examples. These cover
 local maintenance through the public binding and CLI (also the installed wheel),
 guarded local apply, disk-backed DMLL native API replay and boundaries,
 new-process resumable incremental filesystem workflows, bounded native
-record export and incremental receipts, cross-snapshot native-inventory push/fetch, exact receipt inspection/guarded pruning, local external-staging inspection and
+record export and incremental receipts, cross-snapshot native-inventory push/fetch, exact receipt inspection/guarded pruning, exact-ID remote head deletion
+(including one-shot CAS conflicts and ambiguous writes/closes), local external-staging inspection and
 guarded cleanup (including paused filesystem/SSH push recovery, local fetch native
 rematerialization, closed SSH fetch rejection, no-follow containment and partial
 deletion), and metadata-capacity/concurrent-CAS/recovery workflows,

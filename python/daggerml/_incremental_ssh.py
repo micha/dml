@@ -25,7 +25,7 @@ def serve(path, map_size):
             if operation == "capabilities":
                 _fields(request, "profile")
                 require(request["profile"] == PROFILE, "SSH profile", "unsupported_profile")
-                result = {**remote.capabilities(), "features": ["has_batch", "list_heads", "push_receipts"], "batch_max": 256}
+                result = {**remote.capabilities(), "features": ["has_batch", "list_heads", "push_receipts", "head_delete"], "batch_max": 256}
                 negotiated = True
             else:
                 require(negotiated, "SSH negotiation", "unsupported_profile")
@@ -64,6 +64,9 @@ def serve(path, map_size):
                 elif operation == "list_heads":
                     _fields(request)
                     result = remote.list_heads()
+                elif operation == "delete_head":
+                    _fields(request, "ref", "expected")
+                    result = remote.delete_head(request["ref"], request["expected"])
                 elif operation == "list_receipts":
                     _fields(request)
                     result = remote.list_receipts()
@@ -117,7 +120,7 @@ class SSHEndpoint(FullEndpoint):
             self.batch_max = result.pop("batch_max", None)
             require(isinstance(self.features, list) and all(isinstance(item, str) for item in self.features)
                     and len(set(self.features)) == len(self.features)
-                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts"}
+                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts", "head_delete"}
                     and type(self.batch_max) is int and 0 < self.batch_max <= 256,
                     "SSH optional capabilities", "unsupported_profile")
         return check_capabilities(result)
@@ -144,6 +147,21 @@ class SSHEndpoint(FullEndpoint):
             checked_name(name)
             checked_id(tip)
         return dict(sorted(result.items()))
+
+    def delete_head(self, ref, expected):
+        checked_name(ref)
+        checked_id(expected)
+        require("head_delete" in getattr(self, "features", []), "SSH head deletion", "unsupported_profile")
+        # Sticky before the first write, including partial headers and close.
+        self.publication_attempted = True
+        try:
+            write_message(self.process.stdin, {"op": "delete_head", "ref": ref, "expected": expected})
+            require(self._reply() is None, "SSH head deletion", "protocol_error")
+        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+            from ._sync_ssh import _RemoteError
+            if isinstance(error, _RemoteError) and error.status != "protocol_error":
+                raise
+            raise self._unknown(error) from error
 
     def list_receipts(self):
         from ._push_receipts import validate_listing

@@ -186,6 +186,17 @@ class LocalEndpoint:
             finally:
                 core.txn_abort(txn)
 
+    def delete_head(self, ref, expected):
+        """Release only the exact raw head; graph/staging/receipts stay untouched."""
+        name, identifier = checked_name(ref).encode("ascii"), checked_id(expected)
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_WRITE)
+            try:
+                core.txn_ref_delete_expected(txn, name, identifier)
+                core.txn_commit(txn)
+            finally:
+                core.txn_abort(txn)
+
     def list_receipts(self):
         from ._push_receipts import inspection
         with repository(self.path, self.map_size) as repo:

@@ -68,7 +68,7 @@ A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,
 EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
-write of `publish`, `prune_receipt` or `cas_metadata`, **any** protocol/transport/close/exit failure
+write of `publish`, `prune_receipt`, `delete_head` or `cas_metadata`, **any** protocol/transport/close/exit failure
 reports `outcome_unknown`, even after a plausible success or rejection reply.
 Recognized framed rejections are authoritative only after clean close. An
 unconfirmed/absent receipt does not establish that publication failed.
@@ -80,7 +80,7 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?, push_receipts?]}
+ features: [has_batch?, list_heads?, push_receipts?, head_delete?]}
 ```
 
 The repository/server owns native closure, all-parent fast-forward validation,
@@ -91,6 +91,7 @@ implement these requests (field names are normative; braces below omit `op`):
 | --- | --- | --- |
 | `tip` | `ref` | lowercase commit ID |
 | `list_heads` (optional) | none | object mapping head names to commit IDs |
+| `delete_head` (optional) | `ref, expected` | `null` after guarded native commit |
 | `select` | `ref, root` | `{root, manifest_sha256, stream_sha256}` |
 | `inventory` | `manifest_sha256` | `null` after read snapshot closes |
 | `has` | `kind, digest, size` | boolean |
@@ -121,6 +122,35 @@ otherwise return bounded `invalid_bounds` without partial results. Pruning MUST
 compare exact validated stored identity in the same atomic write as deletion,
 without head/object/staging/unrelated-receipt mutation. No automatic retry,
 tombstone or cancellation is implied; IDs remain permanently caller-unique.
+
+### Guarded head deletion
+
+`head_delete` advertises the repository-mode `delete_head` RPC. Both fields are
+required: `ref` is a valid native name and `expected` is exactly 32 lowercase
+hexadecimal digits, never null or `absent`. Missing support MUST return
+`unsupported_profile` before mutation. The server MUST use one native
+`txn_ref_delete_expected` write transaction, including dangling 16-byte targets;
+absence is `not_found`, mismatch `invalid_state`. It MUST NOT emulate deletion by
+publishing a replacement commit or changing tracking/receipt/object/staging rows.
+The [incremental deletion contract](incremental-sync.md#guarded-remote-head-deletion)
+owns selection, concurrency, side-effect and ambiguity rules.
+
+CAS stores need no new capability or low-level verb. Shared `ObjectStoreEndpoint`
+reads one validated metadata body/ETag, requires exact
+`heads[ref].root == expected`, removes only that head entry and attempts exactly
+one `cas_metadata` with the observed ETag. It preserves `heads:{}` after deleting
+the last head, all profile fields, other heads and every receipt. Deletion is
+metadata-only; unavailable payload does not block removing an exact head.
+A definite lost CAS permits one metadata reread: absent selected head is
+`not_found`, changed root is `invalid_state`, unchanged matching root is
+`conflict`. There is no second CAS or stale-snapshot overwrite.
+
+Removing a head releases only that live-head preflight pin. Every surviving head
+and retained receipt still protects its publication from later repair; deletion
+never bypasses subsequent all-published preflight. Pruning a retained receipt is
+a separate exact-token operation. No immutable data or staging is deleted.
+S3 uses the existing conditional `PutObject` on `metadata.json`; no
+`DeleteObject`, listing API, SDK dependency or permission is added.
 
 ## CAS-store mode
 
@@ -244,9 +274,11 @@ Metadata is bounded to 1 MiB before parsing and replacement. Immutable objects
 follow the [incremental manifest bounds](incremental-sync.md#manifest-and-bounded-inventory).
 These are encoded-size limits, not peak-memory or scratch-storage bounds.
 Publishers contend on and rewrite the entire metadata object. Receipts have no
-expiration/pruning and publication fails closed at capacity. There is no remote
-GC (including orphan cleanup), force-push, ref deletion, atomic multi-ref
-operation, untrusted-writer policy or execution service.
+automatic expiration/pruning and publication fails closed at capacity. Explicit
+[receipt pruning](#shared-repository-authority) and [guarded head deletion](#guarded-head-deletion)
+remove only selected metadata, not immutable objects. There is no remote
+GC (including orphan cleanup), force-push, atomic multi-ref operation,
+untrusted-writer policy or execution service.
 
 ## Black-box validation (informative)
 

@@ -139,7 +139,9 @@ def main():
                 "short-batch": "head_batch order/length", "close-eof": "truncated/oversized reply",
                 "close-noise": "stdout noise after close",
                 "close-nonzero": "nonzero close exit", "runtime-identity": "runtime-dependent identity",
-                "broken-cas": "absent nonnull expectation"}
+                "broken-cas": "absent nonnull expectation",
+                "delete-head-drop-receipts": "head deletion preserves exact receipts",
+                "delete-head-lost-reply": "expected 'ok', got 'outcome_unknown'"}
     with TemporaryDirectory(prefix="dml-conformance-controls-") as temporary:
         env = dict(os.environ, DML_TEST_ADAPTER_PYTHON=sys.executable,
                    DML_TEST_ADAPTER_FIXTURE=str(Path(__file__).with_name("remote_adapter_fixture.py").absolute()))

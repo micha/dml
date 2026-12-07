@@ -68,6 +68,14 @@ acknowledgement, does not cancel in-flight publication, and never permits ID reu
 CAS prune reclaims bounded metadata and historical pins while preserving live-head
 integrity; it does not implement remote GC.
 
+Explicit [guarded remote head deletion](spec/incremental-sync.md#guarded-remote-head-deletion)
+is implemented over filesystem, restricted SSH, executable repositories and CAS
+(including isolated S3). It compares an exact expected ID, removes only one remote
+head and never retries after ambiguity or CAS conflict. Native deletion uses the
+existing expected-delete transaction; CAS uses one original-ETag metadata write.
+Local tracking, immutable data and historical acknowledgements remain separate.
+It creates no tombstone, deletion receipt, cancellation or remote-GC authority.
+
 Local filesystem fetch resume can reconstruct absent sidecar staging from its
 exact saved native root. Restricted SSH and repository adapters deliberately gain
 no historical/unreachable-root recovery operation; cleanup can require a fresh
@@ -75,7 +83,7 @@ fetch of the current selected head. This preserves the existing untrusted wire
 privilege boundary rather than treating a saved client intent as authorization.
 
 Still deferred: additional remote adapters; remote/CAS GC and remote staging
-cleanup; caller-state cleanup; automatic receipt expiry/pruning; remote ref deletion, force push, atomic multi-ref
+cleanup; caller-state cleanup; automatic receipt expiry/pruning; force push, atomic multi-ref
 updates and automatic pull/merge; and the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
 [repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).
