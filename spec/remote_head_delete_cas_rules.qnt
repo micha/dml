@@ -3,7 +3,7 @@
 module remote_head_delete_cas_rules {
   type Attempt = { label: str, status: str, heads: List[str], receipts: List[str],
     receiptValuesChanged: List[str], profilePreserved: bool, immutablePreserved: bool,
-    operations: List[str], reaped: bool }
+    immutableBefore: List[str], immutableAfter: List[str], operations: List[str], reaped: bool }
   type Observation = { attempts: List[Attempt] }
   pure val labels = List("missing", "mismatch", "success", "last", "deleted-receipt-pin", "deleted-released-pin",
     "surviving-head-pin", "cas-concurrent-receipt",
@@ -37,12 +37,14 @@ module remote_head_delete_cas_rules {
       .concat(if (conflict.contains(label) or Set("cas-concurrent-head", "cas-concurrent-delete-head", "conflict-close-nonzero", "deleted-receipt-pin", "deleted-released-pin", "surviving-head-pin").contains(label)) List("get_metadata") else List())
       .concat(if (Set("deleted-receipt-pin", "surviving-head-pin").contains(label)) List("get") else List())
       .concat(if (Set("crash-before-publish", "crash-after-publish", "bad-publish-reply", "publish-transport-error", "publish-protocol-error").contains(label)) List() else List("close"))
+  pure val sentinel = List("sentinel:97e99d0af4a5861a99215f69f276557ddbcff245a4799986a6531454f5c3ae4a")
   pure def verdict(row: Attempt): str = if (all {
     row.status == status(row.label), row.heads == heads(row.label),
     row.receipts == (if (row.label == "cas-concurrent-receipt") List("concurrent", "first", "neighbor")
       else if (row.label == "cas-concurrent-prune") List("neighbor")
       else if (Set("deleted-released-pin", "surviving-head-pin").contains(row.label)) List() else List("first", "neighbor")),
     row.receiptValuesChanged == List(), row.profilePreserved, row.immutablePreserved,
+    row.immutableBefore == sentinel, row.immutableAfter == sentinel,
     row.operations == operations(row.label), row.reaped,
   }) "pass" else "head_delete_cas_contract"
   pure def historyVerdicts(o: Observation): List[str] = o.attempts.foldl(List(), (out, row) => out.append(verdict(row)))
@@ -51,7 +53,8 @@ module remote_head_delete_cas_rules {
     e.length() == 1 and v.length() == 1 and e[0].attempts.foldl(List(), (out, row) => out.append(row.label)) == labels
   pure val control: Attempt = { label: "success", status: "ok", heads: List("other:other"),
     receipts: List("first", "neighbor"), receiptValuesChanged: List(), profilePreserved: true,
-    immutablePreserved: true, operations: List("capabilities", "get_metadata", "cas_metadata", "close"), reaped: true }
+    immutablePreserved: true, immutableBefore: sentinel, immutableAfter: sentinel,
+    operations: List("capabilities", "get_metadata", "cas_metadata", "close"), reaped: true }
   pure val pinControl: Attempt = { ...control, label: "deleted-receipt-pin", status: "not_found", heads: List(),
     operations: List("capabilities", "get_metadata", "cas_metadata", "get_metadata", "get", "close") }
   pure val controlsPass = all {
@@ -65,6 +68,10 @@ module remote_head_delete_cas_rules {
     verdict({ ...control, receipts: List("neighbor") }) != "pass",
     verdict({ ...control, receiptValuesChanged: List("first") }) != "pass",
     verdict({ ...control, immutablePreserved: false }) != "pass",
+    verdict({ ...control, immutableBefore: List(), immutableAfter: List() }) != "pass",
+    verdict({ ...control, immutableAfter: List() }) != "pass",
+    verdict({ ...control, immutableAfter: List("sentinel:changed") }) != "pass",
+    verdict({ ...control, immutableAfter: sentinel.append("unexpected:extra") }) != "pass",
     verdict({ ...control, operations: List("capabilities", "get_metadata", "cas_metadata", "get_metadata", "cas_metadata", "close") }) != "pass",
     verdict({ ...control, label: "close-nonzero" }) != "pass",
     verdict({ ...control, reaped: false }) != "pass",

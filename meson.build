@@ -280,7 +280,9 @@ if get_option('quint_tests')
            '--testnative-exe', adapter_testnative],
     env: binding_env,
     depends: public_python_core,
-    timeout: replay_timeout,
+    # Seven serialized configurations now include guarded deletion sessions;
+    # Windows process startup needs a larger aggregate bound, not fewer cases.
+    timeout: 2 * replay_timeout,
   )
   test(
     'remote-adapter-black-box-controls', python,
