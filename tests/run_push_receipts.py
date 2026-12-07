@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from daggerml import core, remotes
 from daggerml import _incremental_sync as sync
 from daggerml._sync_files import encoded
-from run_cli_workflow import Observer, seed, repo, transaction
+from run_cli_workflow import DEFAULT_MAP_SIZE, Observer, seed, repo
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 
@@ -64,6 +64,11 @@ def workflow(o, backend):
                      for path in files.rglob("*") if path.is_file() and path != metadata}
         return rows, size, immutable
     def observe(label, operands, local=False, **kwargs):
+        if backend == "testnative" and not local:
+            # Windows LMDB can resize data.mdb on open. Match this fixture's
+            # explicit map capacity to CLI/seed/observer opens, including reads.
+            kwargs["globals"] = ("--runtime-option", f"map_size={DEFAULT_MAP_SIZE}",
+                                 *kwargs.get("globals", ()))
         before, size_before, files_before = snapshot()
         row = o.observe(backend + "-" + label, ["receipt", *operands] if not label.startswith("push") and label not in ("lookup", "retry") else operands,
                         destination if local else source, watch=watch,

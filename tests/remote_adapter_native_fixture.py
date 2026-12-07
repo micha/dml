@@ -33,10 +33,14 @@ def main():
         return 1
     directory = Path(request["target"]["directory"])
     directory.mkdir(parents=True, exist_ok=True)
-    with repository(directory, MAP_SIZE, create=True):
-        pass
-    remote = LocalEndpoint(directory, MAP_SIZE)
     options = request["runtime_options"]
+    map_size = options.get("map_size", MAP_SIZE)
+    if type(map_size) is not int or map_size < (1 << 20):
+        rejected("invalid_argument")
+        return 1
+    with repository(directory, map_size, create=True):
+        pass
+    remote = LocalEndpoint(directory, map_size)
 
     def has(kind, digest, size):
         file = remote.scoped_files(kind).path(kind, digest)
