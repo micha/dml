@@ -169,9 +169,13 @@ walkthrough lessons, existing full acceptance smoke and builtin/calls/remotes/CL
 runtime sources are unchanged. No prior draft was merged/cherry-picked or used as
 passing evidence.
 
-The delivery PR records hosted job outcomes, supported rebase merge and actual
-merged SHA/tree after verification; those outcomes are not inferred from local
-gates and are not a self-referential source-SHA assertion.
+Implementation:
+[`a7c94eb556e9d03c1696d7c7bae8d15e7aed802a`](https://github.com/micha/dml/commit/a7c94eb556e9d03c1696d7c7bae8d15e7aed802a).
+Delivery PR: [#100](https://github.com/micha/dml/pull/100). Its delivery record owns
+hosted job outcomes, supported rebase merge and actual merged SHA/tree after
+verification; those outcomes are not inferred from local gates and are not a
+self-referential source-SHA assertion. The handoff-only link commit changes no
+frozen gate input.
 
 ## Explicit M2 continuation
 
