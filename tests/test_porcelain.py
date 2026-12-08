@@ -154,14 +154,16 @@ class PorcelainFoundationsTests(unittest.TestCase):
         self.assertEqual(dml.Commit(self.repo, native_id).parents, (current.commit, first))
         with self.assertRaises(dml.NotFoundError):
             first["missing"]
-        for snapshot in (root, first, current):
+        for snapshot in (root, first):
             self.assertFalse(hasattr(snapshot, "dag"))
+        for snapshot in (root, first, current):
             self.assertFalse(hasattr(snapshot, "merge"))
+        self.assertTrue(callable(current.dag))
         with self.assertRaises(TypeError):
-            del current["first"]
+            del first["first"]
         with self.assertRaises(AttributeError):
             first.id = root.id
-        for deferred in ("DagBuilder", "Map", "Set", "MergeConflictError"):
+        for deferred in ("MergeConflictError",):
             self.assertFalse(hasattr(dml, deferred), deferred)
 
     def test_foreign_repository_and_invalid_ref_targets(self):

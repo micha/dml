@@ -1,16 +1,17 @@
 # Python porcelain API sketch
 
-Status: Non-normative target sketch. Only Spike 1 milestone 1 repository/ref
-foundations and minimal read-only snapshots are implemented; see
-[Python APIs](spec/python.md#local-python-porcelain) for that contract and the
-[milestone progress handoff](python-porcelain-spike1-progress.md) for scope and
-continuation. Authoring, merge, full datum authoring and collection/projection
-provenance below are target behavior, not installed porcelain APIs.
+Status: Non-normative target sketch. Spike 1 milestones 1–2 implement
+repository/ref foundations, snapshot inspection, literal DAG authoring and exact
+datum input; see [Python APIs](spec/python.md#local-python-porcelain) for the
+contract and the [milestone progress handoff](python-porcelain-spike1-progress.md)
+for scope and continuation. Mixed-Node collections, collection/index provenance,
+Node indexing/iteration/unpacking and merge below remain target behavior, not
+installed porcelain APIs.
 
 ## Authority boundary
 
 This document records the agreed working sketch for the agent-facing Python
-porcelain API (`daggerml`), not a stable contract. The implemented foundation subset
+porcelain API (`daggerml`), not a stable contract. The implemented subset
 is owned by [Local Python porcelain](spec/python.md#local-python-porcelain).
 For other implemented behavior, see the
 [Python APIs](spec/python.md), [local repository](spec/repository.md),

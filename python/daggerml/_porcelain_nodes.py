@@ -1,4 +1,4 @@
-"""Minimal read-only views of existing native nodes and DAG bindings."""
+"""Read-only committed views and the private literal-staging Node seam."""
 
 from collections.abc import Mapping
 import re
@@ -50,12 +50,20 @@ def _resolve(tx, identifier, dag_id=None):
 class Node:
     """A read-only native value association, with identity equality/hashing."""
 
-    __slots__ = ("_repo", "_id", "_dag_id")
+    __slots__ = ("_repo", "_id", "_dag_id", "_owner", "_datum")
 
     def __init__(self, repo, node_id):
         self._repo = repo
         self._id = _id(node_id)
-        self._dag_id = None
+        self._dag_id = self._owner = self._datum = None
+
+    @classmethod
+    def _staged(cls, builder, datum):
+        result = cls.__new__(cls)
+        result._repo = builder._repo
+        result._id = result._dag_id = None
+        result._owner, result._datum = builder, datum
+        return result
 
     @classmethod
     def _from_dag(cls, repo, dag_id):
@@ -64,17 +72,28 @@ class Node:
         result._repo = repo
         result._id = None
         result._dag_id = _id(dag_id)
+        result._owner = result._datum = None
         return result
+
+    def _check(self):
+        self._repo._ensure_open()
+        if self._owner is not None:
+            self._owner._check()
 
     @property
     def value(self):
+        self._check()
+        if self._owner is not None:
+            return _decode(self._datum)
         with self._repo._transaction() as tx:
             datum = _resolve(tx, self._id, self._dag_id)
         return _decode(datum)
 
     @property
     def dag(self):
-        self._repo._ensure_open()
+        self._check()
+        if self._owner is not None:
+            return None
         if self._dag_id is not None:
             return Dag(self._repo, self._dag_id)
         with self._repo._transaction() as tx:

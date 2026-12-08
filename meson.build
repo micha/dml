@@ -103,7 +103,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_porcelain', 'test_porcelain_nodes']
+  foreach suite : ['test_porcelain', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],

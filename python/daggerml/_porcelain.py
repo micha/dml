@@ -31,6 +31,11 @@ def _tree(tx, commit_id):
             (core.object_view_entry(view, i) for i in range(count))}
 
 
+def _write_tree(tx, entries):
+    return _put(tx, core.REC_TREE,
+                *(field for name, dag in entries.items() for field in (_name(name), dag)))
+
+
 class Repository:
     """An explicitly closed local repository; IDs are always 16-byte bytes."""
 
@@ -199,7 +204,7 @@ class Commit(Mapping):
 
 
 class Head(Mapping):
-    """A local branch handle pinned to its observed commit, with guarded deletion."""
+    """A pinned local branch handle, advanced only by successful publication."""
 
     def __init__(self, repo, name, id):
         _name(name)
@@ -230,15 +235,42 @@ class Head(Mapping):
     def __len__(self):
         return len(self.commit)
 
-    def _guard(self, tx):
+    def _guard(self, tx, expected=None):
         try:
             actual = core.txn_ref_get(tx, _name(self.name))
         except core.Error as error:
             if error.args[0] == "not_found":
                 raise ConflictError("branch was deleted") from error
             raise
-        if actual != self.id:
+        if actual != (self.id if expected is None else expected):
             raise ConflictError("branch moved since this Head was observed")
+
+    def dag(self, name):
+        from ._porcelain_builder import DagBuilder
+        return DagBuilder(self, name)
+
+    def _publish_dag(self, name, base, writer):
+        with self._repo._transaction(write=True) as tx:
+            self._guard(tx, base.id)
+            entries = base._tree(tx)
+            entries[name] = writer(tx)
+            new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries), base.id)
+            core.txn_ref_update(tx, _name(self.name), new_id)
+        self._commit = Commit(self._repo, new_id)
+        return self.commit
+
+    def __delitem__(self, name):
+        _name(name)
+        base = self.commit
+        with self._repo._transaction(write=True) as tx:
+            self._guard(tx, base.id)
+            entries = base._tree(tx)
+            if name not in entries:
+                raise NotFoundError(f"DAG {name!r} was not found")
+            del entries[name]
+            new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries), base.id)
+            core.txn_ref_update(tx, _name(self.name), new_id)
+        self._commit = Commit(self._repo, new_id)
 
     def delete(self):
         with self._repo._transaction(write=True) as tx:
