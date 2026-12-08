@@ -1,0 +1,278 @@
+# Python porcelain API sketch
+
+Status: Non-normative working sketch for the first implementation spike.
+
+## Authority boundary
+
+This document records the agreed working sketch for the agent-facing Python
+porcelain API (`daggerml`). It does not describe implemented behavior or
+approve a stable contract. For implemented behavior, see the
+[Python core binding](spec/python.md), [local repository](spec/repository.md),
+[objects](spec/objects.md), [records](spec/records.md),
+[internal built-ins](internal-builtins.md), and [unified CLI](spec/cli.md).
+For overarching architectural direction, see [design decisions](design-decisions.md).
+
+All code snippets below are informative.
+
+## Design boundary: porcelain vs. plumbing
+
+- **Plumbing (`daggerml.core`)** exposes thin C primitives for debugging,
+  repository repair, low-level tooling, and core replay. It enforces only basic
+  storage integrity and allows arbitrary graphs (such as non-merge multi-parent
+  commits).
+- **Porcelain (`daggerml`)** is the API agents use to author, read, branch,
+  merge, and synchronize DAGs. Semantically invalid repository states are
+  unrepresentable by construction:
+  - No repo-wide mutable `HEAD`.
+  - No detached-HEAD commits.
+  - No arbitrary multi-parent commits outside explicit `merge`.
+  - No silent ref or remote overwrites.
+  - Repository storage invariants and ref namespaces remain owned by the C core.
+
+## Repositories, refs, heads, and commits
+
+### Namespace layout
+
+Porcelain mirrors LMDB's ref and metadata namespaces explicitly to avoid
+name collisions across heads, tags, tracking refs, and remote definitions:
+
+```text
+refs/heads/<name>                 -> repo.refs.heads[name]                 # Head (mutable)
+refs/tags/<name>                  -> repo.refs.tags[name]                  # Commit (immutable)
+refs/remotes/<remote>/heads/<n>   -> repo.refs.remotes[remote].heads[n]    # Commit (tracking)
+refs/remotes/<remote>/tags/<n>    -> repo.refs.remotes[remote].tags[n]     # Commit (tracking)
+meta/remotes/<name>               -> repo.remotes[name]                    # Remote definition
+```
+
+### Opening and initial branch
+
+- `with dml.open("./repo", create=True) as repo:` initializes a brand-new
+  repository with a default `main` head pointing to the universal empty-tree
+  root commit `C0 = Commit(Tree(), parents=())` (configurable via
+  `default_branch="main"`, or `None` for a ref-less repository).
+- Opening an existing repository with `create=True` does not recreate a
+  previously deleted `main`.
+- CLI `dml init` remains ref-less so pushes with `--expected absent` to freshly
+  initialized peer repositories continue to work unchanged.
+
+### `Head` vs. `Commit`
+
+- **`Commit`** (immutable snapshot): returned by `repo.refs.tags[name]`,
+  `repo.refs.remotes[remote].heads[name]`, `repo.refs.remotes[remote].tags[name]`,
+  and `head.parents[i]`.
+  - Implements `Mapping[str, Node]` over the commit's Tree: `commit["greeting"]`
+    returns a `Node`, and `list(commit)` yields the canonical DAG names in the
+    Tree.
+  - Exposes `.id`, `.parents` (`tuple[Commit, ...]`), and branching
+    (`repo.refs.heads["exp"] = commit`).
+  - Has **no `.dag()` method**, so attempting to commit onto a tag, historical
+    commit, or remote tracking ref fails immediately.
+- **`Head`** (mutable local branch handle): returned by `repo.refs.heads[name]`.
+  - Pins the `Commit` observed at checkout and delegates read-only snapshot
+    access (`head["greeting"]`, `list(head)`, `head.parents`, `head.commit`,
+    `head.id`).
+  - Supports advancing via `with head.dag(name) as dag:`, `del head[name]`
+    (creates a child commit omitting that DAG from the Tree), and
+    `head.merge(other, *, ff_only=False)`.
+  - If another handle or process advances `refs/heads/<name>` externally,
+    committing on a stale `Head` raises a conflict error rather than clobbering.
+
+### Creating, deleting, and merging
+
+- Creating a head or tag rejects existing names (no silent overwrite):
+  - `repo.refs.heads["exp"] = repo.refs.heads["main"]`
+  - `repo.refs.heads["exp"] = repo.refs.heads["main"].parents[0]`
+  - `repo.refs.heads["exp"] = repo.refs.tags["v0"]`
+  - `repo.refs.tags["v0"] = repo.refs.heads["main"]`
+- Explicit deletion uses atomic expected-ID delete:
+  - `del repo.refs.heads["exp"]` / `repo.refs.heads.pop("exp")` (and
+    `head.delete()` for CAS against the checked-out `head.commit`).
+  - `del repo.refs.tags["v0"]` / `repo.refs.tags.pop("v0")`.
+- `head.merge(other, *, ff_only=False)`:
+  - Fast-forwards if `head.commit` is an ancestor of `other`.
+  - Creates a 2-parent merge commit (the sole way to create a 2-parent commit)
+    when the two branches diverged without conflicting DAG edits (unless
+    `ff_only=True`).
+  - Rejects conflicting edits to the same DAG name.
+
+## Authoring and reading DAGs
+
+### Informative sketch
+
+```python
+import daggerml as dml
+
+with dml.open("./repo", create=True) as repo:
+    # Create a new branch from main (or from a specific Commit such as main.parents[0])
+    repo.refs.heads["exp"] = repo.refs.heads["main"]
+    branch = repo.refs.heads["exp"]
+
+    with branch.dag("greeting") as dag:
+        dag["a"] = "hello"                   # named DAG binding (Node)
+        b        = dag.put("world")          # anonymous Node
+        dag["c"] = [dag["a"], "dml", b]      # collection of Nodes preserves member edges
+        dag.commit([*dag["c"], "!"])         # child commit of branch.commit, advances branch
+
+    # Using a DAG's result vs. inspecting its internal structure
+    g = branch["greeting"]                   # Node (sub-DAG reference)
+    assert g.value == ["hello", "dml", "world", "!"]
+
+    h = branch["greeting"].dag               # Dag (named-binding scope; no .value)
+    assert h["a"].value == "hello"
+    assert h["c"][0].value == "hello"
+
+    del repo.refs.heads["exp"]               # or old_tip = repo.refs.heads.pop("exp")
+```
+
+### Authoring rules
+
+- `dag["a"] = value` puts `value` (or binds an existing `Node` without
+  duplicating it) under binding name `"a"`. Reassigning `dag["a"] = other`
+  updates the final exported binding `"a"` while earlier immutable nodes remain
+  intact and keep full provenance.
+- `dag.put(value)` creates an anonymous `Node`.
+- `dag.commit(result)` seals the DAG with `result` as its root, builds a
+  1-parent child commit whose Tree preserves all other DAG entries on `branch`,
+  and advances `branch` atomically under a stale-head check.
+- Exiting `with branch.dag(...)` without calling `dag.commit(...)` is a silent
+  abort (no repository mutation).
+- Collections containing `Node`s (e.g. `[dag["a"], "dml", b]`) and element
+  access / unpacking (`dag["c"][i]`, `*dag["c"]`, comprehensions) preserve
+  per-member provenance via synchronous built-in operations.
+
+### `Node` vs. `Dag` and cross-branch composition
+
+- **`Node`** represents a value-bearing graph element:
+  - `.value` decodes to a fresh Python value.
+  - Indexing (`node[i]`, `node[key]`) and iteration (`*node`, comprehensions)
+    operate on the value and yield child `Node`s with provenance.
+  - `.dag` returns the underlying `Dag` for sub-DAG nodes (`None` for plain
+    literal nodes).
+- **`Dag`** represents internal graph structure (`Mapping[str, Node]` over
+  named bindings):
+  - `h["a"]` looks up named binding `"a"`; `list(h)` lists binding names.
+  - `h.value` is absent (raises `AttributeError`), preventing ambiguity when a
+    DAG's root value is a `MAP`.
+- Cross-branch inputs (`x = repo.refs.heads["other"]["greeting"]`) are valid
+  inside another branch's DAG: `NODE_SUBDAG` preserves complete computational
+  provenance and GC reachability while keeping commit history linear.
+
+## Datums and Python types
+
+### Scalar and collection mapping
+
+Exact types with no silent scalar coercion:
+
+| Python input | DML datum kind | `.value` return type | Notes |
+| --- | --- | --- | --- |
+| `None` | `NULL` | `None` | |
+| `bool` | `BOOL` | `bool` | Not accepted as `I64` |
+| `int` | `I64` | `int` | Signed 64-bit range |
+| `float` | `F64` | `float` | `-0.0 -> 0.0`, canonical NaN |
+| `bytes` | `BYTES` | `bytes` | |
+| `str` | `STRING` | `str` | NFC-canonicalized UTF-8 |
+| `dml.Uri(...)` | `URI` | `dml.Uri` | Standalone type (not a `str` subclass); auto-canonicalizes on construction |
+| `list`, `tuple` | `LIST` | `list` | Fresh copy per `.value` read |
+| `set`, `frozenset` | `SET` | `set` | Fresh copy per `.value` read |
+| `dict` | `MAP` | `dict` | Fresh copy per `.value` read |
+
+### Collection edge cases and `Node` identity
+
+- **Duplicate canonical keys/members:** Rejected on write (matching the C core),
+  including NFC-equivalent strings or distinct `Node`s holding the same datum
+  ID.
+- **Python equality/hashability mismatches:** DML treats `BOOL(True)`,
+  `I64(1)`, and `F64(1.0)` as distinct datums and allows `LIST`/`SET`/`MAP`
+  values inside `SET`s or as `MAP` keys.
+  - `.value` raises loudly rather than silently dropping colliding or unhashable
+    entries.
+  - `Node`-level iteration (`iter(node)`, `node.items()`) provides lossless
+    access to every valid DML `SET`/`MAP`.
+  - Explicit `dml.Map(...)` and `dml.Set(...)` constructors support authoring
+    collections with unhashable or Python-colliding keys/members.
+- **`Node` equality and hashing:** `Node` never equals a raw Python value
+  (`node.value == ...`). `Node` is hashable so set and dict literals containing
+  nodes (`{dag["a"], b}`, `{dag["a"]: 1}`) work directly.
+
+## Remotes and sync
+
+### Informative sketch
+
+```python
+with dml.open("./repo") as repo:
+    # Named remote definitions (no silent overwrite; runtime/credential options stay external)
+    repo.remotes["origin"] = dml.SshRemote(host="dml-peer")
+    origin = repo.remotes["origin"]
+
+    # Lazy remote-ref handles mirror local repo.refs (no network IO until called)
+    repo.remotes.fetch()                                           # fetch all remotes
+    origin.fetch()                                                 # fetch all heads & tags from origin
+    origin.refs.heads["main"].fetch(commit=None)                   # optional exact commit= pin
+    origin.refs.tags["v0"].fetch(commit=None)                      # lands in repo.refs.remotes["origin"].tags["v0"]
+
+    # Adopt fetched remote tag or head offline after inspection
+    repo.refs.tags["v0"] = repo.refs.remotes["origin"].tags["v0"]
+    repo.refs.heads["main"].merge(repo.refs.remotes["origin"].heads["main"], ff_only=True)
+
+    # Pull = fetch + guarded merge into local Head (ff_only=True by default)
+    origin.pull(repo.refs.heads["main"])
+
+    # Push head (guarded by local tracking ref) or tag (requires absent on remote)
+    origin.push(repo.refs.heads["main"])
+    origin.push(repo.refs.tags["v0"])
+
+    # Guarded remote head deletion (uses local tracking ref as expected guard)
+    del origin.refs.heads["old"]
+```
+
+### Sync rules
+
+- **Named remotes (`repo.remotes`):** Typed target descriptors
+  (`FilesystemRemote`, `SshRemote`, `S3Remote`, `PluginRemote`) validated by
+  `daggerml.remotes`. Credentials and runtime options (`timeout`, `ssh_config`,
+  `manifest_cache`, `piece_budget`, `runtime_options`) stay strictly external
+  (call kwargs or in-memory `origin.with_options(...)`). Removing or retargeting
+  requires explicit tracking-ref pruning.
+- **Push guards & tracking advancement:** `origin.push(head)` uses local
+  `repo.refs.remotes["origin"].heads[name]` (or absent) as its sole `expected`
+  guard—no manual `expected=` override is exposed in porcelain. On confirmed
+  acknowledgment (never on `outcome_unknown`), the local tracking ref advances
+  to the pushed commit. Tag pushes always require the remote tag to be absent.
+- **Tracking-first fetch:** Fetching heads or tags updates only
+  `repo.refs.remotes[remote].heads[name]` or
+  `repo.refs.remotes[remote].tags[name]`—never local `repo.refs.heads` or
+  `repo.refs.tags`. Local adoption happens offline afterward.
+- **Pull:** `origin.pull(head, *, ff_only=True)` fetches the remote head into
+  tracking and applies it to `head` (fast-forward only by default; on
+  divergence, leaves tracking updated so the caller explicitly merges).
+- **Resumable state & `outcome_unknown`:** By default, `push`/`fetch` uses an
+  auto-generated `operation_id` and a temporary state directory that is removed
+  on definite success or definite pre-mutation failure. On `OutcomeUnknownError`
+  (or `PausedError`), the state directory is preserved and exposed via
+  `err.operation` (`.state_path`, `.lookup()`, `.resume()`). Callers needing
+  explicit cross-process state can still pass `state=` or use
+  `origin.prepare(...)` and `dml.SyncOperation.load(state)`.
+
+## Implementation prerequisites and open areas
+
+### Core and runtime additions needed for full sketch coverage
+
+- **C core:**
+  - `refs/tags/<name>` namespace (create, get, list, expected-delete; GC roots,
+    integrity, stats, transfer).
+  - Remote tag tracking namespace alongside remote head tracking, plus remote
+    tag push/fetch protocol support.
+  - Guarded local tracking-ref advance for an already-local commit (so
+    confirmed `push` can atomically advance local tracking state).
+- **Built-in operations:**
+  - Synchronous built-in collection constructors (`list`, `set`, general `map`
+    with non-string keys) and relaxed/unbounded collection limits beyond
+    `daggerml.builtin`'s current prototype caps.
+
+### Deferred to subsequent design spikes
+
+- `func` authoring, composition, closures, reuse/selections, versioning, and
+  execution adapters.
+- Repository maintenance, history navigation, and errors (`log`, `gc`, `check`,
+  `stats`, `compact`, read-only open, exception hierarchy).
+- Node/DAG provenance inspection API.
