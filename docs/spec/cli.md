@@ -465,7 +465,7 @@ strings):
 | version | `{"library":<string>,"package":<string>}` |
 | init | `{"path":<absolute string>,"schema":<integer>}` |
 | schema | `{"schema":<integer>}` |
-| stats | object of the 23 [native statistics fields](repository.md#repository-statistics), each an integer |
+| stats | object of the 24 [native statistics fields](repository.md#repository-statistics), each an integer |
 | compact | `{"path":<absolute destination string>}` |
 | check | `{"report":<nine-counter object>}`; with flag also `"unreachable":[{"type":<type>,"id":<ID>},...]` |
 | gc (local) | `{"removed":<integer>}` |

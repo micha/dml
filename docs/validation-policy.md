@@ -12,8 +12,8 @@ Run `scripts/check.sh --quint` on the final relevant sources. CI runs this gate
 on Linux, macOS, and Windows and retains Meson logs. A separate, parallel
 Packaging job on the same four runners builds and checks installed wheels; see
 [installed wheel packaging](../tests/README.md#installed-wheel-packaging). The Quint
-gate covers ref creation,
-atomic snapshot publication and rollback, caller-side conditional publication,
+gate covers head and create-only local tag refs, tag-only full-closure retention,
+guarded release and damaged-root rejection, atomic snapshot publication and rollback, caller-side conditional publication,
 native record-stream transfer and the staged result round trip, read-only integrity and
 reachability checks, explicit transactional garbage collection, transaction-scoped
 statistics and validated local compact copies. It also runs

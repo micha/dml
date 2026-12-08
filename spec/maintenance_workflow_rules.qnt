@@ -12,9 +12,9 @@ module maintenance_workflow_rules {
   pure val statKeys = List("branch_pages", "commits", "dags", "datums", "depth", "entries", "heads",
     "last_page_number", "last_txn_id", "leaf_pages", "map_size", "max_readers", "named_remotes",
     "nodes", "num_readers", "overflow_pages", "page_size", "push_receipts", "schema",
-    "snapshot_txn_id", "tracking", "trees", "unknown_malformed")
+    "snapshot_txn_id", "tags", "tracking", "trees", "unknown_malformed")
   pure val families = Set("schema", "datums", "nodes", "dags", "trees", "commits", "heads",
-    "tracking", "named_remotes", "push_receipts", "unknown_malformed")
+    "tags", "tracking", "named_remotes", "push_receipts", "unknown_malformed")
   pure val labels = List("check-source", "stats-json", "stats-text", "stats-small-map", "compact-new", "compact-empty",
     "stats-clone", "check-clone", "compact-occupied", "compact-file", "compact-self", "compact-source-alias", "compact-sidecar", "compact-sidecar-child",
     "compact-usage", "stats-usage", "missing-stats", "missing-compact", "stats-damaged", "compact-damaged",
@@ -67,7 +67,7 @@ module maintenance_workflow_rules {
       else if (s.get("entries") != families.fold(0, (out, family) => out + s.get(family))) "wrong_stats_total"
       else if (s.get("schema") != 1 or s.get("datums") != datums or s.get("nodes") != objectCount or
           s.get("dags") != objectCount or s.get("trees") != objectCount or s.get("commits") != objectCount or
-          s.get("heads") != objectCount or s.get("tracking") != (if (released) 0 else 1) or s.get("named_remotes") != 1 or
+          s.get("heads") != objectCount or s.get("tags") != 0 or s.get("tracking") != (if (released) 0 else 1) or s.get("named_remotes") != 1 or
           s.get("push_receipts") != (if (damaged) 0 else 1) or s.get("unknown_malformed") != (if (damaged) 1 else 0)) "wrong_key_counts"
       else if (not(damaged) and not(released) and s.get("overflow_pages") <= 0) "missing_large_payload"
       else if (released and s.get("overflow_pages") != 0) "collected_payload_retained"
@@ -127,7 +127,7 @@ module maintenance_workflow_rules {
 
   pure val sample: Attempt = { label: "stats-json", code: 0, status: "", resultType: "dict", errorClass: "",
     errorTypes: List(), stdoutBytes: 0, keys: statKeys, types: statKeys.mapList(_ => "int"),
-    numbers: List(0, 1, 1, 2, 1, 11, 1, 1000, 3, 1, 67108864, 126, 1, 1, 1, 515, 4096, 1, 1, 3, 1, 1, 0),
+    numbers: List(0, 1, 1, 2, 1, 11, 1, 1000, 3, 1, 67108864, 126, 1, 1, 1, 515, 4096, 1, 1, 3, 0, 1, 1, 0),
     pathOutput: "", canonical: true, sourceBefore: "raw", sourceAfter: "raw", bytesBefore: "bytes", bytesAfter: "bytes",
     sidecarBefore: "external", sidecarAfter: "external", destinationBefore: "", destinationAfter: "",
     cloneInventory: "", destinationFiles: List(), sourceSize: 3000000, cloneSize: 0 }

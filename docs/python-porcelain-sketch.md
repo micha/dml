@@ -5,8 +5,11 @@ foundations, snapshot inspection, DAG authoring, exact datum input, mixed-Node
 collections, lossless collection/index provenance and guarded local merge. See
 [Python APIs](spec/python.md#local-python-porcelain) for the implemented contract
 and the [cumulative milestone handoff](python-porcelain-spike1-progress.md) for
-scope, acceptance audit and evidence. Tags/remote porcelain and execution or
-maintenance porcelain below remain deferred Spike 2/3 targets.
+scope, acceptance audit and evidence. Spike 2 M1 adds native local tags and
+`repo.refs.tags`; its [cumulative handoff](python-porcelain-spike2-progress.md)
+records the six-milestone roadmap and current evidence. Remote/tracking porcelain
+and tag transport remain later Spike 2 targets; execution and maintenance
+porcelain remain Spike 3 targets.
 
 ## Authority boundary
 
@@ -99,7 +102,9 @@ meta/remotes/<name>               -> repo.remotes[name]                    # Rem
   CAS, bounded iterative genuine-LCA traversal and three-way Tree merging. It
   fails closed on conflicting edits, unrelated histories and multiple LCAs;
   the [owning merge contract](spec/python.md#guarded-local-merge) defines details
-  and limits. Tag and remote operations in this section remain target sketches.
+  and limits. Local tag creation/deletion is implemented; remote operations remain
+  target sketches. Returned tag snapshots retain an explicit
+  [tag origin](spec/python.md#tag-snapshot-origin), never inferred from their ID.
 
 ## Authoring and reading DAGs
 
@@ -264,8 +269,8 @@ with dml.open("./repo") as repo:
 ### Core and runtime additions needed for full sketch coverage
 
 - **C core:**
-  - `refs/tags/<name>` namespace (create, get, list, expected-delete; GC roots,
-    integrity, stats, transfer).
+  - Local tags are implemented; see [local tags](spec/repository.md#local-tags)
+    for create-only refs, retention, accounting and the commit-ID transfer boundary.
   - Remote tag tracking namespace alongside remote head tracking, plus remote
     tag push/fetch protocol support.
   - Guarded local tracking-ref advance for an already-local commit (so

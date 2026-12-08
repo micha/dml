@@ -31,7 +31,10 @@ There is no native whole-closure exporter. Callers select a source snapshot,
 traverse dependencies, and assemble complete DMLL streams from individual
 [record exports](#native-incremental-inventory-and-receipt-isolation). DMLB and
 its buffer-based import/export APIs and the former M1 whole-stream exporters
-are removed, not compatibility interfaces.
+are removed, not compatibility interfaces. A caller can select a local tag's
+observed commit ID through `dml_txn_tag_get()` and export its typed closure by
+that ID. Tag names are not included in DMLL, and import/staging/publication APIs
+do not create or select tags; their existing head/tracking contracts are unchanged.
 
 ### Atomic staging
 

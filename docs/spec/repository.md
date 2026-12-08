@@ -28,6 +28,7 @@ A repository is an LMDB environment using its main database, with:
 - `objects/nodes/<id>`, `objects/dags/<id>`, `objects/trees/<id>` and
   `objects/commits/<id>`: the corresponding immutable records.
 - `refs/heads/<name>`: mutable raw 16-byte commit target IDs for local heads.
+- `refs/tags/<name>`: create-only raw 16-byte commit target IDs for [local tags](#local-tags).
 - `refs/remotes/<remote>/<name>`: mutable raw 16-byte commit target IDs for
   [tracking refs](#tracking-refs).
 
@@ -46,10 +47,10 @@ NUL. Ref values are not record envelopes and do not have content identities.
 - Errors may leave newly created filesystem artifacts; initialization is not an
   atomic filesystem-directory operation.
 
-An older library can open a schema-1 repository containing tracking refs,
-push receipts or named remote definitions it does not recognize, but treats those
-rows as unknown keys and refuses garbage collection. Do not downgrade after using
-these features.
+An older library can open a schema-1 repository containing local tags, tracking
+refs, push receipts or named remote definitions it does not recognize, but treats
+those rows as unknown keys and refuses garbage collection and validated
+compaction. Do not downgrade after using these features.
 
 The default map size is 64 MiB. A nonzero configured size below 1 MiB is rejected.
 The API exposes no automatic map-growth operation. On Windows, opening a normal
@@ -81,7 +82,7 @@ The fields have two deliberately separate observation scopes:
 | --- | --- |
 | `page_size`, `depth`, `branch_pages`, `leaf_pages`, `overflow_pages`, `entries` | Main-database page/tree statistics in the caller's transaction snapshot. Page counts exclude LMDB's free-list database and metadata pages. |
 | `snapshot_txn_id` | Caller transaction's LMDB ID. A writer's proposed ID is not evidence of a committed transaction and may be reused after abort. |
-| `schema`, `datums`, `nodes`, `dags`, `trees`, `commits`, `heads`, `tracking`, `named_remotes`, `push_receipts`, `unknown_malformed` | Counts of the key shapes below, in that same transaction. They sum to `entries`. |
+| `schema`, `datums`, `nodes`, `dags`, `trees`, `commits`, `heads`, `tags`, `tracking`, `named_remotes`, `push_receipts`, `unknown_malformed` | Counts of the key shapes below, in that same transaction. They sum to `entries`. |
 | `map_size` | Live environment's configured mapping capacity in bytes, not file length or allocated filesystem blocks. |
 | `last_page_number`, `last_txn_id` | Live environment's latest committed page high-water and transaction ID, observed separately from the caller's snapshot. |
 | `max_readers`, `num_readers` | Environment reader-slot limit and LMDB reader-slot high-water count; `num_readers` is **not** the current number of active transactions. |
@@ -95,7 +96,7 @@ No OS-specific allocation or sparse-file estimate is reported.
 
 Family classification checks **keys only**: the exact `meta/schema` key;
 canonical object prefixes plus exactly 32 lowercase hexadecimal ID bytes;
-valid head, tracking, named-remote and push-receipt names in their respective
+valid head, tag, tracking, named-remote and push-receipt names in their respective
 namespaces. Every other key belongs to `unknown_malformed`. A correctly shaped
 key with a corrupt value still counts in its family. Missing schema gives a zero
 schema-key count if the handle was opened before the damage. These observations
@@ -419,6 +420,35 @@ A storage transaction can publish an entire snapshot and its ref target atomical
 Moving or deleting a ref does not change historical object bytes or IDs. Update does
 not impose ancestry/fast-forward policy or compare-and-swap semantics.
 
+### Local tags
+
+`dml_txn_tag_create/get/list/delete_expected()` address only `refs/tags/<name>`;
+head and tracking operations never select tags. The shared ASCII name profile
+applies, and equal names in different namespaces are independent.
+
+- Create requires a writable, nonpoisoned transaction, validates the target commit
+  and its direct tree/parent references, and rejects any existing tag with
+  `invalid_state`, even at the same ID. Targets inserted earlier in the transaction
+  are permitted. Target validation precedes the existence check, as for heads.
+- Get accepts a read or write transaction, copies the ID only on success, and
+  validates the target commit and direct references. Absence of the tag or target
+  is `not_found`; wrong-width values are `integrity_error`. Read failures do not
+  poison writes. Output is unchanged on failure.
+- List uses the [ref enumeration](#ref-enumeration) contract and `dml_ref_visitor`;
+  it visits only local tags and does not validate target objects.
+- Expected-delete compares a non-null expected raw ID and removes only that row
+  atomically in the write transaction. Absence is `not_found`, malformed width is
+  `integrity_error`, and mismatch is `invalid_state`. It can release a correctly
+  sized dangling tag without reading its target. Every create/delete failure
+  poisons a writable transaction, rolling back the complete batch on commit.
+
+There is no tag update or implicit tag authoring operation. Explicit deletion
+followed by creation can reuse a name, including in one atomic transaction; guards
+compare IDs, not generations, and do not detect ABA. Tags retain the same full
+history/object closure as heads. They are not additional immutable object records
+or transfer payloads. [Commit transfer](transfer.md#repository-behavior) can select
+the observed commit ID without transporting or publishing its tag name.
+
 ### Tracking refs
 
 A tracking ref records a locally fetched tip for a `(remote, name)` pair. Both
@@ -442,10 +472,11 @@ to advance a local head without changing the tracking ref.
 
 ### Ref enumeration
 
-`dml_txn_ref_list()` visits local heads. `dml_txn_tracking_ref_list()` visits all
-tracking refs, or only one remote when given a non-null, valid remote-name filter.
-The filter selects the exact namespace: `origin` does not include `origin2`.
-Both operations accept read or write transactions, see earlier uncommitted changes
+`dml_txn_ref_list()` visits local heads; `dml_txn_tag_list()` visits local tags.
+`dml_txn_tracking_ref_list()` visits all tracking refs, or only one remote when
+given a non-null, valid remote-name filter. The filter selects the exact namespace:
+`origin` does not include `origin2`.
+All three operations accept read or write transactions, see earlier uncommitted changes
 in that transaction, and MUST NOT write or end it. They scan their selected key
 prefix in lexicographic storage-key order; unsupported database flags are rejected
 with `integrity_error`.
@@ -464,8 +495,8 @@ including visitor or filter failures, MUST NOT poison a write transaction.
 
 ### Retention roots
 
-Every ref is a retention root, including local heads, staging refs, provenance
-pins, and tracking refs. Each retains its target commit and the full transitive
+Every ref is a retention root, including local heads, local tags, staging refs,
+provenance pins, and tracking refs. Each retains its target commit and the full transitive
 closure of its stored object references, including all parents. An object still
 reachable through another ref remains retained after release. An imported commit
 ID in the caller's memory is not a ref and does not itself retain any objects.
