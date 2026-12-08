@@ -254,7 +254,7 @@ class PorcelainDatumsTests(unittest.TestCase):
         shared = ["same"]
         self.assertEqual(self.put([shared, shared]).value, [["same"], ["same"]])
 
-    def test_mixed_node_collections_reject_without_flattening(self):
+    def test_mixed_node_collections_stage_without_flattening_or_writing(self):
         committed = self.put("committed")
         before = self.stats()
         with self.head.dag("mixed") as dag:
@@ -263,8 +263,10 @@ class PorcelainDatumsTests(unittest.TestCase):
                 for value in ([node], {node}, {"value": node}, {node: 1},
                               dml.Set([node]), dml.Map([(node, 1)]),
                               [dml.Map([("nested", [node])])]):
-                    with self.subTest(input_type=type(value).__name__), self.assertRaises(dml.InvalidArgumentError):
-                        dag.put(value)
+                    with self.subTest(input_type=type(value).__name__):
+                        mixed = dag.put(value)
+                        self.assertIsNotNone(mixed._op)
+                        self.assertIsNone(mixed.dag)
             self.assertEqual(staged.value, "staged")
         self.assertEqual(self.stats(), before)
 

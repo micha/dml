@@ -223,7 +223,7 @@ class AuthoringTests(unittest.TestCase):
             with self.assertRaises(dml.InvalidStateError):
                 _ = node.value
 
-    def test_freeze_immediate_validation_and_mixed_node_boundary(self):
+    def test_freeze_immediate_validation_and_mixed_node_staging(self):
         with self.head.dag("literal") as dag:
             value = {"a": [1]}
             node = dag.put(value)
@@ -233,8 +233,8 @@ class AuthoringTests(unittest.TestCase):
             fresh["a"].append(3)
             self.assertEqual(node.value, {"a": [1]})
             for mixed in ([node], {"a": [node]}, dml.Set([node]), dml.Map([(node, 1)])):
-                with self.assertRaises(dml.InvalidArgumentError):
-                    dag.put(mixed)
+                staged = dag.put(mixed)
+                self.assertIsNotNone(staged._op)
             for name in ("", "bad/name", 1):
                 with self.assertRaises(dml.InvalidArgumentError):
                     dag[name] = 1
@@ -242,8 +242,8 @@ class AuthoringTests(unittest.TestCase):
                 dag["missing"]
             dag.commit(node)
         self.assertEqual(self.head["literal"].value, {"a": [1]})
-        self.assertFalse(hasattr(node, "__iter__"))
-        self.assertFalse(hasattr(node, "items"))
+        self.assertEqual([key.value for key in node], ["a"])
+        self.assertEqual([(key.value, value.value) for key, value in node.items()], [("a", [1])])
         self.assertFalse(hasattr(self.head, "merge"))
 
     def test_closed_repository_guards_builder_and_staged_nodes(self):

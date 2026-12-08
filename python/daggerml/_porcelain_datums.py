@@ -172,11 +172,12 @@ def _collection(kind, members):
 
 
 def _encode(value):
-    """Freeze exact Python datum types, rejecting cycles and nested Nodes.
+    """Freeze exact literal types without a repository or storage transaction."""
+    return _freeze(value, _scalar, _collection)
 
-    No repository or transaction is needed. Canonical duplicates are rejected
-    immediately, including inside unordered or deeply nested collections.
-    """
+
+def _freeze(value, scalar, collection):
+    """Iterative exact-type traversal shared by literal and Node-aware staging."""
     kinds = {
         list: core.DATUM_LIST, tuple: core.DATUM_LIST,
         set: core.DATUM_SET, frozenset: core.DATUM_SET, Set: core.DATUM_SET,
@@ -192,14 +193,14 @@ def _encode(value):
             if count:
                 del values[-count:]
             members = tuple(zip(children[::2], children[1::2])) if kind == core.DATUM_MAP else children
-            datum = _collection(kind, members)
+            datum = collection(kind, members)
             cache[identity] = datum
             active.remove(identity)
             values.append(datum)
             continue
         kind = kinds.get(type(current))
         if kind is None:
-            values.append(_scalar(current))
+            values.append(scalar(current))
             continue
         if identity in cache:
             values.append(cache[identity])
@@ -261,7 +262,7 @@ def _read_datum(tx, identifier):
                 members = tuple((cache[key], cache[value]) for key, value in ids)
             else:
                 members = tuple(cache[item] for item in ids)
-            cache[current] = _Datum(kind, None, members)
+            cache[current] = _collection(kind, members)
             continue
         if current in active:
             raise IntegrityError("cycle in datum collection graph")
@@ -274,7 +275,7 @@ def _read_datum(tx, identifier):
             pending.append((current, True))
             pending.extend((item, False) for item in reversed(children))
         else:
-            cache[current] = _Datum(kind, packed)
+            cache[current] = _Datum(kind, packed, key=_Key(kind, packed))
     return cache[identifier]
 
 
