@@ -22,7 +22,7 @@ that records fixed calls through this binding.
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
 `DagBuilder`, `Node`, `Uri`, `Map`, `Set` and the error classes below. These
 stdlib-only helpers provide repository/ref administration, DAG authoring,
-provenance-preserving collections, guarded local merging and snapshot inspection. They compose the
+provenance-preserving collections, immutable local tags, guarded local merging and snapshot inspection. They compose the
 native API without changing native records, CLI initialization, `builtin`,
 `calls` or `remotes`. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
@@ -43,9 +43,19 @@ native API without changing native records, CLI initialization, `builtin`,
   expected-delete atomically; `pop` returns the deleted `Commit` and supports
   the usual missing-key default. Missing keys raise `NotFoundError`, also a
   `KeyError`, so mapping `get` and membership work normally.
+- `repo.refs.tags` is a separate mapping with the same name, create-only assignment,
+  missing-key/default and atomic `del`/`pop` conventions as heads. Assignment
+  accepts a same-Repository `Head` or `Commit`; lookup and `pop` return an immutable
+  `Commit`, not a `Head`. There is no hidden tag authoring or overwrite operation.
+  [Native local tags](repository.md#local-tags) retain complete history and objects.
+  For both ref mappings, defaults and membership follow native `NotFoundError`,
+  including a missing selected target, not merely raw-row absence. They are not
+  integrity inspection or repair: `pop(name, default)` leaves such a dangling row
+  untouched. Use native raw enumeration/expected-delete for explicit repair.
 - `Commit` is an immutable `Mapping[str, Node]` over a Tree. Its `id` is exactly
   16-byte `bytes`; `parents` is an ordered tuple of `Commit`s. It has no `dag`
-  method. Commit equality compares repository identity and commit ID.
+  method. Commit equality and hashing compare repository identity and commit ID,
+  not the optional tag origin described below.
 - `Head` delegates snapshot reads and exposes `name`, `id`, `parents`, `commit`,
   `dag(name)`, DAG-entry deletion, `merge(other, *, ff_only=False)` and `delete()`.
   A lookup does not refresh existing handles. Successful authoring, DAG-entry
@@ -53,6 +63,24 @@ native API without changing native records, CLI initialization, `builtin`,
   `head.delete()` compares the stored ref with the handle's observed ID in the
   same write transaction; a moved or deleted branch raises `ConflictError`.
   This is a value-based guard, not a generation/ABA guard.
+
+### Tag snapshot origin
+
+`Commit.tag_name` is read-only: the observed local tag name (`str`) for
+`repo.refs.tags[name]` and `repo.refs.tags.pop(name)`, otherwise `None`. It is
+copied from the selected name, never reverse-inferred from the commit ID. Several
+tags can target the same commit; each returned wrapper retains its own origin
+even though those snapshots compare equal and have equal hashes. Do not deduplicate
+wrappers by commit equality when retaining selected tag names.
+
+Origin is observational metadata, not a live ref, object pin or authoring
+capability. Deleting/recreating the tag, advancing a source Head or closing the
+repository does not change a previously returned ID/name. Reads still require
+an open repository and objects still present; detached snapshots can become
+unreadable after GC. Ordinary `Commit(repo, id)`, Head snapshots and parent
+wrappers have `tag_name=None`. Branching or fast-forwarding a Head from a tag
+produces an ordinary Head snapshot without inheriting its origin. This explicit
+identity seam does not install remote push/fetch or tracking porcelain.
 
 ### Literal DAG authoring
 
@@ -316,9 +344,12 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
 | `txn_collect_garbage(txn)` | Number of objects removed by [collection](repository.md#explicit-garbage-collection) in the caller's write transaction. The caller still needs to commit. |
-| `txn_stats(txn)` | Owned `dict[str, int]` containing exactly the 23 [repository statistics fields](repository.md#repository-statistics). Accepts a live read or write transaction, including uncommitted writes; does not end, mutate, or poison it. Key counts do not validate values or graph integrity. |
+| `txn_stats(txn)` | Owned `dict[str, int]` containing exactly the 24 [repository statistics fields](repository.md#repository-statistics). Accepts a live read or write transaction, including uncommitted writes; does not end, mutate, or poison it. Key counts do not validate values or graph integrity. |
 | `txn_check_integrity(txn[, include_unreachable])` | [Integrity findings](#integrity-results) in a live read transaction; omitted `include_unreachable` defaults to `False` and otherwise MUST be a `bool`. |
 | `txn_ref_create(txn, name, target)`, `txn_ref_update(txn, name, target)`, `txn_ref_delete_expected(txn, name, expected)` | Mutate a ref under the [C ref contract](repository.md#refs). |
+| `txn_tag_create(txn, name, target)`, `txn_tag_delete_expected(txn, name, expected)` | Create-only local tag or guarded raw-ID deletion under the [local tag contract](repository.md#local-tags). |
+| `txn_tag_get(txn, name)` | Local tag commit ID, with target validation. |
+| `txn_tag_list(txn)` | Owned list of `(name, target_id)` tuples for local tags only, in repository key order. |
 | `txn_ref_get(txn, name)` | Local head commit ID. |
 | `txn_ref_list(txn)` | List of `(name, target_id)` tuples in repository key order. |
 | `txn_tracking_ref_get(txn, remote, name)` | Local [tracking tip](repository.md#tracking-refs) commit ID. |

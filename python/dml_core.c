@@ -281,7 +281,7 @@ static PyObject *txn_stats(PyObject *self, PyObject *owner) {
   ADD_STAT(snapshot_txn_id); ADD_STAT(last_page_number); ADD_STAT(last_txn_id);
   ADD_STAT(max_readers); ADD_STAT(num_readers); ADD_STAT(schema);
   ADD_STAT(datums); ADD_STAT(nodes); ADD_STAT(dags); ADD_STAT(trees); ADD_STAT(commits);
-  ADD_STAT(heads); ADD_STAT(tracking); ADD_STAT(named_remotes); ADD_STAT(push_receipts);
+  ADD_STAT(heads); ADD_STAT(tags); ADD_STAT(tracking); ADD_STAT(named_remotes); ADD_STAT(push_receipts);
   ADD_STAT(unknown_malformed);
 #undef ADD_STAT
   return result;
@@ -627,6 +627,14 @@ static PyObject *txn_ref_delete_expected(PyObject *self, PyObject *args) {
   return ref_write(self, args, dml_txn_ref_delete_expected);
 }
 
+static PyObject *txn_tag_create(PyObject *self, PyObject *args) {
+  return ref_write(self, args, dml_txn_tag_create);
+}
+
+static PyObject *txn_tag_delete_expected(PyObject *self, PyObject *args) {
+  return ref_write(self, args, dml_txn_tag_delete_expected);
+}
+
 static PyObject *txn_ref_get(PyObject *self, PyObject *args) {
   PyObject *capsule, *name_obj;
   if (!PyArg_ParseTuple(args, "OO", &capsule, &name_obj)) return NULL;
@@ -636,6 +644,18 @@ static PyObject *txn_ref_get(PyObject *self, PyObject *args) {
   dml_object_id id;
   dml_error error = {0};
   dml_status status = dml_txn_ref_get(handle->txn, name, &id, &error);
+  return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
+}
+
+static PyObject *txn_tag_get(PyObject *self, PyObject *args) {
+  PyObject *capsule, *name_obj;
+  if (!PyArg_ParseTuple(args, "OO:txn_tag_get", &capsule, &name_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes name;
+  if (handle == NULL || !read_bytes(name_obj, &name)) return NULL;
+  dml_object_id id;
+  dml_error error = {0};
+  dml_status status = dml_txn_tag_get(handle->txn, name, &id, &error);
   return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
 }
 
@@ -696,6 +716,18 @@ static PyObject *txn_ref_list(PyObject *self, PyObject *capsule) {
   if (rows == NULL) return NULL;
   dml_error error = {0};
   dml_status status = dml_txn_ref_list(handle->txn, append_ref, rows, &error);
+  if (status == DML_OK) return rows;
+  Py_DECREF(rows);
+  return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
+}
+
+static PyObject *txn_tag_list(PyObject *self, PyObject *capsule) {
+  txn_handle *handle = get_txn(capsule);
+  if (handle == NULL) return NULL;
+  PyObject *rows = PyList_New(0);
+  if (rows == NULL) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_tag_list(handle->txn, append_ref, rows, &error);
   if (status == DML_OK) return rows;
   Py_DECREF(rows);
   return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
@@ -1211,6 +1243,10 @@ static PyMethodDef methods[] = {
   {"txn_put_datum", txn_put_datum, METH_VARARGS, NULL},
   {"txn_put_object", txn_put_object, METH_VARARGS, NULL},
   {"txn_get_object", txn_get_object, METH_VARARGS, NULL},
+  {"txn_tag_create", txn_tag_create, METH_VARARGS, NULL},
+  {"txn_tag_get", txn_tag_get, METH_VARARGS, NULL},
+  {"txn_tag_list", txn_tag_list, METH_O, NULL},
+  {"txn_tag_delete_expected", txn_tag_delete_expected, METH_VARARGS, NULL},
   {"txn_ref_create", txn_ref_create, METH_VARARGS, NULL},
   {"txn_ref_update", txn_ref_update, METH_VARARGS, NULL},
   {"txn_ref_get", txn_ref_get, METH_VARARGS, NULL},

@@ -39,9 +39,9 @@ and insufficient history coverage fail the suite.
 ## Local Python porcelain
 
 `test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring`,
-`test_porcelain_datums`, `test_porcelain_collections` and `test_porcelain_merge`
-run stdlib unittest suites through Meson against the public native module. They cover M1 repository/ref
-foundations and read-only native-authored snapshots, M2 literal authoring,
+`test_porcelain_datums`, `test_porcelain_collections`, `test_porcelain_merge`
+and `test_porcelain_tags` run stdlib unittest suites through Meson against the
+public native module. Spike 1 suites cover M1 repository/ref foundations and read-only native-authored snapshots, M2 literal authoring,
 short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
 identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
 lossless traversal, exact native profile recognition and deleted-source retention
@@ -60,8 +60,10 @@ interleavings do not establish exhaustive concurrency coverage.
 [`porcelain_collections_smoke.py`](porcelain_collections_smoke.py) and
 [`porcelain_spike1_smoke.py`](porcelain_spike1_smoke.py) exercise the
 [implemented contract](../docs/spec/python.md#local-python-porcelain).
-Packaging repeats all six suites and four smokes in its isolated core-only
-installed-wheel environment. The Spike 1 smoke runs the complete original
+Packaging repeats all seven suites and five smokes (including the
+[M1 local tags smoke](porcelain_tags_smoke.py)) in its isolated core-only
+installed-wheel environment, plus the one-call public binding replay. The Spike 1
+smoke runs the complete original
 [handoff acceptance snippet](../docs/python-porcelain-spike1-handoff.md#target-acceptance-snippet-informative),
 including composition, ordered two-parent merge, branch deletion and reopen.
 
@@ -84,6 +86,49 @@ quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badTreeOverwrite
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=badAllCommonAreLowest
+```
+
+### Spike 2 M1 local tags
+
+`test_porcelain_tags` covers independent head/tag names, canonical mapping order,
+create-only assignment, atomic read/expected-delete `pop`, defaults/input/native
+errors, immutable named snapshots, same-ID aliases, head adoption without origin
+leakage, close/GC lifetime and tag-only full history/object retention. Its test-only
+injected delete failure checks mapping rollback; native faults and core replay
+remain separate. `porcelain_tags_smoke` also checks compact-copy retention through
+an isolated installed wheel. Neither claims full Spike 2 acceptance or tag transport.
+The [public binding histories](../spec/python_binding_histories.qnt) check all four
+tag primitives, exact result types/copied rows, wrong arguments/handles/threads,
+read-only and consumed transactions, and native failures one C call per step.
+
+`native-local-tags` runs [`local_tags.c`](local_tags.c) against a test-only
+instrumented repository copy. It checks tag-only parent/data closure retention,
+namespace isolation, raw malformed/dangling tag roots blocking GC/compaction,
+key-family accounting, read-only/output/visitor boundaries, stale expected deletes,
+real 1-MiB-map exhaustion and injected put/delete/cursor failures. Rollback checks
+include earlier unrelated writes and aborted delete-plus-GC. Validated compaction
+and exact-ID record/closure export-import preserve their existing boundaries; no
+tag name is transported or published. Fault state is not linked into the library.
+`quint-local-tags` replays [one-call histories](../spec/local_tags_histories.qnt)
+through the public core binding; [independent rules](../spec/local_tags_rules.qnt)
+judge native statuses, selected IDs, sorted rows, integrity findings, GC counts
+and committed inventory changes, including rejected batches and release rollback.
+Application mapping/smoke behavior remains in the separate checks above.
+
+The preimplementation [local tag design](../spec/local_tags_design.qnt) checks one
+name, absence/two IDs, an observed guard, explicit commit/abort, an injected write
+fault and prior staged-object rollback. TLC safety completed with **145 generated,
+7 distinct states, depth 2, empty queue**; three deliberately broken controls
+reject overwrite, missing delete guard and partial publication. This is finite
+design evidence, not native replay, crash/ABA, concurrent-reader or liveness proof.
+With Java and Quint on `PATH`, run from a disposable directory:
+
+```sh
+quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safety
+# Each must report an invariant violation, not merely fail to run:
+quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safety --step=badOverwrite
+quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safety --step=badLostGuard
+quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 ```
 
 ## Unified CLI
@@ -121,7 +166,9 @@ check committed versus aborted detached rows, transaction-local counts, active
 transaction rejection, exact cloned inventories and read-only handle behavior.
 The [native maintenance check](repo_maintenance.c) covers engine/fault boundaries.
 The separate [installed C consumer](installed_maintenance.c) uses only public
-installed headers and the archive. After [installing the C library](../README.md#install-and-link-the-c-library),
+installed headers and the archive, including local tag creation/get/list, tag-only
+root accounting, validated-copy/read-only retention and successful guarded release.
+After [installing the C library](../README.md#install-and-link-the-c-library),
 a Unix compiler driver accepting `-pthread` can run it as follows:
 
 ```sh
@@ -326,9 +373,10 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   incremental helpers must import without Boto3. Removed Gen1/Gen2/public
   incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
-- A also runs all six M1–M4 porcelain unittest suites and the foundations,
-  authoring, collections and complete Spike 1 smokes against installed `daggerml`,
-  without importing runtime code from the checkout.
+- A also runs all seven porcelain unittest suites (Spike 1 M1–M4 and Spike 2 M1
+  tags), foundations/authoring/collections/complete Spike 1/local-tags smokes and
+  one-call public binding replay against installed `daggerml`, without importing
+  runtime code from the checkout.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the
   installed executable rejects arguments, bad handshakes and invalid targets,

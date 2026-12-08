@@ -103,7 +103,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_porcelain', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -132,6 +132,16 @@ if get_option('quint_tests')
     args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
            files('spec/ref_histories.qnt', 'spec/ref_rules.qnt'), '--init', 'init', '--init', 'changedInit',
            '--ref-inspection-fixture'] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'quint-local-tags', python,
+    args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
+           files('spec/local_tags_histories.qnt', 'spec/local_tags_rules.qnt'),
+           '--quint-module', files('spec/local_tags_histories.qnt'),
+           '--quint-module', files('spec/python_binding_fixture.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,
@@ -390,6 +400,36 @@ import tempfile
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.argv[1], Path(tmp)], check=True)
 ''', repo_maintenance],
+  )
+
+  tag_fault_header = meson.current_source_dir() / 'tests/local_tags_faults.h'
+  tag_force_header = ['-include', tag_fault_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    tag_force_header = ['/FI' + tag_fault_header]
+  endif
+  local_tags_fault_subject = static_library(
+    'local_tags_fault_subject', 'src/repo.c',
+    include_directories: dml_inc,
+    dependencies: vendor_headers,
+    c_args: ['-Dmdb_put=dml_tag_fault_put', '-Dmdb_del=dml_tag_fault_del',
+             '-Dmdb_cursor_open=dml_tag_fault_cursor_open',
+             '-Dmdb_cursor_get=dml_tag_fault_cursor_get'] + tag_force_header,
+  )
+  local_tags = executable(
+    'local_tags', 'tests/local_tags.c',
+    objects: local_tags_fault_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+  )
+  test(
+    'native-local-tags', python,
+    args: ['-c', '''
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run([sys.argv[1], Path(tmp)], check=True)
+''', local_tags],
   )
 
   repo_check_fault_subject = static_library(

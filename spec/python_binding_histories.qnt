@@ -414,10 +414,48 @@ module python_binding_histories {
     release("txn", "txn"), close("source"),
     check("retained_refs", List("receipts"), receiptRows)))
 
+  pure val tagBoundary = writer("source").concat(putObject("tree", List(), "tree"))
+    .concat(putObject("commit", List("tree"), "root")).concat(List(
+      check("txn_tag_list", List("txn"), emptyRows),
+      check("txn_tag_create", List("py:repo:source", "main", "root"), remoteWrongHandle),
+      check("txn_tag_get", List("py:repo:source", "main", "bad"), remoteWrongHandle),
+      check("txn_tag_list", List("py:repo:source"), remoteWrongHandle),
+      check("txn_tag_delete_expected", List("py:repo:source", "main", "root"), remoteWrongHandle),
+      check("txn_tag_create", List("txn", "py:str:6d61696e", "root"), typeError),
+      check("txn_tag_create", List("txn", "main", "py:short_id:root"), idLength),
+      check("txn_tag_get", List("txn", "py:bytearray:6d61696e", "bad"), typeError),
+      check("txn_tag_delete_expected", List("txn", "main", "py:none"), typeError),
+      check("txn_tag_delete_expected", List("txn", "main", "py:text_id:root"), idLength),
+      check("txn_tag_create", List("py:worker:txn", "main", "root"), workerRejected),
+      check("txn_tag_get", List("py:worker:txn", "main", "bad"), workerRejected),
+      check("txn_tag_list", List("py:worker:txn"), workerRejected),
+      check("txn_tag_delete_expected", List("py:worker:txn", "main", "root"), workerRejected),
+      check("txn_tag_get", List("txn", "missing", "bad"), nativeError("not_found", "")),
+      check("txn_tag_get", List("txn", "bad/name", "bad"), nativeError("invalid_argument", "")),
+      check("txn_tag_create", List("txn", "zeta", "root"), ok),
+      check("txn_tag_create", List("txn", "main", "root"), ok),
+      check("txn_tag_list", List("txn"), heads),
+      check("txn_ref_list", List("txn"), emptyRows), commit,
+      begin("source", "read"),
+      check("txn_tag_get", List("txn", "main", "selected"), { ...bytesResult, value: Saved("root") }),
+      check("txn_tag_list", List("txn"), heads), check("retain_result", List("tags"), ok),
+      check("txn_tag_create", List("txn", "other", "root"), nativeError("invalid_state", "")),
+      check("txn_tag_delete_expected", List("txn", "main", "root"), nativeError("invalid_state", "")),
+      check("txn_abort", List("py:keep:txn"), ok),
+      check("txn_tag_get", List("txn", "main", "bad"), nativeError("invalid_argument", "")),
+      check("txn_tag_list", List("txn"), nativeError("invalid_argument", "")),
+      check("txn_tag_create", List("txn", "other", "root"), nativeError("invalid_state", "")),
+      check("txn_tag_delete_expected", List("txn", "main", "root"), nativeError("invalid_state", "")),
+      release("txn", "txn"), begin("source", "write"),
+      check("txn_tag_delete_expected", List("txn", "main", "root"), ok),
+      check("txn_tag_delete_expected", List("txn", "zeta", "root"), ok), commit,
+      begin("source", "read"), check("txn_tag_list", List("txn"), emptyRows), abort, close("source"),
+      check("retained_refs", List("tags"), heads)))
+
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
-    remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary)
+    remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary, tagBoundary)
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))
   action step = histories' = histories

@@ -122,7 +122,8 @@ if sys.argv[3] == 'core':
             raise RuntimeError(f'removed native API unexpectedly installed: {name}')
     for name in ('repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
                  'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt',
-                 'repo_open_readonly', 'txn_stats', 'repo_compact'):
+                 'repo_open_readonly', 'txn_stats', 'repo_compact', 'txn_tag_create',
+                 'txn_tag_get', 'txn_tag_list', 'txn_tag_delete_expected'):
         if not hasattr(core, name):
             raise RuntimeError(f'current native stream API missing: {name}')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
@@ -193,7 +194,9 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_collections_smoke.py"])
     checks.run("installed-porcelain-spike1", [core_python, "-IB",
                ROOT / "tests/porcelain_spike1_smoke.py"])
-    for suite in ("test_porcelain.py", "test_porcelain_nodes.py",
+    checks.run("installed-porcelain-tags", [core_python, "-IB",
+               ROOT / "tests/porcelain_tags_smoke.py"])
+    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
@@ -212,6 +215,11 @@ def installed_checks(checks, args, wheels):
         require(path.is_file(), f"missing compiled helper {name}: {path}")
     quint = [args.quint]
     extra = ["--quint-script", args.quint_script] if args.quint_script else []
+    checks.run("installed-public-binding", [core_python, "-EB", ROOT / "tests/run_histories.py",
+               *quint, "daggerml.core", helper["lmdb_inventory"],
+               ROOT / "spec/python_binding_histories.qnt", ROOT / "spec/python_binding_rules.qnt",
+               "--python-boundary", "--quint-module", ROOT / "spec/python_binding_fixture.qnt",
+               "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
     checks.run("installed-cli-workflow", [core_python, "-EB", ROOT / "tests/run_cli_workflow.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/cli_workflow_histories.qnt",
                ROOT / "spec/cli_workflow_rules.qnt", "--testrepo-exe", helper["dml-remote-testrepo"],

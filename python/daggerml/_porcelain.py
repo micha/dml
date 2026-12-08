@@ -1,4 +1,4 @@
-"""Local branch porcelain over the unchanged native repository API."""
+"""Local branch and tag porcelain over the native repository API."""
 
 from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
@@ -190,10 +190,11 @@ class Repository:
 
 
 class Refs:
-    """The local heads namespace."""
+    """Separate local head and tag namespaces."""
 
     def __init__(self, repo):
         self.heads = Heads(repo)
+        self.tags = Tags(repo)
 
 
 class Heads(MutableMapping):
@@ -239,19 +240,76 @@ class Heads(MutableMapping):
         return Commit(self._repo, tip)
 
 
+class Tags(MutableMapping):
+    """Create-only local tags returning immutable, explicitly named snapshots."""
+
+    def __init__(self, repo):
+        self._repo = repo
+
+    def __getitem__(self, name):
+        encoded = _name(name)
+        with self._repo._transaction() as tx:
+            tip = core.txn_tag_get(tx, encoded)
+        return Commit._from_tag(self._repo, tip, name)
+
+    def __setitem__(self, name, value):
+        encoded = _name(name)
+        commit = _same_commit(self._repo, value)
+        with self._repo._transaction(write=True) as tx:
+            core.txn_tag_create(tx, encoded, commit.id)
+
+    def __delitem__(self, name):
+        self.pop(name)
+
+    def __iter__(self):
+        with self._repo._transaction() as tx:
+            names = [name.decode("ascii") for name, _ in core.txn_tag_list(tx)]
+        return iter(names)
+
+    def __len__(self):
+        with self._repo._transaction() as tx:
+            return len(core.txn_tag_list(tx))
+
+    def pop(self, name, *default):
+        if len(default) > 1:
+            raise TypeError(f"pop expected at most 2 arguments, got {len(default) + 1}")
+        encoded = _name(name)
+        with self._repo._transaction(write=True) as tx:
+            try:
+                tip = core.txn_tag_get(tx, encoded)
+            except core.Error as error:
+                if error.args[0] == "not_found" and default:
+                    return default[0]
+                raise
+            core.txn_tag_delete_expected(tx, encoded, tip)
+        return Commit._from_tag(self._repo, tip, name)
+
+
 class Commit(Mapping):
     """An immutable snapshot, never an authoring target."""
 
-    __slots__ = ("_repo", "_id")
+    __slots__ = ("_repo", "_id", "_tag_name")
 
     def __init__(self, repo, id):
         if type(id) is not bytes or len(id) != 16:
             raise InvalidArgumentError("commit ID must be exactly 16 bytes")
-        self._repo, self._id = repo, id
+        self._repo, self._id, self._tag_name = repo, id, None
+
+    @classmethod
+    def _from_tag(cls, repo, id, name):
+        _name(name)
+        snapshot = cls(repo, id)
+        snapshot._tag_name = name
+        return snapshot
 
     @property
     def id(self):
         return self._id
+
+    @property
+    def tag_name(self):
+        """Observed local tag origin, not a live ref or part of commit identity."""
+        return self._tag_name
 
     @property
     def parents(self):
@@ -384,7 +442,8 @@ class Head(Mapping):
                     pass
                 elif ours.id in _ancestor_ids(graph, theirs.id):
                     core.txn_ref_update(tx, _name(self.name), theirs.id)
-                    result = theirs
+                    # Adoption changes a head, not the origin of its snapshots.
+                    result = Commit(self._repo, theirs.id)
                 elif ff_only:
                     raise MergeConflictError("diverged history cannot fast-forward")
                 else:

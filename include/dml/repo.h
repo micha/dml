@@ -45,6 +45,7 @@ typedef struct {
   size_t max_readers, num_readers;
   size_t schema, datums, nodes, dags, trees, commits;
   size_t heads, tracking, named_remotes, push_receipts, unknown_malformed;
+  size_t tags;
 } dml_repo_stats;
 
 typedef void (*dml_unreachable_visitor)(void *context, dml_record_type type,
@@ -146,6 +147,20 @@ dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_o
                                        dml_error *error);
 dml_status dml_txn_tracking_ref_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
                                                 const dml_object_id *expected, dml_error *error);
+/* Local tags use refs/tags/<name>, independently of heads/tracking. Names,
+ * target validation, list callbacks and transaction failure/output rules match
+ * the corresponding head operations. Create never overwrites; there is no tag
+ * update. Expected-delete compares raw IDs without requiring intact objects.
+ * Tags retain the complete commit/parent/object closure for integrity and GC;
+ * commit-ID transfer selects objects, not tag names or automatic publication. */
+dml_status dml_txn_tag_create(dml_txn *txn, dml_bytes name, const dml_object_id *target,
+                               dml_error *error);
+dml_status dml_txn_tag_get(dml_txn *txn, dml_bytes name, dml_object_id *out,
+                            dml_error *error);
+dml_status dml_txn_tag_list(dml_txn *txn, dml_ref_visitor visitor, void *context,
+                             dml_error *error);
+dml_status dml_txn_tag_delete_expected(dml_txn *txn, dml_bytes name,
+                                        const dml_object_id *expected, dml_error *error);
 /* Repository-local metadata, never object references or transfer payloads.
  * Names and backends use dml_name_validate(); targets are nonempty, NUL-free
  * UTF-8 of at most DML_REMOTE_TARGET_MAX_SIZE bytes, preserved without normalization.
