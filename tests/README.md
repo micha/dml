@@ -38,15 +38,18 @@ and insufficient history coverage fail the suite.
 
 ## Local Python porcelain
 
-`test_porcelain` and `test_porcelain_nodes` run stdlib unittest suites through
-Meson against the public native module. They cover milestone 1 repository
-lifecycle/bootstrap, local head creation/deletion, pinned immutable snapshots,
-stale-delete guards and typed errors. Read-only Node/Dag tests use native-authored
-fixtures to check values, mappings, lifetime and absence of read-side writes.
-These are application-level checks, separate from one-call core replay.
-[`porcelain_foundations_smoke.py`](porcelain_foundations_smoke.py) exercises the
-[implemented foundation slice](../docs/spec/python.md#local-python-porcelain).
-Packaging repeats both suites and this smoke in its isolated core-only
+`test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring` and
+`test_porcelain_datums` run stdlib unittest suites through Meson against the
+public native module. They cover M1 repository/ref foundations and read-only
+native-authored snapshots, plus M2 literal authoring, short atomic publication,
+stale-head guards, abort/reuse lifetimes, direct Node identity, all ten datum
+kinds and explicit lossless collection input. Actual missing-target and map-full
+failures check rollback. These application-level checks are separate from
+one-call core replay; finite interleavings do not establish exhaustive concurrency
+coverage. [`porcelain_foundations_smoke.py`](porcelain_foundations_smoke.py) and
+[`porcelain_authoring_smoke.py`](porcelain_authoring_smoke.py) exercise the
+[implemented slice](../docs/spec/python.md#local-python-porcelain).
+Packaging repeats all four suites and both smokes in its isolated core-only
 installed-wheel environment; this is not the full Spike 1 acceptance snippet.
 
 ## Unified CLI
@@ -289,8 +292,9 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   incremental helpers must import without Boto3. Removed Gen1/Gen2/public
   incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
-- A also runs both milestone 1 porcelain unittest suites and the foundations
-  smoke against installed `daggerml`, without importing runtime code from the checkout.
+- A also runs all four M1/M2 porcelain unittest suites and the foundations and
+  authoring smokes against installed `daggerml`, without importing runtime code
+  from the checkout.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the
   installed executable rejects arguments, bad handshakes and invalid targets,

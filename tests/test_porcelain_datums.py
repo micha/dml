@@ -1,0 +1,273 @@
+"""M2 exact datum input, native canonicalization and lossless-write checks."""
+
+from dataclasses import FrozenInstanceError
+from enum import IntEnum
+import math
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+import daggerml as dml
+from daggerml import core
+
+
+class PorcelainDatumsTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.repo = dml.open(Path(self.directory.name) / "repo", create=True)
+        self.head = self.repo.refs.heads["main"]
+
+    def tearDown(self):
+        self.repo.close()
+        self.directory.cleanup()
+
+    def put(self, value, name="result"):
+        with self.head.dag(name) as dag:
+            node = dag.put(value)
+            dag.commit(node)
+        return self.head[name]
+
+    def packed(self, node):
+        with self.repo._transaction() as tx:
+            _, root, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, node._dag_id))
+            view, datum, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, root))
+            self.assertEqual(core.object_view_info(view)[1], core.NODE_LITERAL)
+            return core.txn_get_datum(tx, datum)
+
+    def stats(self):
+        with self.repo._transaction() as tx:
+            return core.txn_stats(tx)
+
+    def test_all_ten_kinds_and_fresh_python_values(self):
+        cases = (
+            (None, core.DATUM_NULL, None),
+            (True, core.DATUM_BOOL, True),
+            (-(1 << 63), core.DATUM_I64, -(1 << 63)),
+            ((1 << 63) - 1, core.DATUM_I64, (1 << 63) - 1),
+            (1.25, core.DATUM_F64, 1.25),
+            (b"\x00bytes", core.DATUM_BYTES, b"\x00bytes"),
+            ("e\u0301", core.DATUM_STRING, "é"),
+            (dml.Uri("HTTP://EXAMPLE.com/a/../b%7e"), core.DATUM_URI,
+             dml.Uri("http://example.com/b~")),
+            ([1, "a"], core.DATUM_LIST, [1, "a"]),
+            ((1, "a"), core.DATUM_LIST, [1, "a"]),
+            ({1, "a"}, core.DATUM_SET, {1, "a"}),
+            (frozenset((1, "a")), core.DATUM_SET, {1, "a"}),
+            ({"a": [1]}, core.DATUM_MAP, {"a": [1]}),
+            (dml.Set([1, "a"]), core.DATUM_SET, {1, "a"}),
+            (dml.Map([("a", [1])]), core.DATUM_MAP, {"a": [1]}),
+        )
+        for value, kind, expected in cases:
+            with self.subTest(kind=kind, input_type=type(value).__name__):
+                node = self.put(value)
+                self.assertEqual(core.datum_decode(self.packed(node))[1], kind)
+                self.assertEqual(node.value, expected)
+                self.assertIs(type(node.value), type(expected))
+        node = self.put({"a": [{"b": {1, 2}}]})
+        first = node.value
+        first["a"][0]["b"].add(3)
+        self.assertEqual(node.value, {"a": [{"b": {1, 2}}]})
+        self.assertNotEqual(node, node.value)
+        self.assertEqual(len({node, node}), 1)
+        before = self.stats()
+        _ = node.value
+        self.assertEqual(self.stats(), before)
+
+    def test_scalar_canonicalization_and_exact_bool_int_kinds(self):
+        negative = self.packed(self.put(-0.0))
+        positive = self.packed(self.put(0.0))
+        self.assertEqual(negative, positive)
+        self.assertEqual(math.copysign(1, self.head["result"].value), 1)
+        first_nan = self.packed(self.put(float("nan")))
+        alternate_nan = struct.unpack("<d", bytes.fromhex("010000000000f0ff"))[0]
+        self.assertEqual(first_nan, self.packed(self.put(alternate_nan)))
+        self.assertTrue(math.isnan(self.head["result"].value))
+        self.assertEqual(core.datum_decode(first_nan)[0], bytes.fromhex("000000000000f87f"))
+        self.assertEqual(self.packed(self.put("e\u0301")), self.packed(self.put("é")))
+        for value in (False, True):
+            self.assertEqual(core.datum_decode(self.packed(self.put(value)))[1], core.DATUM_BOOL)
+        for value in (0, 1):
+            self.assertEqual(core.datum_decode(self.packed(self.put(value)))[1], core.DATUM_I64)
+        for value in (float("inf"), float("-inf")):
+            self.assertEqual(self.put(value).value, value)
+
+    def test_strict_types_bounds_and_invalid_text_reject_without_writes(self):
+        class Number(IntEnum):
+            ONE = 1
+
+        class Coercible:
+            def __int__(self):
+                return 1
+
+            def __float__(self):
+                return 1.0
+
+        values = [-(1 << 63) - 1, 1 << 63, "\ud800", bytearray(b"data"),
+                  memoryview(b"data"), object(), complex(1), Number.ONE, Coercible()]
+        for base, argument in ((int, 1), (float, 1), (str, "x"), (bytes, b"x"),
+                               (list, [1]), (tuple, [1]), (set, [1]),
+                               (frozenset, [1]), (dict, {"x": 1}),
+                               (dml.Uri, "http://example.com"),
+                               (dml.Map, [("x", 1)]), (dml.Set, [1])):
+            values.append(type("Subclass", (base,), {})(argument))
+        before, tip = self.stats(), self.head.id
+        with self.head.dag("invalid") as dag:
+            for value in values:
+                with self.subTest(input_type=type(value).__name__):
+                    with self.assertRaises(dml.InvalidArgumentError):
+                        dag.put(value)
+                    with self.assertRaises(dml.InvalidArgumentError):
+                        dag["bad"] = value
+                    self.assertNotIn("bad", dag)
+        self.assertEqual(self.head.id, tip)
+        self.assertEqual(self.stats(), before)
+
+    def test_python_input_is_frozen_at_put_and_assignment(self):
+        shared = ["before"]
+        source = {"list": [shared, shared], "set": {"before"}}
+        with self.head.dag("frozen") as dag:
+            node = dag.put(source)
+            dag["named"] = source
+            source["new"] = 9
+            shared.append("after")
+            source["set"].add("after")
+            expected = {"list": [["before"], ["before"]], "set": {"before"}}
+            self.assertEqual(node.value, expected)
+            decoded = node.value
+            decoded["list"][0].append("changed")
+            self.assertEqual(node.value, expected)
+            dag.commit(node)
+        self.assertEqual(self.head["frozen"].value, expected)
+        self.assertEqual(self.head["frozen"].dag["named"].value, expected)
+
+    def test_explicit_wrappers_snapshot_outer_iterables_and_validate_shape(self):
+        pairs = [["x", 1]]
+        explicit_map = dml.Map(iter(pairs))
+        pairs[0][1] = 2
+        pairs.append(["y", 3])
+        self.assertEqual(self.put(explicit_map).value, {"x": 1})
+        items = [1, 2]
+        explicit_set = dml.Set(iter(items))
+        items.append(3)
+        self.assertEqual(self.put(explicit_set).value, {1, 2})
+        for wrapper, attribute in ((explicit_map, "pairs"), (explicit_set, "items")):
+            with self.assertRaises(FrozenInstanceError):
+                setattr(wrapper, attribute, ())
+        for bad in (None, 1, [1], [(1,)], [(1, 2, 3)]):
+            with self.assertRaises(dml.InvalidArgumentError):
+                dml.Map(bad)
+        for bad in (None, 1):
+            with self.assertRaises(dml.InvalidArgumentError):
+                dml.Set(bad)
+
+    def test_duplicate_canonical_members_and_keys_fail_immediately(self):
+        values = (
+            dml.Set([1, 1]), dml.Set(["é", "e\u0301"]), {"é", "e\u0301"},
+            dml.Set([-0.0, 0.0]), dml.Set([float("nan"), float("nan")]),
+            dml.Set([[1], (1,)]),
+            dml.Set([dml.Set([1, 2]), dml.Set([2, 1])]),
+            dml.Set([dml.Map([(1, 2), (3, 4)]), dml.Map([(3, 4), (1, 2)])]),
+            dml.Map([("é", 1), ("e\u0301", 2)]), {"é": 1, "e\u0301": 2},
+            dml.Map([([1], "a"), ((1,), "b")]),
+            dml.Map([(dml.Set([1, 2]), "a"), (frozenset([2, 1]), "b")]),
+            [dml.Set([1, 1])], {"nested": dml.Map([(1, 2), (1, 3)])},
+        )
+        before = self.stats()
+        with self.head.dag("duplicates") as dag:
+            for value in values:
+                with self.subTest(input_type=type(value).__name__), self.assertRaises(dml.InvalidArgumentError):
+                    dag.put(value)
+        self.assertEqual(self.stats(), before)
+        # LIST duplicates are valid; equality across datum kinds is not a duplicate.
+        self.assertEqual(self.put([1, 1, "é", "e\u0301"]).value, [1, 1, "é", "é"])
+
+    def test_python_colliding_and_unhashable_collections_publish_losslessly(self):
+        values = (
+            (dml.Set([True, 1, 1.0]), core.DATUM_SET, 3),
+            (dml.Map([(True, "bool"), (1, "int"), (1.0, "float")]), core.DATUM_MAP, 3),
+            (dml.Set([[1], {"a": 2}, dml.Set([3])]), core.DATUM_SET, 3),
+            (dml.Map([([1], "list"), ({"a": 2}, "map"), (dml.Set([3]), "set")]), core.DATUM_MAP, 3),
+        )
+        for index, (value, kind, count) in enumerate(values):
+            with self.subTest(kind=kind, index=index):
+                node = self.put(value, f"lossless{index}")
+                packed = self.packed(node)
+                self.assertEqual(core.datum_decode(packed)[1], kind)
+                members = core.datum_members(packed)
+                self.assertEqual(len(members), count)
+                self.assertEqual(len(set(pair[0] if kind == core.DATUM_MAP else pair for pair in members)), count)
+                with self.assertRaises(ValueError):
+                    _ = node.value
+        with self.repo._transaction() as tx:
+            report = core.txn_check_integrity(tx)
+            for counter in ("broken_refs", "invalid_entries", "invalid_objects", "broken_reachable_edges"):
+                self.assertEqual(report[counter], 0)
+
+    def test_unordered_collection_identity_is_native_canonical(self):
+        for first, second in ((dml.Set([1, "a", [2]]), dml.Set([[2], "a", 1])),
+                              (dml.Map([([1], "a"), ("b", 2)]), dml.Map([("b", 2), ((1,), "a")]))):
+            self.assertEqual(self.packed(self.put(first)), self.packed(self.put(second)))
+        self.assertNotEqual(self.packed(self.put([1, 2])), self.packed(self.put([2, 1])))
+        for value, kind in ((list(range(50)), core.DATUM_LIST),
+                            (set(range(50)), core.DATUM_SET),
+                            (dml.Map((item, str(item)) for item in range(50)), core.DATUM_MAP)):
+            node = self.put(value)
+            packed = self.packed(node)
+            self.assertEqual(core.datum_decode(packed)[1], kind)
+            self.assertEqual(len(core.datum_members(packed)), 50)
+            self.assertEqual(len(node.value), 50)
+        for value, kind in (([], core.DATUM_LIST), ((), core.DATUM_LIST),
+                            (set(), core.DATUM_SET), (dml.Set([]), core.DATUM_SET),
+                            ({}, core.DATUM_MAP), (dml.Map([]), core.DATUM_MAP)):
+            packed = self.packed(self.put(value))
+            self.assertEqual(core.datum_decode(packed)[1], kind)
+            self.assertEqual(core.datum_members(packed), ())
+
+    def test_deep_values_repeated_subgraphs_and_cycles(self):
+        depth = 1300
+        value = 7
+        for _ in range(depth):
+            value = [value]
+        decoded = self.put(value).value
+        for _ in range(depth):
+            decoded = decoded[0]
+        self.assertEqual(decoded, 7)
+        equivalent = 7
+        for _ in range(depth):
+            equivalent = (equivalent,)
+        before = self.stats()
+        with self.head.dag("deep-duplicate") as dag:
+            with self.assertRaises(dml.InvalidArgumentError):
+                dag.put(dml.Set([value, equivalent]))
+        self.assertEqual(self.stats(), before)
+        cycle = []
+        cycle.append(cycle)
+        mapping = {}
+        mapping["self"] = mapping
+        indirect = []
+        wrapped = dml.Map([("x", indirect)])
+        indirect.append(wrapped)
+        for cyclic in (cycle, mapping, wrapped):
+            with self.head.dag("cycle") as dag, self.assertRaises(dml.InvalidArgumentError):
+                dag.put(cyclic)
+        shared = ["same"]
+        self.assertEqual(self.put([shared, shared]).value, [["same"], ["same"]])
+
+    def test_mixed_node_collections_reject_without_flattening(self):
+        committed = self.put("committed")
+        before = self.stats()
+        with self.head.dag("mixed") as dag:
+            staged = dag.put("staged")
+            for node in (committed, staged):
+                for value in ([node], {node}, {"value": node}, {node: 1},
+                              dml.Set([node]), dml.Map([(node, 1)]),
+                              [dml.Map([("nested", [node])])]):
+                    with self.subTest(input_type=type(value).__name__), self.assertRaises(dml.InvalidArgumentError):
+                        dag.put(value)
+            self.assertEqual(staged.value, "staged")
+        self.assertEqual(self.stats(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

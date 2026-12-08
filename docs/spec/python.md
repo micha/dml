@@ -20,8 +20,9 @@ that records fixed calls through this binding.
 ## Local Python porcelain
 
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
-`Node`, `Uri` and the error classes below. These stdlib-only helpers provide
-repository/ref foundations and read-only snapshot inspection. They compose the
+`DagBuilder`, `Node`, `Uri`, `Map`, `Set` and the error classes below. These
+stdlib-only helpers provide repository/ref administration, literal DAG authoring
+and snapshot inspection. They compose the
 native API without changing native records, CLI initialization, `builtin`,
 `calls` or `remotes`. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
@@ -45,11 +46,85 @@ native API without changing native records, CLI initialization, `builtin`,
 - `Commit` is an immutable `Mapping[str, Node]` over a Tree. Its `id` is exactly
   16-byte `bytes`; `parents` is an ordered tuple of `Commit`s. It has no `dag`
   method. Commit equality compares repository identity and commit ID.
-- `Head` delegates read-only snapshot access and exposes `name`, `id`, `parents`,
-  `commit` and `delete()`. A lookup does not refresh existing handles.
+- `Head` delegates snapshot reads and exposes `name`, `id`, `parents`, `commit`,
+  `dag(name)`, DAG-entry deletion and `delete()`. A lookup does not refresh
+  existing handles. Successful authoring or DAG-entry deletion advances that
+  handle in place; other handles remain pinned.
   `head.delete()` compares the stored ref with the handle's observed ID in the
   same write transaction; a moved or deleted branch raises `ConflictError`.
   This is a value-based guard, not a generation/ABA guard.
+
+### Literal DAG authoring
+
+`with head.dag(name) as dag:` enters a single-use `DagBuilder` mapping over named
+bindings. The builder saves `head.commit` on entry and holds no native transaction
+while user Python runs. Names use the native name profile.
+
+- `dag[name] = value` validates and freezes a literal immediately. Reassignment
+  replaces the exported binding, not the earlier Node. `dag.put(value)` creates
+  an anonymous Node; assigning or putting a direct Node returns that same Python
+  object rather than decoding its value. Iteration yields sorted binding names.
+- Direct Nodes must belong to the same `Repository` and either be committed or
+  belong to this active builder. Foreign repositories, inactive staged Nodes and
+  another builder's staged Nodes are rejected. A committed literal node ID is
+  reused verbatim. A Tree-selected DAG Node is wrapped as `NODE_SUBDAG` targeting
+  the complete original DAG, preserving its root and bindings, not flattened.
+- `dag.commit(result)` validates/stages the result, then opens one short write
+  transaction. It compares the stored head to the entry-time parent, verifies
+  committed Node/DAG targets still exist, writes only the result and current
+  bindings' reachable datums/nodes, writes the DAG and updated Tree, writes a
+  single-parent Commit, and updates the head atomically. Other Tree entries are
+  preserved; the selected DAG name is replaced. A moved/deleted ref raises
+  `ConflictError`, including another authoring operation on the same Head.
+- Only after native transaction success are the Head advanced and written staged
+  Nodes promoted to committed views. A failed publication rolls back all writes
+  and leaves the Head and staged lifetimes unchanged; the active context may
+  retry. Successful commit seals the builder. Unwritten anonymous/reassigned
+  staged Nodes are not promoted or persisted.
+- Exiting without successful commit silently aborts and seals the builder,
+  including exceptional exit. Reentry, mutation, mapping access or a second
+  commit after sealing raises `InvalidStateError`. Staged Node reads require an
+  active owner; promoted Nodes follow committed-view lifetime and GC rules.
+- `del head[name]` writes a single-parent child Commit omitting only that Tree
+  entry, with the same atomic head comparison. A missing entry raises
+  `NotFoundError` without publishing. The Head advances only after success.
+
+Collections containing a Node anywhere are rejected rather than flattened.
+Nodes have no collection indexing, iteration or `items()` interface. `Head` has
+no merge operation. The installed native modules remain separately available.
+
+### Exact literal datum input
+
+Input uses exact Python types, with no subclass or numeric coercion:
+
+| Python input | Native datum | Decoded Python value |
+| --- | --- | --- |
+| `None` | NULL | `None` |
+| `bool` | BOOL | `bool` |
+| signed 64-bit `int` | I64 | `int` |
+| `float` | F64 | `float` |
+| `bytes` | BYTES | `bytes` |
+| `str` | STRING | NFC-normalized `str` |
+| frozen standalone `Uri(text)` | URI | `Uri` |
+| `list`, `tuple` | LIST | fresh `list` |
+| `set`, `frozenset`, `Set(items)` | SET | fresh `set` |
+| `dict`, `Map(pairs)` | MAP | fresh `dict` |
+
+Scalar canonicalization uses the native encoder: negative zero becomes positive
+zero, all NaNs share one encoding, and strings normalize to NFC. URI construction
+canonicalizes through `core.uri_canonicalize`; a Uri is distinct from a string.
+Invalid UTF-8 text, integer overflow, unsupported types and cyclic collections
+raise `InvalidArgumentError` before any storage write. Deep conversion is
+iterative. Canonical duplicate SET members/MAP keys also reject immediately,
+including NFC-equivalent strings, canonical NaNs and equivalent nested unordered
+collections. Python equality across distinct datum kinds is not a canonical
+duplicate (for example BOOL `True`, I64 `1` and F64 `1.0`).
+
+`Map(pairs)` snapshots an iterable of two-item pairs; `Set(items)` snapshots an
+iterable of members. These frozen wrappers allow unhashable or Python-colliding
+keys/members; their nested input values are frozen when put/assigned, not at
+wrapper construction. They do not change native ordering or IDs. Such data can
+be authored even when its `.value` projection refuses a lossy Python container.
 
 ### Read-only graph values
 
@@ -77,7 +152,7 @@ objects raise `NotFoundError`.
 failures retain those diagnostics. Focused subclasses are `NotFoundError`,
 `InvalidArgumentError` (also `ValueError`), `InvalidStateError`, `IntegrityError`,
 `MapFullError` and `StorageError`; other native statuses use `DmlError`.
-`ConflictError(InvalidStateError)` marks a stale pinned head deletion.
+`ConflictError(InvalidStateError)` marks a stale head publication or deletion.
 
 ## Handles and errors
 

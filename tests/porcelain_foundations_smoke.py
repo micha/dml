@@ -41,7 +41,7 @@ def main():
             assert current["greeting"].value == "hello"
             assert current["greeting"].dag["a"].value == "hello"
             assert current.parents == (main.commit,)
-            assert not hasattr(current, "dag") and not hasattr(current, "merge")
+            assert not hasattr(current.commit, "dag") and not hasattr(current, "merge")
             current.delete()
         with dml.open(path, create=True) as repo:
             assert list(repo.refs.heads) == []

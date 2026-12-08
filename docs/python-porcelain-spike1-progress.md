@@ -1,7 +1,7 @@
 # Python porcelain Spike 1 milestone progress
 
-Status: Milestone 1 implementation and continuation handoff; final validation
-results are recorded below. This is not the full Spike 1 delivery.
+Status: Milestones 1–2 implementation and continuation handoff. Milestone-scoped
+validation results are recorded below. This is not the full Spike 1 delivery.
 
 ## Authority boundary
 
@@ -31,8 +31,9 @@ collection/projection provenance profiles. No placeholder methods promise those
 features. No C core, native binding, existing builtin/calls/remotes/CLI behavior
 or LMDB storage format was changed.
 
-## Interfaces for the next team
+## M1 continuation interfaces (historical)
 
+This section preserves the M1 seam snapshot; M2 changes are recorded below.
 Public interfaces and lifetime rules are owned by the
 [as-built contract](spec/python.md#local-python-porcelain). Important seams:
 
@@ -131,14 +132,106 @@ does not assert a green or merged state.
 - Packaging generates `adapters/dml-remote-s3/dml_remote_s3.egg-info/`; it is
   setuptools build metadata, not source, and must remain outside the Git change.
 
-## Next milestone: M2 literal authoring and datum input
+## Milestone 2 scope and continuation interfaces
 
-Use a fresh team/PR for literal DAG authoring and the exact datum input mapping.
-Start from the M1 interfaces and original target handoff; selectively inspect the
-preserved draft rather than merging it wholesale. Agree the short-transaction
-publication seam, stale-head CAS and staging/abort/reuse lifetimes first. Add
-strict scalar/collection validation and explicit authoring types only with their
-own positive/negative native and installed-consumer checks. Merge topology and
-collection/index provenance remain separate later scoped work unless newly
-explicitly authorized. Record each milestone's actual contract and fresh gate
-results here; the lead adds PR/merge identity when available.
+M2 adds literal DAG authoring and the exact ten-datum input mapping. The
+[authoring contract](spec/python.md#literal-dag-authoring) and
+[datum contract](spec/python.md#exact-literal-datum-input) own the behavior:
+
+- `Head.dag(name)` returns a single-use `DagBuilder`. Entry pins the parent;
+  assignment/`put` validates and freezes input immediately, and explicit
+  `commit(result)` publishes in one short transaction with stale-head CAS.
+  Uncommitted exit silently aborts. Successful publication advances only its
+  Head in place, preserves other Tree entries and promotes written staged Nodes.
+- Named binding reassignment and anonymous Nodes preserve immutable earlier
+  Nodes when still reachable. Direct Node binding/put returns the exact wrapper;
+  committed literal IDs are reused, and Tree-selected DAGs use a native SUBDAG
+  wrapper retaining the whole original boundary. No `Node.value` flattening.
+- `del head[name]` publishes a CAS-guarded single-parent child Commit.
+- Exact scalar/container encoding, frozen `Uri`, `Map(pairs)` and `Set(items)`
+  cover all ten datum kinds, canonical duplicate rejection and fresh decoding.
+  Explicit wrappers support Python-colliding and unhashable keys/members;
+  `.value` still refuses lossy projections.
+- Mixed Node collections reject explicitly. Node indexing, iteration, `items`,
+  unpacking and collection/index provenance are not installed, nor is merge.
+  No native core/binding, builtin/calls/remotes/CLI or storage-format changes.
+
+Private seams for M3 (not supported public APIs):
+
+- `_porcelain_datums._encode(value)` returns an immutable staged `_Datum` graph;
+  `_write_datum(tx, datum, cache)` publishes dependency-first using native IDs.
+  `_Key` provides canonical structural duplicate/cache identity only; its
+  process-dependent ordering never defines native storage order or identity.
+- `_porcelain_nodes.Node._staged(builder, datum)` holds `_owner` and `_datum`;
+  `_check()` enforces repository/active-owner lifetime. After successful native
+  commit, written staged wrappers gain `_id` and clear owner/datum, so reads
+  resume M1's uncached native behavior. Aborted/unwritten wrappers remain invalid
+  after owner exit. No ambient active-builder context or provenance roles exist.
+- `_porcelain_builder` owns the authoring context and direct-node writer.
+  `Head._publish_dag(name, base, writer)` guards the saved parent, writes the
+  updated snapshot and advances the Head only after transaction success. The
+  callback is private, operates only on already staged data, and is not a public
+  user callback facility. A failed publication leaves the context active until
+  exit; no implicit retries occur.
+
+The full draft remains **unmerged**, at the exact pointer recorded above.
+Selected datum validation patterns were freshly reviewed and adapted; no whole
+merge/cherry-pick or inherited validation evidence was used.
+
+## M2 validation
+
+- Fresh final gate: `nix develop .#quint -c ./scripts/check.sh --quint` passed
+  **70/70 Meson suites, zero failures**, including all **37** porcelain unittest
+  cases (9 foundations + 6 reader + 12 authoring + 10 datum). Authoring checks
+  cover CAS interleavings, same-Head nesting, deleted refs, exact native aliases,
+  silent abort, single-use/sealing, and actual missing-target/map-full rollback.
+  Datum checks include all ten kinds, strict types, 1300-deep input, canonical
+  duplicates, 50-wide collections and Python-colliding/unhashable native data.
+- Fresh installed-wheel gate: `nix develop .#quint -c
+  /tmp/dml-porcelain-tools.gXpies/bin/python -B tests/check_packaging.py
+  --log-dir build/porcelain-m2-packaging-logs` passed using a pip-enabled Python
+  3.13 venv. Both wheel audits passed; daggerml retains zero runtime dependencies.
+  The isolated core-only installed wheel passed both M1/M2 smokes and all four
+  suites (**37 cases**). Existing S3 loopback checks passed 28/28 for each target
+  arrangement; external S3/AWS/IAM/TLS was not run. Existing opaque repository
+  fixtures explicitly skip native divergence authority; those skips are not new
+  M2 evidence and are not counted as passing checks.
+- Both teammates independently reviewed the other's runtime/tests, reran all
+  37 focused cases and both smokes, and agreed on the result. The second reviewer
+  checked 241 repository-local Markdown links/anchors in the five changed docs;
+  `git diff --check` passed. The owning contract, packaging integration and exact
+  scope exclusions were cross-checked against sources and tests.
+- M2 reuses the native transaction/ref ordering rather than adding native
+  concurrency behavior; the focused interleavings are finite local checks, not
+  an exhaustive concurrency proof. No new TLC model was used. Expanded
+  collection/projection retention remains M3; graph merge remains M4.
+- Final source identity was frozen before the gates, with no shared build race.
+  SHA-256 of the sorted per-file source SHA-256 manifest (excluding only this
+  progress/evidence document) is
+  `c51081d83d74e384fd82fa3bebb5208d599855b700e1dc864c290fd22cfdaed6`.
+  All manifest entries were rechecked unchanged after packaging; only this
+  evidence text changes afterward. Logs: `/tmp/porcelain-m2-quint.log`,
+  `/tmp/porcelain-m2-packaging.log`, `build/core-check-quint/meson-logs/`, and
+  `build/porcelain-m2-packaging-logs/` (build outputs are disposable).
+- Native sources/headers/binding, existing builtin/calls/remotes/CLI modules and
+  the LMDB diagram are unchanged. Work started from `origin/master` at
+  `52deb5347693e63c1891e757fb3201d2559ed763`; pre-existing local `master`, the M1
+  branch and the unmerged full draft were preserved.
+
+## M2 delivery identity
+
+The delivery PR and implementation identity are recorded after PR creation;
+actual hosted outcomes and merge identity are owned by that PR, not inferred
+from the local gates above.
+
+## Next milestone: M3 collection and index provenance
+
+Use a fresh team/PR, starting from the merged M2 interfaces. Inspect the preserved
+full draft selectively, not by whole merge/cherry-pick. Agree collection/index
+profiles and active-builder projection ownership before implementation; add
+lossless Node indexing/iteration/items/unpacking and mixed Node collections with
+real native member/source edges, including unhashable and Python-colliding data.
+Check native profile recognition, cross-branch/deleted-source retention, GC and
+wide collections independently against installed consumers. Do not flatten Nodes
+or import draft evidence. Merge graph/topology/three-way behavior belongs to M4.
+Record actual scope, risks and fresh gate results here, preserving M1/M2 evidence.
