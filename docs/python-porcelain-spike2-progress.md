@@ -409,10 +409,12 @@ after visual inspection. Substantive fixes were independently rechecked.
 
 ### Fresh validation and delivery
 
-The final relevant sources were frozen in a path-sorted SHA-256 manifest of
-**405 files**, excluding only this cumulative evidence document. Manifest digest:
-`ca43e5dc9791c6673dac0fa118abf1dfd789c2927f748d70646c026927abc85d`.
-The gates ran **serially**, each on its first frozen-source invocation:
+After the attributable macOS fixture correction described below, the final
+relevant sources were frozen in a path-sorted SHA-256 manifest of **405 files**,
+excluding only this cumulative evidence document. Corrected manifest digest:
+`3a1b0dbf252746e8108eb9b56e3d885347a8b603b2e06afa4d9c6be9bfda9665`.
+The complete gates were rerun **fresh and serially** on the corrected sources,
+each passing its first invocation for that frozen identity:
 
 - Fresh `nix develop .#quint -c ./scripts/check.sh --quint`: **81/81 suites,
   zero failures**, including one-C-call tag transport replay, native rollback/
@@ -420,8 +422,8 @@ The gates ran **serially**, each on its first frozen-source invocation:
   histories** (27 previous plus one history covering the three new APIs), and the separate actual
   **32 filesystem + 36 deterministic restricted-SSH** tag workflow cases.
 - Fresh pip-enabled CPython 3.13 venv ran `python -B tests/check_packaging.py`
-  under `nix develop .#quint`, with fresh `build/spike2-m3-packaging-check` and
-  `build/spike2-m3-packaging-logs`. Both wheel audits passed; daggerml remains
+  under `nix develop .#quint`, with fresh `build/spike2-m3-corrected-packaging-check`
+  and `build/spike2-m3-corrected-packaging-logs`. Both wheel audits passed; daggerml remains
   **zero runtime dependencies**, with only existing top-level installed modules.
   The isolated core-only wheel passed all **94 cases, six preserved smokes plus
   the M3-only filesystem transport smoke, 28 binding histories, 36 named-remote
@@ -454,11 +456,11 @@ The gates ran **serially**, each on its first frozen-source invocation:
 All original manifest entries remained unchanged after packaging. The complete
 set check identified only six generated adapter `.egg-info` files; these owned
 build artifacts were removed and the full set rechecked. Temporary paths include
-`/tmp/m3-final-quint.log`, `/tmp/m3-final-packaging.log`,
+`/tmp/m3-corrected-final-quint.log`, `/tmp/m3-corrected-final-packaging.log`,
 `/tmp/m3-workflow-final-focused.log`, `/tmp/m3-liaison-native-focused.log`,
 `/tmp/m3-liaison-installed-c.log`, `/tmp/dml-m3-valgrind.log`,
 `/tmp/m3-real-openssh.log`/`.json`, `/tmp/m3-diagram.json`,
-`build/core-check-quint/meson-logs/` and `build/spike2-m3-packaging-logs/`.
+`build/core-check-quint/meson-logs/` and `build/spike2-m3-corrected-packaging-logs/`.
 Build outputs/temp logs are disposable; this summary and hosted delivery preserve
 results, not those temporary paths.
 
@@ -470,8 +472,32 @@ without its root argument; and a wrong Valgrind Meson test name. Each was correc
 and the substantive fix independently rechecked. An independent all-Meson
 experiment hit its tool's 240-second outer timeout after 62 passing suites, with
 no observed test failure; it is not counted as a full gate. The official complete
-81-suite run and packaging above passed without retries, skipped safeguards or
-exceptions.
+81-suite run and packaging above passed without skipped safeguards or exceptions.
+
+### Hosted failure investigation and correction
+
+Initial implementation commit `8d070d1894d3da360bc15dacf89b18a1399562f0`
+(tree `b1a948773b4d4a96db438d3b72cb2050339bca60`) had independently checked
+405-file manifest `ca43e5dc9791c6673dac0fa118abf1dfd789c2927f748d70646c026927abc85d`
+and passed its fresh serial local 81-suite gate and packaging. Hosted
+[attempt 1](https://github.com/micha/dml/actions/runs/48157535130) nevertheless
+finished **six green, two failed**: both macOS jobs failed the new tag workflow's
+`staging-inspect` with `invalid_state`; macOS core was **80/81**. Both Windows jobs
+passed. This was a new attributable test-fixture defect, not an inherited failure,
+waiver, permitted unchanged Windows retry or passing hosted result.
+
+Both independently inspected the retained macOS artifacts and reproduced the
+exact failure on Linux by setting `TMPDIR` to a fixture-owned directory symlink.
+The new runner selected an unresolved temporary path; macOS `/var` aliases
+`/private/var`, and the existing staging administrator intentionally refuses
+symlinked ancestors. The correction resolves only the owned temporary root with
+`Path(tmp).resolve()`, following the existing staging runners. **No runtime guard,
+oracle, native behavior, timeout or budget was weakened.** Both independently
+reran the identical symlink scenario: all **68 cases passed**, including guarded
+staging cleanup and resume. Before/after controls and attempt-1 artifacts are
+preserved in the delivery record and `/tmp/m3-temp-alias-before/after.*`,
+`/tmp/dml-m3-peer-symlink-before/after.*`. The corrected-source fresh 81-suite gate
+and complete isolated packaging were then rerun as reported above.
 
 ### Delivery and M4 continuation
 
@@ -481,6 +507,9 @@ checks verified green. Created new `feat/python-porcelain-spike2-m3` from
 `origin/master`; the preceding M2 branch had the identical merged tree. Local
 master `e2d401ed0cf4614f7c9856557307b479d751688a`, previous branches/drafts,
 M1/M2 evidence, original full Spike 1 smokes and user work are preserved.
+Delivery PR [#102](https://github.com/micha/dml/pull/102) retains actual hosted
+attempts, the supported rebase merge and final verified merge SHA/tree; those
+outcomes are recorded there after checking, not inferred from local gates.
 
 **Stop after M3.** M4 must use a fresh team from verified merged interfaces and
 add executable/CAS typed tags, metadata, receipts and retention under their own
