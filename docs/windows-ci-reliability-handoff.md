@@ -1,6 +1,8 @@
 # Windows CI reliability handoff
 
-Status: reliability-only implementation; delivery evidence is finalized below.
+Status: reliability-only implementation, [PR #103](https://github.com/micha/dml/pull/103).
+Its delivery record owns exact final-head hosted outcomes and supported merge identity;
+local evidence below is not a claim of hosted success.
 This is an informative investigation/delivery record, not a runtime contract.
 [Validation policy](validation-policy.md) owns gates and reporting;
 [test orchestration](../tests/README.md#ci-orchestration-and-process-watchdog)
@@ -64,7 +66,9 @@ setup. These are estimates, not hosted passing results.
   skipped test, reduced trial count or timeout multiplier is used. The original
   required `C core (windows-2022)` status is an aggregate that fails unless every
   core matrix leg succeeds and both Windows artifacts attest the identical full
-  inventory and exact verified union; no ruleset is changed or bypassed. Other OS
+  inventory and exact verified union. Artifacts and aggregate selection include
+  the workflow attempt number, so old attempt results cannot substitute for a
+  complete new Windows pair. No ruleset is changed or bypassed. Other OS
   and installed Packaging jobs remain complete; the local final command is unsliced.
 
 Before implementation, finite TLC checked three checkpoints/two idle ticks,
@@ -74,7 +78,8 @@ mutation controls, including omitted/overlapping tests and false cleanup/timeout
 success. This is not native OS/crash/resource-exhaustion proof. Review corrected
 incomplete-success modeling, asynchronous Windows subtree cleanup, direct-child
 verification, Python 3.10 compatibility, timestamp/deadline races, protected-branch
-status continuity and exact checker exit-code rejection of orphan-cleanup failures. Initial
+status continuity, attempt-scoped artifacts and exact checker exit-code rejection
+of orphan-cleanup failures. Initial
 Quint 0.34 checks and failed 0.33 keyword/setup invocations are not substituted for
 the final pinned checks.
 
@@ -82,7 +87,7 @@ the final pinned checks.
 
 The final gate-input manifest covers 404 files, excluding only this informative
 handoff. Its path-sorted JSON SHA-256 is
-`9202143b965875d4c8fae361017a42410fb53a75d275e46e2ecac04623b8a763`.
+`840223385b114bd0beb0af30812434af3dad908e3b503f2abc9e70719d9edebf`.
 Both reviewers checked every file and the complete set. Fresh final gates ran
 **serially**, first invocation each on those frozen inputs:
 
@@ -92,19 +97,19 @@ Both reviewers checked every file and the complete set. Fresh final gates ran
   queued-late-checkpoint control, and four inventory/aggregate unit tests.
 - Pip-enabled CPython 3.13 under `nix develop .#quint` ran
   `python -B tests/check_packaging.py --build-dir
-  build/windows-ci-reliability-packaging-check --log-dir
-  build/windows-ci-reliability-packaging-logs`: both wheel audits and isolated
+  build/windows-ci-reliability-final-packaging-check --log-dir
+  build/windows-ci-reliability-final-packaging-logs`: both wheel audits and isolated
   installed checks passed, including **94 porcelain cases, six smokes, 27 binding
   histories, 36 named-remote modes**, CLI/maintenance/native/CAS workflows and
   real-SDK S3 loopback **28/28 each** target arrangement. Core runtime dependencies
   remain empty and no watchdog/launcher helper is installed. Existing explicit
   opaque-fixture ancestry skips are not new passing evidence; no external
   AWS/IAM/TLS result is claimed.
-- The actual slow late-fault control completed in **37.974s**, with **100/256**
+- The actual slow late-fault control completed in **37.945s**, with **100/256**
   checkpoints, **27 Wire children / 49 workers**, no Wire/worker expiration, and
   its exact original `outcome_unknown` rejection. Maximum Wire/session elapsed
-  was **0.0531s**, worker elapsed **0.2027s**, Wire cleanup **0.00321s**; supervisor
-  cleanup was **0.00581s**, verified clean. Captures were **20,014 stdout bytes /
+  was **0.0491s**, worker elapsed **0.1603s**, Wire cleanup **0.00243s**; supervisor
+  cleanup was **0.00620s**, verified clean. Captures were **20,007 stdout bytes /
   zero stderr**; the final mutation worker exited zero after observing its reaped
   adapter's intentional exit 7. These Linux timings are not Windows timings.
 - Independent review covered runtime boundaries, every substantive fix, CI and
@@ -119,19 +124,27 @@ Both reviewers checked every file and the complete set. Fresh final gates ran
   strengthened exit-code/aggregate checks were rechecked there afterward. This
   is integration assessment, not a full M3 gate or M3 delivery.
 
-A pre-final 80-suite gate also passed; later review strengthened normal failure
-exit-code checking and preserved the required Windows status through the
-aggregate, so the complete frozen gate above was rerun fresh. Development model
+Earlier pre-final 80-suite gates also passed; later review strengthened normal
+failure exit-code checking, preserved the required Windows status through the
+aggregate, and isolated hosted-attempt artifacts, so the complete frozen gate
+above was rerun fresh. Development model
 syntax/setup failures and unpinned checks are disclosed above; none counts as
 passing final evidence. Temporary logs include
-`/tmp/dml-reliability-frozen-quint.log`,
-`/tmp/dml-reliability-frozen-packaging.log`,
+`/tmp/dml-reliability-final-head-quint.log`,
+`/tmp/dml-reliability-final-head-packaging.log`,
 `/tmp/dml-reliability-liaison-model/` and
 `/tmp/dml-ci-reliability-m3-tightened-focused.log`; build/temp paths are disposable.
 
-Hosted delivery is pending complete checks on the actual PR head. The delivery
-record below will identify the real PR, exact hosted outcomes and merge identity;
-no local result substitutes for them.
+[PR #103's delivery record](https://github.com/micha/dml/pull/103) owns all actual
+hosted run/attempt outcomes, negative-control timings/headroom and the supported
+rebase merge SHA/tree. The finite plan is two complete successful CI runs on the
+same final head; any failed/canceled development attempt remains disclosed, never
+counted green or retried blindly. Initial development
+[run 48179488243](https://github.com/micha/dml/actions/runs/48179488243) used
+`d62f11c8e00d03c66f199a796680eead66f15502` before attempt-scoped artifact names;
+its actual outcome remains in the PR record, not final-head evidence. This external record avoids a self-referential
+post-green source commit. Hosted success and merge must be verified there; no
+local result substitutes for them.
 
 ## Preserved M3 and next team
 

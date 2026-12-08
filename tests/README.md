@@ -1137,8 +1137,10 @@ disjoint exact union and checks the selected job's completed JSON log for every
 expected name exactly once and `OK`. The required `C core (windows-2022)` aggregate
 keeps the existing protected-branch status context, requires all core matrix legs
 to succeed, and cross-checks both Windows artifacts for the same full inventory
-and exact verified union. Empty/missing/extra/duplicate/skipped/failed results
-reject. Every slice must pass; no vendor/test filtering or timeout
+and exact verified union. Core/Packaging artifact names and aggregate selection
+include the workflow attempt number: a replication cannot reuse earlier-attempt
+artifacts, and the aggregate requires a complete same-attempt Windows pair.
+Empty/missing/extra/duplicate/skipped/failed results reject. Every slice must pass; no vendor/test filtering or timeout
 multiplier is applied. New suites automatically enter the partition. The default
 `scripts/check.sh --quint` still runs and audits the full unsliced inventory.
 
