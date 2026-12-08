@@ -1125,9 +1125,20 @@ an empty JobObject within five seconds; the supervisor allows six seconds for
 cleanup, with a bounded one-second last-resort wait (Unix process-state probes
 also have one-second limits). Cleanup failure is reported, not relabelled clean.
 A normally exiting checker with surviving descendants fails; cleanup never turns
-a failure into success. [`test_process_watchdog.py`](test_process_watchdog.py) exercises real slow,
-stalled, orphaned and malformed-progress children. These helpers are not installed;
-the runtime adapter protocol and lifecycle assertions are unchanged.
+a failure into success. Windows distinguishes signaled process handles from live
+job members, verifies membership against PID reuse, and releases the reaped root's
+handles before waiting for empty job accounting. Unknown membership/access fails.
+Unix zombie-only `killpg` EPERM is accepted only after independent proof that no
+non-zombie member exists, followed by direct-child reaping and another live-tree
+check; a denied live group still fails.
+[`test_process_watchdog.py`](test_process_watchdog.py) exercises real slow,
+stalled, orphaned and malformed-progress children, including Unix zombie cleanup.
+[`test_process_tree_windows.c`](test_process_tree_windows.c) compiles the actual
+Windows launcher branch against deterministic API observations: 14 controls cover
+retained-root accounting, exact exits 0/1/7, genuine orphans, stale/reused PIDs,
+sticky access/query errors, cancellation and bounded teardown. These API stubs
+are not substitutes for the real Windows hosted checks. These helpers are not
+installed; the runtime adapter protocol and lifecycle assertions are unchanged.
 
 Windows C-core CI runs alternating Meson `--slice 1/2` and `--slice 2/2` jobs,
 each retaining the existing 20-minute budget. All other OS and installed Packaging
@@ -1140,14 +1151,16 @@ to succeed, and cross-checks both Windows artifacts for the same full inventory
 and exact verified union. Core/Packaging artifact names and aggregate selection
 include the workflow attempt number: a replication cannot reuse earlier-attempt
 artifacts, and the aggregate requires a complete same-attempt Windows pair.
-Empty/missing/extra/duplicate/skipped/failed results reject. Every slice must pass; no vendor/test filtering or timeout
-multiplier is applied. New suites automatically enter the partition. The default
+Empty/missing/extra/duplicate/skipped/failed results reject. Every slice must pass;
+no vendor/test filtering or timeout multiplier is applied. New suites automatically enter the partition. The default
 `scripts/check.sh --quint` still runs and audits the full unsliced inventory.
 
 Before implementation the finite
 [`ci_reliability_design.qnt`](../spec/ci_reliability_design.qnt) checks cleanup,
 finite progress, no false timeout success and complete disjoint sharding. Bounds
-are three checkpoints, two idle ticks, one descendant and three tests/two shards;
+are three checkpoints, two idle ticks, one descendant and three tests/two shards,
+with separate exit, reaping, reference-release and delayed-accounting states plus
+conditional permission denial;
 termination assumes weakly fair scheduling and working OS termination. This is
 not a Win32, crash, resource-exhaustion or arbitrary-adapter proof. Run safety and
 scheduler-conditional termination with Java 21 and the pinned Quint 0.33.1:
@@ -1158,7 +1171,8 @@ quint verify spec/ci_reliability_design.qnt --backend tlc \
 ```
 
 Each `--step badUnlimitedHeartbeat`, `badOrphanSuccess`, `badTimeoutSuccess`,
-`badShardOverlap` and `badMissingTest` control must violate `safety`.
+`badShardOverlap`, `badMissingTest`, `badStaleAccounting`, `badPermissionBypass`
+and `badHoldingReferences` control must violate `safety`.
 
 For the real installed S3 adapter, reuse the clean split environments above:
 

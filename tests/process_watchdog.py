@@ -35,11 +35,9 @@ def checkpoint(label):
 
 
 def _group_exists(pid):
-    try:
-        os.killpg(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
+    # Darwin can report EPERM for a group containing only an exited zombie.
+    # A leak means a RUNNING member, not a kernel group/accounting remnant.
+    return _tree_running(pid)
 
 
 def _tree_running(group):
@@ -60,13 +58,25 @@ def _cleanup_tree(process, cancel, tree_audit):
             # kill-on-job-close has already released every inherited file.
             cancel.touch()
             process.wait(timeout=CLEANUP_TIMEOUT)
-            clean = tree_audit.is_file() and tree_audit.read_bytes() == b"clean\n"
+            job = json.loads(tree_audit.read_bytes()) if tree_audit.is_file() else None
+            process._dml_windows_job = job
+            clean = (isinstance(job, dict) and job.get("clean") is True
+                     and job.get("root_reaped") is True
+                     and type(job.get("active_after")) is int and job["active_after"] == 0
+                     and type(job.get("query_error")) is int and job["query_error"] == 0)
             detail = "Windows launcher did not verify empty subtree" if not clean else ""
         else:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except PermissionError:
+                # XNU excludes zombies when delivering group signals, and can
+                # return EPERM when the only member is our already-exited root.
+                # Never ignore a real denied live target: independently prove
+                # no running member, then still reap and recheck below.
+                if _tree_running(process.pid):
+                    raise
             process.wait(timeout=CLEANUP_TIMEOUT)
             while _tree_running(process.pid):
                 if time.monotonic() >= until:
@@ -165,7 +175,11 @@ def supervised_run(command, *, timeout=30, progress_limit=256, launcher=None, en
                 error = caught
             finally:
                 cleanup_started = time.monotonic()
-                leaked = os.name != "nt" and error is None and _group_exists(process.pid)
+                if os.name != "nt" and error is None:
+                    try:
+                        leaked = _group_exists(process.pid)
+                    except Exception as inspection_error:
+                        error = WatchdogError("subtree inspection failed: " + str(inspection_error))
                 tree_cleaned, cleanup_detail = _cleanup_tree(process, cancel, tree_audit)
                 if not tree_cleaned:
                     if error is None:
@@ -180,6 +194,8 @@ def supervised_run(command, *, timeout=30, progress_limit=256, launcher=None, en
                          "stdout_bytes": len(output), "stderr_bytes": len(errors),
                          "cleanup_seconds": time.monotonic() - cleanup_started,
                          "tree_cleaned": tree_cleaned}
+                if os.name == "nt":
+                    audit["windows_job"] = getattr(process, "_dml_windows_job", None)
                 if cleanup_detail:
                     audit["cleanup_error"] = cleanup_detail
             if error is not None:

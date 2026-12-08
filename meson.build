@@ -239,6 +239,10 @@ if get_option('quint_tests')
     args: ['-B', files('tests/test_process_watchdog.py'), '--process-launcher', process_launcher],
     timeout: replay_timeout,
   )
+  windows_tree_controls = executable(
+    'dml-test-windows-process-tree-controls', 'tests/test_process_tree_windows.c', install: false,
+  )
+  test('windows-process-tree-controls', windows_tree_controls, timeout: replay_timeout)
   test(
     'ci-inventory-controls', python,
     args: ['-B', files('tests/test_check_ci_inventory.py')],

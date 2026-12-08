@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import process_watchdog
 from process_watchdog import checkpoint, PROGRESS_ENV, supervised_run, WatchdogError
@@ -129,6 +129,85 @@ def late_checkpoint_boundary(launcher):
     print("queued late checkpoint cannot rescue successful child exit: passed")
 
 
+def permission_boundaries():
+    """Reproduce Darwin zombie-only EPERM without treating live denial as clean."""
+    for living in (False, True):
+        events = []
+        def probe(_pid):
+            events.append("live-proof" if living else "empty-proof")
+            return living
+        process = SimpleNamespace(pid=123, returncode=0,
+            wait=lambda **_kwargs: events.append("reap"),
+            kill=lambda: events.append("kill-root"))
+        fake_os = SimpleNamespace(name="posix", killpg=Mock(side_effect=PermissionError("denied")))
+        with patch.object(process_watchdog, "os", fake_os), \
+                patch.object(process_watchdog, "_tree_running", side_effect=probe):
+            clean, detail = process_watchdog._cleanup_tree(process, None, None)
+        assert clean is not living, (living, clean, detail, events)
+        if living:
+            assert "PermissionError" in detail and events == ["live-proof", "kill-root", "reap"], events
+        else:
+            assert not detail and events == ["empty-proof", "reap", "empty-proof"], events
+    print("zombie-only EPERM qualified; denied live group still fails: passed")
+
+
+def windows_audit_boundaries():
+    """The portable Python guard rejects incomplete/false native cleanup proof."""
+    valid = {"clean": True, "root_reaped": True, "active_before": 1, "active_after": 0,
+             "live_descendants": 0, "root_exit": 1, "cancelled": False, "query_error": 0}
+    rows = [(valid, True)]
+    for key, value in (("clean", False), ("clean", 1), ("root_reaped", False),
+                       ("active_after", False), ("active_after", 1),
+                       ("query_error", False), ("query_error", 5)):
+        rows.append(({**valid, key: value}, False))
+    rows.extend([({key: value for key, value in valid.items() if key != "root_reaped"}, False),
+                 (False, False), ([], False), (b"{not JSON", False), (None, False)])
+    with TemporaryDirectory(prefix="dml-windows-audit-") as temporary:
+        cancel, audit = Path(temporary) / "cancel", Path(temporary) / "audit"
+        for record, expected in rows:
+            if record is None:
+                audit.unlink(missing_ok=True)
+            else:
+                audit.write_bytes(record if isinstance(record, bytes) else json.dumps(record).encode())
+            process = SimpleNamespace(returncode=0, wait=Mock(return_value=0), kill=Mock(),
+                                      _handle=SimpleNamespace(Close=Mock()))
+            with patch.object(process_watchdog, "os", SimpleNamespace(name="nt")):
+                clean, detail = process_watchdog._cleanup_tree(process, cancel, audit)
+            assert clean is expected, (record, clean, detail)
+            assert bool(detail) is not expected, (record, detail)
+            assert cancel.is_file()
+            process.wait.assert_any_call(timeout=process_watchdog.CLEANUP_TIMEOUT)
+            process._handle.Close.assert_called_once_with()
+    print("Windows native-audit boundary: 13 strict JSON/cleanup configurations passed")
+
+
+def zombie_group():
+    """Real Unix exited-but-unreaped child; Darwin delivers EPERM to this group."""
+    if os.name == "nt":
+        return  # Windows has no Unix zombie/process-group mechanism to exercise.
+    process = subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()),
+                                "--fixture", "nonzero"], start_new_session=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 3
+        while True:
+            state = subprocess.run(["ps", "-p", str(process.pid), "-o", "stat="],
+                                   capture_output=True, text=True, timeout=1).stdout.strip()
+            if state.startswith("Z"):
+                break
+            assert time.monotonic() < until, ("child did not become an unreaped zombie", state)
+            time.sleep(0.01)
+        assert process.returncode is None  # No poll/wait has silently reaped it.
+        clean, detail = process_watchdog._cleanup_tree(process, None, None)
+        assert clean and not detail and process.returncode == 7, (clean, detail, process.returncode)
+        assert not process_watchdog._tree_running(process.pid)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.wait(timeout=3)
+    print("real Unix zombie group is independently empty and reaped: passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--process-launcher", type=Path, required=True)
@@ -143,7 +222,11 @@ def main():
     assert result.returncode == 0 and json.loads(result.stdout) == arguments, result
     assert result.stderr == b"diagnostic\n", result.stderr
     assert result.audit["progress_count"] == 0 and result.audit["tree_cleaned"], result.audit
-    assert run("nonzero").returncode == 7
+    nonzero = run("nonzero")
+    assert nonzero.returncode == 7, (nonzero, nonzero.audit, nonzero.stderr)
+    permission_boundaries()
+    windows_audit_boundaries()
+    zombie_group()
     original_cleanup = process_watchdog._cleanup_tree
     def failed_cleanup(*arguments):
         original_cleanup(*arguments)
@@ -155,6 +238,14 @@ def main():
             assert not error.audit["tree_cleaned"] and "verification failure" in str(error), error.audit
         else:
             raise AssertionError("cleanup verification failure became success")
+    if os.name != "nt":
+        with patch.object(process_watchdog, "_group_exists", side_effect=PermissionError("inspection denied")):
+            try:
+                run("complete")
+            except WatchdogError as error:
+                assert "inspection denied" in str(error) and error.audit["tree_cleaned"], error.audit
+            else:
+                raise AssertionError("inspection error bypassed failure/cleanup")
     print("exact argv, separate captures, nonzero exit and cleanup failure: passed")
 
     baseline_env = dict(os.environ)
@@ -214,7 +305,7 @@ def main():
             assert pidfile.exists(), (mode, "worker never started")
             stopped(int(pidfile.read_text(encoding="ascii")))
     print("stalled subtree killed; orphaned descendant cannot become success: passed")
-    print("process watchdog regressions: 16 real child configurations and late-boundary control passed")
+    print("process watchdog regressions: 16 portable child configurations, Unix lifecycle checks and boundary controls passed")
 
 
 if __name__ == "__main__":
