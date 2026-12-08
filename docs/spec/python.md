@@ -1,19 +1,83 @@
-# Python core binding
+# Python APIs
 
 ## Authority boundary
 
-This document owns the public `daggerml.core` module: its Python arguments,
-results, errors, and handle lifetime, plus the installed `daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
+This document owns the local `daggerml` porcelain, the public `daggerml.core`
+module's Python arguments, results, errors and handle lifetime, and the installed
+`daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
 own repository and encoding semantics. The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
 
 The binding targets GIL-enabled CPython 3.10 or newer in the main interpreter.
-It exposes the local operations below, not the entire C API. There are no
-implicit ref selections, transactions, retries, or publication workflows. See
+The `core` module exposes the local operations below, not the entire C API.
+It has no implicit ref selections, transactions, retries or publication workflows.
+The separate local porcelain owns the explicit workflows described next. See
 [internal built-ins](../internal-builtins.md) for a separate installed module
 that records fixed calls through this binding.
+
+## Local Python porcelain
+
+`import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
+`Node`, `Uri` and the error classes below. These stdlib-only helpers provide
+repository/ref foundations and read-only snapshot inspection. They compose the
+native API without changing native records, CLI initialization, `builtin`,
+`calls` or `remotes`. Repository and thread restrictions in
+[Handles and errors](#handles-and-errors) also apply.
+
+### Repository and snapshots
+
+- `dml.open(path, *, create=False, default_branch="main", map_size=0)` returns a
+  `Repository` with context-manager support and idempotent explicit `close()`.
+  A newly created environment (no `data.mdb` before open, and only the schema
+  entry in the initial write snapshot) gets the universal empty-tree,
+  zero-parent commit and the selected head. `default_branch=None` suppresses
+  this. Opening existing storage never recreates a deleted default head;
+  existing native/CLI-initialized ref-less storage remains ref-less.
+- `repo.refs.heads` is a mapping with string names following the
+  [native name profile](objects.md#names-and-canonical-ordering). Lookup returns
+  a `Head` pinned to the observed commit. Assigning a same-Repository `Head` or
+  `Commit` creates a ref and rejects an existing name. `del` and `pop` read and
+  expected-delete atomically; `pop` returns the deleted `Commit` and supports
+  the usual missing-key default. Missing keys raise `NotFoundError`, also a
+  `KeyError`, so mapping `get` and membership work normally.
+- `Commit` is an immutable `Mapping[str, Node]` over a Tree. Its `id` is exactly
+  16-byte `bytes`; `parents` is an ordered tuple of `Commit`s. It has no `dag`
+  method. Commit equality compares repository identity and commit ID.
+- `Head` delegates read-only snapshot access and exposes `name`, `id`, `parents`,
+  `commit` and `delete()`. A lookup does not refresh existing handles.
+  `head.delete()` compares the stored ref with the handle's observed ID in the
+  same write transaction; a moved or deleted branch raises `ConflictError`.
+  This is a value-based guard, not a generation/ABA guard.
+
+### Read-only graph values
+
+`head[name]` and `commit[name]` return a value-bearing `Node` representing the
+complete native DAG selected by that Tree entry. `node.value` follows nested
+sub-DAG roots to their literal datum and returns decoded Python values.
+`node.dag` is the selected native `Dag` for a sub-DAG node, or `None` for a literal.
+`Dag` is a read-only `Mapping[str, Node]` over canonical named bindings;
+`Dag.value` does not exist. Nodes compare and hash by Python object identity,
+never by raw value. Reading does not write objects or pin them against native GC.
+
+Native NULL, BOOL, I64, F64, BYTES and STRING decode to `None`, `bool`, `int`,
+`float`, `bytes` and `str`. URI decodes to frozen standalone `Uri(text)`, not a
+`str` subclass; constructing this value type canonicalizes via
+`core.uri_canonicalize`. LIST, SET and MAP decode to fresh `list`, `set` and
+`dict` containers. A SET/MAP projection raises `ValueError` for unhashable
+members/keys or cardinality loss from Python equality (for example native
+`True`, `1` and `1.0`). Datum and nested root reads are iterative and detect
+cycles. Reads after repository close raise `InvalidStateError`; missing stored
+objects raise `NotFoundError`.
+
+### Typed errors
+
+`DmlError(RuntimeError)` exposes `status`, `native_code` and `detail`. Native
+failures retain those diagnostics. Focused subclasses are `NotFoundError`,
+`InvalidArgumentError` (also `ValueError`), `InvalidStateError`, `IntegrityError`,
+`MapFullError` and `StorageError`; other native statuses use `DmlError`.
+`ConflictError(InvalidStateError)` marks a stale pinned head deletion.
 
 ## Handles and errors
 
