@@ -38,19 +38,23 @@ and insufficient history coverage fail the suite.
 
 ## Local Python porcelain
 
-`test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring` and
-`test_porcelain_datums` run stdlib unittest suites through Meson against the
-public native module. They cover M1 repository/ref foundations and read-only
-native-authored snapshots, plus M2 literal authoring, short atomic publication,
-stale-head guards, abort/reuse lifetimes, direct Node identity, all ten datum
-kinds and explicit lossless collection input. Actual missing-target and map-full
-failures check rollback. These application-level checks are separate from
-one-call core replay; finite interleavings do not establish exhaustive concurrency
-coverage. [`porcelain_foundations_smoke.py`](porcelain_foundations_smoke.py) and
-[`porcelain_authoring_smoke.py`](porcelain_authoring_smoke.py) exercise the
+`test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring`,
+`test_porcelain_datums` and `test_porcelain_collections` run stdlib unittest suites
+through Meson against the public native module. They cover M1 repository/ref
+foundations and read-only native-authored snapshots, M2 literal authoring,
+short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
+identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
+lossless traversal, exact native profile recognition and deleted-source retention
+through GC. Actual missing-target and map-full failures check rollback.
+These application-level checks are separate from one-call core replay; finite
+interleavings do not establish exhaustive concurrency coverage.
+[`porcelain_foundations_smoke.py`](porcelain_foundations_smoke.py),
+[`porcelain_authoring_smoke.py`](porcelain_authoring_smoke.py) and
+[`porcelain_collections_smoke.py`](porcelain_collections_smoke.py) exercise the
 [implemented slice](../docs/spec/python.md#local-python-porcelain).
-Packaging repeats all four suites and both smokes in its isolated core-only
-installed-wheel environment; this is not the full Spike 1 acceptance snippet.
+Packaging repeats all five suites and three smokes in its isolated core-only
+installed-wheel environment. The M3 smoke exercises the handoff acceptance flow
+except the deferred merge operation; it is not full Spike 1 delivery.
 
 ## Unified CLI
 
@@ -292,8 +296,8 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   incremental helpers must import without Boto3. Removed Gen1/Gen2/public
   incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
-- A also runs all four M1/M2 porcelain unittest suites and the foundations and
-  authoring smokes against installed `daggerml`, without importing runtime code
+- A also runs all five M1–M3 porcelain unittest suites and the foundations,
+  authoring and collections smokes against installed `daggerml`, without importing runtime code
   from the checkout.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the

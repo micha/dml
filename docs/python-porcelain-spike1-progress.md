@@ -1,6 +1,6 @@
 # Python porcelain Spike 1 milestone progress
 
-Status: Milestones 1–2 implementation and continuation handoff. Milestone-scoped
+Status: Milestones 1–3 implementation and continuation handoff. Milestone-scoped
 validation results are recorded below. This is not the full Spike 1 delivery.
 
 ## Authority boundary
@@ -225,7 +225,7 @@ Delivery PR: [#96](https://github.com/micha/dml/pull/96).
 Hosted check outcomes and actual merge identity are recorded by that PR; they
 are not inferred from the local gates above.
 
-## Next milestone: M3 collection and index provenance
+## M2 next-milestone handoff (historical)
 
 Use a fresh team/PR, starting from the merged M2 interfaces. Inspect the preserved
 full draft selectively, not by whole merge/cherry-pick. Agree collection/index
@@ -236,3 +236,111 @@ Check native profile recognition, cross-branch/deleted-source retention, GC and
 wide collections independently against installed consumers. Do not flatten Nodes
 or import draft evidence. Merge graph/topology/three-way behavior belongs to M4.
 Record actual scope, risks and fresh gate results here, preserving M1/M2 evidence.
+
+## Milestone 3 scope and continuation interfaces
+
+M3 adds mixed-Node collections, collection/index provenance and lossless Node
+traversal. The [owning contract](spec/python.md#collection-and-projection-provenance)
+defines the exact native profiles and lifetime rules:
+
+- Pure literal input remains a literal Node. LIST/SET/MAP inputs with Nodes at
+  any depth retain exact member/key/value Node edges in ordinary native SUBDAGs,
+  including complete Tree-selected user boundaries. Reassignment and direct
+  aliases retain immutable earlier inputs; duplicate canonical datums reject.
+- LIST indexing/iteration, SET iteration and MAP lookup/iteration/keys/items work
+  without decoding a lossy Python container. Explicit `Map`/`Set` support native
+  unhashable and Python-colliding keys/members. `.value` continues to refuse
+  cardinality loss. There is no sixteen-member cap.
+- Active-builder projections retain the container and original I64 index or
+  canonical key. SET member and MAP key projection roles are small clarifications
+  of the handoff's lossless traversal requirement, not native format changes.
+  Native profile recognition checks complete shape and native datum-ID agreement;
+  partial lookalikes remain user DAGs. Tree-selected `.dag` boundaries never hide.
+- The innermost entered active same-Repository builder owns projections. Nested
+  contexts reject another builder's staged inputs; a sealed inner context shadows
+  its outer until exit. Read-only projections outside eligible builders write
+  nothing and retain their source if later consumed. They do not pin GC lifetime.
+- Publication remains the M2 short, CAS-guarded transaction. Traversal/staging do
+  not keep native transactions open. No C core/binding, builtin/calls/remotes/CLI,
+  runtime dependency, storage schema or LMDB diagram changes were made.
+
+Private M4 integration seams (not supported public APIs):
+
+- `_porcelain_datums._freeze(value, scalar, collection)` shares iterative exact-type
+  input traversal between literal and Node-aware staging; `_read_datum` now also
+  copies canonical structural keys for comparisons without Python equality.
+- `Node._data()` supplies a canonical immutable datum graph. Native views reread
+  storage; ownerless projection descriptions revalidate source/selector lifetime.
+  `Node._op` is `(role_string, tuple[(binding_name, Node)])` until publication.
+- `_porcelain_profiles` owns role constants and strict native recognition; it
+  compares resolved native datum IDs, not decoded Python values.
+- `DagBuilder._adopt` checks eligible ownership across the entire synthetic graph
+  and refreshes read-only descriptions before publication. The iterative writer
+  uses frozen snapshots inside the write transaction, validates native sources,
+  writes every real edge, and promotes only this builder's written staged Nodes
+  after transaction success. `_ACTIVE_BUILDER` is a context-local top-context
+  selection, not a transaction, scheduler, cross-thread permission or GC pin.
+
+## M3 validation and delivery
+
+- Fresh final gate: `nix develop .#quint -c ./scripts/check.sh --quint`
+  passed **71/71 Meson suites, zero failures**, including **54** porcelain cases
+  (9 foundations + 6 readers + 12 authoring + 10 datum + 17 collections).
+  M3 checks inspect real native edges, exact valid/invalid native-authored profiles,
+  65-member LIST/SET/MAPs, 1301-deep mixed publication and read-only projections,
+  immutable aliases/reassignment, canonical Node datum duplicates, nested owners,
+  abort/seal/close/GC lifetime, and cross-branch source/key/value boundary retention
+  after source-ref deletion. All integrity damage counters are zero in those checks.
+- Fresh installed-wheel gate: `nix develop .#quint -c
+  /tmp/dml-porcelain-tools.gXpies/bin/python -B tests/check_packaging.py --log-dir
+  build/porcelain-m3-packaging-logs` passed with the pip-enabled Python 3.13 venv.
+  Both wheel audits passed; daggerml has zero runtime dependencies. The isolated
+  core-only wheel passed all **54** cases and all three smokes, including the
+  handoff acceptance flow without deferred merge, wide collections and native
+  GC/integrity. Existing S3 loopback checks passed 28/28 per target arrangement;
+  no external AWS/IAM/TLS check was run. Existing opaque-fixture ancestry skips
+  are not counted as passing checks.
+- Both teammates independently cross-reviewed the other's runtime/tests, exact
+  profiles, lifetime semantics, packaging and documentation, reran all 54 focused
+  cases and three smokes, and rechecked substantive fixes. Review found and fixed
+  recursive ownerless projection reads; the final deep regression uses iterative
+  reads. The independent Markdown check accepted 244 local links/anchors in five
+  changed docs; `git diff --check` passed.
+- No new transactional ordering or native concurrency mechanism was introduced;
+  M3 reuses the M2 CAS/publication seam. No new TLC model was used. These are finite
+  local checks, not exhaustive concurrency or external-service proofs. Large
+  in-memory graphs can still require substantial copying; this is not a performance
+  or streaming guarantee. Native thread/open-handle rules and non-pinning GC
+  lifetimes remain unchanged. M4 graph merge is not installed.
+- Source was frozen before both gates. SHA-256 of the canonical sorted
+  path-to-SHA-256 manifest (371 source files, excluding only this progress document)
+  is `cd7432c5adea41f66f6d184d6750438ed5d763c38f5071ccf175da7e70dd9b97`.
+  Every entry was rechecked unchanged after packaging; only this evidence document
+  changes afterward. Logs: `/tmp/porcelain-m3-quint.log`,
+  `/tmp/porcelain-m3-packaging.log`, `build/core-check-quint/meson-logs/`, and
+  `build/porcelain-m3-packaging-logs/` (build outputs are disposable).
+  An earlier full-gate invocation was externally stopped at the caller's 200-second
+  tool limit; the complete fresh rerun above passed. An initial peer command had
+  `PYTHONPATH` reset by Nix and ran zero tests; the corrected independent run above
+  passed. Neither interrupted/empty invocation is counted as passing evidence.
+- Work began from `origin/master` at
+  `0980ae964218e7637d453b0529d210cfc9aba41f`. Local `master` at `2e4c6ff`,
+  M1/M2 branches and the unmerged full draft were preserved. No whole-draft merge,
+  cherry-pick or inherited validation evidence was used.
+
+Hosted checks and actual merge identity are recorded by the M3 delivery PR;
+local results above do not imply hosted success.
+
+## Next milestone: M4 graph merge and final Spike 1 audit
+
+Use a fresh team/PR from the merged M3 interfaces. Implement bounded iterative
+commit-graph traversal with cycle rejection; no-op/ancestor and fast-forward
+merge; divergent `ff_only` rejection; unique-LCA three-way Tree merge with ordered
+two-parent publication and stale-head CAS. Fail closed on unrelated histories,
+multiple LCAs/criss-cross topology and conflicting same-name edits. Do not add
+placeholder merge methods before that implementation. Recheck the complete
+handoff acceptance flow, all earlier milestone lifetimes/profiles, independent
+cross-review and fresh full/installed-wheel gates; then perform the final Spike 1
+scope/contract audit. Spike 2 sync/tags and Spike 3 execution/maintenance remain
+outside this next task. Preserve the unmerged full draft pointer and M1–M3 evidence;
+selective inspection is not permission to merge the draft or inherit its results.

@@ -1,13 +1,20 @@
-"""Read-only committed views and the private literal-staging Node seam."""
+"""Read-only graph values, lossless traversal and private staging seams."""
 
 from collections.abc import Mapping
+from contextvars import ContextVar
 import re
 
 from . import core
-from ._porcelain_datums import _decode, _read_datum
-from ._porcelain_errors import IntegrityError, InvalidArgumentError, NotFoundError
+from ._porcelain_datums import _decode, _decode_scalar, _encode, _read_datum
+from ._porcelain_errors import (
+    IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError,
+)
+from ._porcelain_profiles import (
+    MAP_KEY_ROLE, PROJECTION_ROLES, _profile, _resolved_id,
+)
 
 
+_ACTIVE_BUILDER = ContextVar("daggerml_active_builder", default=None)
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z", re.ASCII)
 
 
@@ -30,49 +37,63 @@ def _bindings(tx, identifier):
 
 
 def _resolve(tx, identifier, dag_id=None):
-    """Follow native sub-DAG roots iteratively, without executing anything."""
-    seen = set()
-    if dag_id is not None:
-        _, identifier, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, dag_id))
-    while True:
-        if identifier in seen:
-            raise IntegrityError("cycle in nested node/DAG roots")
-        seen.add(identifier)
-        view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, identifier))
-        _, kind = core.object_view_info(view)
-        if kind == core.NODE_LITERAL:
-            return _read_datum(tx, target)
-        if kind != core.NODE_SUBDAG:
-            raise IntegrityError("unsupported native node kind")
-        _, identifier, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, target))
+    return _read_datum(tx, _resolved_id(tx, identifier, dag_id))
+
+
+def _select(datum, key, *, map_key=False):
+    if datum.kind == core.DATUM_LIST:
+        if key.kind != core.DATUM_I64:
+            raise TypeError("DML LIST indices require an exact int or I64 Node")
+        index = _decode_scalar(key)
+        if not -len(datum.members) <= index < len(datum.members):
+            raise IndexError("DML LIST index out of range")
+        return datum.members[index]
+    if datum.kind == core.DATUM_SET:
+        for member in datum.members:
+            if member.key == key.key:
+                return member
+        raise NotFoundError("DML SET member was not found")
+    if datum.kind == core.DATUM_MAP:
+        for candidate, value in datum.members:
+            if candidate.key == key.key:
+                return candidate if map_key else value
+        raise NotFoundError("DML MAP key was not found")
+    raise TypeError("only DML LIST and MAP support indexing")
 
 
 class Node:
-    """A read-only native value association, with identity equality/hashing."""
+    """A read-only value association, with identity equality and hashing."""
 
-    __slots__ = ("_repo", "_id", "_dag_id", "_owner", "_datum")
+    __slots__ = ("_repo", "_id", "_dag_id", "_owner", "_datum", "_op")
 
     def __init__(self, repo, node_id):
         self._repo = repo
         self._id = _id(node_id)
-        self._dag_id = self._owner = self._datum = None
+        self._dag_id = self._owner = self._datum = self._op = None
 
     @classmethod
-    def _staged(cls, builder, datum):
+    def _staged(cls, builder, datum, op=None):
+        result = cls._view(builder._repo, datum, op)
+        result._owner = builder
+        return result
+
+    @classmethod
+    def _view(cls, repo, datum, op=None):
+        # An ownerless projection is read-only, but its input edges survive if
+        # subsequently consumed by a builder. Plain views are selector literals.
         result = cls.__new__(cls)
-        result._repo = builder._repo
-        result._id = result._dag_id = None
-        result._owner, result._datum = builder, datum
+        result._repo, result._datum, result._op = repo, datum, op
+        result._id = result._dag_id = result._owner = None
         return result
 
     @classmethod
     def _from_dag(cls, repo, dag_id):
-        # A Tree entry denotes its whole DAG, even when that DAG's root is literal.
+        # A Tree entry always denotes a user boundary, even if profile-shaped.
         result = cls.__new__(cls)
         result._repo = repo
         result._id = None
         result._dag_id = _id(dag_id)
-        result._owner = result._datum = None
+        result._owner = result._datum = result._op = None
         return result
 
     def _check(self):
@@ -80,27 +101,130 @@ class Node:
         if self._owner is not None:
             self._owner._check()
 
+    def _data(self):
+        # Refresh ownerless projection dependencies iteratively. A read never
+        # pins native sources, and long projection chains use no Python stack.
+        pending, active, values = [(self, False)], set(), {}
+        while pending:
+            current, leaving = pending.pop()
+            if current in values:
+                continue
+            current._check()
+            if current._owner is not None or current._op is None:
+                if current._datum is not None:
+                    values[current] = current._datum
+                else:
+                    with current._repo._transaction() as tx:
+                        values[current] = _resolve(tx, current._id, current._dag_id)
+                continue
+            role, edges = current._op
+            fields = dict(edges)
+            if not leaving:
+                if current in active:
+                    raise IntegrityError("cycle in read-only projection provenance")
+                active.add(current)
+                pending.append((current, True))
+                pending.extend((node, False) for _, node in reversed(edges))
+                continue
+            datum = values[fields["container"]]
+            key = values[fields["index" if datum.kind == core.DATUM_LIST else "key"]]
+            current._datum = _select(datum, key, map_key=role == MAP_KEY_ROLE)
+            values[current] = current._datum
+            active.remove(current)
+        return values[self]
+
+    def _projection_builder(self, *nodes):
+        """The top entered context owns projections, never a suspended outer."""
+        builder = _ACTIVE_BUILDER.get()
+        for node in (self, *nodes):
+            if node._repo is not self._repo:
+                raise InvalidArgumentError("Node belongs to another Repository")
+            node._check()
+            if node._owner is not None and node._owner is not builder:
+                raise InvalidStateError("Node belongs to another active DAG builder")
+        if builder is not None and builder._repo is self._repo and builder._active:
+            for node in (self, *nodes):
+                builder._adopt(node)
+            return builder
+        return None
+
+    def _selector(self, value):
+        if isinstance(value, Node):
+            self._projection_builder(value)
+            return value
+        builder = self._projection_builder()
+        return builder.put(value) if builder is not None else Node._view(self._repo, _encode(value))
+
+    def _project(self, datum, key, kind, *, map_key=False):
+        builder = self._projection_builder(key)
+        role = MAP_KEY_ROLE if map_key else PROJECTION_ROLES[kind]
+        selector = "index" if role == PROJECTION_ROLES[core.DATUM_LIST] else "key"
+        op = (role, (("container", self), (selector, key)))
+        if builder is not None:
+            return Node._staged(builder, datum, op)
+        return Node._view(self._repo, datum, op)
+
     @property
     def value(self):
-        self._check()
-        if self._owner is not None:
-            return _decode(self._datum)
-        with self._repo._transaction() as tx:
-            datum = _resolve(tx, self._id, self._dag_id)
-        return _decode(datum)
+        return _decode(self._data())
 
     @property
     def dag(self):
         self._check()
-        if self._owner is not None:
+        if self._owner is not None or self._datum is not None:
+            # Refresh ownerless projections too: an earlier read is not a pin.
+            if self._owner is None and self._op is not None:
+                self._data()
             return None
         if self._dag_id is not None:
             return Dag(self._repo, self._dag_id)
         with self._repo._transaction() as tx:
             view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, self._id))
-            if core.object_view_info(view)[1] == core.NODE_LITERAL:
+            if core.object_view_info(view)[1] == core.NODE_LITERAL or _profile(tx, target):
                 return None
         return Dag(self._repo, target)
+
+    def __getitem__(self, value):
+        datum = self._data()
+        if datum.kind not in (core.DATUM_LIST, core.DATUM_MAP):
+            raise TypeError("only DML LIST and MAP support indexing")
+        key = self._selector(value)
+        return self._project(_select(datum, key._data()), key, datum.kind)
+
+    def __len__(self):
+        datum = self._data()
+        if datum.kind not in PROJECTION_ROLES:
+            raise TypeError("a scalar DML Node has no length")
+        return len(datum.members)
+
+    def __iter__(self):
+        datum = self._data()
+        if datum.kind == core.DATUM_LIST:
+            nodes = [self._project(member, self._selector(index), datum.kind)
+                     for index, member in enumerate(datum.members)]
+        elif datum.kind == core.DATUM_SET:
+            nodes = [self._project(member, Node._view(self._repo, member), datum.kind)
+                     for member in datum.members]
+        elif datum.kind == core.DATUM_MAP:
+            nodes = [self._project(key, Node._view(self._repo, key), datum.kind, map_key=True)
+                     for key, _ in datum.members]
+        else:
+            raise TypeError("a scalar DML Node is not iterable")
+        return iter(nodes)
+
+    def items(self):
+        datum = self._data()
+        if datum.kind != core.DATUM_MAP:
+            raise TypeError("items() requires a DML MAP Node")
+        return iter([(self._project(key, selector, datum.kind, map_key=True),
+                      self._project(value, selector, datum.kind))
+                     for key, value in datum.members
+                     for selector in (Node._view(self._repo, key),)])
+
+    def keys(self):
+        if self._data().kind != core.DATUM_MAP:
+            raise TypeError("keys() requires a DML MAP Node")
+        return iter(self)
 
 
 class Dag(Mapping):

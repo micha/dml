@@ -1,12 +1,11 @@
 # Python porcelain API sketch
 
-Status: Non-normative target sketch. Spike 1 milestones 1–2 implement
-repository/ref foundations, snapshot inspection, literal DAG authoring and exact
-datum input; see [Python APIs](spec/python.md#local-python-porcelain) for the
-contract and the [milestone progress handoff](python-porcelain-spike1-progress.md)
-for scope and continuation. Mixed-Node collections, collection/index provenance,
-Node indexing/iteration/unpacking and merge below remain target behavior, not
-installed porcelain APIs.
+Status: Non-normative target sketch. Spike 1 milestones 1–3 implement
+repository/ref foundations, snapshot inspection, DAG authoring, exact datum
+input, mixed-Node collections and lossless collection/index provenance; see
+[Python APIs](spec/python.md#local-python-porcelain) for the contract and the
+[milestone progress handoff](python-porcelain-spike1-progress.md) for scope and
+continuation. Merge below remains target behavior, not an installed porcelain API.
 
 ## Authority boundary
 

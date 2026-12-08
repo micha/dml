@@ -63,7 +63,8 @@ adapter owns its SDK dependency; daggerml remains runtime dependency-free.
 [Public headers](../../include/dml/) define the C API. The
 [entity diagram](../lmdb-entity-diagram.html) depicts implemented storage.
 The optional [Python APIs](python.md) expose native operations, local head
-administration, literal DAG authoring and snapshot inspection; built-ins
+administration, DAG authoring, provenance-preserving collections and snapshot
+inspection; built-ins
 and implementation closures use ordinary DAGs, not additional native types or
 a general evaluator. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 is historical evidence, not current scope or coverage.

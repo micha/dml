@@ -21,8 +21,8 @@ that records fixed calls through this binding.
 
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
 `DagBuilder`, `Node`, `Uri`, `Map`, `Set` and the error classes below. These
-stdlib-only helpers provide repository/ref administration, literal DAG authoring
-and snapshot inspection. They compose the
+stdlib-only helpers provide repository/ref administration, DAG authoring,
+provenance-preserving collections and snapshot inspection. They compose the
 native API without changing native records, CLI initialization, `builtin`,
 `calls` or `remotes`. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
@@ -60,12 +60,12 @@ native API without changing native records, CLI initialization, `builtin`,
 bindings. The builder saves `head.commit` on entry and holds no native transaction
 while user Python runs. Names use the native name profile.
 
-- `dag[name] = value` validates and freezes a literal immediately. Reassignment
+- `dag[name] = value` validates and freezes input immediately. Reassignment
   replaces the exported binding, not the earlier Node. `dag.put(value)` creates
   an anonymous Node; assigning or putting a direct Node returns that same Python
   object rather than decoding its value. Iteration yields sorted binding names.
-- Direct Nodes must belong to the same `Repository` and either be committed or
-  belong to this active builder. Foreign repositories, inactive staged Nodes and
+- Nodes anywhere in the input must belong to the same `Repository` and either be
+  committed or belong to this active builder. Foreign repositories, inactive staged Nodes and
   another builder's staged Nodes are rejected. A committed literal node ID is
   reused verbatim. A Tree-selected DAG Node is wrapped as `NODE_SUBDAG` targeting
   the complete original DAG, preserving its root and bindings, not flattened.
@@ -89,9 +89,10 @@ while user Python runs. Names use the native name profile.
   entry, with the same atomic head comparison. A missing entry raises
   `NotFoundError` without publishing. The Head advances only after success.
 
-Collections containing a Node anywhere are rejected rather than flattened.
-Nodes have no collection indexing, iteration or `items()` interface. `Head` has
-no merge operation. The installed native modules remain separately available.
+Collections containing Nodes preserve their exact native member edges as
+[ordinary sub-DAGs](#collection-and-projection-provenance), rather than flattening
+`.value`. `Head` has no merge operation. The installed native modules remain
+separately available.
 
 ### Exact literal datum input
 
@@ -118,7 +119,9 @@ raise `InvalidArgumentError` before any storage write. Deep conversion is
 iterative. Canonical duplicate SET members/MAP keys also reject immediately,
 including NFC-equivalent strings, canonical NaNs and equivalent nested unordered
 collections. Python equality across distinct datum kinds is not a canonical
-duplicate (for example BOOL `True`, I64 `1` and F64 `1.0`).
+duplicate (for example BOOL `True`, I64 `1` and F64 `1.0`). Node members/keys
+participate by canonical datum identity, not wrapper identity; two distinct Nodes
+with the same datum are duplicate SET members/MAP keys.
 
 `Map(pairs)` snapshots an iterable of two-item pairs; `Set(items)` snapshots an
 iterable of members. These frozen wrappers allow unhashable or Python-colliding
@@ -131,9 +134,11 @@ be authored even when its `.value` projection refuses a lossy Python container.
 `head[name]` and `commit[name]` return a value-bearing `Node` representing the
 complete native DAG selected by that Tree entry. `node.value` follows nested
 sub-DAG roots to their literal datum and returns decoded Python values.
-`node.dag` is the selected native `Dag` for a sub-DAG node, or `None` for a literal.
-`Dag` is a read-only `Mapping[str, Node]` over canonical named bindings;
-`Dag.value` does not exist. Nodes compare and hash by Python object identity,
+`node.dag` is the selected native `Dag` for a user sub-DAG node, or `None` for a
+literal or recognized porcelain collection/projection node. A Tree-selected Node
+always retains its whole selected DAG boundary, even if its shape matches an
+operation profile. `Dag` is a read-only `Mapping[str, Node]` over canonical named
+bindings; `Dag.value` does not exist. Nodes compare and hash by Python object identity,
 never by raw value. Reading does not write objects or pin them against native GC.
 
 Native NULL, BOOL, I64, F64, BYTES and STRING decode to `None`, `bool`, `int`,
@@ -145,6 +150,61 @@ members/keys or cardinality loss from Python equality (for example native
 `True`, `1` and `1.0`). Datum and nested root reads are iterative and detect
 cycles. Reads after repository close raise `InvalidStateError`; missing stored
 objects raise `NotFoundError`.
+
+### Collection and projection provenance
+
+Node traversal is lossless even when `.value` raises:
+
+- `node[index]` selects a LIST element by exact `int` or same-Repository I64
+  Node; negative indices follow Python indexing. BOOL, slices and non-I64 Nodes
+  reject. MAP lookup accepts a literal or eligible Node key and compares canonical
+  datum identity, including unhashable or Python-equal distinct keys.
+- `iter(node)` yields element Nodes for LIST/SET and key Nodes for MAP;
+  `node.keys()` yields MAP keys, and `node.items()` yields `(key Node, value Node)`
+  pairs. LIST order is preserved; committed SET/MAP traversal follows native
+  member/key ID order. Staged unordered traversal may follow input order.
+  `len(node)` counts native members, never a decoded Python projection.
+- The innermost entered, active, same-Repository `DagBuilder` owns new projection
+  Nodes. Their source and selector edges are retained. Another builder's staged
+  source/key rejects rather than escaping its owner. Nested contexts shadow outer
+  contexts; a sealed inner context produces read-only projections until its exit
+  restores the outer context. Explicit builder methods retain their explicit
+  owner; there is no implicit commit or cross-builder adoption.
+- Outside an eligible active builder, traversal creates read-only views and never
+  writes storage. These views retain source/selector descriptions if later put
+  into a builder. Reads revalidate their source, so inspection does not pin a
+  detached source against GC. Aborted staged sources remain invalid.
+
+Pure literal inputs, including literal-only collections, use `NODE_LITERAL`.
+Every collection containing a Node at any depth uses ordinary `NODE_SUBDAG`
+records where needed to retain each immediate member Node (including nested
+collection operations). There is no sixteen-member cap. The operation DAG root
+is a literal Node for the exact result datum; named binding `value` is that same
+root and `role` is a literal STRING Node. Additional bindings are:
+
+| Role STRING | Additional bindings |
+| --- | --- |
+| `dml-porcelain-list-v1`, `dml-porcelain-set-v1` | `member.0` through `member.N-1`, exact member Nodes |
+| `dml-porcelain-map-v1` | `key.0`/`item.0` through `key.N-1`/`item.N-1`, exact key/value Nodes |
+| `dml-porcelain-list-get-v1` | `container`, `index` (original I64 selector, possibly negative) |
+| `dml-porcelain-set-get-v1` | `container`, `key` (selected canonical member) |
+| `dml-porcelain-map-get-v1` | `container`, `key` (selected MAP key) |
+| `dml-porcelain-map-key-v1` | `container`, `key` (selected key; result is the key itself) |
+
+SET member projection uses a member key, not a storage-order ordinal. All member,
+source and selector bindings are real native edges; Tree-selected sources retain
+all original bindings. Thus a destination can retain a source DAG after the source
+branch is deleted, without adding that source commit as a history parent.
+Native GC/integrity need no porcelain-specific storage behavior.
+
+Recognition hides `.dag` only for complete, value-consistent profiles: literal
+root and role, `value == root`, the exact expected binding set with contiguous
+indices, matching datum kind/cardinality, and native datum-ID agreement for every
+member or selected result. LIST member order is exact; SET/MAP bindings may be
+permuted but must match membership/pairs without duplicates. Near matches,
+unknown roles and extra/missing/mismatched bindings remain ordinary user DAGs;
+native read failures still propagate. These are application conventions over
+unchanged records, not new native types, evaluation or schema formats.
 
 ### Typed errors
 
