@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   build-core:
-    name: C core (${{ matrix.os }})
+    name: C core (${{ matrix.os }}${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -18,7 +18,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        include:
+          # Alternating Meson slices preserve the complete configured inventory,
+          # including future suites, without extending the 20-minute job budget.
+          - os: windows-2022
+            label: ' shard 1/2'
+            slice: '1/2'
+            artifact_suffix: '-shard-1'
+          - os: windows-2022
+            label: ' shard 2/2'
+            slice: '2/2'
+            artifact_suffix: '-shard-2'
 
     steps:
       - uses: actions/checkout@v7
@@ -66,15 +77,36 @@ jobs:
         run: |
           set -e
           npm install --prefix build/quint-tool --no-save --ignore-scripts --no-audit --no-fund "$QUINT_PACKAGE"
-          ./scripts/check.sh --quint
+          ./scripts/check.sh --quint --slice '${{ matrix.slice }}'
 
       - name: Upload Meson logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.os }}-meson-logs
+          name: ${{ matrix.os }}${{ matrix.artifact_suffix }}-meson-logs
           path: build/core-check-quint/meson-logs
           if-no-files-found: warn
+
+  windows-core:
+    # Preserve the repository's existing required status context. This is green
+    # only after every core leg AND both exact Windows inventories are verified.
+    name: C core (windows-2022)
+    needs: build-core
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every core matrix leg
+        env:
+          CORE_RESULT: ${{ needs.build-core.result }}
+        run: test "$CORE_RESULT" = success
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: windows-2022-shard-*-meson-logs
+          path: build/windows-shards
+      - name: Verify the complete Windows inventory
+        run: python3 -B tests/check_ci_inventory.py --verify-shards build/windows-shards
 
   packaging:
     name: Packaging (${{ matrix.os }})

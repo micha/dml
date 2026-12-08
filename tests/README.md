@@ -1098,6 +1098,66 @@ adapter histories remain independent.
 These bounded cases do not prove arbitrary adapters, maximum-size transfers,
 cloud IAM/TLS or concurrent administrator safety.
 
+##### CI orchestration and process watchdog
+
+The negative-control parent uses [`process_watchdog.py`](process_watchdog.py):
+the unchanged 30-second watchdog bounds **inactivity between completed semantic
+checkpoints**, not the sum of a late fault's many healthy setup sessions. Only
+completed Wire cleanup, validated client workers and passed cases emit timestamped
+checkpoints; at most 256 are accepted per checker. Malformed, stale, future, late
+or excess progress fails. The checker still uses `--timeout 10` per Wire/session,
+its unchanged 30-second worker watchdog, and the unchanged Meson suite deadline.
+All 18 faults, exact diagnostics, framing/mutation/lost-reply assertions and
+Windows child/HANDLE/staging audits remain active. Reports include elapsed/cleanup
+times, worker child exit status and captured stdout/stderr byte counts. The
+existing `delete-head-lost-reply` slot runs through a test-only
+[`slow_checker_fixture.py`](slow_checker_fixture.py): 1.25 seconds of synthetic
+scheduling delay after each passed case makes its healthy prefix exceed the old
+aggregate 30-second bound deterministically, without delaying any open session
+or worker. Its original exact lost-reply diagnostic must still be observed.
+
+Private capture files prevent inherited stdout/stderr handles from hanging the
+parent's pipe readers. A test-only native JobObject launcher assigns a suspended
+Windows child before resuming it; POSIX supervision owns a fresh process group.
+Watchdog failure terminates and verifies the tree under a separate bounded cleanup
+budget, reaps the direct child and retains captured diagnostics. Windows verifies
+an empty JobObject within five seconds; the supervisor allows six seconds for
+cleanup, with a bounded one-second last-resort wait (Unix process-state probes
+also have one-second limits). Cleanup failure is reported, not relabelled clean.
+A normally exiting checker with surviving descendants fails; cleanup never turns
+a failure into success. [`test_process_watchdog.py`](test_process_watchdog.py) exercises real slow,
+stalled, orphaned and malformed-progress children. These helpers are not installed;
+the runtime adapter protocol and lifecycle assertions are unchanged.
+
+Windows C-core CI runs alternating Meson `--slice 1/2` and `--slice 2/2` jobs,
+each retaining the existing 20-minute budget. All other OS and installed Packaging
+jobs remain complete. [`check_ci_inventory.py`](check_ci_inventory.py) compares
+Meson's actual slice listings against the full configured inventory, proves a
+disjoint exact union and checks the selected job's completed JSON log for every
+expected name exactly once and `OK`. The required `C core (windows-2022)` aggregate
+keeps the existing protected-branch status context, requires all core matrix legs
+to succeed, and cross-checks both Windows artifacts for the same full inventory
+and exact verified union. Empty/missing/extra/duplicate/skipped/failed results
+reject. Every slice must pass; no vendor/test filtering or timeout
+multiplier is applied. New suites automatically enter the partition. The default
+`scripts/check.sh --quint` still runs and audits the full unsliced inventory.
+
+Before implementation the finite
+[`ci_reliability_design.qnt`](../spec/ci_reliability_design.qnt) checks cleanup,
+finite progress, no false timeout success and complete disjoint sharding. Bounds
+are three checkpoints, two idle ticks, one descendant and three tests/two shards;
+termination assumes weakly fair scheduling and working OS termination. This is
+not a Win32, crash, resource-exhaustion or arbitrary-adapter proof. Run safety and
+scheduler-conditional termination with Java 21 and the pinned Quint 0.33.1:
+
+```sh
+quint verify spec/ci_reliability_design.qnt --backend tlc \
+  --invariant safety --temporal terminates
+```
+
+Each `--step badUnlimitedHeartbeat`, `badOrphanSuccess`, `badTimeoutSuccess`,
+`badShardOverlap` and `badMissingTest` control must violate `safety`.
+
 For the real installed S3 adapter, reuse the clean split environments above:
 
 ```sh
