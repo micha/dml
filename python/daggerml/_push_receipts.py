@@ -22,8 +22,9 @@ def inspection(operation_id, value):
     checked_name(operation_id)
     require(isinstance(value, bytes) and 0 < len(value) * 2 <= TOKEN_MAX,
             "receipt bytes", "invalid_argument")
-    if value.startswith(b"DMLP\x01"):
-        require(71 <= len(value) <= 198 and value[5] in (0, 1)
+    if value.startswith((b"DMLP\x01", b"DMLP\x04")):
+        tag = value[4] == 4
+        require(71 <= len(value) <= 198 and value[5] in ((0,) if tag else (0, 1))
                 and (value[5] == 1 or value[6:22] == bytes(16)),
                 "native receipt", "invalid_argument")
         try:
@@ -32,6 +33,8 @@ def inspection(operation_id, value):
             require(False, "native receipt name", "invalid_argument")
         fields = {"ref": checked_name(ref), "expected": value[6:22].hex() if value[5] else None,
                   "root": value[22:38].hex(), "stream_sha256": value[38:70].hex()}
+        if tag:
+            fields["ref_kind"] = "tag"
     else:
         from ._incremental_sync import validate_intent
         intent = validate_intent(decoded(value))
@@ -42,7 +45,7 @@ def inspection(operation_id, value):
 
 
 def validate_inspection(value):
-    require(isinstance(value, dict) and value.keys() == _FIELDS,
+    require(isinstance(value, dict) and value.keys() == (_FIELDS | {"ref_kind"} if value.get("ref_kind") == "tag" else _FIELDS),
             "receipt inspection fields", "protocol_error")
     require(inspection(value["operation_id"], token_bytes(value["token"])) == value,
             "receipt inspection identity", "protocol_error")

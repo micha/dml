@@ -53,8 +53,9 @@ dml_status dml_repo_import_file_expected(dml_repo *repo, const char *path, const
 dml_status dml_repo_import_file_tracking(dml_repo *repo, const char *path, const char *scratch_path,
                                          dml_bytes remote, dml_bytes name, const dml_object_id *expected,
                                          dml_object_id *out, dml_error *error);
-/* DMLP version-1 guarded publication. operation_id is a repository-wide valid name.
- * Other receipt versions are malformed metadata (INTEGRITY_ERROR).
+/* DMLP version-1 guarded head publication. operation_id is a repository-wide valid
+ * name. DMLP v4 is reserved for the explicit tag APIs below; other versions are
+ * malformed metadata (INTEGRITY_ERROR).
  * First success stores a durable receipt atomically with publication (or alone
  * for same-tip). A matching retry returns the historical root without resolving
  * current refs/objects or writing. Different intent returns INVALID_STATE.
@@ -80,5 +81,35 @@ dml_status dml_repo_lookup_incremental_file_push_receipt(dml_repo *repo,
                                                         dml_bytes stream_sha256,
                                                         dml_object_id *out,
                                                         dml_error *error);
+
+/* Explicit tracking-tag receive, otherwise the same closure validation, atomic
+ * expected-ID/absence CAS, damage checks and rewind/divergence rules as the
+ * head-only dml_repo_import_file_tracking(). Never changes a head or local tag. */
+dml_status dml_repo_import_file_tracking_tag(dml_repo *repo, const char *path,
+                                             const char *scratch_path, dml_bytes remote,
+                                             dml_bytes name, const dml_object_id *expected,
+                                             dml_object_id *out, dml_error *error);
+/* Absent-only local-tag publication with a DMLP v4 receipt. A fresh operation
+ * rejects ANY existing tag, including the same root. Exact historical receipt
+ * retry returns the original root without resolving current refs/objects or
+ * writing. Input is still fully parsed/validated before receipt matching.
+ * Operation IDs share the head receipt namespace; kind is part of identity.
+ * Objects, tag and receipt commit atomically; failures leave out unchanged. */
+dml_status dml_repo_import_incremental_file_tag_receipt(dml_repo *repo,
+                                                        const char *path,
+                                                        const char *scratch_path,
+                                                        dml_bytes name,
+                                                        dml_bytes operation_id,
+                                                        dml_object_id *out,
+                                                        dml_error *error);
+/* Read-only exact historical tag receipt lookup: no stream/current refs/objects
+ * required. Same status/output rules as the head-only lookup above. */
+dml_status dml_repo_lookup_incremental_file_tag_push_receipt(dml_repo *repo,
+                                                            dml_bytes operation_id,
+                                                            dml_bytes name,
+                                                            const dml_object_id *root,
+                                                            dml_bytes stream_sha256,
+                                                            dml_object_id *out,
+                                                            dml_error *error);
 
 #endif

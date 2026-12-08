@@ -33,10 +33,9 @@ traverse dependencies, and assemble complete DMLL streams from individual
 its buffer-based import/export APIs and the former M1 whole-stream exporters
 are removed, not compatibility interfaces. A caller can select a local tag's
 observed commit ID through `dml_txn_tag_get()` and export its typed closure by
-that ID. Tag names are not included in DMLL, and import/staging/publication APIs
-do not create or select tags; their existing head/tracking contracts remain
-head-only. Tracking imports select `refs/remotes/<remote>/heads/<name>`, never
-tracking tags.
+that ID. Tag names and ref kinds are not included in DMLL. Existing head
+publication, staging, tracking import and apply APIs remain head-only; explicit
+tag APIs below never select a head.
 
 ### Atomic staging
 
@@ -91,6 +90,31 @@ objects. Explicit [guarded pruning](repository.md#push-receipt-inspection-and-gu
 relinquishes that acknowledgment, without cancelling a push or allowing operation
 ID reuse. See [receipt metadata](repository.md#push-receipt-metadata).
 
+### Create-only tag publication
+
+`dml_repo_import_incremental_file_tag_receipt(repo, path, scratch, name,
+operation_id, out, error)` validates the same complete DMLL closure, then imports
+objects, creates only `refs/tags/<name>` and records a **DMLP version-4 tag
+receipt** atomically. There is no expected argument: every fresh operation
+requires absence, even when an existing tag has the identical target. Heads and
+neighboring tags are unchanged. Failed validation, occupied tags, capacity errors
+and rollback leave no objects, tag or receipt committed.
+
+The repository-global operation-ID namespace is shared with head receipts. Kind
+is part of receipt identity: a head receipt cannot acknowledge a tag operation,
+or vice versa. After full stream validation, an exact retained tag receipt returns its historical
+root without requiring current tags or objects; any different intent rejects.
+The import API still requires complete valid stream bytes. Only the separate
+lookup API (also used by runtime prelookup) is payload-free. Version
+4 requires an absent expectation. Versions 2 and 3 remain unsupported; no receipt
+is migrated or reinterpreted.
+
+`dml_repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name,
+root, stream_sha256, out, error)` performs the corresponding metadata-only exact
+tag lookup. Output/lifetime, digest, missing-row, malformed-row and ambiguity
+rules are the same as head lookup. Receipt inspection/pruning accepts both
+supported kinds without granting object retention or name recreation.
+
 ### Read-only push receipt lookup
 
 `dml_repo_lookup_incremental_file_push_receipt()` takes the original operation
@@ -116,6 +140,14 @@ a head. If the old tip occurs in the stream, its entire local closure MUST
 already match. Otherwise its direct references MUST pass ordinary target
 validation; that case does not walk its full old closure. Valid same-tip receive
 writes nothing. Missing remote heads do not imply local deletion.
+
+`dml_repo_import_file_tracking_tag()` has the same operands, validation, expected
+raw-ID CAS, old-history checks, rollback and same-tip no-write behavior, but
+selects only `refs/remotes/<remote>/tags/<name>`. Rewind/divergence is allowed. It
+never changes local tags, heads or tracking heads and creates no receipt. Objects
+and the tracking tag commit together, preventing an unpinned import/GC gap. A
+concurrent tracking update makes a stale expectation reject the entire receive;
+there is no refresh, retry, tag adoption or use of head apply.
 
 ### Guarded local apply
 
@@ -188,10 +220,11 @@ Successful close is not fsync durability or transfer completion. The application
 owns dependency traversal, strong-hash/size verification, durable staging and
 complete-stream assembly. Native storage has no inventory/progress table, thin
 importer or additional GC root. Tracking receive uses complete DMLL without receipts.
-Only DMLP version 1 is accepted. Any other version byte, including 0, 2 and 3,
-is malformed metadata, not a migrated acknowledgment. Lookup/import and
-collection reject it, while integrity checks report an invalid entry, as
-specified by [receipt metadata](repository.md#push-receipt-metadata).
+DMLP version 1 selects heads and version 4 selects absent-only tags. Unsupported
+versions, including 0, 2 and 3, are malformed metadata, not migrated
+acknowledgments. Lookup/import and collection reject them, while integrity checks
+report invalid entries, as specified by
+[receipt metadata](repository.md#push-receipt-metadata).
 
 ### DMLL v1 format and limits
 

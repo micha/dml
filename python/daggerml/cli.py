@@ -298,8 +298,9 @@ def _cache_guard(target, args):
 def _prepare(args, target):
     state = Path(args.state)
     state.mkdir()  # Never reuse an old intent or overwrite another operation.
-    manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size)
-    intent = {'profile': sync.PROFILE, 'action': 'push', 'target': target, 'ref': args.ref,
+    manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size,
+                       ref_kind=args.ref_kind)
+    intent = {**sync.ref_fields(args.ref_kind), 'action': 'push', 'target': target, 'ref': args.ref,
               'expected': args.expected, 'root': manifest.root, 'stream_sha256': manifest.stream_hash,
               'manifest_sha256': manifest.digest, 'operation_id': args.operation_id}
     sync.save_state(state, intent)
@@ -315,7 +316,7 @@ def _lookup(args):
         raise UsageError('lookup requires a saved push intent')
     _cache_guard(intent['target'], args)
     with sync.endpoint(intent['target'], args) as remote:
-        caps = sync.check_capabilities(remote.capabilities())
+        caps = sync.check_capabilities(remote.capabilities(), intent.get('ref_kind', 'head'))
         binding = Path(args.state) / 'binding.json'
         if binding.exists():
             expected = {'intent_sha256': hashlib.sha256(encoded(intent)).hexdigest(),
@@ -336,25 +337,36 @@ def _sync(args):
             raise UsageError('push requires a saved push intent')
         return {'id': sync.resume(args.state, args)}
     target = _resolve(args)
+    kind = args.ref_kind
+    sync.validate_ref_target(target, 'tag' if kind in ('tag', 'all') else 'head')
+    if command in ('prepare', 'push') and kind == 'tag' and args.expected is not None:
+        raise UsageError('tag publication requires --expected absent')
     _cache_guard(target, args)
     sync.native_capability()
     if command in ('tip', 'ls-remote'):
         with sync.endpoint(target, args) as remote:
-            sync.check_capabilities(remote.capabilities())
+            sync.check_capabilities(remote.capabilities(), 'tag' if kind in ('tag', 'all') else 'head')
             if command == 'tip':
-                return {'id': remote.tip(args.ref)}
-            return [{'name': name, 'id': identifier} for name, identifier in sorted(remote.list_heads().items())]
+                return {'id': (remote.tip_tag if kind == 'tag' else remote.tip)(args.ref)}
+            if kind == 'head':
+                return [{'name': name, 'id': identifier} for name, identifier in sorted(remote.list_heads().items())]
+            refs = remote.list_refs()
+            if kind == 'tag':
+                return [{'name': name, 'id': identifier} for name, identifier in sorted(refs['tags'].items())]
+            return [{'kind': label, 'name': name, 'id': identifier}
+                    for label, group in (('head', refs['heads']), ('tag', refs['tags']))
+                    for name, identifier in sorted(group.items())]
     if command in ('prepare', 'push'):
         root = _prepare(args, target)
         return {'id': root if command == 'prepare' else sync.resume(args.state, args)}
     state = Path(args.state)
     state.mkdir()
     with sync.endpoint(target, args) as remote:
-        caps = sync.check_capabilities(remote.capabilities())
-        selection = remote.select(args.ref, args.source_id)
+        caps = sync.check_capabilities(remote.capabilities(), kind)
+        selection = (remote.select_tag if kind == 'tag' else remote.select)(args.ref, args.source_id)
         if selection['root'] != args.source_id:
             _failure('invalid_state', 'source selection changed')
-        intent = {'profile': sync.PROFILE, 'action': 'fetch', 'target': target, 'ref': args.ref,
+        intent = {**sync.ref_fields(kind), 'action': 'fetch', 'target': target, 'ref': args.ref,
                   'expected': args.expected, **selection,
                   'local_repository': str(Path(args.repo).resolve(strict=True)), 'remote_label': args.remote}
         sync.save_state(state, intent)
@@ -609,6 +621,8 @@ def _parser():
             command.add_argument('--expected-target-json', metavar='JSON')
     for name in ('tip', 'ls-remote', 'prepare', 'push', 'fetch'):
         command = commands.add_parser(name)
+        command.add_argument('--ref-kind', choices=('head', 'tag', 'all') if name == 'ls-remote' else ('head', 'tag'),
+                             default=None if name == 'push' else 'head', help='explicit native ref kind; adapters remain head-only')
         command.add_argument('remote', type=_name, **({'nargs': '?'} if name == 'push' else {}))
         if name != 'ls-remote':
             command.add_argument('ref', type=_name, **({'nargs': '?'} if name == 'push' else {}))
@@ -664,10 +678,12 @@ def _validate(args):
         args.state = args.state or args.state_positional
     if args.command == 'push':
         if args.remote is None:
-            if args.expected is not _UNSET or any(value is not None for value in (args.ref, args.source_id, args.operation_id)):
-                raise UsageError('push --state cannot be mixed with one-shot operands')
+            if args.expected is not _UNSET or any(value is not None for value in (args.ref, args.source_id, args.operation_id, args.ref_kind)):
+                raise UsageError('push --state cannot be mixed with one-shot operands or --ref-kind')
         elif args.ref is None or args.source_id is None or args.operation_id is None or args.expected is _UNSET:
             raise UsageError('one-shot push requires REMOTE REF --source-id --expected --operation-id --state')
+        else:
+            args.ref_kind = args.ref_kind or 'head'
     if args.command == 'remote':
         if args.remote_command in ('add', 'retarget'):
             args.target = _target(args)

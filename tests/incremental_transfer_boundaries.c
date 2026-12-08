@@ -109,7 +109,7 @@ static void malformed_receipt_key(const char *path, const char *suffix, bool add
   } else CHECK(mdb_del(txn, db, &bad, NULL) == MDB_SUCCESS);
   CHECK(mdb_txn_commit(txn) == MDB_SUCCESS); mdb_env_close(env);
 }
-static void receipt_version(const char *path, uint8_t version) {
+static void receipt_byte(const char *path, size_t offset, uint8_t byte) {
   MDB_env *env = NULL; MDB_txn *txn = NULL; MDB_dbi db;
   CHECK(mdb_env_create(&env) == MDB_SUCCESS);
   CHECK(mdb_env_open(env, path, 0, 0600) == MDB_SUCCESS);
@@ -119,11 +119,12 @@ static void receipt_version(const char *path, uint8_t version) {
   MDB_val k = {sizeof(key) - 1, (void *)key}, value;
   CHECK(mdb_get(txn, db, &k, &value) == MDB_SUCCESS);
   uint8_t *copy = malloc(value.mv_size); CHECK(copy != NULL);
-  memcpy(copy, value.mv_data, value.mv_size); copy[4] = version;
+  CHECK(offset < value.mv_size); memcpy(copy, value.mv_data, value.mv_size); copy[offset] = byte;
   MDB_val replacement = {value.mv_size, copy};
   CHECK(mdb_put(txn, db, &k, &replacement, 0) == MDB_SUCCESS); free(copy);
   CHECK(mdb_txn_commit(txn) == MDB_SUCCESS); mdb_env_close(env);
 }
+static void receipt_version(const char *path, uint8_t version) { receipt_byte(path, 4, version); }
 typedef struct { size_t count; dml_status stop; } receipt_visits;
 static dml_status visit_receipt(void *context, dml_bytes id, dml_bytes receipt, dml_error *error) {
   receipt_visits *visits = context;
@@ -286,7 +287,7 @@ int main(int argc, char **argv) {
   CHECK(count(b, 0) == 0);
   OK(dml_repo_close(&a, NULL)); OK(dml_repo_close(&b, NULL));
   check_receipt(dest, &ids[4], hash);
-  const uint8_t unsupported[] = {0, 2, 3, 4};
+  const uint8_t unsupported[] = {0, 2, 3, 5};
   for (size_t i = 0; i < sizeof(unsupported); ++i) {
     receipt_version(dest, unsupported[i]); b = open_repo(dest);
     memset(&selected, 0xa5, sizeof(selected));
@@ -312,6 +313,20 @@ int main(int argc, char **argv) {
     CHECK(dml_txn_collect_garbage(txn, &removed, NULL) == DML_INTEGRITY_ERROR);
     CHECK(removed == 123456789); dml_txn_abort(&txn); OK(dml_repo_close(&b, NULL));
   }
+  /* Explicit tag v4 is valid only for the canonical absent expectation. */
+  receipt_version(dest, 4);
+  for (size_t offset = 5; offset <= 6; ++offset) {
+    receipt_byte(dest, offset, 1); b = open_repo(dest); memset(&selected, 0xa5, sizeof(selected));
+    CHECK(dml_repo_lookup_incremental_file_tag_push_receipt(b, operation, head, &ids[4], digest, &selected, NULL) == DML_INTEGRITY_ERROR);
+    sentinel(&selected);
+    CHECK(dml_repo_import_incremental_file_tag_receipt(b, wire, scratch, head, operation, &selected, NULL) == DML_INTEGRITY_ERROR);
+    sentinel(&selected);
+    OK(dml_repo_close(&b, NULL)); receipt_byte(dest, offset, 0);
+  }
+  b = open_repo(dest);
+  OK(dml_repo_lookup_incremental_file_tag_push_receipt(b, operation, head, &ids[4], digest, &selected, NULL));
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL) == DML_INVALID_STATE);
+  OK(dml_repo_close(&b, NULL));
   receipt_version(dest, 1); b = open_repo(dest); CHECK(count(b, 0) == 0);
   OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL));
   CHECK(memcmp(selected.bytes, ids[4].bytes, sizeof(selected.bytes)) == 0);

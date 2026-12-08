@@ -365,7 +365,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_file(repo, path, scratch_path)` | Atomic [DMLL import](transfer.md#repository-behavior) without changing refs; returns the selected root ID. |
 | `repo_import_file_staged(repo, path, scratch_path, name)` | [Atomically imports and creates](transfer.md#atomic-staging) the named head; rejects any existing head, including same-tip. Returns the root ID. |
 | `repo_import_file_expected(repo, path, scratch_path, name, expected)` | Atomic DMLL guarded head receive; returns the root ID. |
-| `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-only receive; permits rewind/divergence, never changes a local head. |
+| `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-head-only receive; permits rewind/divergence, never changes a local head. |
+| `repo_import_file_tracking_tag(repo, path, scratch_path, remote, name, expected)` | Atomic complete DMLL receive into only the guarded tracking-tag kind; never creates local tags/heads. |
+| `repo_import_incremental_file_tag_receipt(repo, path, scratch_path, name, operation_id)` | Atomic create-only tag receive with kind-bound DMLP version-4 receipt; no expected argument, fresh operations require absence even at the same tip. |
+| `repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name, root, stream_sha256)` | Metadata-only exact tag receipt lookup; digest is exactly 32 raw SHA-256 bytes, result is the historical root. |
 | `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Complete atomic DMLL guarded head receive, with an isolated native [version-1 DMLP receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
 | `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | [Read-only exact version-1 DMLP lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
@@ -389,7 +392,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_remote_get(txn, name)` | Owned `(backend_bytes, target_bytes)` tuple. |
 | `txn_remote_list(txn)` | Owned list of `(name_bytes, backend_bytes, target_bytes)` tuples in storage-key order. |
 | `txn_remote_delete_expected(txn, name, backend, target)` | Compare/delete the saved definition; any tracking namespace row blocks deletion. |
-| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP version-1 receipt `bytes`; metadata only. |
+| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP version-1 head or version-4 tag receipt `bytes`; metadata only. |
 | `txn_push_receipt_list(txn)` | Owned list of `(operation_id_bytes, receipt_bytes)` tuples in storage-key order. |
 | `txn_push_receipt_delete_expected(txn, operation_id, expected)` | Guarded metadata deletion in the caller's write transaction. Both operands are immutable `bytes`; `expected` is the complete previously inspected DMLP value. Caller still needs to commit. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
@@ -417,7 +420,8 @@ read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics. There is
 no public whole-stream exporter or buffer-based DMLB transfer API. Complete
-DMLL capture is application-owned; native receipt APIs accept only DMLP version 1.
+DMLL capture is application-owned; head receipt APIs accept DMLP version 1 and explicit tag receipt APIs version 4;
+versions 2 and 3 remain unsupported. No tag transport porcelain is added.
 
 Ref lists work in live read or write transactions and contain copied `bytes`.
 They inspect ref names and raw target widths, not target objects or closure;

@@ -19,6 +19,50 @@ static dml_status visit_tracking(void *context, dml_bytes remote, dml_bytes name
   CHECK(remote.len == 6 && memcmp(remote.data, "origin", 6) == 0);
   return visit_tag(context, name, target, error);
 }
+static void append_file(FILE *output, const char *path) {
+  FILE *input = fopen(path, "rb"); CHECK(input != NULL); uint8_t bytes[256]; size_t n;
+  while ((n = fread(bytes, 1, sizeof(bytes), input)) != 0) CHECK(fwrite(bytes, 1, n, output) == n);
+  CHECK(!ferror(input) && fclose(input) == 0);
+}
+static void tag_transport(const char *directory, dml_repo *source, const dml_object_id *tree,
+                            const dml_object_id *root) {
+  char tree_path[4096], commit_path[4096], wire[4096], scratch[4096], destination[4096];
+  CHECK(snprintf(tree_path, sizeof(tree_path), "%s/tree.frame", directory) > 0);
+  CHECK(snprintf(commit_path, sizeof(commit_path), "%s/commit.frame", directory) > 0);
+  CHECK(snprintf(wire, sizeof(wire), "%s/tag.dmll", directory) > 0);
+  CHECK(snprintf(scratch, sizeof(scratch), "%s/scratch", directory) > 0);
+  CHECK(snprintf(destination, sizeof(destination), "%s/receiver", directory) > 0);
+  dml_txn *txn = NULL; OK(dml_txn_begin(source, DML_TXN_READ, &txn, NULL));
+  OK(dml_txn_export_record_file(txn, DML_REC_TREE, tree, tree_path, NULL));
+  OK(dml_txn_export_record_file(txn, DML_REC_COMMIT, root, commit_path, NULL)); dml_txn_abort(&txn);
+  uint8_t header[32] = {'D', 'M', 'L', 'L', 1}; memcpy(header + 8, root->bytes, 16); header[24] = 2;
+  FILE *file = fopen(wire, "wb"); CHECK(file != NULL && fwrite(header, 1, sizeof(header), file) == sizeof(header));
+  append_file(file, tree_path); append_file(file, commit_path); CHECK(fclose(file) == 0);
+  dml_repo *receiver = NULL; OK(dml_repo_open(destination, &(dml_repo_options){.create = true}, &receiver, NULL));
+  dml_bytes tag = {(const uint8_t *)"v0", 2}, operation = {(const uint8_t *)"tag-push", 8};
+  dml_bytes remote = {(const uint8_t *)"origin", 6}; dml_object_id out; dml_buffer receipt = {0};
+  OK(dml_repo_import_incremental_file_tag_receipt(receiver, wire, scratch, tag, operation, &out, NULL));
+  CHECK(memcmp(out.bytes, root->bytes, 16) == 0);
+  OK(dml_repo_import_file_tracking_tag(receiver, wire, scratch, remote, tag, NULL, &out, NULL));
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_ref_get(txn, tag, &out, NULL) == DML_NOT_FOUND);
+  CHECK(dml_txn_tracking_ref_get(txn, remote, tag, &out, NULL) == DML_NOT_FOUND);
+  OK(dml_txn_tag_get(txn, tag, &out, NULL)); OK(dml_txn_tracking_tag_get(txn, remote, tag, &out, NULL));
+  OK(dml_txn_push_receipt_get(txn, operation, &receipt, NULL)); CHECK(receipt.len == 72 && receipt.data[4] == 4);
+  dml_txn_abort(&txn); dml_bytes digest = {receipt.data + 38, 32};
+  OK(dml_repo_lookup_incremental_file_tag_push_receipt(receiver, operation, tag, root, digest, &out, NULL));
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(receiver, operation, tag, NULL, root, digest, &out, NULL) == DML_INVALID_STATE);
+  OK(dml_txn_begin(receiver, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_tag_delete_expected(txn, tag, root, NULL));
+  OK(dml_txn_tracking_tag_delete_expected(txn, remote, tag, root, NULL));
+  size_t removed; OK(dml_txn_collect_garbage(txn, &removed, NULL)); CHECK(removed == 2); OK(dml_txn_commit(&txn, NULL));
+  OK(dml_repo_lookup_incremental_file_tag_push_receipt(receiver, operation, tag, root, digest, &out, NULL));
+  OK(dml_repo_import_incremental_file_tag_receipt(receiver, wire, scratch, tag, operation, &out, NULL));
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_tag_get(txn, tag, &out, NULL) == DML_NOT_FOUND); dml_txn_abort(&txn);
+  dml_buffer_free(&receipt); OK(dml_repo_close(&receiver, NULL));
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   char source[4096], destination[4096];
@@ -85,6 +129,6 @@ int main(int argc, char **argv) {
   OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
   OK(dml_txn_tag_get(txn, tag, &selected, NULL)); CHECK(memcmp(&selected, &commit, sizeof(commit)) == 0);
   OK(dml_txn_tracking_tag_get(txn, remote, tag, &selected, NULL)); CHECK(memcmp(&selected, &commit, sizeof(commit)) == 0);
-  dml_txn_abort(&txn); OK(dml_repo_close(&repo, NULL));
-  puts("installed maintenance consumer: passed"); return 0;
+  dml_txn_abort(&txn); tag_transport(argv[1], repo, &tree, &commit); OK(dml_repo_close(&repo, NULL));
+  puts("installed maintenance and typed tag transport consumer: passed"); return 0;
 }

@@ -266,6 +266,8 @@ class _Scan:
             require(0 < size <= MANIFEST_MAX, "staged manifest")
             line = stream.readline(257)
             fields = line.removesuffix(b"\n").split(b" ")
+            if fields[:3] == [b"DMLM", b"3", b"tag"]:
+                fields = [b"DMLM", b"2", *fields[3:]]
             require(line.endswith(b"\n") and len(line) <= 256 and len(fields) == 7
                     and fields[:2] == [b"DMLM", b"2"] and ID.fullmatch(fields[2].decode("ascii"))
                     and HEX.fullmatch(fields[6].decode("ascii"))

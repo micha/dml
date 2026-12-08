@@ -13,7 +13,7 @@ from daggerml import core
 from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
                          Files, SyncError, checked_digest, checked_id,
                          checked_name, encoded, file_hash, read_json, repository, require, save_json)
-from ._incremental_files import PROFILE, Manifest, capture, materialize
+from ._incremental_files import PROFILE, TAG_PROFILE, Manifest, capture, materialize
 
 COMMAND = PROFILE
 
@@ -23,14 +23,21 @@ def validate_intent(intent):
     base = {"profile", "action", "target", "ref", "expected", "root", "stream_sha256", "manifest_sha256"}
     action = intent.get("action")
     extra = {"operation_id"} if action == "push" else {"local_repository", "remote_label"}
-    require(action in ("push", "fetch") and intent.keys() == base | extra and intent["profile"] == PROFILE,
+    tag = intent.get("profile") == TAG_PROFILE
+    if tag:
+        extra = extra | {"ref_kind"}
+    require(action in ("push", "fetch") and intent.keys() == base | extra
+            and intent["profile"] in (PROFILE, TAG_PROFILE)
+            and (not tag or intent.get("ref_kind") == "tag"),
             "intent profile/fields", "invalid_argument")
     checked_name(intent["ref"])
     checked_id(intent["expected"], absent=True)
     checked_id(intent["root"])
     checked_digest(intent["stream_sha256"])
     checked_digest(intent["manifest_sha256"])
-    validate_target(intent["target"])
+    validate_ref_target(intent["target"], "tag" if tag else "head")
+    if tag and action == "push":
+        require(intent["expected"] is None, "tag publication requires absence", "invalid_argument")
     if action == "push":
         checked_name(intent["operation_id"])
     else:
@@ -49,6 +56,19 @@ def validate_target(target):
     except UnicodeError as error:
         raise SyncError("invalid_argument", "backend") from error
     return target
+
+
+def validate_ref_target(target, ref_kind="head"):
+    validate_target(target)
+    require(ref_kind in ("head", "tag"), "ref kind", "invalid_argument")
+    require(ref_kind == "head" or target["backend"] in ("filesystem", "ssh"),
+            "tag transport requires native filesystem/SSH", "unsupported_profile")
+    return target
+
+
+def ref_fields(ref_kind):
+    require(ref_kind in ("head", "tag"), "ref kind", "invalid_argument")
+    return {"profile": TAG_PROFILE, "ref_kind": "tag"} if ref_kind == "tag" else {"profile": PROFILE}
 
 
 def _validate_builtin_target(target):
@@ -79,19 +99,26 @@ def _validate_builtin_target(target):
 def native_capability():
     require(all(hasattr(core, name) for name in (
         "repo_import_file_tracking", "txn_export_record_file",
-        "repo_import_incremental_file_expected_receipt", "repo_lookup_incremental_file_push_receipt")),
+        "repo_import_incremental_file_expected_receipt", "repo_lookup_incremental_file_push_receipt",
+        "repo_import_file_tracking_tag", "repo_import_incremental_file_tag_receipt",
+        "repo_lookup_incremental_file_tag_push_receipt")),
             "native capability", "unsupported_profile")
 
 
-def capabilities(identity):
-    return {"profile": PROFILE, "inventory_scope": "typed-sha256", "identity": identity, "piece_max": PIECE_MAX,
-            "manifest_max": MANIFEST_MAX, "count_max": COUNT_MAX, "total_max": TOTAL_MAX}
+def capabilities(identity, *, typed_refs=False):
+    result = {"profile": PROFILE, "inventory_scope": "typed-sha256", "identity": identity, "piece_max": PIECE_MAX,
+              "manifest_max": MANIFEST_MAX, "count_max": COUNT_MAX, "total_max": TOTAL_MAX}
+    if typed_refs:
+        result["ref_kinds"] = ["head", "tag"]
+    return result
 
 
-def check_capabilities(caps):
+def check_capabilities(caps, ref_kind="head"):
     require(isinstance(caps, dict) and isinstance(caps.get("identity"), str), "capabilities", "unsupported_profile")
     checked_digest(caps["identity"])
-    require(caps == capabilities(caps["identity"]), "capabilities", "unsupported_profile")
+    typed = "ref_kinds" in caps
+    require(caps == capabilities(caps["identity"], typed_refs=typed)
+            and (ref_kind == "head" or ref_kind == "tag" and typed), "capabilities", "unsupported_profile")
     return caps
 
 
@@ -119,7 +146,7 @@ class LocalEndpoint:
         native_capability()
         with repository(self.path, self.map_size):
             pass
-        return capabilities(receiver_identity(self.path))
+        return capabilities(receiver_identity(self.path), typed_refs=True)
 
     batch_max = 256
 
@@ -137,8 +164,14 @@ class LocalEndpoint:
         return self.scoped_files(kind).get(kind, digest, stream, size)
 
     def select(self, ref, root):
+        return self._select(ref, root, "head")
+
+    def select_tag(self, ref, root):
+        return self._select(ref, root, "tag")
+
+    def _select(self, ref, root, ref_kind):
         checked_name(ref)
-        manifest = capture(self.path, checked_id(root), self.files, self.map_size, ref)
+        manifest = capture(self.path, checked_id(root), self.files, self.map_size, ref, ref_kind)
         self.set_scope(manifest.stream_hash)
         return {"manifest_sha256": manifest.digest, "root": manifest.root,
                 "stream_sha256": manifest.stream_hash}
@@ -163,7 +196,8 @@ class LocalEndpoint:
         require(intent["action"] == "fetch", "recovery action", "invalid_argument")
         digest = intent["manifest_sha256"]
         if not self.files.has("manifests", digest):
-            manifest = capture(self.path, checked_id(intent["root"]), self.files, self.map_size)
+            manifest = capture(self.path, checked_id(intent["root"]), self.files, self.map_size,
+                               ref_kind=intent.get("ref_kind", "head"))
         else:
             manifest = Manifest(self.files.path("manifests", digest), digest)
         manifest.check_intent(intent)
@@ -171,10 +205,25 @@ class LocalEndpoint:
             materialize(self.path, self.files, manifest, self.map_size)
 
     def tip(self, ref):
+        return self._tip(ref, core.txn_ref_get)
+
+    def tip_tag(self, ref):
+        return self._tip(ref, core.txn_tag_get)
+
+    def _tip(self, ref, getter):
         with repository(self.path, self.map_size) as repo:
             txn = core.txn_begin(repo, core.TXN_READ)
             try:
-                return core.txn_ref_get(txn, checked_name(ref).encode("ascii")).hex()
+                return getter(txn, checked_name(ref).encode("ascii")).hex()
+            finally:
+                core.txn_abort(txn)
+
+    def list_refs(self):
+        with repository(self.path, self.map_size) as repo:
+            txn = core.txn_begin(repo, core.TXN_READ)
+            try:
+                return {kind: {name.decode("ascii"): tip.hex() for name, tip in getter(txn)}
+                        for kind, getter in (("heads", core.txn_ref_list), ("tags", core.txn_tag_list))}
             finally:
                 core.txn_abort(txn)
 
@@ -232,6 +281,10 @@ class LocalEndpoint:
         validate_intent(intent)
         require(intent["action"] == "push", "lookup action", "invalid_argument")
         with repository(self.path, self.map_size) as repo:
+            if intent.get("ref_kind") == "tag":
+                return core.repo_lookup_incremental_file_tag_push_receipt(
+                    repo, intent["operation_id"].encode("ascii"), intent["ref"].encode("ascii"),
+                    checked_id(intent["root"]), bytes.fromhex(intent["stream_sha256"])).hex()
             return core.repo_lookup_incremental_file_push_receipt(
                 repo, intent["operation_id"].encode("ascii"), intent["ref"].encode("ascii"),
                 checked_id(intent["expected"], absent=True), checked_id(intent["root"]),
@@ -253,6 +306,10 @@ class LocalEndpoint:
             self.set_scope(intent["stream_sha256"])
             manifest.assemble(self.scoped_files("pieces"), stream)
             with repository(self.path, self.map_size) as repo:
+                if intent.get("ref_kind") == "tag":
+                    return core.repo_import_incremental_file_tag_receipt(
+                        repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
+                        intent["operation_id"].encode("ascii")).hex()
                 return core.repo_import_incremental_file_expected_receipt(
                     repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
                     checked_id(intent["expected"], absent=True), intent["operation_id"].encode("ascii")).hex()
@@ -272,7 +329,7 @@ def load_state(state):
 
 
 def bind_state(state, intent, caps, destination_identity=None):
-    check_capabilities(caps)
+    check_capabilities(caps, intent.get("ref_kind", "head"))
     expected = {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest(),
                 "receiver_identity": caps["identity"], "destination_identity": destination_identity}
     path = Path(state) / "binding.json"
@@ -380,7 +437,7 @@ def resume(state, args, lookup=False):
     intent = load_state(state)
     files = Files(Path(state) / "data")
     with endpoint(intent["target"], args, files) as remote:
-        caps = remote.capabilities()  # Refuse incompatible endpoints before any remote mutation.
+        caps = check_capabilities(remote.capabilities(), intent.get("ref_kind", "head"))
         dest_identity = None
         if intent["action"] == "fetch":
             require(not lookup, "lookup requires push", "invalid_argument")
@@ -426,7 +483,9 @@ def resume(state, args, lookup=False):
         stream = Path(tmp) / "input.dmll"
         manifest.assemble(files, stream)
         with repository(intent["local_repository"], args.map_size) as repo:
-            return core.repo_import_file_tracking(
+            importer = (core.repo_import_file_tracking_tag if intent.get("ref_kind") == "tag"
+                        else core.repo_import_file_tracking)
+            return importer(
                 repo, stream, Path(tmp) / "scratch", intent["remote_label"].encode("ascii"),
                 intent["ref"].encode("ascii"), checked_id(intent["expected"], absent=True)).hex()
 
@@ -496,6 +555,7 @@ def main(argv=None):
     prepare.add_argument("expected", type=expectation)
     prepare.add_argument("operation_id")
     target_arguments(prepare)
+    prepare.add_argument("--ref-kind", choices=("head", "tag"), default="head")
     fetch = commands.add_parser("fetch", help="capture selected remote head, then receive only a local tracking ref")
     fetch.add_argument("state")
     fetch.add_argument("source_id", type=id_text)
@@ -504,11 +564,13 @@ def main(argv=None):
     fetch.add_argument("ref")
     fetch.add_argument("expected", type=expectation)
     target_arguments(fetch)
+    fetch.add_argument("--ref-kind", choices=("head", "tag"), default="head")
     for name in ("push", "resume", "lookup"):
         commands.add_parser(name).add_argument("state")
     tip = commands.add_parser("tip", help="observe a remote head ID, not a reservation or closure scan")
     tip.add_argument("ref")
     target_arguments(tip)
+    tip.add_argument("--ref-kind", choices=("head", "tag"), default="head")
     serve = commands.add_parser("serve", help="restricted fixed-repository incremental-sync-v1 SSH endpoint")
     serve.add_argument("repository")
     args = parser.parse_args(argv)
@@ -526,21 +588,23 @@ def main(argv=None):
             serve(args.repository, args.map_size)
             return 0
         if args.command == "prepare":
-            target = target_from_args(args)
+            target = validate_ref_target(target_from_args(args), args.ref_kind)
+            require(args.ref_kind == "head" or args.expected is None, "tag publication requires absence", "invalid_argument")
             require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
                     "manifest cache requires CAS store", "invalid_argument")
             checked_name(args.ref)
             checked_name(args.operation_id)
             state = Path(args.state)
             state.mkdir()
-            manifest = capture(args.source, checked_id(args.source_id), Files(state / "data"), args.map_size)
-            intent = {"profile": PROFILE, "action": "push", "target": target, "ref": args.ref,
+            manifest = capture(args.source, checked_id(args.source_id), Files(state / "data"), args.map_size,
+                               ref_kind=args.ref_kind)
+            intent = {**ref_fields(args.ref_kind), "action": "push", "target": target, "ref": args.ref,
                       "expected": args.expected, "root": manifest.root, "stream_sha256": manifest.stream_hash,
                       "manifest_sha256": manifest.digest, "operation_id": args.operation_id}
             save_state(state, intent)
             result = manifest.root
         elif args.command == "fetch":
-            target = target_from_args(args)
+            target = validate_ref_target(target_from_args(args), args.ref_kind)
             require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
                     "manifest cache requires CAS store", "invalid_argument")
             checked_name(args.ref)
@@ -549,10 +613,11 @@ def main(argv=None):
             state.mkdir()
             with endpoint(target, args) as remote:
                 caps = remote.capabilities()
-                check_capabilities(caps)
-                selection = remote.select(args.ref, args.source_id)
+                check_capabilities(caps, args.ref_kind)
+                selector = remote.select_tag if args.ref_kind == "tag" else remote.select
+                selection = selector(args.ref, args.source_id)
                 require(selection["root"] == args.source_id, "source", "invalid_state")
-                intent = {"profile": PROFILE, "action": "fetch", "target": target, "ref": args.ref,
+                intent = {**ref_fields(args.ref_kind), "action": "fetch", "target": target, "ref": args.ref,
                           "expected": args.expected, **selection,
                           "local_repository": str(Path(args.local_repository).resolve(strict=True)),
                           "remote_label": args.remote_label}
@@ -561,10 +626,10 @@ def main(argv=None):
                 bind_state(state, intent, caps, local.capabilities()["identity"])
             result = resume(state, args)
         elif args.command == "tip":
-            with endpoint(target_from_args(args), args) as remote:
+            with endpoint(validate_ref_target(target_from_args(args), args.ref_kind), args) as remote:
                 caps = remote.capabilities()
-                check_capabilities(caps)
-                result = remote.tip(args.ref)
+                check_capabilities(caps, args.ref_kind)
+                result = (remote.tip_tag if args.ref_kind == "tag" else remote.tip)(args.ref)
         else:
             if args.command == "push":
                 require(load_state(args.state)["action"] == "push", "push state", "invalid_argument")

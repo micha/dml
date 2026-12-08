@@ -11,6 +11,7 @@ from ._sync_files import (COUNT_MAX, TOTAL_MAX, RECORD_MAX, PIECE_MAX, MANIFEST_
                          repository, require)
 
 PROFILE = "dml-incremental-sync-v1"
+TAG_PROFILE = "dml-incremental-tags-v1"
 
 
 class Manifest(StreamManifest):
@@ -21,6 +22,10 @@ class Manifest(StreamManifest):
         with self.path.open("rb") as source:
             line = source.readline(257)
         parts = line.removesuffix(b"\n").split(b" ")
+        self.ref_kind = "head"
+        if parts[:3] == [b"DMLM", b"3", b"tag"]:
+            self.ref_kind = "tag"
+            parts = [b"DMLM", b"2", *parts[3:]]
         require(line.endswith(b"\n") and len(line) <= 256 and len(parts) == 7
                 and parts[:2] == [b"DMLM", b"2"], "incremental manifest header")
         self.root, self.stream_hash = parts[2].decode("ascii"), parts[6].decode("ascii")
@@ -30,6 +35,10 @@ class Manifest(StreamManifest):
         self.count, self.total, self.frames_size = (int(parts[i]) for i in (3, 4, 5))
         require(0 < self.count <= COUNT_MAX and 32 < self.total <= TOTAL_MAX
                 and self.frames_size == self.total - HEADER.size, "manifest limits")
+
+    def check_intent(self, intent):
+        require(self.ref_kind == intent.get("ref_kind", "head"), "manifest ref kind")
+        super().check_intent(intent)
 
     def records(self):
         total = HEADER.size
@@ -65,7 +74,8 @@ class Manifest(StreamManifest):
         super().assemble(files, path)
 
 
-def split_stream(path, files, manifest_path):
+def split_stream(path, files, manifest_path, ref_kind="head"):
+    require(ref_kind in ("head", "tag"), "manifest ref kind", "invalid_argument")
     with open(path, "rb") as source:
         header = read_exact(source, HEADER.size)
         magic, version, root, count = HEADER.unpack(header)
@@ -93,7 +103,8 @@ def split_stream(path, files, manifest_path):
                     index.write(f"{kind} {identifier.hex()} {digest} {FRAME.size + length}\n".encode("ascii"))
             require(not source.read(1), "stream trailing bytes")
             with open(manifest_path, "xb") as out, rows.open("rb") as index:
-                out.write(f"DMLM 2 {root.hex()} {count} {total} {total - HEADER.size} {stream_hash.hexdigest()}\n".encode("ascii"))
+                prefix = "DMLM 3 tag" if ref_kind == "tag" else "DMLM 2"
+                out.write(f"{prefix} {root.hex()} {count} {total} {total - HEADER.size} {stream_hash.hexdigest()}\n".encode("ascii"))
                 copy_bytes(index, out, rows.stat().st_size)
             result = Manifest(manifest_path)
             with open(manifest_path, "rb") as manifest:
@@ -101,15 +112,17 @@ def split_stream(path, files, manifest_path):
     return result
 
 
-def capture(path, root, files, map_size, ref=None):
+def capture(path, root, files, map_size, ref=None, ref_kind="head"):
+    require(ref_kind in ("head", "tag"), "capture ref kind", "invalid_argument")
     files.directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".capture-", dir=files.directory) as tmp:
         stream = Path(tmp) / "capture.dmll"
         with repository(path, map_size) as repo:
             from ._record_stream import export_stream
-            selected = export_stream(repo, root, stream, ref.encode("ascii") if ref is not None else None)
+            selected = export_stream(repo, root, stream, ref.encode("ascii") if ref is not None else None,
+                                     ref_kind=ref_kind)
         require(selected == root, "source", "invalid_state")
-        manifest = split_stream(stream, files, Path(tmp) / "manifest")
+        manifest = split_stream(stream, files, Path(tmp) / "manifest", ref_kind)
         return Manifest(files.path("manifests", manifest.digest), manifest.digest)
 
 

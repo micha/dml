@@ -450,6 +450,56 @@ uploads these plus helper Meson logs even on failure. This provides neither
 coverage measurement nor real AWS, IAM, TLS or OpenSSH authentication evidence;
 large consumers and installed named-remote CLI loopbacks below remain opt-in.
 
+## Spike 2 M3 explicit native tag transport
+
+[The finite preimplementation model](../spec/tag_transport_design.qnt) bounds one
+equal-named head/tag pair, absence/two IDs, one operation ID, serialized atomic
+publication or tracking CAS, exact receipt identity and a write fault. The old
+closure-validity bit abstracts graph validation; this is not a schema/codec,
+crash, ABA, concurrent-reader or liveness proof. Run TLC serially from a temporary
+directory with Java available:
+
+```sh
+quint verify /path/to/spec/tag_transport_design.qnt --backend=tlc --invariant=safety
+# Each must report an invariant violation, not merely an infrastructure failure:
+for step in badKindAlias badLostGuard badPartialPublish badReceiptAlias badTagOverwrite badLegacyTag; do
+  quint verify /path/to/spec/tag_transport_design.qnt --backend=tlc --invariant=safety --step="$step"
+done
+```
+
+`quint-tag-transport` replays [one-C-call histories](../spec/tag_transport_histories.qnt)
+against actual native tag publication, tag receipt lookup and tracking-tag import;
+[rules](../spec/tag_transport_rules.qnt) own exact effects and status verdicts.
+Existing native file/incremental boundaries and transfer faults additionally check
+actual map exhaustion after partial insertion, allocation/put/commit rollback,
+damaged closure/no repair, no-write same-tip tracking, absent-only publication,
+shared operation-ID collisions and version-4 absent-field validation. Fault state
+is test-only. The standalone installed-header/archive maintenance consumer also
+uses all three new native entry points.
+
+`tag-transport-workflow` runs [32 filesystem and 36 deterministic restricted-SSH
+subprocess cases](run_tag_transport.py), checked by [independent Quint rules](../spec/tag_transport_workflow_rules.qnt).
+It covers same-name kind isolation, exact source pins, full all-parent retention
+through GC, no local tag adoption, stale/concurrent tracking CAS, native reuse,
+source corruption, paused tag staging inspection/cleanup/resume, old capabilities,
+mixed saved identities, wrong-kind manifests, unsupported adapters and lost reply
+with payload-free exact recovery. The [SSH fixture](tag_ssh_fixture.py) is an
+explicit deterministic wrapper around the actual installed server, not OpenSSH
+or external-host evidence. Packaging repeats this workflow and the
+[M3-only installed filesystem smoke](tag_transport_smoke.py), alongside all prior
+94 porcelain cases, six smokes and named-remote/binding baselines. No M4–M6 or
+full-Spike-2 acceptance follows.
+
+[Real local OpenSSH conformance](smoke_tag_openssh.py) is an additional opt-in Unix
+check against an installed wheel, with an external byte relay for lost replies;
+no installed method is monkeypatched. It checks actual restricted OpenSSH, not
+an external server, AWS, IAM or TLS:
+
+```sh
+installed_python -EB tests/smoke_tag_openssh.py --dml /venv/bin/dml \
+  --evidence /tmp/tag-openssh.json
+```
+
 ## Named remotes
 
 `quint-named-remotes` replays [core histories](../spec/named_remotes_histories.qnt)

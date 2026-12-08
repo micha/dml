@@ -1,7 +1,8 @@
 # Python porcelain Spike 2 milestone progress
 
-Status: M1 local tags and M2 typed tracking implementation, evidence and cumulative
-continuation handoff. M3–M6 below remain direction, not implemented contracts or validation.
+Status: M1 local tags, M2 typed tracking and M3 explicit native filesystem/SSH
+tag transport implementation, evidence and cumulative continuation handoff.
+M4–M6 remain direction, not implemented contracts or validation.
 
 ## Authority boundary
 
@@ -334,3 +335,158 @@ origin or network identity. Retain M1 tags, head-only imports/apply, old-schema
 fail-closed policy and full Spike 1 smokes. Value ABA, explicit map capacity,
 non-pinning snapshots and native handle/thread/transaction restrictions remain;
 no detached authoring, tag wire protocol or full-Spike2 smoke claim follows.
+
+## M3 explicit filesystem/restricted-SSH tag transport
+
+### Interfaces and compatibility
+
+M3 adds only explicit low-level native filesystem/restricted-SSH tag push/fetch.
+[Typed native identity](spec/incremental-sync.md#explicit-native-tag-identity-and-compatibility)
+and [atomic native tag publication](spec/transfer.md#create-only-tag-publication)
+own the contract. No M4 adapter/CAS tags, M5 descriptors or M6 sync porcelain,
+implicit local adoption, tag-as-head fallback or full-Spike-2 smoke is installed.
+
+- New thin C/Python APIs are `repo_import_incremental_file_tag_receipt`,
+  `repo_lookup_incremental_file_tag_push_receipt` and
+  `repo_import_file_tracking_tag` (C names have the `dml_` prefix). Fresh remote
+  tag publication is absent-only even at the same ID; only exact historical
+  receipt recovery bypasses current tags/objects. Import still validates a full
+  complete DMLL stream before matching; metadata-only lookup is payload-free.
+  Objects/tag/receipt or objects/tracking-tag publish atomically. Existing head
+  imports/apply remain head-only. Expected tracking CAS preserves concurrent
+  changes without refresh/retry; valid same-tip tracking issues no write.
+- Native receipts retain unchanged DMLP v1 head bytes and add v4 absent-only tag
+  bytes in the same operation-ID namespace. Kind distinguishes even otherwise
+  identical intents. Versions 0/2/3 and other unsupported versions reject, never
+  migrate. Receipt inspection/pruning supports both kinds; receipts still do not
+  retain native objects. Schema **2 remains required**, with schema-1 opens rejected
+  preserving bytes; no repository family, immutable record or DMLL format changed.
+- Existing head-profile/DMLM2 states remain explicitly supported head-only.
+  Explicit tag state requires `dml-incremental-tags-v1`, `ref_kind: "tag"` and a
+  DMLM3 `tag` manifest. Mixed/missing/unknown kind and wrong manifests fail closed.
+  Native/SSH tag clients require explicit `ref_kinds: ["head", "tag"]` capability
+  before remote staging; base-only peers authorize heads only. The fixed restricted SSH
+  command token/argument containment is unchanged; only allowlisted `tip_tag`,
+  `select_tag`, `list_refs` are added. Typed listing exposes both maps, including
+  equal names. Source selection pins the exact kind/name/ID in a read snapshot.
+- CLI `tip/prepare/push/fetch --ref-kind tag` selects tags explicitly;
+  `ls-remote --ref-kind all` adds kind-labelled rows. Defaults remain heads.
+  Saved-state push rejects explicit kind overrides before endpoint access.
+  Executable/CAS tag requests reject before state/capture/adapter launch or
+  metadata changes. These are low-level selectors, not public porcelain stubs.
+  Local tag-origin `Commit`s remain local-only; tracking tags carry no tag origin.
+- Exact all-parent capture, source integrity, native inventory/missing-only
+  deduplication, complete assembly, conservative unknown outcomes, receiver binding,
+  explicit recovery and no network-held native writer apply unchanged. Sidecar
+  inspection/guarded cleanup recognizes explicit DMLM3 tag manifests and paused
+  filesystem/SSH tag pushes can retransmit afterward. No new historical-root SSH
+  recovery privilege is added. Tags and tracking tags retain full closure after
+  heads/source deletion and explicit GC.
+
+### Design and independent review
+
+Before implementation the pair agreed the additive kind/profile/manifest/receipt,
+strict absent-only publication and atomic tracking-CAS design. Both independently
+ran [finite TLC safety](../spec/tag_transport_design.qnt): **31,105 generated,
+78 distinct, depth 2, empty queue**, plus six genuine invariant-violation controls
+(kind alias, lost guard, partial publication, receipt alias, same-tip tag overwrite,
+legacy tag downgrade). Bounds are one equal-named head/tag, absence/two IDs, one
+operation ID, a serialized writer, exact receipt identity and a write fault.
+Old-closure validity is abstracted; this is not a schema/codec/crash/ABA,
+concurrent-reader or liveness proof. Concurrent checker starts briefly collided
+on Apalache port 8822; those infrastructure failures were rerun serially and are
+not counted as evidence.
+
+Both cross-reviewed native/binding, runtime/SSH/CLI, core and separate workflow
+rules, installed consumer and owning docs/diagram. Review added malformed-stream
+retry rejection, kind-only same-operation collisions, real map exhaustion after
+partial insertion for both new importers, deep damaged-history no-repair,
+DMLM3 staging cleanup, mixed saved kinds/wrong manifests/head-only defaults and
+saved-state selector rejection before any wrong-kind request. Clean framed SSH
+batch rejections now retain their authoritative status. Diagram receipt rules
+are now visible rather than stored-but-unrendered; receipt card text was shortened
+after visual inspection. Substantive fixes were independently rechecked.
+
+### Fresh validation and delivery
+
+The final relevant sources were frozen in a path-sorted SHA-256 manifest of
+**405 files**, excluding only this cumulative evidence document. Manifest digest:
+`ca43e5dc9791c6673dac0fa118abf1dfd789c2927f748d70646c026927abc85d`.
+The gates ran **serially**, each on its first frozen-source invocation:
+
+- Fresh `nix develop .#quint -c ./scripts/check.sh --quint`: **81/81 suites,
+  zero failures**, including one-C-call tag transport replay, native rollback/
+  capacity/integrity boundaries, all **94 porcelain cases**, **28 public binding
+  histories** (27 previous plus one history covering the three new APIs), and the separate actual
+  **32 filesystem + 36 deterministic restricted-SSH** tag workflow cases.
+- Fresh pip-enabled CPython 3.13 venv ran `python -B tests/check_packaging.py`
+  under `nix develop .#quint`, with fresh `build/spike2-m3-packaging-check` and
+  `build/spike2-m3-packaging-logs`. Both wheel audits passed; daggerml remains
+  **zero runtime dependencies**, with only existing top-level installed modules.
+  The isolated core-only wheel passed all **94 cases, six preserved smokes plus
+  the M3-only filesystem transport smoke, 28 binding histories, 36 named-remote
+  modes and all 68 tag workflow cases**. Installed CLI/native/CAS/maintenance
+  workflows and real-SDK S3 HTTP loopback passed (**28/28 each**, single/two
+  targets). Existing explicit opaque-stub ancestry skips are not tag evidence;
+  no external AWS/IAM/TLS result is claimed.
+- Both reviewers independently installed the C library and compiled/ran the
+  strengthened consumer using **only installed public headers/archive**. It
+  exercised all three new APIs, both-kind isolation, retention and historical
+  recovery without republishing. The liaison independently compiled the installed
+  provenance handoff consumers and passed all **nine histories plus controls**.
+  Current-source Valgrind passed **8,672 allocations/frees, zero exit bytes and
+  zero errors**; large scratch-map warnings are not memory faults.
+- A separate fresh consumer installed the actual new wheel and ran
+  `tests/smoke_tag_openssh.py`: **nine checks passed** through real local
+  restricted OpenSSH, with an external test-only byte relay, no patched installed
+  methods. First tag push sent **1,052 record-body bytes**; native-dedup tag push
+  and payload-free historical lookup/resume sent **zero** record-body bytes.
+  The second reviewer independently reran all nine installed-wheel checks.
+  This is real local OpenSSH, not merely the deterministic portable wrapper,
+  but not an external-host/authentication-deployment or cloud conformance claim.
+- Both independently reran the focused new native/binding/workflow/smoke checks.
+  Markdown checking accepted **695 local inline links in 41 documents**;
+  whitespace checks passed. Both independently checked the offline diagram's
+  nine cards/twelve families, typed ref rules, version-4 receipt layout and visible
+  boundaries, unchanged schema/remote layout, keyboard selection/reset and zero
+  browser runtime errors. A screenshot was visually inspected.
+
+All original manifest entries remained unchanged after packaging. The complete
+set check identified only six generated adapter `.egg-info` files; these owned
+build artifacts were removed and the full set rechecked. Temporary paths include
+`/tmp/m3-final-quint.log`, `/tmp/m3-final-packaging.log`,
+`/tmp/m3-workflow-final-focused.log`, `/tmp/m3-liaison-native-focused.log`,
+`/tmp/m3-liaison-installed-c.log`, `/tmp/dml-m3-valgrind.log`,
+`/tmp/m3-real-openssh.log`/`.json`, `/tmp/m3-diagram.json`,
+`build/core-check-quint/meson-logs/` and `build/spike2-m3-packaging-logs/`.
+Build outputs/temp logs are disposable; this summary and hosted delivery preserve
+results, not those temporary paths.
+
+Development/setup failures are not passing evidence: concurrent Apalache-port
+collisions; initial fixture tracking-before-definition rejection; exclusive saved
+state resealing setup; unsafe quoted Quint evidence encoding; stale copied staging
+parser; initial diagram checks exposing hidden receipt rules; a link helper called
+without its root argument; and a wrong Valgrind Meson test name. Each was corrected
+and the substantive fix independently rechecked. An independent all-Meson
+experiment hit its tool's 240-second outer timeout after 62 passing suites, with
+no observed test failure; it is not counted as a full gate. The official complete
+81-suite run and packaging above passed without retries, skipped safeguards or
+exceptions.
+
+### Delivery and M4 continuation
+
+Started from clean verified M2 PR [#101](https://github.com/micha/dml/pull/101),
+merged master `d426852e5c97b59aec67037745800c32edbee0dc`, with all eight hosted
+checks verified green. Created new `feat/python-porcelain-spike2-m3` from
+`origin/master`; the preceding M2 branch had the identical merged tree. Local
+master `e2d401ed0cf4614f7c9856557307b479d751688a`, previous branches/drafts,
+M1/M2 evidence, original full Spike 1 smokes and user work are preserved.
+
+**Stop after M3.** M4 must use a fresh team from verified merged interfaces and
+add executable/CAS typed tags, metadata, receipts and retention under their own
+explicit publication/compatibility design and gates. It must not route tags through
+head APIs or enable tag requests to unsupported adapters. M5 typed descriptors
+and M6 synchronization porcelain/operation lifecycle/full acceptance remain
+deferred. Preserve head-only APIs, schema-2 fail-closed opens, value-based/ABA
+limitations, local-only tag origin, all-parent closure/integrity, explicit capacity,
+non-pinning snapshots and native handle/thread/transaction restrictions.

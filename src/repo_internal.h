@@ -13,6 +13,9 @@ dml_status dml_txn_spill_transfer(dml_txn *txn, dml_error *error);
  * Read only the row: NOT_FOUND means the row is absent. */
 dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
                                dml_object_id *out, dml_error *error);
+/* Explicit typed selection; existing helper above remains head-only. */
+dml_status dml_txn_read_typed_ref_id(dml_txn *txn, const dml_bytes *remote, bool tag,
+                                     dml_bytes name, dml_object_id *out, dml_error *error);
 bool dml_txn_is_read(const dml_txn *txn);
 dml_status dml_txn_validate_ref_target(dml_txn *txn, const dml_object_id *id, dml_error *error);
 dml_status dml_txn_write_ref(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
@@ -26,6 +29,7 @@ dml_status dml_txn_require_stored_object(dml_txn *txn, dml_record_type type,
 
 typedef struct {
   dml_bytes head;
+  bool tag; /* false: DMLP v1 head; true: absent-only DMLP v4 tag */
   const dml_object_id *expected;
   const dml_object_id *root;
   uint8_t bundle_hash[DML_SHA256_SIZE];

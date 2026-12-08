@@ -40,15 +40,17 @@ def _dependencies(kind, packed):
             yield core.REC_COMMIT, core.object_view_parent(view, index)
 
 
-def export_stream(repo, root, path, ref=None):
+def export_stream(repo, root, path, ref=None, *, ref_kind="head"):
     """Create a fresh trusted local stream; return the root selected in one snapshot."""
+    require(ref_kind in ("head", "tag"), "source ref kind", "invalid_argument")
     path = Path(path)
     txn = core.txn_begin(repo, core.TXN_READ)
     owned = False
     selected_ref = False
     try:
         if ref is not None:
-            root = core.txn_ref_get(txn, ref)
+            getter = core.txn_tag_get if ref_kind == "tag" else core.txn_ref_get
+            root = getter(txn, ref)
             selected_ref = True
         with TemporaryDirectory(prefix=".dml-records-", dir=path.parent) as tmp:
             frame = Path(tmp) / "frame"

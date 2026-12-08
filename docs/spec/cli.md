@@ -105,7 +105,8 @@ Ref create never overwrites. Update checks the raw current target against
 `invalid_state` with rollback. An explicitly guarded dangling head can be
 repaired. Deletes use native expected-ID deletion, including for dangling tips.
 The CLI's `tracking` commands and `--tracking` selections remain **head-only**;
-there is no tracking create/update CLI. Guarded fetch receives tracking heads.
+there is no tracking create/update CLI. Default guarded fetch receives tracking
+heads; explicit `fetch --ref-kind tag` receives only tracking tags.
 Offline tracking tags are inspected/pruned through the native/Python APIs, not
 silently treated as heads. `tracking` always requires an explicit unambiguous subcommand.
 
@@ -317,8 +318,10 @@ Missing optional support returns `unsupported_profile`, never a fallback wipe.
 List is sorted by operation ID. List/inspect read historical metadata only: they
 neither stage payload nor certify current heads, graph integrity or retention.
 
-Each inspection record has exactly `operation_id`, `token`, `ref`, `expected`
-(commit ID or JSON null), `root`, and `stream_sha256`. The opaque lowercase-hex
+Head inspection records have exactly `operation_id`, `token`, `ref`, `expected`
+(commit ID or JSON null), `root`, and `stream_sha256`. Native tag records additionally
+have `ref_kind: "tag"`; their `expected` is always null. The opaque token binds
+kind even for equal names/IDs. The opaque lowercase-hex
 token is the complete native DMLP value or canonical CAS saved intent; it is not
 just a root, hash or operation ID. Treat it as endpoint-specific. Prune requires
 that exact inspected token and compares/deletes atomically. It never changes
@@ -417,6 +420,22 @@ lookup (--state DIR | DIR)
 serve REPO_PATH
 ```
 
+`tip`, `prepare`, one-shot `push` and `fetch` accept explicit
+`--ref-kind head|tag` (default `head`). `ls-remote` additionally accepts `all`:
+head/tag selection returns the existing name/ID array, while `all` adds `kind`
+(`head` or `tag`) to each row, sorted by kind then name. Filesystem/restricted SSH
+support tags; executable/CAS targets reject tag/all selection before state,
+object capture or adapter launch. Tag pushes require `--expected absent`; a
+non-absent guard is usage exit 2 before state creation. Saved-state push/resume
+uses its sealed kind, never a CLI override or ID-to-name inference. Saved-state
+`push --state` rejects an explicit `--ref-kind` selector as usage exit 2 before
+endpoint access.
+
+These are explicit low-level selectors, not synchronization porcelain or lazy
+remote descriptors. Existing local `ref`, `tracking`, `apply`, `log --tracking`,
+remote head deletion and default sync selections remain head-only. There are no
+new local-tag authoring commands or tag apply.
+
 A new operation resolves `REMOTE` from local `meta/remotes/<REMOTE>` and uses
 that same name as fetch's tracking namespace. No command accepts an ad hoc sync
 endpoint. `tip` observes one head, not a reservation. `ls-remote` requests
@@ -435,9 +454,11 @@ retaining that state. Both forms require explicit guards and never retry an
 ambiguous publication automatically. Partial preparation may leave external state
 for diagnosis; it is not silently overwritten or cleaned up.
 
-Fetch checks that the selected remote head still equals `--source-id`, seals the
-selection and expected local tracking tip, then receives only that guarded
-tracking ref. It never changes a local head. Resume uses only the sealed saved
+Fetch checks that the explicitly selected remote kind/name still equals
+`--source-id`, seals that selection and expected same-kind local tracking tip,
+then receives only that guarded tracking ref. It never changes local heads/tags.
+A concurrent tracking change rejects without adopting its new guard. See
+[typed identity/compatibility](incremental-sync.md#explicit-native-tag-identity-and-compatibility). Resume uses only the sealed saved
 intent and receiver binding, **not current remote definitions**. Removing or
 retargeting a named remote cannot redirect an existing operation.
 
@@ -478,7 +499,8 @@ strings):
 | receipt list | array of receipt inspection records (above) |
 | receipt inspect | one receipt inspection record |
 | receipt prune | `{"operation_id":<name>}` after committed guarded deletion |
-| heads, ls-remote | `[{"name":<name>,"id":<ID>},...]` |
+| heads, ls-remote (head/tag) | `[{"name":<name>,"id":<ID>},...]` |
+| ls-remote --ref-kind all | `[{"kind":<head or tag>,"name":<name>,"id":<ID>},...]` |
 | ref get/create/update/delete (local) | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |
 | ref delete --remote | `{"remote":<name>,"name":<name>,"id":<deleted ID>}` |
 | tracking list | `[{"remote":<name>,"name":<name>,"id":<ID>},...]` |

@@ -14,6 +14,18 @@ module transfer_rules {
   pure val refKeys = Map("main" -> "726566732f68656164732f6d61696e", "pinned" -> "726566732f68656164732f70696e6e6564",
     "incoming" -> "726566732f68656164732f696e636f6d696e67", "result-pin" -> "726566732f68656164732f726573756c742d70696e")
   pure val trackingKey = "726566732f72656d6f7465732f6f726967696e2f68656164732f6d61696e"
+  pure val trackingTagKey = "726566732f72656d6f7465732f6f726967696e2f746167732f6d61696e"
+  pure val tagKey = "726566732f746167732f696e636f6d696e67"
+  pure val receiveTagReceipt = "repo_import_incremental_file_tag_receipt"
+  pure val tagReceiptLookup = "repo_lookup_incremental_file_tag_push_receipt"
+  // Independent absent-only DMLP v4 vectors; v1 bytes above remain unchanged.
+  pure def tagReceiptBytes(root: str, digest: str, name: str): str =
+    if (name != "incoming") ""
+    else if (root == byName.get("oldHead").id and digest == oldDigest)
+      "444d4c50040000000000000000000000000000000000964f70d29d2e06523c0fded8f1d94528857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e696e636f6d696e67"
+    else if (root == byName.get("root").id and digest == rootDigest)
+      "444d4c50040000000000000000000000000000000000b76bb109a17266105986a0c38328bf740eb4ce2e23c48e05570e2b0a843e85f250d4685989afe5a94c3f239ee7c67ec4696e636f6d696e67"
+    else ""
   pure val receiptKeys = Map("push-A" -> "6d6574612f707573682d72656365697074732f707573682d41",
     "same-tip" -> "6d6574612f707573682d72656365697074732f73616d652d746970",
     "unused" -> "6d6574612f707573682d72656365697074732f756e75736564")
@@ -60,10 +72,11 @@ module transfer_rules {
     val repo = args[0]
     val unpinned = op == "repo_import_file"
     val staged = op == "repo_import_file_staged"
-    val tracking = op == "repo_import_file_tracking"
-    val receipted = op == receiveReceipt
+    val tag = op == receiveTagReceipt or op == "repo_import_file_tracking_tag"
+    val tracking = op == "repo_import_file_tracking" or op == "repo_import_file_tracking_tag"
+    val receipted = op == receiveReceipt or op == receiveTagReceipt
     val name = if (unpinned) "" else args[if (tracking) 4 else 3]
-    val operation = if (receipted) args[5] else ""
+    val operation = if (receipted) args[if (tag) 4 else 5] else ""
     val rejected = { ...outcome(s, repo, "invalid_state"), value: sentinel }
     if (not(s.open.contains(repo))) unsupported(s)
     else if (s.repo == repo) rejected
@@ -77,14 +90,16 @@ module transfer_rules {
         val root = byName.get(input.target)
         val stored = snapshot(s, repo)
         val needed = reachable(Set(root.name))
-        val key = if (tracking) trackingKey else if (unpinned) "" else refKeys.get(name)
+        val key = if (tracking) (if (tag) trackingTagKey else trackingKey)
+          else if (unpinned) "" else if (tag) tagKey else refKeys.get(name)
         val old = lookup(stored, key)
         val guard = if (tracking) 5 else 4
-        val expected = if (unpinned or staged or args[guard] == "none") "" else idOf(s, args[guard])
+        val expected = if (unpinned or staged or (tag and not(tracking)) or args[guard] == "none") "" else idOf(s, args[guard])
         val output = args[args.length() - 1]
         val receiptKey = if (receipted) receiptKeys.get(operation) else ""
         val digest = if (input.target == "oldHead") oldDigest else rootDigest
-        val wanted = if (receipted) receiptBytes(root.id, expected, digest, name) else ""
+        val wanted = if (not(receipted)) "" else if (tag) tagReceiptBytes(root.id, digest, name)
+          else receiptBytes(root.id, expected, digest, name)
         val retained = if (receipted) lookup(stored, receiptKey) else ""
         if (retained != "") {
           if (wanted == retained) withId(ok(s, repo), output, root.id) else rejected
@@ -99,16 +114,16 @@ module transfer_rules {
       }
     }
   }
-  pure def lookupReceipt(s: State, args: List[str]): Prediction = {
+  pure def lookupReceipt(s: State, args: List[str], tag: bool): Prediction = {
     val repo = args[0]
-    val expected = if (args[3] == "none") "" else idOf(s, args[3])
-    val root = idOf(s, args[4])
+    val expected = if (tag or args[3] == "none") "" else idOf(s, args[3])
+    val root = idOf(s, args[if (tag) 3 else 4])
     val retained = lookup(snapshot(s, repo), receiptKeys.get(args[1]))
-    val wanted = receiptBytes(root, expected, args[5], args[2])
+    val wanted = if (tag) tagReceiptBytes(root, args[4], args[2]) else receiptBytes(root, expected, args[5], args[2])
     val status = if (s.repo == repo) "invalid_state" else if (retained == "") "not_found"
       else if (wanted == "" or retained != wanted) "invalid_state" else "ok"
     if (status != "ok") { ...outcome(s, repo, status), value: sentinel }
-    else withId(ok(s, repo), args[6], root)
+    else withId(ok(s, repo), args[args.length() - 1], root)
   }
   pure def applyTracking(s: State, args: List[str]): Prediction = {
     val repo = args[0]
@@ -125,7 +140,7 @@ module transfer_rules {
   }
   pure val decimal = List("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
     "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48")
-  pure def liveRefs(rows: Inventory): Set[str] = refKeys.keys().map(name => refKeys.get(name)).union(Set(trackingKey)).intersect(rows.keys())
+  pure def liveRefs(rows: Inventory): Set[str] = refKeys.keys().map(name => refKeys.get(name)).union(Set(trackingKey, trackingTagKey, tagKey)).intersect(rows.keys())
   pure def liveObjects(rows: Inventory): Set[str] = reachable(liveRefs(rows).map(key => byId.get(rows.get(key)).name))
   pure def deadObjects(rows: Inventory): List[Object] = objects.select(row => existsIn(rows, row) and not(liveObjects(rows).contains(row.name)))
   pure def txnStep(s: State, op: str, args: List[str]): Prediction = {
@@ -160,19 +175,23 @@ module transfer_rules {
       val datum = op == "txn_put_datum"
       val row = byPacked.get(args[if (datum) 1 else 2])
       withId(ok({ ...s, staged: s.staged.put(row.key, row.packed) }, repo), args[if (datum) 2 else 3], row.id)
-    } else if (Set("txn_ref_create", "txn_ref_update", "txn_ref_delete_expected").contains(op)) {
-      val key = refKeys.get(args[1])
+    } else if (Set("txn_ref_create", "txn_ref_update", "txn_ref_delete_expected", "txn_tag_create", "txn_tag_delete_expected").contains(op)) {
+      val tag = op == "txn_tag_create" or op == "txn_tag_delete_expected"
+      val key = if (tag) tagKey else refKeys.get(args[1])
       val before = lookup(s.staged, key)
       val target = idOf(s, args[2])
-      val remove = op == "txn_ref_delete_expected"
-      val status = if (op == "txn_ref_create" and before != "") "invalid_state"
-        else if (op != "txn_ref_create" and before == "") "not_found"
+      val remove = op == "txn_ref_delete_expected" or op == "txn_tag_delete_expected"
+      val create = op == "txn_ref_create" or op == "txn_tag_create"
+      val status = if (create and before != "") "invalid_state"
+        else if (not(create) and before == "") "not_found"
         else if (remove and before != target) "invalid_state" else "ok"
       if (status != "ok") outcome({ ...s, poisoned: true }, repo, status)
       else ok({ ...s, staged: if (remove) s.staged.keys().exclude(Set(key)).mapBy(k => s.staged.get(k)) else s.staged.put(key, target) }, repo)
-    } else if (op == "txn_ref_get" or op == "txn_tracking_ref_get") {
-      val tracking = op == "txn_tracking_ref_get"
-      val id = lookup(s.staged, if (tracking) trackingKey else refKeys.get(args[1]))
+    } else if (Set("txn_ref_get", "txn_tracking_ref_get", "txn_tag_get", "txn_tracking_tag_get").contains(op)) {
+      val tracking = op == "txn_tracking_ref_get" or op == "txn_tracking_tag_get"
+      val tag = op == "txn_tag_get" or op == "txn_tracking_tag_get"
+      val id = lookup(s.staged, if (tracking) (if (tag) trackingTagKey else trackingKey)
+        else if (tag) tagKey else refKeys.get(args[1]))
       if (id == "") outcome(s, repo, "not_found") else withId(ok(s, repo), args[if (tracking) 3 else 2], id)
     } else if (op == "txn_export_record_file") {
       val row = byId.get(idOf(s, args[2]))
@@ -190,7 +209,7 @@ module transfer_rules {
       { ...ok({ ...s, staged: s.staged.keys().exclude(removed).mapBy(k => s.staged.get(k)) }, repo), count: dead.length() }
     } else unsupported(s)
   }
-  pure val imports = Set("repo_import_file", "repo_import_file_staged", "repo_import_file_expected", "repo_import_file_tracking", receiveReceipt)
+  pure val imports = Set("repo_import_file", "repo_import_file_staged", "repo_import_file_expected", "repo_import_file_tracking", "repo_import_file_tracking_tag", receiveReceipt, receiveTagReceipt)
   pure def predict(s: State, a: Attempt): Prediction = {
     val args = a.args
     if (a.op == "repo_open") {
@@ -199,7 +218,7 @@ module transfer_rules {
     } else if (a.op == "repo_close") ok({ ...s, open: s.open.exclude(Set(args[0])) }, args[0])
     else if (a.op == "txn_begin") ok({ ...s, repo: args[0], txn: args[2], mode: args[1], staged: snapshot(s, args[0]), poisoned: false }, args[0])
     else if (imports.contains(a.op)) importFile(s, a.op, args)
-    else if (a.op == receiptLookup) lookupReceipt(s, args)
+    else if (a.op == receiptLookup or a.op == tagReceiptLookup) lookupReceipt(s, args, a.op == tagReceiptLookup)
     else if (a.op == "repo_apply_tracking") applyTracking(s, args)
     else txnStep(s, a.op, args)
   }
