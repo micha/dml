@@ -18,6 +18,8 @@ MODES = (
     "nul", "surrogate", "tracking_argument", "tracking_duplicate", "noncanonical",
     "remove_active", "remove_partial", "remove_stale", "remove_mismatch", "fetch_race",
     "retarget_partial", "retarget_mismatch", "retarget", "remove", "exports", "gc",
+    "remove_tags_omitted", "remove_tags_stale", "remove_tags_argument", "remove_tags_duplicate",
+    "retarget_tags_omitted",
 )
 ONE = {"host": "one"}
 TWO = {"host": "two"}
@@ -49,6 +51,7 @@ def snapshot(repo, normalize=lambda data: data):
         [part for name, backend, target in core.txn_remote_list(txn)
          for part in (name.hex(), backend.hex(), normalize(target).hex())],
         [part.hex() for row in core.txn_tracking_ref_list(txn) for part in row],
+        [part.hex() for row in core.txn_tracking_tag_list(txn) for part in row],
     ))
 
 
@@ -64,7 +67,7 @@ def seed(repo):
 def observe(mode, directory):
     repo = core.repo_open(directory / "repo", True)
     result = {"op": mode, "args": [], "status": "", "rows": [], "tracking": [], "payload": "", "helperBackend": "",
-              "beforeRows": [], "beforeTracking": [], "beforeExport": [], "afterExport": [],
+              "beforeRows": [], "beforeTracking": [], "tags": [], "beforeTags": [], "beforeExport": [], "afterExport": [],
               "importRows": [], "removed": 0, "refs": 0, "reachable": 0, "unreachable": 0}
     fs_path = str((directory / "peer").resolve())
     fs_json = json.dumps(fs_path, ensure_ascii=True).encode("ascii")
@@ -120,11 +123,23 @@ def observe(mode, directory):
                 import_tracking(repo, bundle, b"origin", b"a", None)
                 import_tracking(repo, bundle, b"origin", b"z", None)
                 import_tracking(repo, bundle, b"origin2", b"a", None)
+                transact(repo, core.TXN_WRITE, lambda txn: (
+                    core.txn_tracking_tag_advance_expected(txn, b"origin", b"a", a, None),
+                    core.txn_tracking_tag_advance_expected(txn, b"origin2", b"a", a, None)))
                 expected = [(b"a", a), (b"z", a)]
+                expected_tags = [(b"a", a)]
+                if mode in ("remove_tags_omitted", "retarget_tags_omitted"):
+                    expected_tags = []
+                elif mode == "remove_tags_stale":
+                    expected_tags = [(b"a", b)]
+                elif mode == "remove_tags_argument":
+                    expected_tags = None
+                elif mode == "remove_tags_duplicate":
+                    expected_tags = [(b"a", a), (b"a", a)]
                 if mode == "fetch_race":
                     # An independently committed fetch after inspection invalidates its expected tip.
                     import_tracking(repo, export_commit(repo, b), b"origin", b"z", a)
-                result["beforeRows"], result["beforeTracking"] = snapshot(repo)
+                result["beforeRows"], result["beforeTracking"], result["beforeTags"] = snapshot(repo)
                 if mode in ("remove_active",):
                     expected = []
                 elif mode in ("remove_partial", "retarget_partial"):
@@ -138,10 +153,12 @@ def observe(mode, directory):
                 old = TWO if mode in ("remove_mismatch", "retarget_mismatch") else ONE
                 if mode.startswith("retarget"):
                     result["status"] = status(lambda: remotes.retarget_remote(
-                        repo, b"origin", b"ssh", old, b"ssh", TWO, expected_tracking=expected))
+                        repo, b"origin", b"ssh", old, b"ssh", TWO, expected_tracking=expected,
+                        expected_tracking_tags=expected_tags))
                 else:
                     result["status"] = status(lambda: remotes.remove_remote(
-                        repo, b"origin", b"ssh", old, expected_tracking=expected))
+                        repo, b"origin", b"ssh", old, expected_tracking=expected,
+                        expected_tracking_tags=expected_tags))
             elif mode == "gc":
                 result["removed"] = transact(repo, core.TXN_WRITE, core.txn_collect_garbage)
                 report = transact(repo, core.TXN_READ, core.txn_check_integrity)
@@ -165,7 +182,7 @@ def observe(mode, directory):
                 finally:
                     core.repo_close(other)
                 result["status"] = "ok"
-        result["rows"], result["tracking"] = snapshot(repo, normalize)
+        result["rows"], result["tracking"], result["tags"] = snapshot(repo, normalize)
         return result
     finally:
         core.repo_close(repo)

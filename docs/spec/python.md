@@ -22,7 +22,8 @@ that records fixed calls through this binding.
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
 `DagBuilder`, `Node`, `Uri`, `Map`, `Set` and the error classes below. These
 stdlib-only helpers provide repository/ref administration, DAG authoring,
-provenance-preserving collections, immutable local tags, guarded local merging and snapshot inspection. They compose the
+provenance-preserving collections, immutable local tags, offline typed tracking snapshots,
+guarded local merging and snapshot inspection. They compose the
 native API without changing native records, CLI initialization, `builtin`,
 `calls` or `remotes`. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
@@ -64,6 +65,32 @@ native API without changing native records, CLI initialization, `builtin`,
   same write transaction; a moved or deleted branch raises `ConflictError`.
   This is a value-based guard, not a generation/ABA guard.
 
+### Offline tracking snapshots
+
+`repo.refs.remotes[remote].heads[name]` and `.tags[name]` read only local tracking
+state and return pinned immutable `Commit`s, never authoring `Head`s. Remote/name
+strings use the native name profile. Namespace lookup is a validated offline
+handle, including for a remote with no tracking rows; it does not resolve a named
+remote definition, verify an endpoint, contact a network or refresh snapshots.
+Iteration of `repo.refs.remotes` lists the sorted union of remote labels present
+in either tracking kind, not saved remote definitions. Each child mapping lists
+only its own kind; native malformed-namespace failures propagate.
+
+Tracking mappings have no assignment/update operation. Native guarded advancement
+is plumbing for explicitly confirmed synchronization, not an arbitrary public
+porcelain setter. `del`/`pop` read and expected-delete within one write transaction;
+`pop` returns an ordinary `Commit` and supports missing-key defaults as local refs
+do. `delete_expected(name, snapshot)` instead compares with an explicitly supplied
+same-Repository `Commit` (or pinned `Head` snapshot); it never refreshes that guard.
+A stale ID rejects and rolls back. These are value guards, not generation/ABA
+checks. No operation changes local heads or tags or implicitly collects objects.
+
+Tracking snapshots have `tag_name=None`, even for a tracked tag or an ID also
+named by a local tag. They can be explicitly adopted into a local head or local
+tag. Only a subsequent local-tag lookup/pop supplies local tag origin. Snapshot
+reads need an open repository and retained objects; wrappers themselves do not
+pin objects against GC.
+
 ### Tag snapshot origin
 
 `Commit.tag_name` is read-only: the observed local tag name (`str`) for
@@ -80,7 +107,8 @@ an open repository and objects still present; detached snapshots can become
 unreadable after GC. Ordinary `Commit(repo, id)`, Head snapshots and parent
 wrappers have `tag_name=None`. Branching or fast-forwarding a Head from a tag
 produces an ordinary Head snapshot without inheriting its origin. This explicit
-identity seam does not install remote push/fetch or tracking porcelain.
+identity seam does not install remote push/fetch; remote tracking never inherits
+this local-tag origin.
 
 ### Literal DAG authoring
 
@@ -352,9 +380,11 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_tag_list(txn)` | Owned list of `(name, target_id)` tuples for local tags only, in repository key order. |
 | `txn_ref_get(txn, name)` | Local head commit ID. |
 | `txn_ref_list(txn)` | List of `(name, target_id)` tuples in repository key order. |
-| `txn_tracking_ref_get(txn, remote, name)` | Local [tracking tip](repository.md#tracking-refs) commit ID. |
-| `txn_tracking_ref_list(txn[, remote])` | List of `(remote, name, target_id)` tuples in repository key order; omitted `remote` or `None` selects all remotes, and `bytes` selects exactly one remote label. |
-| `txn_tracking_ref_delete_expected(txn, remote, name, expected)` | Guarded tracking-ref deletion; `expected` MUST be a 16-byte ID, not `None`. See [tracking refs](repository.md#tracking-refs). |
+| `txn_tracking_ref_get(txn, remote, name)` | Local [tracking head tip](repository.md#tracking-refs) commit ID; existing API remains head-only. |
+| `txn_tracking_tag_get(txn, remote, name)` | Local tracking tag commit ID, with target validation. |
+| `txn_tracking_ref_advance_expected(txn, remote, name, target, expected)`, `txn_tracking_tag_advance_expected(txn, remote, name, target, expected)` | Guarded advance of only that tracking kind to an already-local commit; `expected=None` requires absence, otherwise exact ID match. No network/ack inference. |
+| `txn_tracking_ref_list(txn[, remote])`, `txn_tracking_tag_list(txn[, remote])` | Owned list of `(remote, name, target_id)` tuples for only tracking heads or tags respectively, in repository key order; omitted `remote` or `None` selects all remotes, and `bytes` selects exactly one label. Both kinds' selected namespace is validated. |
+| `txn_tracking_ref_delete_expected(txn, remote, name, expected)`, `txn_tracking_tag_delete_expected(txn, remote, name, expected)` | Guarded deletion of only that tracking kind; `expected` MUST be a 16-byte ID, not `None`. See [tracking refs](repository.md#tracking-refs). |
 | `txn_remote_create(txn, name, backend, target)` | Create a [named remote](repository.md#named-remotes); all three operands use `bytes`. |
 | `txn_remote_get(txn, name)` | Owned `(backend_bytes, target_bytes)` tuple. |
 | `txn_remote_list(txn)` | Owned list of `(name_bytes, backend_bytes, target_bytes)` tuples in storage-key order. |
@@ -485,11 +515,13 @@ canonical target validation before sealing intents or opening an adapter.
 | `add_remote(repo, name, backend, target)` | Create a definition; returns `None`. |
 | `get_remote(repo, name)` | `(backend_bytes, target_dict)` |
 | `list_remotes(repo)` | `[(name_bytes, backend_bytes, target_dict), ...]` in key order |
-| `remove_remote(repo, name, expected_backend, expected_target, *, expected_tracking=())` | Atomically prune selected tracking tips and delete the expected definition; returns `None`. |
-| `retarget_remote(repo, name, expected_backend, expected_target, backend, target, *, expected_tracking=())` | Atomically prune, delete the expected definition, and create its replacement; returns `None`. |
+| `remove_remote(repo, name, expected_backend, expected_target, *, expected_tracking=(), expected_tracking_tags=())` | Atomically prune selected tracking heads/tags and delete the expected definition; returns `None`. |
+| `retarget_remote(repo, name, expected_backend, expected_target, backend, target, *, expected_tracking=(), expected_tracking_tags=())` | Atomically prune both explicit lists, delete the expected definition, and create its replacement; returns `None`. |
 
-`expected_tracking` is an iterable of unique `(tracking_name_bytes, expected_id_bytes)`
-pairs; each ID is exactly 16 bytes. The default prunes nothing. Every listed row
+`expected_tracking` remains an iterable of unique head
+`(tracking_name_bytes, expected_id_bytes)` pairs; `expected_tracking_tags` is a
+separate iterable with the same shape for tracking tags. Names can coincide
+across kinds. Each ID is exactly 16 bytes; both defaults prune nothing. Every listed row
 is deleted by guarded raw-ID comparison in the **same write transaction** as the
 definition change; the native strict namespace guard then rejects any remaining
 row. Stale tips, an intervening fetch, omitted refs, a mismatched old definition,

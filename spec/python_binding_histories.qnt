@@ -271,7 +271,7 @@ module python_binding_histories {
     shape: List("tuple:2").concat(reportShape).concat(List("list:1", "tuple:2", "int", "bytes")),
     items: reportItems(cleanCounters).concat(List(Exact("2"), Saved("orphan"))) }
   pure val inspection = writer("source").concat(List(
-    check("repo_schema", List("source"), { ...ok, shape: List("int"), count: 1 }),
+    check("repo_schema", List("source"), { ...ok, shape: List("int"), count: 2 }),
     check("txn_ref_list", List("txn"), emptyRows), check("txn_tracking_ref_list", List("txn"), emptyRows),
     check("txn_check_integrity", List("txn"), nativeError("invalid_state", "transaction mode does not permit this repository scan"))))
     .concat(putObject("tree", List(), "tree")).concat(putObject("commit", List("tree"), "root"))
@@ -452,10 +452,62 @@ module python_binding_histories {
       begin("source", "read"), check("txn_tag_list", List("txn"), emptyRows), abort, close("source"),
       check("retained_refs", List("tags"), heads)))
 
+  pure def trackingBoundary(kind: str): List[Check] = {
+    val readOp = if (kind == "tag") "txn_tracking_tag_get" else "txn_tracking_ref_get"
+    val advance = if (kind == "tag") "txn_tracking_tag_advance_expected" else "txn_tracking_ref_advance_expected"
+    val delete = if (kind == "tag") "txn_tracking_tag_delete_expected" else "txn_tracking_ref_delete_expected"
+    val list = if (kind == "tag") "txn_tracking_tag_list" else "txn_tracking_ref_list"
+    val rows = { ...ok, shape: List("list:1", "tuple:3", "bytes", "bytes", "bytes"), count: 1,
+      items: List(Exact("6f726967696e"), Exact("6d61696e"), Saved("root")) }
+    writer("source").concat(putObject("tree", List(), "tree"))
+      .concat(putObject("commit", List("tree"), "root")).concat(List(
+        check(list, List("txn"), emptyRows),
+        check(readOp, List("py:repo:source", "origin", "main", "bad"), remoteWrongHandle),
+        check(list, List("py:repo:source"), remoteWrongHandle),
+        check(advance, List("py:repo:source", "origin", "main", "root", "none"), remoteWrongHandle),
+        check(delete, List("py:repo:source", "origin", "main", "root"), remoteWrongHandle),
+        check(readOp, List("txn", "py:str:6f726967696e", "main", "bad"), typeError),
+        check(readOp, List("txn", "origin", "py:bytearray:6d61696e", "bad"), typeError),
+        check(list, List("txn", "py:bytearray:6f726967696e"), typeError),
+        check(advance, List("txn", "origin", "main", "py:none", "none"), typeError),
+        check(advance, List("txn", "origin", "main", "py:short_id:root", "none"), idLength),
+        check(advance, List("txn", "origin", "main", "root", "py:short_id:root"), idLength),
+        check(delete, List("txn", "origin", "main", "py:none"), typeError),
+        check(delete, List("txn", "origin", "main", "py:text_id:root"), idLength),
+        check(readOp, List("py:worker:txn", "origin", "main", "bad"), workerRejected),
+        check(list, List("py:worker:txn"), workerRejected),
+        check(advance, List("py:worker:txn", "origin", "main", "root", "none"), workerRejected),
+        check(delete, List("py:worker:txn", "origin", "main", "root"), workerRejected),
+        check(readOp, List("txn", "origin", "missing", "bad"), nativeError("not_found", "")),
+        check(readOp, List("txn", "origin", "bad/name", "bad"), nativeError("invalid_argument", "")),
+        check(advance, List("txn", "origin", "main", "root", "none"), ok),
+        check(readOp, List("txn", "origin", "main", "selected"), { ...bytesResult, value: Saved("root") }),
+        check(advance, List("txn", "origin", "main", "root", "root"), ok),
+        check(list, List("txn"), rows), check(list, List("txn", "none"), rows),
+        check(list, List("txn", "origin"), rows), check("retain_result", List("tracking-copy"), ok),
+        check(list, List("txn", "other"), emptyRows),
+        check("txn_ref_list", List("txn"), emptyRows), check("txn_tag_list", List("txn"), emptyRows), commit,
+        begin("source", "read"),
+        check(readOp, List("txn", "origin", "main", "selected"), { ...bytesResult, value: Saved("root") }),
+        check(advance, List("txn", "origin", "main", "root", "root"), nativeError("invalid_state", "")),
+        check(delete, List("txn", "origin", "main", "root"), nativeError("invalid_state", "")),
+        check("txn_abort", List("py:keep:txn"), ok),
+        check(readOp, List("txn", "origin", "main", "bad"), nativeError("invalid_argument", "")),
+        check(list, List("txn"), nativeError("invalid_argument", "")),
+        check(advance, List("txn", "origin", "main", "root", "root"), nativeError("invalid_state", "")),
+        check(delete, List("txn", "origin", "main", "root"), nativeError("invalid_state", "")),
+        release("txn", "txn"), begin("source", "write"),
+        check(delete, List("txn", "origin", "main", "root"), ok), abort,
+        begin("source", "write"), check(list, List("txn"), rows),
+        check(delete, List("txn", "origin", "main", "root"), ok), commit,
+        begin("source", "read"), check(list, List("txn"), emptyRows), abort, close("source"),
+        check("retained_refs", List("tracking-copy"), rows)))
+  }
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
-    remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary, tagBoundary)
+    remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary, tagBoundary,
+    trackingBoundary("ref"), trackingBoundary("tag"))
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))
   action step = histories' = histories

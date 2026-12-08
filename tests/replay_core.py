@@ -62,6 +62,11 @@ OPERATIONS = {
     "txn_tag_get": Operation(("txn", "name"), "id"),
     "txn_tag_list": Operation(("txn",), "refs"),
     "txn_tracking_ref_get": Operation(("txn", "name", "name"), "id"),
+    "txn_tracking_ref_advance_expected": Operation(("txn", "name", "name", "id", "optional_id")),
+    "txn_tracking_tag_get": Operation(("txn", "name", "name"), "id"),
+    "txn_tracking_tag_list": Operation(("txn",), "refs"),
+    "txn_tracking_tag_advance_expected": Operation(("txn", "name", "name", "id", "optional_id")),
+    "txn_tracking_tag_delete_expected": Operation(("txn", "name", "name", "id")),
     "txn_ref_list": Operation(("txn",), "refs"),
     "txn_tracking_ref_list": Operation(("txn",), "refs"),
     "txn_tracking_ref_delete_expected": Operation(("txn", "name", "name", "id")),
@@ -99,7 +104,7 @@ def object_operands(args):
 
 
 def operation_for(op, args):
-    if op == "txn_tracking_ref_list" and len(args) == 2:
+    if op in ("txn_tracking_ref_list", "txn_tracking_tag_list") and len(args) == 2:
         return Operation(("txn", "optional_name"), "refs")
     if op == "object_encode":
         return Operation(object_operands(args), "packed")

@@ -488,7 +488,7 @@ static const char remote_prefix[] = "meta/remotes/";
 #define REMOTE_KEY_MAX (sizeof(remote_prefix) - 1 + DML_NAME_MAX_SIZE)
 #define REMOTE_VALUE_MAX (8 + DML_NAME_MAX_SIZE + DML_REMOTE_TARGET_MAX_SIZE)
 static const char push_receipt_prefix[] = "meta/push-receipts/";
-#define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1)
+#define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1 + 6)
 #define PUSH_RECEIPT_KEY_MAX (sizeof(push_receipt_prefix) - 1 + DML_NAME_MAX_SIZE)
 
 /* DMLP version 1 identifies incremental DMLL guarded publication. */
@@ -856,13 +856,22 @@ static bool strip_prefix(dml_bytes *key, const char *prefix, size_t len) {
   return true;
 }
 
-static bool valid_tracking_suffix(dml_bytes key) {
+static bool parse_tracking_suffix(dml_bytes key, dml_bytes *remote, bool *tag, dml_bytes *name) {
   if (key.len == 0) return false;
   const uint8_t *split = memchr(key.data, '/', key.len);
   if (split == NULL) return false;
-  const size_t remote_len = (size_t)(split - key.data);
-  return dml_name_validate((dml_bytes){key.data, remote_len}, NULL) == DML_OK &&
-         dml_name_validate((dml_bytes){split + 1, key.len - remote_len - 1}, NULL) == DML_OK;
+  *remote = (dml_bytes){key.data, (size_t)(split - key.data)};
+  dml_bytes suffix = {split + 1, key.len - remote->len - 1};
+  if (strip_prefix(&suffix, "heads/", 6)) *tag = false;
+  else if (strip_prefix(&suffix, "tags/", 5)) *tag = true;
+  else return false;
+  *name = suffix;
+  return dml_name_validate(*remote, NULL) == DML_OK && dml_name_validate(*name, NULL) == DML_OK;
+}
+
+static bool valid_tracking_suffix(dml_bytes key) {
+  dml_bytes remote, name; bool tag;
+  return parse_tracking_suffix(key, &remote, &tag, &name);
 }
 
 static bool canonical_object_suffix(dml_bytes suffix) {
@@ -1283,6 +1292,10 @@ static dml_status ref_key(const dml_bytes *remote, bool tag, dml_bytes name, cha
     memcpy(bytes + offset, remote->data, remote->len);
     offset += remote->len;
     bytes[offset++] = '/';
+    const char *kind = tag ? "tags/" : "heads/";
+    const size_t kind_len = tag ? 5 : 6;
+    memcpy(bytes + offset, kind, kind_len);
+    offset += kind_len;
   }
   memcpy(bytes + offset, name.data, name.len);
   *key = (MDB_val){offset + name.len, bytes};
@@ -1310,11 +1323,46 @@ static dml_status read_ref_id(dml_txn *txn, MDB_val *key, dml_object_id *out, dm
   return DML_OK;
 }
 
+/* Schema 2 never aliases legacy untyped tracking rows. Inspect the exact
+ * selected remote namespace before access, including opposite-kind rows, so
+ * external corruption cannot be mistaken for an absent guarded target. */
+static dml_status validate_tracking_namespace(dml_txn *txn, dml_bytes remote, dml_error *error) {
+  char prefix[REF_KEY_MAX];
+  size_t len = sizeof(tracking_prefix) - 1;
+  memcpy(prefix, tracking_prefix, len);
+  memcpy(prefix + len, remote.data, remote.len); len += remote.len;
+  prefix[len++] = '/';
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading tracking database flags");
+  if (flags != 0) return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported tracking database flags");
+  MDB_cursor *cursor = NULL;
+  code = mdb_cursor_open(txn->native, txn->repo->dbi, &cursor);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "opening tracking namespace cursor");
+  MDB_val key = {len, prefix}, value;
+  dml_status status = DML_OK;
+  for (code = mdb_cursor_get(cursor, &key, &value, MDB_SET_RANGE); code == MDB_SUCCESS;
+       code = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) {
+    if (key.mv_size < len || memcmp(key.mv_data, prefix, len) != 0) break;
+    const size_t base = sizeof(tracking_prefix) - 1;
+    if (!valid_tracking_suffix((dml_bytes){(const uint8_t *)key.mv_data + base, key.mv_size - base}) ||
+        value.mv_size != DML_OBJECT_ID_SIZE) {
+      status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "invalid typed tracking ref row");
+      break;
+    }
+  }
+  if (status == DML_OK && code != MDB_SUCCESS && code != MDB_NOTFOUND)
+    status = storage_error(error, code, "scanning tracking namespace");
+  mdb_cursor_close(cursor);
+  return status;
+}
+
 dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
                                dml_object_id *out, dml_error *error) {
   char bytes[REF_KEY_MAX];
   MDB_val key;
   dml_status status = ref_key(remote, false, name, bytes, &key, error);
+  if (status == DML_OK && remote != NULL) status = validate_tracking_namespace(txn, *remote, error);
   return status == DML_OK ? read_ref_id(txn, &key, out, error) : status;
 }
 
@@ -1327,6 +1375,7 @@ static dml_status get_ref(dml_txn *txn, const dml_bytes *remote, bool tag, dml_b
   char bytes[REF_KEY_MAX];
   MDB_val key;
   dml_status status = ref_key(remote, tag, name, bytes, &key, error);
+  if (status == DML_OK && remote != NULL) status = validate_tracking_namespace(txn, *remote, error);
   if (status == DML_OK) status = read_ref_id(txn, &key, &target, error);
   if (status == DML_OK) status = dml_txn_validate_ref_target(txn, &target, error);
   if (status == DML_OK) *out = target;
@@ -1341,6 +1390,11 @@ dml_status dml_txn_ref_get(dml_txn *txn, dml_bytes name, dml_object_id *out,
 dml_status dml_txn_tracking_ref_get(dml_txn *txn, dml_bytes remote, dml_bytes name,
                                     dml_object_id *out, dml_error *error) {
   return get_ref(txn, &remote, false, name, out, error);
+}
+
+dml_status dml_txn_tracking_tag_get(dml_txn *txn, dml_bytes remote, dml_bytes name,
+                                    dml_object_id *out, dml_error *error) {
+  return get_ref(txn, &remote, true, name, out, error);
 }
 
 static dml_status list_refs(dml_txn *txn, bool tracking, bool tag, const dml_bytes *remote_filter,
@@ -1378,22 +1432,19 @@ static dml_status list_refs(dml_txn *txn, bool tracking, bool tag, const dml_byt
     if (key.mv_size < prefix_len || memcmp(data, prefix, prefix_len) != 0) break;
     dml_bytes remote = {0};
     dml_bytes name = {data + prefix_len, key.mv_size - prefix_len};
+    bool row_tag = false;
     if (tracking) {
       const size_t base = sizeof(tracking_prefix) - 1;
-      const uint8_t *separator = memchr(data + base, '/', key.mv_size - base);
-      if (separator == NULL) {
-        status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "invalid tracking ref key");
+      if (!parse_tracking_suffix((dml_bytes){data + base, key.mv_size - base}, &remote, &row_tag, &name)) {
+        status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "invalid typed tracking ref key");
         break;
       }
-      remote = (dml_bytes){data + base, (size_t)(separator - data) - base};
-      name = (dml_bytes){separator + 1, key.mv_size - (size_t)(separator + 1 - data)};
     }
-    if (dml_name_validate(name, NULL) != DML_OK ||
-        (tracking && dml_name_validate(remote, NULL) != DML_OK) ||
-        value.mv_size != DML_OBJECT_ID_SIZE) {
+    if (dml_name_validate(name, NULL) != DML_OK || value.mv_size != DML_OBJECT_ID_SIZE) {
       status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "invalid ref name or target size");
       break;
     }
+    if (tracking && row_tag != tag) continue;
     dml_object_id target;
     memcpy(target.bytes, value.mv_data, sizeof(target.bytes));
     status = tracking ? tracking_visitor(context, remote, name, &target, error)
@@ -1418,6 +1469,51 @@ dml_status dml_txn_tracking_ref_list(dml_txn *txn, const dml_bytes *remote_filte
   return list_refs(txn, true, false, remote_filter, NULL, visitor, context, error);
 }
 
+dml_status dml_txn_tracking_tag_list(dml_txn *txn, const dml_bytes *remote_filter,
+                                      dml_tracking_ref_visitor visitor, void *context,
+                                      dml_error *error) {
+  return list_refs(txn, true, true, remote_filter, NULL, visitor, context, error);
+}
+
+static dml_status advance_tracking_expected(dml_txn *txn, dml_bytes remote, bool tag, dml_bytes name,
+    const dml_object_id *target, const dml_object_id *expected, dml_error *error) {
+  if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned)
+    return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
+  char bytes[REF_KEY_MAX]; MDB_val key; dml_object_id actual;
+  dml_status status = ref_key(&remote, tag, name, bytes, &key, error);
+  if (status == DML_OK && target == NULL)
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "tracking target is null");
+  if (status == DML_OK) status = dml_txn_validate_ref_target(txn, target, error);
+  if (status == DML_OK) status = validate_tracking_namespace(txn, remote, error);
+  bool absent = false;
+  if (status == DML_OK) {
+    status = read_ref_id(txn, &key, &actual, error);
+    absent = status == DML_NOT_FOUND;
+    if (absent) status = DML_OK;
+  }
+  if (status == DML_OK && (absent ? expected != NULL :
+      expected == NULL || memcmp(actual.bytes, expected->bytes, DML_OBJECT_ID_SIZE) != 0))
+    status = dml_set_error(error, DML_INVALID_STATE, 0, "tracking target differs from the expected ID or absence");
+  if (status == DML_OK && (absent || memcmp(actual.bytes, target->bytes, DML_OBJECT_ID_SIZE) != 0)) {
+    MDB_val value = {DML_OBJECT_ID_SIZE, (void *)target->bytes};
+    int code = mdb_put(txn->native, txn->repo->dbi, &key, &value, absent ? MDB_NOOVERWRITE : 0);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "advancing tracking ref");
+  }
+  if (status != DML_OK) txn->poisoned = 1;
+  else dml_error_clear(error);
+  return status;
+}
+
+dml_status dml_txn_tracking_ref_advance_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+    const dml_object_id *target, const dml_object_id *expected, dml_error *error) {
+  return advance_tracking_expected(txn, remote, false, name, target, expected, error);
+}
+
+dml_status dml_txn_tracking_tag_advance_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+    const dml_object_id *target, const dml_object_id *expected, dml_error *error) {
+  return advance_tracking_expected(txn, remote, true, name, target, expected, error);
+}
+
 static dml_status write_ref(dml_txn *txn, const dml_bytes *remote, bool tag, dml_bytes name,
                               const dml_object_id *target, bool create, dml_error *error) {
   if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
@@ -1431,6 +1527,7 @@ static dml_status write_ref(dml_txn *txn, const dml_bytes *remote, bool tag, dml
     status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "ref target is null");
   }
   if (status == DML_OK) status = dml_txn_validate_ref_target(txn, target, error);
+  if (status == DML_OK && remote != NULL) status = validate_tracking_namespace(txn, *remote, error);
   if (status == DML_OK && !create) {
     int code = mdb_get(txn->native, txn->repo->dbi, &key, &existing);
     if (code == MDB_NOTFOUND) status = dml_set_error(error, DML_NOT_FOUND, code, "ref was not found");
@@ -1487,6 +1584,7 @@ static dml_status delete_ref_expected(dml_txn *txn, const dml_bytes *remote, boo
   if (status == DML_OK && expected == NULL) {
     status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected ref target is null");
   }
+  if (status == DML_OK && remote != NULL) status = validate_tracking_namespace(txn, *remote, error);
   if (status == DML_OK) status = read_ref_id(txn, &key, &actual, error);
   if (status == DML_OK && memcmp(actual.bytes, expected->bytes, sizeof(actual.bytes)) != 0) {
     status = dml_set_error(error, DML_INVALID_STATE, 0, "ref target differs from the expected ID");
@@ -1507,6 +1605,11 @@ dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_o
 dml_status dml_txn_tracking_ref_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
                                                 const dml_object_id *expected, dml_error *error) {
   return delete_ref_expected(txn, &remote, false, name, expected, error);
+}
+
+dml_status dml_txn_tracking_tag_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+                                                const dml_object_id *expected, dml_error *error) {
+  return delete_ref_expected(txn, &remote, true, name, expected, error);
 }
 
 dml_status dml_txn_tag_delete_expected(dml_txn *txn, dml_bytes name,

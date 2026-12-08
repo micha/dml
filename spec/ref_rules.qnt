@@ -8,7 +8,7 @@ module ref_rules {
   // Known v1 packed records and XXH3-128 IDs from the documented format, not
   // from the replay. Keys are hex-encoded ASCII LMDB keys, values are raw bytes.
   pure val schemaKey = "6d6574612f736368656d61" // meta/schema
-  pure val schema = "444d4c310100010018000000000000000000000001000000"
+  pure val schema = "444d4c310100010018000000000000000000000002000000"
   pure val literal: GoldenRecord = {
     kind: "datum", id: "5b1650c450c489a88e01742a620fa44f",
     key: "6f626a656374732f646174756d732f3562313635306334353063343839613838653031373432613632306661343466",
@@ -195,16 +195,16 @@ module ref_rules {
     { key: refKeys.get("main"), remote: "", name: "6d61696e" },
     { key: refKeys.get("missing"), remote: "", name: "6d697373696e67" },
     { key: refKeys.get("other"), remote: "", name: "6f74686572" },
-    { key: "726566732f72656d6f7465732f6f726967696e2f61", remote: "origin", name: "61" },
-    { key: "726566732f72656d6f7465732f6f726967696e2f7a", remote: "origin", name: "7a" },
-    { key: "726566732f72656d6f7465732f6f726967696e322f61", remote: "origin2", name: "61" },
+    { key: "726566732f72656d6f7465732f6f726967696e2f68656164732f61", remote: "origin", name: "61" },
+    { key: "726566732f72656d6f7465732f6f726967696e2f68656164732f7a", remote: "origin", name: "7a" },
+    { key: "726566732f72656d6f7465732f6f726967696e322f68656164732f61", remote: "origin2", name: "61" },
     { key: "726566732f68656164732f64616e676c696e67", remote: "", name: "64616e676c696e67" },
-    { key: "726566732f72656d6f7465732f62726f6b656e2f73686f7274", remote: "broken", name: "73686f7274" },
-    { key: "726566732f72656d6f7465732f6f726967696e2f64616e676c696e67", remote: "origin", name: "64616e676c696e67" }
+    { key: "726566732f72656d6f7465732f62726f6b656e2f68656164732f73686f7274", remote: "broken", name: "73686f7274" },
+    { key: "726566732f72656d6f7465732f6f726967696e2f68656164732f64616e676c696e67", remote: "origin", name: "64616e676c696e67" }
   )
   pure val trackingKeys = Map(
     ("origin", "a") -> refRows[4].key, ("origin", "z") -> refRows[5].key,
-    ("origin2", "a") -> refRows[6].key, ("origin", "missing") -> "726566732f72656d6f7465732f6f726967696e2f6d697373696e67",
+    ("origin2", "a") -> refRows[6].key, ("origin", "missing") -> "726566732f72656d6f7465732f6f726967696e2f68656164732f6d697373696e67",
     ("broken", "short") -> refRows[8].key, ("origin", "dangling") -> refRows[9].key
   )
   pure val remoteHex = Map("origin" -> "6f726967696e", "origin2" -> "6f726967696e32", "broken" -> "62726f6b656e")

@@ -8,7 +8,7 @@
 #include "dml/error.h"
 
 #define DML_RECORD_VERSION 1
-#define DML_SCHEMA_VERSION 1
+#define DML_SCHEMA_VERSION 2
 #define DML_OBJECT_ID_SIZE 16
 #define DML_OBJECT_ID_HEX_SIZE 32
 

@@ -2,7 +2,7 @@
 
 Status: implemented immutable-object storage, transactional refs, read-only
 integrity checks, statistics, explicit garbage collection and copy-compaction;
-repository schema 1.
+repository schema 2.
 
 ## Authority boundary
 
@@ -21,7 +21,7 @@ not creating a DML history **commit**.
 
 A repository is an LMDB environment using its main database, with:
 
-- `meta/schema`: metadata record containing schema version 1.
+- `meta/schema`: metadata record containing schema version 2.
 - `meta/push-receipts/<operation-id>`: [guarded push receipt metadata](#push-receipt-metadata).
 - `meta/remotes/<name>`: repository-local [named remote definitions](#named-remotes).
 - `objects/datums/<id>`: immutable datum records.
@@ -29,8 +29,9 @@ A repository is an LMDB environment using its main database, with:
   `objects/commits/<id>`: the corresponding immutable records.
 - `refs/heads/<name>`: mutable raw 16-byte commit target IDs for local heads.
 - `refs/tags/<name>`: create-only raw 16-byte commit target IDs for [local tags](#local-tags).
-- `refs/remotes/<remote>/<name>`: mutable raw 16-byte commit target IDs for
-  [tracking refs](#tracking-refs).
+- `refs/remotes/<remote>/heads/<name>` and
+  `refs/remotes/<remote>/tags/<name>`: guarded mutable raw 16-byte commit target
+  IDs for the two kinds of [tracking refs](#tracking-refs).
 
 `<id>` is 32 lowercase hex bytes. Keys contain the stated bytes without a trailing
 NUL. Ref values are not record envelopes and do not have content identities.
@@ -47,10 +48,13 @@ NUL. Ref values are not record envelopes and do not have content identities.
 - Errors may leave newly created filesystem artifacts; initialization is not an
   atomic filesystem-directory operation.
 
-An older library can open a schema-1 repository containing local tags, tracking
-refs, push receipts or named remote definitions it does not recognize, but treats
-those rows as unknown keys and refuses garbage collection and validated
-compaction. Do not downgrade after using these features.
+Schema 2 is an incompatible tracking-layout boundary, not a migration. Every
+schema-1 repository is rejected with `unsupported_schema`, even without tracking
+rows; callers must use fresh development repositories. The old untyped layout
+`refs/remotes/<remote>/<name>` is never aliased, migrated, deleted or silently
+interpreted as a typed head. Older libraries reject schema 2 and are not safe
+consumers of its new tracking kinds. Do not edit the schema marker or mix binary
+versions. Immutable record encoding and DMLL framing are unchanged.
 
 The default map size is 64 MiB. A nonzero configured size below 1 MiB is rejected.
 The API exposes no automatic map-growth operation. On Windows, opening a normal
@@ -294,9 +298,8 @@ to its guards, and another writer cannot interleave within it.
 Definitions are metadata, not refs, objects, or retention roots. Valid definitions
 survive collection, do not retain history, and MUST NOT appear in DMLL streams
 or native sync streams. A malformed key or value increments integrity
-`invalid_entries` and blocks collection. Repository schema remains 1; older
-schema-1 binaries that do not recognize this family treat it as unknown and refuse
-collection.
+`invalid_entries` and blocks collection. The namespace guards cover both tracking
+kinds and every malformed or old-layout row beneath the exact remote prefix.
 
 The existing low-level tracking import/apply operations still accept explicit
 remote labels without a definition. Defining a remote does not authenticate an
@@ -451,32 +454,62 @@ the observed commit ID without transporting or publishing its tag name.
 
 ### Tracking refs
 
-A tracking ref records a locally fetched tip for a `(remote, name)` pair. Both
-components independently MUST satisfy the same ASCII name profile as heads. The
-remote is a caller-supplied local label, not a path or URL. A
-[named remote definition](#named-remotes) may associate that label with an endpoint,
-but low-level tracking operations do not require one.
-The two components MUST be supplied separately; a head name cannot address a
-tracking ref.
+A tracking ref records a local observation for `(remote, kind, name)`, where kind
+is head or tag. Remote and name independently MUST satisfy the ASCII name profile.
+The remote is a caller-supplied local label, not a path or URL; a
+[named definition](#named-remotes) is optional at this low-level boundary.
+Equal names across kinds are independent. Tracking never changes local heads or
+local tags, does not convey local tag origin, and performs no network access.
 
-`dml_txn_tracking_ref_get()` reads the local tracking target in the caller's
-transaction, with the same target validation and result rules as `dml_txn_ref_get()`.
-It does not read the remote repository. Tracking targets are written only through
-[guarded tracking receive](transfer.md#guarded-tracking-receive).
-`dml_txn_tracking_ref_delete_expected()` releases one `(remote, name)` tracking
-ref under the same raw-ID comparison, error and transaction-poisoning rules as
-`dml_txn_ref_delete_expected()`. It can remove a correctly sized dangling target;
-it does not change a local head or collect objects. An explicit
-[guarded local apply](transfer.md#guarded-local-apply) can use a tracking tip
-to advance a local head without changing the tracking ref.
+The existing `dml_txn_tracking_ref_get/list/delete_expected()` APIs remain
+**head-only**, selecting `refs/remotes/<remote>/heads/<name>`. Explicit
+`dml_txn_tracking_tag_get/list/delete_expected()` equivalents select only
+`refs/remotes/<remote>/tags/<name>`. Get uses the same validated commit/direct
+reference and unchanged-output contract as `dml_txn_ref_get()`. Expected-delete
+uses the same raw-ID comparison, statuses and transaction poisoning as local
+head deletion; a correctly sized dangling target can be released explicitly.
+
+`dml_txn_tracking_ref_advance_expected()` and
+`dml_txn_tracking_tag_advance_expected()` advance only their respective tracking
+kind in a caller-owned short write transaction. Operands are separate remote,
+name, non-null already-local target commit ID, and nullable expected ID:
+
+- `NULL expected` requires an absent row; otherwise a present raw ID MUST match.
+  Presence mismatch (including a missing expected row) or a different ID returns
+  `invalid_state`; a wrong-width stored value returns `integrity_error`.
+- Target commit encoding, content ID and direct tree/parent references are
+  validated before the expectation check, including for a same-tip no-op.
+  Targets inserted earlier in the same transaction are allowed. Old target
+  objects are not read, so a correctly sized dangling old row can be repaired.
+- Success writes only the selected row, or nothing for a valid same-tip advance.
+  No ancestry, network, acknowledgment, publication or remote identity is inferred.
+  In particular, callers must separately establish confirmed push success before
+  using this primitive to record it.
+- Every write failure poisons the transaction; commit rolls back the entire
+  batch, including earlier successful advances/deletes or definition changes.
+  Read failures do not poison it. Guards compare values, not generations: an
+  ID that moved away and back is indistinguishable (ABA).
+
+Malformed or untyped old-layout rows are damage, not another tracking kind. Typed
+operations fail closed on malformed selected tracking namespaces. Both kinds
+retain complete history/object closures and participate in integrity, GC,
+statistics and validated compaction. `tracking` remains the aggregate statistics
+count for both kinds; the statistics struct and its 24 Python keys are unchanged.
+[Guarded tracking receive](transfer.md#guarded-tracking-receive) and
+[local apply](transfer.md#guarded-local-apply) remain head-only; the latter can
+advance a local head without changing tracking. There is no tag wire receive or
+tag apply operation.
 
 ### Ref enumeration
 
 `dml_txn_ref_list()` visits local heads; `dml_txn_tag_list()` visits local tags.
-`dml_txn_tracking_ref_list()` visits all tracking refs, or only one remote when
-given a non-null, valid remote-name filter. The filter selects the exact namespace:
-`origin` does not include `origin2`.
-All three operations accept read or write transactions, see earlier uncommitted changes
+`dml_txn_tracking_ref_list()` visits only tracking heads and
+`dml_txn_tracking_tag_list()` only tracking tags, across all remotes or one
+non-null, valid remote-name filter. The filter selects the exact namespace:
+`origin` does not include `origin2`. Tracking scans validate both kinds beneath
+the selected remote prefix(es), rejecting malformed or old-layout rows rather
+than skipping them; valid rows of the other kind are not visited.
+All enumeration operations accept read or write transactions, see earlier uncommitted changes
 in that transaction, and MUST NOT write or end it. They scan their selected key
 prefix in lexicographic storage-key order; unsupported database flags are rejected
 with `integrity_error`.

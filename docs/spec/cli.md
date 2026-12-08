@@ -104,8 +104,10 @@ Ref create never overwrites. Update checks the raw current target against
 `--expected` and updates in the **same write transaction**; mismatch returns
 `invalid_state` with rollback. An explicitly guarded dangling head can be
 repaired. Deletes use native expected-ID deletion, including for dangling tips.
-Tracking refs have no create/update CLI: only guarded fetch receives them.
-`tracking` always requires an explicit unambiguous subcommand.
+The CLI's `tracking` commands and `--tracking` selections remain **head-only**;
+there is no tracking create/update CLI. Guarded fetch receives tracking heads.
+Offline tracking tags are inspected/pruned through the native/Python APIs, not
+silently treated as heads. `tracking` always requires an explicit unambiguous subcommand.
 
 `apply` delegates to `repo_apply_tracking`: the inspected tracking ID and expected
 local head are checked together with all-parent fast-forward validation. Fetch
@@ -113,7 +115,7 @@ and inspection never implicitly apply; no force, merge or automatic retry exists
 
 ## Repository statistics and compact copies
 
-`stats` uses one read transaction and emits the 23 numeric
+`stats` uses one read transaction and emits the 24 numeric
 [repository statistics fields](repository.md#repository-statistics). Tree and
 key-family counters describe that transaction; environment capacity, high-water
 and reader-slot observations have the separately documented scope. Counts are
@@ -388,10 +390,12 @@ by `daggerml.remotes`: canonical sorted-key JSON, no reserved runtime/credential
 fields, no network access. See [target schemas](python.md#named-remote-helpers).
 
 List reports definitions in name order. Show reports the definition and its local
-tracking namespace from one read snapshot, without contacting the endpoint.
-Removing or retargeting MUST explicitly list every tracking tip to prune with a
-unique `REF=COMMIT_ID` guard. There is no blind pruning or force option. Missing,
-stale or omitted tips reject and leave definition and tracking namespace unchanged.
+tracking **heads** from one read snapshot, without contacting the endpoint.
+Removing or retargeting MUST explicitly list every tracking head to prune with a
+unique `REF=COMMIT_ID` guard. Any remaining tracking tag also blocks the operation;
+explicitly prune tags through the [native/Python APIs](python.md#offline-tracking-snapshots)
+first. There is no blind pruning or force option. Missing, stale, malformed or
+omitted rows reject and leave definition and tracking namespace unchanged.
 
 Expected backend and target MUST be supplied together or neither. Supplied guards
 are canonicalized and byte-compared. If omitted, the current definition is read

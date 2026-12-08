@@ -34,7 +34,7 @@ or current validation gates.
 The [C core](../../src/) implements ten datum kinds, deterministic record encoding
 and content IDs, literal/sub-DAG nodes, rooted DAGs with named bindings, named
 trees and ordered-parent commits. LMDB stores objects and refs under local transactions, with mutable local heads,
-create-only local tags and separate fetched tracking refs. Read-only integrity/reachability checks, key/page accounting,
+create-only local tags and separate head/tag tracking refs. Read-only integrity/reachability checks, key/page accounting,
 explicit GC and validated compact copies are separate operations; compaction
 never replaces a live source repository. Native transfer exports individual validated record frames;
 callers assemble dependency-first DMLL streams. Complete native imports are
@@ -62,8 +62,7 @@ adapter owns its SDK dependency; daggerml remains runtime dependency-free.
 
 [Public headers](../../include/dml/) define the C API. The
 [entity diagram](../lmdb-entity-diagram.html) depicts implemented storage.
-The optional [Python APIs](python.md) expose native operations, local head/tag
-administration, DAG authoring, provenance-preserving collections, guarded local
+The optional [Python APIs](python.md) expose native operations, local head/tag administration, offline typed tracking inspection/pruning, DAG authoring, provenance-preserving collections, guarded local
 merge and snapshot inspection; built-ins
 and implementation closures use ordinary DAGs, not additional native types or
 a general evaluator. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)

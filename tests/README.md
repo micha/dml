@@ -40,7 +40,7 @@ and insufficient history coverage fail the suite.
 
 `test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring`,
 `test_porcelain_datums`, `test_porcelain_collections`, `test_porcelain_merge`
-and `test_porcelain_tags` run stdlib unittest suites through Meson against the
+`test_porcelain_tags` and `test_porcelain_tracking` run stdlib unittest suites through Meson against the
 public native module. Spike 1 suites cover M1 repository/ref foundations and read-only native-authored snapshots, M2 literal authoring,
 short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
 identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
@@ -60,8 +60,9 @@ interleavings do not establish exhaustive concurrency coverage.
 [`porcelain_collections_smoke.py`](porcelain_collections_smoke.py) and
 [`porcelain_spike1_smoke.py`](porcelain_spike1_smoke.py) exercise the
 [implemented contract](../docs/spec/python.md#local-python-porcelain).
-Packaging repeats all seven suites and five smokes (including the
-[M1 local tags smoke](porcelain_tags_smoke.py)) in its isolated core-only
+Packaging repeats all eight suites and six smokes (including the
+[M1 local tags smoke](porcelain_tags_smoke.py) and
+[M2 offline tracking smoke](porcelain_tracking_smoke.py)) in its isolated core-only
 installed-wheel environment, plus the one-call public binding replay. The Spike 1
 smoke runs the complete original
 [handoff acceptance snippet](../docs/python-porcelain-spike1-handoff.md#target-acceptance-snippet-informative),
@@ -131,6 +132,55 @@ quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safet
 quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 ```
 
+### Spike 2 M2 typed tracking
+
+`test_porcelain_tracking` checks offline separate head/tag tracking mappings,
+immutable pinned Commit snapshots, absence of authoring/assignment/sync methods,
+local-tag-origin isolation, explicit local adoption, atomic `pop`, expected-ID
+release, value-based ABA, names/targets/closed lifetime and tracking-only history
+retention/release. Named-remote removal/retarget tests exercise both exact pruning
+lists, stale/unlisted tags rolling back head deletions, orphan tags blocking add,
+and adjacent remote isolation. The installed smoke is M2-only, not tag transport
+or full Spike 2 acceptance. Existing full Spike 1 and M1 smokes remain active.
+
+`quint-typed-tracking` replays [one-call core histories](../spec/typed_tracking_histories.qnt)
+through the live binding; [Quint rules](../spec/typed_tracking_rules.qnt) judge
+statuses, typed IDs/rows, transaction rollback, GC and inventories. The public
+binding replay separately checks all five new primitives' arguments, handles,
+threads, copied results and consumed/read-only lifetime. The separate
+[named-remote workflow](run_named_remotes.py) now observes both kinds and checks
+exact both-kind pruning against [workflow rules](../spec/named_remotes_workflow_rules.qnt).
+Packaging repeats that workflow against the isolated installed wheel.
+`native-typed-tracking` runs [native boundary/fault checks](typed_tracking.c), with
+fault state only in a test copy of `repo.c`. It covers full tracking-tag-only
+history/data closure, damaged commit/direct-tree target validation and precedence,
+maximal/empty names, malformed and legacy-layout rows, wrong-width/dangling targets,
+visitor/output/read-only boundaries, injected cursor/put/delete failures, actual
+1-MiB map exhaustion, complete rollback, committed value-based ABA and validated
+compaction. The standalone
+[installed C consumer](installed_maintenance.c) checks schema 2, both kinds,
+guarded advancement/release, aggregate statistics, read-only copies and retention.
+
+Before implementation, the [finite design](../spec/typed_tracking_design.qnt)
+checked one remote, equal head/tag names, absence/two already-local IDs, serialized
+CAS/delete, commit/abort, invalid target/layout/schema and prior-write rollback.
+TLC safety completed **5,185 generated, 19 distinct states, depth 2, empty queue**.
+The three controls each found an invariant violation. This is not a native,
+interleaved-concurrency, crash, ABA or liveness proof. With Java/Quint on `PATH`:
+
+```sh
+quint verify /path/to/spec/typed_tracking_design.qnt --backend=tlc --invariant=safety
+# Each must report an invariant violation, not merely fail to run:
+quint verify /path/to/spec/typed_tracking_design.qnt --backend=tlc --invariant=safety --step=badKindAlias
+quint verify /path/to/spec/typed_tracking_design.qnt --backend=tlc --invariant=safety --step=badLostGuard
+quint verify /path/to/spec/typed_tracking_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
+```
+
+Schema-1 repositories are intentionally unsupported; the native checks verify
+ordinary/create/read-only open rejection without migration. Native old-layout or
+malformed typed rows fail closed, including when the selected operation is the
+other kind. This is a repository-format boundary, not safe old-binary compatibility.
+
 ## Unified CLI
 
 `cli-workflow` runs [`dml` commands](../docs/spec/cli.md) in separate
@@ -166,8 +216,9 @@ check committed versus aborted detached rows, transaction-local counts, active
 transaction rejection, exact cloned inventories and read-only handle behavior.
 The [native maintenance check](repo_maintenance.c) covers engine/fault boundaries.
 The separate [installed C consumer](installed_maintenance.c) uses only public
-installed headers and the archive, including local tag creation/get/list, tag-only
-root accounting, validated-copy/read-only retention and successful guarded release.
+installed headers and the archive, including local tags, typed tracking
+advancement/get/list, aggregate root accounting, schema 2, validated-copy/read-only
+retention and successful guarded release.
 After [installing the C library](../README.md#install-and-link-the-c-library),
 a Unix compiler driver accepting `-pthread` can run it as follows:
 
@@ -373,8 +424,8 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   incremental helpers must import without Boto3. Removed Gen1/Gen2/public
   incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
-- A also runs all seven porcelain unittest suites (Spike 1 M1–M4 and Spike 2 M1
-  tags), foundations/authoring/collections/complete Spike 1/local-tags smokes and
+- A also runs all eight porcelain unittest suites (Spike 1 M1–M4 and Spike 2 M1/M2
+  tags/tracking), foundations/authoring/collections/complete Spike 1/local-tags/offline-tracking smokes and
   one-call public binding replay against installed `daggerml`, without importing
   runtime code from the checkout.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3

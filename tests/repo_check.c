@@ -715,7 +715,7 @@ static void check_ref_inspection(const char *path) {
   dml_object_id missing = {0};
   dml_bytes raw_id = {missing.bytes, sizeof(missing.bytes)};
   change_raw_ref(path, "refs/heads/dangling", &raw_id);
-  change_raw_ref(path, "refs/remotes/origin/dangling", &raw_id);
+  change_raw_ref(path, "refs/remotes/origin/heads/dangling", &raw_id);
   OK(dml_repo_open(path, NULL, &repo, NULL));
   OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
   visits = (ref_visits){0};
@@ -732,7 +732,7 @@ static void check_ref_inspection(const char *path) {
 
   const char *bad_keys[] = {"refs/heads/", "refs/heads/bad/name", "refs/heads/bad\xff",
     "refs/heads/short", "refs/remotes/", "refs/remotes/origin", "refs/remotes//name",
-    "refs/remotes/origin/", "refs/remotes/origin/bad/name", "refs/remotes/origin/short"};
+    "refs/remotes/origin/", "refs/remotes/origin/bad/name", "refs/remotes/origin/heads/short"};
   for (size_t i = 0; i < sizeof(bad_keys) / sizeof(*bad_keys); i++) {
     int tracking = i >= 4;
     dml_bytes bad_value = (i == 3 || i == 9) ? bytes("short") : raw_id;
@@ -929,7 +929,7 @@ static void check_remotes(const char *path) {
 
   /* Any exact-namespace row blocks create/delete, not adjacent origin2. */
   const char *tracking_keys[] = {"refs/remotes/origin/", "refs/remotes/origin/bad/name",
-                                  "refs/remotes/origin/dangling"};
+                                  "refs/remotes/origin/heads/dangling"};
   dml_object_id missing = {0};
   for (size_t i = 0; i < sizeof(tracking_keys) / sizeof(*tracking_keys); i++) {
     dml_bytes raw_target = i == 2 ? (dml_bytes){missing.bytes, sizeof(missing.bytes)} : bytes("bad");

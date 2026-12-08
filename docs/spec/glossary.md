@@ -111,8 +111,8 @@ see [local refs](repository.md#refs) for the implemented namespaces.
 
 ### Tracking ref
 
-A local ref that remembers a fetched tip for one remote label and head name. It
-is not a live pointer and does not move a local head. See [tracking refs](repository.md#tracking-refs).
+A local ref that remembers an observed tip for one remote label, ref kind (head
+or tag) and name. It is not a live pointer and does not move a local head or tag. See [tracking refs](repository.md#tracking-refs).
 
 ### Repository
 

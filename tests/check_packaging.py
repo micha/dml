@@ -123,7 +123,9 @@ if sys.argv[3] == 'core':
     for name in ('repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
                  'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt',
                  'repo_open_readonly', 'txn_stats', 'repo_compact', 'txn_tag_create',
-                 'txn_tag_get', 'txn_tag_list', 'txn_tag_delete_expected'):
+                 'txn_tag_get', 'txn_tag_list', 'txn_tag_delete_expected',
+                 'txn_tracking_ref_advance_expected', 'txn_tracking_tag_get', 'txn_tracking_tag_list',
+                 'txn_tracking_tag_delete_expected', 'txn_tracking_tag_advance_expected'):
         if not hasattr(core, name):
             raise RuntimeError(f'current native stream API missing: {name}')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
@@ -196,7 +198,9 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike1_smoke.py"])
     checks.run("installed-porcelain-tags", [core_python, "-IB",
                ROOT / "tests/porcelain_tags_smoke.py"])
-    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_nodes.py",
+    checks.run("installed-porcelain-tracking", [core_python, "-IB",
+               ROOT / "tests/porcelain_tracking_smoke.py"])
+    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
@@ -220,6 +224,8 @@ def installed_checks(checks, args, wheels):
                ROOT / "spec/python_binding_histories.qnt", ROOT / "spec/python_binding_rules.qnt",
                "--python-boundary", "--quint-module", ROOT / "spec/python_binding_fixture.qnt",
                "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
+    checks.run("installed-typed-remote-pruning", [core_python, "-EB", ROOT / "tests/run_named_remotes.py",
+               *quint, ROOT / "spec/named_remotes_workflow_rules.qnt", *extra])
     checks.run("installed-cli-workflow", [core_python, "-EB", ROOT / "tests/run_cli_workflow.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/cli_workflow_histories.qnt",
                ROOT / "spec/cli_workflow_rules.qnt", "--testrepo-exe", helper["dml-remote-testrepo"],

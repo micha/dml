@@ -34,7 +34,9 @@ its buffer-based import/export APIs and the former M1 whole-stream exporters
 are removed, not compatibility interfaces. A caller can select a local tag's
 observed commit ID through `dml_txn_tag_get()` and export its typed closure by
 that ID. Tag names are not included in DMLL, and import/staging/publication APIs
-do not create or select tags; their existing head/tracking contracts are unchanged.
+do not create or select tags; their existing head/tracking contracts remain
+head-only. Tracking imports select `refs/remotes/<remote>/heads/<name>`, never
+tracking tags.
 
 ### Atomic staging
 
@@ -107,7 +109,8 @@ Pruning is separate from retry lookup and does not prove publication failed.
 ### Guarded tracking receive
 
 `dml_repo_import_file_tracking()` uses the same complete validation and atomic
-expectation check, but updates only `(remote, name)` in the tracking namespace.
+expectation check, but updates only `(remote, name)` in the tracking **head**
+namespace `refs/remotes/<remote>/heads/<name>`. It cannot receive a tracking tag.
 Matching expectations allow rewind or divergence; a tracking ref does not move
 a head. If the old tip occurs in the stream, its entire local closure MUST
 already match. Otherwise its direct references MUST pass ordinary target
@@ -116,7 +119,8 @@ writes nothing. Missing remote heads do not imply local deletion.
 
 ### Guarded local apply
 
-`dml_repo_apply_tracking()` uses no stream or network. An expected tracking ID
+`dml_repo_apply_tracking()` uses only tracking **heads**, no stream or network.
+It never selects tracking tags. An expected tracking ID
 is required; `NULL expected_head` requires an absent head. All names use the
 ordinary name profile, and the repository MUST have no active transactions.
 In one write transaction it MUST compare both stored ref IDs, validate the
