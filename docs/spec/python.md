@@ -1,19 +1,138 @@
-# Python core binding
+# Python APIs
 
 ## Authority boundary
 
-This document owns the public `daggerml.core` module: its Python arguments,
-results, errors, and handle lifetime, plus the installed `daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
+This document owns the local `daggerml` porcelain, the public `daggerml.core`
+module's Python arguments, results, errors and handle lifetime, and the installed
+`daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
 own repository and encoding semantics. The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
 
 The binding targets GIL-enabled CPython 3.10 or newer in the main interpreter.
-It exposes the local operations below, not the entire C API. There are no
-implicit ref selections, transactions, retries, or publication workflows. See
+The `core` module exposes the local operations below, not the entire C API.
+It has no implicit ref selections, transactions, retries or publication workflows.
+The separate local porcelain owns the explicit workflows described next. See
 [internal built-ins](../internal-builtins.md) for a separate installed module
 that records fixed calls through this binding.
+
+## Local Python porcelain
+
+`import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
+`DagBuilder`, `Node`, `Uri`, `Map`, `Set`, and the error classes below. These
+stdlib-only helpers compose the native API; they do not change native records,
+CLI initialization, `builtin`, `calls` or `remotes`. Repository and thread
+lifetime restrictions in [Handles and errors](#handles-and-errors) also apply.
+
+### Repository and snapshots
+
+- `dml.open(path, *, create=False, default_branch="main", map_size=0)` returns a
+  `Repository` with context-manager support and idempotent explicit `close()`.
+  A newly created environment (no `data.mdb` before open, and only the schema
+  entry in the initial write snapshot) gets the universal empty-tree,
+  zero-parent commit and the selected head. `default_branch=None` suppresses
+  this. Opening existing storage never recreates a deleted default head.
+- `repo.refs.heads` is a mapping with string names following the
+  [native name profile](objects.md#names-and-canonical-ordering). Lookup returns
+  a `Head` pinned to the observed commit. Assigning a same-Repository `Head` or
+  `Commit` creates a ref and rejects an existing name. `del` and `pop` read and
+  expected-delete atomically; `pop` returns the deleted `Commit` and supports
+  the usual missing-key default. Missing keys raise `NotFoundError`, also a
+  `KeyError`, so mapping `get` and membership work normally.
+- `Commit` is an immutable `Mapping[str, Node]` over a Tree. Its `id` is exactly
+  16-byte `bytes`; `parents` is an ordered tuple of `Commit`s. It has no `dag`
+  method. Commit equality compares repository identity and commit ID.
+- `Head` delegates snapshot reads and exposes `name`, `id`, `parents`, `commit`,
+  `dag(name)`, `merge(other, *, ff_only=False)` and `delete()`. `del head[name]`
+  creates a one-parent child omitting that DAG. Successful publication advances
+  the handle in place; other handles remain pinned. Every mutating operation
+  compares the stored ref with the handle's observed ID in its write transaction.
+  A moved or deleted branch raises `ConflictError` without publishing objects.
+  These are value-based guards, not generation/ABA guards.
+
+### Local merge
+
+Merge accepts a same-Repository `Head` or `Commit`. Iterative, cycle-detecting
+traversal is bounded to 100,000 commits and 1,000,000 parent edges; exceeding a
+bound or detecting a cycle raises `IntegrityError`. An equal or ancestor input
+is a no-op. A descendant fast-forwards under the branch guard. Divergence with
+`ff_only=True` raises `MergeConflictError`.
+
+A divergent merge requires exactly one lowest common ancestor; unrelated or
+multiple-base histories fail closed with `MergeConflictError`. Three-way Tree
+merge accepts unchanged entries, one-sided additions/updates/deletions and
+identical changes on both sides. Different changes to one DAG name conflict.
+A successful merge writes a two-parent commit ordered `(ours, theirs)` and
+advances the head atomically. Merge operates on exact DAG IDs, not decoded values.
+
+### Authoring and graph boundaries
+
+`with head.dag(name) as dag:` creates an in-memory builder, holding no native
+transaction while caller Python code runs. `dag.put(value)` returns an anonymous
+`Node`; `dag[name] = value_or_node` immediately validates and replaces a named
+binding, without changing earlier nodes. Existing nodes bind without duplication.
+`dag.commit(result)` writes reachable nodes, a user DAG, a preserving Tree and a
+one-parent commit in one short guarded transaction, then seals the builder.
+Exiting without commit silently aborts and seals it. Mutation or another commit
+on a sealed builder raises `InvalidStateError`. Foreign-repository nodes and
+nodes owned by another uncommitted builder are rejected. Committed targets are
+checked again in the publication transaction, including after explicit native GC.
+
+`head[name]` and `commit[name]` return value-bearing user-DAG `Node`s. `node.value`
+returns fresh decoded Python containers. `node.dag` exposes a user `Dag`, a
+read-only `Mapping[str, Node]` over canonical named bindings; `Dag.value` does not
+exist. Literal and private collection/projection nodes report `dag is None`.
+Nodes compare and hash by Python object identity, never by raw value.
+
+LIST indexing/iteration, SET iteration and MAP indexing/`items()` return child
+Nodes. Inside an active builder they record container and index/key edges;
+read-only projections also preserve those edges if subsequently composed.
+Collections containing Nodes preserve the exact member nodes, including nested
+collections and cross-branch user DAGs. Native GC therefore retains all recorded
+source DAGs independently of source branch retention.
+
+The application profile uses ordinary `NODE_SUBDAG`/DAG records, not new native
+record kinds. Collection DAGs have a literal result root, `value` binding equal
+to that root, STRING `role` of `dml-porcelain-list-v1`, `dml-porcelain-set-v1` or
+`dml-porcelain-map-v1`, and indexed member bindings (`item-N`, and `key-N` for
+maps). Projection DAGs likewise bind `value`, `role`, `container` and `index`
+(LIST) or `key` (MAP/SET). Their roles are `dml-porcelain-list-get-v1`,
+`dml-porcelain-map-get-v1`, `dml-porcelain-set-get-v1` and
+`dml-porcelain-map-key-v1`. There is no 16-member limit. Pure literal collections
+use literal nodes without an operation DAG. These roles record structure, not
+execution by the separate `daggerml.builtin` module.
+
+### Python values and errors
+
+Exact input types map as follows; subclasses and numeric coercions are rejected:
+
+| Python input | Native datum | Decoded value |
+| --- | --- | --- |
+| `None`, `bool`, signed-64-bit `int`, `float` | NULL, BOOL, I64, F64 | same scalar types |
+| `bytes`, `str`, `Uri(text)` | BYTES, STRING, URI | `bytes`, `str`, `Uri` |
+| `list`, `tuple` | LIST | fresh `list` |
+| `set`, `frozenset`, `Set(items)` | SET | fresh `set` |
+| `dict`, `Map(pairs)` | MAP | fresh `dict` |
+
+`Uri` is a frozen standalone class, not a `str` subclass, and canonicalizes via
+`core.uri_canonicalize`. Native normalization supplies NFC strings, positive zero
+and canonical NaN. Canonically duplicate SET members/MAP keys are rejected
+immediately, including distinct Nodes carrying equal datums. Explicit `Set` and
+`Map` permit unhashable or Python-equal/native-distinct members or keys.
+Projection to `.value` raises `ValueError` for unhashable members/keys or a
+cardinality loss from Python equality (for example `True`, `1`, `1.0`). Node
+iteration/`items()` remains lossless. Cyclic Python containers are rejected.
+Datum conversion, staged graph writing and nested node/DAG root resolution use
+iterative traversal rather than the Python recursion stack; reads detect cycles.
+
+`DmlError(RuntimeError)` exposes `status`, `native_code` and `detail`. Native
+failures retain those diagnostics. Focused subclasses are `NotFoundError`,
+`InvalidArgumentError` (also `ValueError`), `InvalidStateError`, `IntegrityError`,
+`MapFullError` and `StorageError`; other native statuses use `DmlError`.
+`ConflictError(InvalidStateError)` marks stale branches and
+`MergeConflictError(ConflictError)` marks rejected merges. Python collection
+index/type failures retain normal `IndexError`, `KeyError` or `TypeError`.
 
 ## Handles and errors
 

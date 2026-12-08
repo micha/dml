@@ -36,6 +36,19 @@ judges these observations against expected records, dependencies, ref values,
 and transaction outcomes. Dispatch errors, missing observations or verdicts,
 and insufficient history coverage fail the suite.
 
+## Local Python porcelain
+
+`test_porcelain` and `test_porcelain_nodes` run stdlib unittest suites through
+Meson against the public native module. They cover local repository lifecycle,
+heads and immutable snapshots, guarded publication/rollback, iterative merges,
+strict datum conversion and lossless Node collection access, plus actual native
+collection/projection edges, cross-branch retention, explicit GC and integrity.
+They are application-level checks, separate from one-call core replay.
+[`porcelain_acceptance.py`](porcelain_acceptance.py) exercises the complete
+[Spike 1 handoff](../docs/python-porcelain-spike1-handoff.md#target-acceptance-snippet-informative).
+Packaging repeats both suites and this acceptance flow in its isolated core-only
+installed-wheel environment.
+
 ## Unified CLI
 
 `cli-workflow` runs [`dml` commands](../docs/spec/cli.md) in separate
@@ -276,6 +289,8 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   incremental helpers must import without Boto3. Removed Gen1/Gen2/public
   incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
+- A also runs both local porcelain unittest suites and the handoff acceptance
+  flow against installed `daggerml`, without importing runtime code from the checkout.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the
   installed executable rejects arguments, bad handshakes and invalid targets,

@@ -23,7 +23,7 @@ or current validation gates.
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
 | Exact scale request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
-| CPython arguments, results, errors, lifetime, named-remote helpers | [Python core binding](python.md) |
+| Local Python porcelain, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
 | Fixed built-ins, value nodes, recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Implementation closures and synchronous call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |
 | Working vocabulary | [Glossary](glossary.md) |
@@ -62,7 +62,8 @@ adapter owns its SDK dependency; daggerml remains runtime dependency-free.
 
 [Public headers](../../include/dml/) define the C API. The
 [entity diagram](../lmdb-entity-diagram.html) depicts implemented storage.
-The optional [Python binding](python.md) exposes native operations; built-ins
+The optional [Python APIs](python.md) expose native operations and local guarded
+DAG authoring, heads and history merges; built-ins
 and implementation closures use ordinary DAGs, not additional native types or
 a general evaluator. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 is historical evidence, not current scope or coverage.

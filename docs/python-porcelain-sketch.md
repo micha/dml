@@ -1,13 +1,17 @@
 # Python porcelain API sketch
 
-Status: Non-normative working sketch for the first implementation spike.
+Status: Non-normative working sketch. Spike 1 local porcelain is implemented;
+its as-built contract is [Python APIs](spec/python.md#local-python-porcelain).
+The tag/tracking/remote porcelain and execution/maintenance sketches below remain
+design direction, not installed APIs.
 
 ## Authority boundary
 
 This document records the agreed working sketch for the agent-facing Python
-porcelain API (`daggerml`). It does not describe implemented behavior or
-approve a stable contract. For implemented behavior, see the
-[Python core binding](spec/python.md), [local repository](spec/repository.md),
+porcelain API (`daggerml`), not a stable contract. The implemented local subset
+is owned by [Local Python porcelain](spec/python.md#local-python-porcelain).
+For other implemented behavior, see the
+[Python APIs](spec/python.md), [local repository](spec/repository.md),
 [objects](spec/objects.md), [records](spec/records.md),
 [internal built-ins](internal-builtins.md), and [unified CLI](spec/cli.md).
 For overarching architectural direction, see [design decisions](design-decisions.md).
@@ -264,15 +268,15 @@ with dml.open("./repo") as repo:
     tag push/fetch protocol support.
   - Guarded local tracking-ref advance for an already-local commit (so
     confirmed `push` can atomically advance local tracking state).
-- **Built-in operations:**
-  - Synchronous built-in collection constructors (`list`, `set`, general `map`
-    with non-string keys) and relaxed/unbounded collection limits beyond
-    `daggerml.builtin`'s current prototype caps.
+Spike 1 implements local collection/projection provenance as private ordinary-DAG
+roles without `daggerml.builtin`'s 16-member caps; see the
+[as-built profile](spec/python.md#authoring-and-graph-boundaries). The existing
+`daggerml.builtin` behavior is unchanged.
 
 ### Deferred to subsequent design spikes
 
 - `func` authoring, composition, closures, reuse/selections, versioning, and
   execution adapters.
-- Repository maintenance, history navigation, and errors (`log`, `gc`, `check`,
-  `stats`, `compact`, read-only open, exception hierarchy).
+- Repository maintenance and history navigation (`log`, `gc`, `check`,
+  `stats`, `compact`, read-only open). Spike 1's typed local errors are implemented.
 - Node/DAG provenance inspection API.
