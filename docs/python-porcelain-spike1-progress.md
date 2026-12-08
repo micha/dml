@@ -220,9 +220,10 @@ merge/cherry-pick or inherited validation evidence was used.
 
 ## M2 delivery identity
 
-The delivery PR and implementation identity are recorded after PR creation;
-actual hosted outcomes and merge identity are owned by that PR, not inferred
-from the local gates above.
+Implementation: [`21080161f4ec08ff0f0501ce1c2bed2fa4023a64`](https://github.com/micha/dml/commit/21080161f4ec08ff0f0501ce1c2bed2fa4023a64).
+Delivery PR: [#96](https://github.com/micha/dml/pull/96).
+Hosted check outcomes and actual merge identity are recorded by that PR; they
+are not inferred from the local gates above.
 
 ## Next milestone: M3 collection and index provenance
 
