@@ -13,7 +13,7 @@ module named_remotes_rules {
     else "444d4c520103030073736874776f"
   pure def targetOf(value: str): str = if (value == packed(h::one)) targets.get(h::one) else targets.get(h::two)
   pure val badKey = "6d6574612f72656d6f7465732f6261642f6e616d65"
-  pure val orphanKey = "726566732f72656d6f7465732f6f727068616e2f64616e676c696e67"
+  pure val orphanKey = "726566732f72656d6f7465732f6f727068616e2f68656164732f64616e676c696e67"
   pure val zero = "00000000000000000000000000000000"
   pure val damaged = Map(r::schemaKey -> r::schema, remoteKeys.get("corrupt") -> "626164",
     badKey -> "444d4c52010101007879", orphanKey -> zero)

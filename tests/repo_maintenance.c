@@ -172,7 +172,7 @@ static void compact_failures(dml_repo *repo, const char *root) {
 static void malformed_counts(const char *root) {
   char path[4096], destination[4096]; join(path, sizeof(path), root, "damaged"); seed(path);
   const char *keys[] = {"unknown", "objects/datums/BAD", "refs/heads/bad/name",
-    "objects/commits/00000000000000000000000000000000", "refs/remotes/origin/main", "meta/push-receipts/op"};
+    "objects/commits/00000000000000000000000000000000", "refs/remotes/origin/heads/main", "meta/push-receipts/op"};
   for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) raw_put(path, keys[i], "bad", 3);
   dml_repo *repo = NULL; dml_txn *txn = NULL; dml_repo_stats stats;
   OK(dml_repo_open_readonly(path, &repo, NULL)); OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
@@ -245,7 +245,7 @@ static void captured_copy(const char *source, const char *root, const char *prog
   dml_txn_abort(&txn); OK(dml_repo_close(&repo, NULL));
 }
 static void actual_unsupported_flags(const char *root) {
-  static const unsigned char schema[] = {'D','M','L','1',1,0,1,0,24,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0};
+  static const unsigned char schema[] = {'D','M','L','1',1,0,1,0,24,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0};
   char path[4096], destination[4096]; join(path, sizeof(path), root, "dupsort"); CHECK(make_directory(path) == 0);
   MDB_env *env = NULL; MDB_txn *native = NULL; MDB_dbi dbi;
   CHECK(mdb_env_create(&env) == MDB_SUCCESS); CHECK(mdb_env_open(env, path, 0, 0664) == MDB_SUCCESS);

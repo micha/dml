@@ -27,7 +27,7 @@ module python_binding_rules {
     else if (a.resultTypes != expected.shape or a.count != expected.count or not(matches(saved, a.value, expected.value)))
       "wrong_result"
     else if ((Set("datum_members", "object_view_entry", "object_view_binding", "txn_ref_list", "txn_tag_list",
-      "txn_tracking_ref_list", "txn_check_integrity", "retained_refs", "retained_integrity",
+      "txn_tracking_ref_list", "txn_tracking_tag_list", "txn_check_integrity", "retained_refs", "retained_integrity",
       "txn_remote_get", "txn_remote_list", "retained_remote", "retained_remotes").contains(a.op)) and
       (a.items.length() != expected.items.length() or
         not(expected.items.indices().forall(i => matches(saved, a.items[i], expected.items[i]))))) "wrong_items"

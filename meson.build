@@ -103,7 +103,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -141,6 +141,16 @@ if get_option('quint_tests')
     args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
            files('spec/local_tags_histories.qnt', 'spec/local_tags_rules.qnt'),
            '--quint-module', files('spec/local_tags_histories.qnt'),
+           '--quint-module', files('spec/python_binding_fixture.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'quint-typed-tracking', python,
+    args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
+           files('spec/typed_tracking_histories.qnt', 'spec/typed_tracking_rules.qnt'),
+           '--quint-module', files('spec/typed_tracking_histories.qnt'),
            '--quint-module', files('spec/python_binding_fixture.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
@@ -430,6 +440,23 @@ import tempfile
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.argv[1], Path(tmp)], check=True)
 ''', local_tags],
+  )
+
+  typed_tracking = executable(
+    'typed_tracking', 'tests/typed_tracking.c',
+    objects: local_tags_fault_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+  )
+  test(
+    'native-typed-tracking', python,
+    args: ['-c', '''
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run([sys.argv[1], Path(tmp)], check=True)
+''', typed_tracking],
   )
 
   repo_check_fault_subject = static_library(

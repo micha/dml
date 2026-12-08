@@ -190,11 +190,13 @@ class Repository:
 
 
 class Refs:
-    """Separate local head and tag namespaces."""
+    """Separate local head/tag and offline typed tracking namespaces."""
 
     def __init__(self, repo):
+        from ._porcelain_tracking import TrackingRemotes
         self.heads = Heads(repo)
         self.tags = Tags(repo)
+        self.remotes = TrackingRemotes(repo)
 
 
 class Heads(MutableMapping):

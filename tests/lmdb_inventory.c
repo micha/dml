@@ -45,7 +45,7 @@ static bool scan(MDB_cursor *cursor) {
  * Quint independently declares these raw bytes as its initial fixture. */
 static int seed_inspection(const char *path, bool remote) {
   static const unsigned char schema[] = {
-    'D', 'M', 'L', '1', 1, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
+    'D', 'M', 'L', '1', 1, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0
   };
   static const unsigned char missing[16] = {0};
   static const unsigned char definition[] = {'D', 'M', 'L', 'R', 1, 1, 1, 0, 'x', 'y'};
@@ -53,9 +53,9 @@ static int seed_inspection(const char *path, bool remote) {
     {"meta/schema", schema, sizeof(schema)},
     {remote ? "meta/remotes/corrupt" : "refs/heads/dangling", remote ? (const void *)"bad" : missing,
       remote ? 3 : sizeof(missing)},
-    {remote ? "meta/remotes/bad/name" : "refs/remotes/origin/dangling", remote ? definition : missing,
+    {remote ? "meta/remotes/bad/name" : "refs/remotes/origin/heads/dangling", remote ? definition : missing,
       remote ? sizeof(definition) : sizeof(missing)},
-    {remote ? "refs/remotes/orphan/dangling" : "refs/remotes/broken/short", remote ? (const void *)missing : "short",
+    {remote ? "refs/remotes/orphan/heads/dangling" : "refs/remotes/broken/heads/short", remote ? (const void *)missing : "short",
       remote ? sizeof(missing) : 5},
   };
   MDB_env *env = NULL;

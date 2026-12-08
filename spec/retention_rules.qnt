@@ -15,7 +15,7 @@ module retention_rules {
   type Prediction = { state: State, repo: str, status: str, value: str, count: int, label: str, exportRoot: str }
 
   pure val schemaKey = "6d6574612f736368656d61"
-  pure val schema = "444d4c310100010018000000000000000000000001000000"
+  pure val schema = "444d4c310100010018000000000000000000000002000000"
   pure val refKeys = Map(
     "main" -> "726566732f68656164732f6d61696e",
     "incoming" -> "726566732f68656164732f696e636f6d696e67",

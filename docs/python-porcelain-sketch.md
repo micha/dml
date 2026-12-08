@@ -7,8 +7,9 @@ collections, lossless collection/index provenance and guarded local merge. See
 and the [cumulative milestone handoff](python-porcelain-spike1-progress.md) for
 scope, acceptance audit and evidence. Spike 2 M1 adds native local tags and
 `repo.refs.tags`; its [cumulative handoff](python-porcelain-spike2-progress.md)
-records the six-milestone roadmap and current evidence. Remote/tracking porcelain
-and tag transport remain later Spike 2 targets; execution and maintenance
+records the six-milestone roadmap and current evidence. M2 implements offline
+head/tag tracking inspection and explicit pruning. Tag transport and sync
+porcelain remain later Spike 2 targets; execution and maintenance
 porcelain remain Spike 3 targets.
 
 ## Authority boundary
@@ -271,10 +272,11 @@ with dml.open("./repo") as repo:
 - **C core:**
   - Local tags are implemented; see [local tags](spec/repository.md#local-tags)
     for create-only refs, retention, accounting and the commit-ID transfer boundary.
-  - Remote tag tracking namespace alongside remote head tracking, plus remote
-    tag push/fetch protocol support.
-  - Guarded local tracking-ref advance for an already-local commit (so
-    confirmed `push` can atomically advance local tracking state).
+  - Typed head/tag tracking and guarded already-local advancement are implemented
+    in M2; see [tracking refs](spec/repository.md#tracking-refs) and
+    [offline tracking snapshots](spec/python.md#offline-tracking-snapshots).
+    They do not infer network acknowledgment or implement push/fetch.
+  - Remote tag push/fetch protocol support remains a later milestone.
 - **Other sketch operations:** Spike 1's collection constructors and projections
   are implemented as [ordinary native sub-DAG profiles](spec/python.md#collection-and-projection-provenance)
   without `daggerml.builtin` changes or its prototype collection caps. This does

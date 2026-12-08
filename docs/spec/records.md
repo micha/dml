@@ -73,7 +73,9 @@ bytes. IDs in stored SETs and MAP keys MUST be strictly increasing.
 `dml_record_validate()` supports metadata, datums and the four
 [snapshot/history object types](objects.md#packed-bodies). Other record-type
 constants do not confer validation support. Repository metadata uses the envelope
-plus a u32 schema version, currently 1.
+plus a u32 repository schema version, currently 2. This is distinct from the
+unchanged record-envelope version 1; see the
+[tracking-layout compatibility boundary](repository.md#repository-contents-and-initialization).
 
 ## Text, numbers and URIs
 

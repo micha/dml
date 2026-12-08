@@ -61,9 +61,9 @@ module staging_workflow_rules {
     else a.issueReasons == List(if (a.label == "hardlink-inspect") "hardlink"
       else if (Set("corrupt-piece-inspect", "corrupt-manifest-inspect").contains(a.label)) "malformed" else "unexpected")
   pure val changedRefs = Map("resumed-push" -> List("remote:refs/heads/review"),
-    "resumed-fetch" -> List("local:refs/remotes/upstream/review"),
+    "resumed-fetch" -> List("local:refs/remotes/upstream/heads/review"),
     "resumed-ssh-push" -> List("ssh-remote:refs/heads/review"),
-    "fresh-ssh-fetch" -> List("ssh-local:refs/remotes/sshupstream/review"))
+    "fresh-ssh-fetch" -> List("ssh-local:refs/remotes/sshupstream/heads/review"))
   pure def verdict(a: Attempt): str = {
     val expected = status(a)
     if (not(labels.indices().exists(i => labels[i] == a.label))) "unknown_case"

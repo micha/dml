@@ -659,31 +659,74 @@ static PyObject *txn_tag_get(PyObject *self, PyObject *args) {
   return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
 }
 
-static PyObject *txn_tracking_ref_get(PyObject *self, PyObject *args) {
+typedef dml_status (*tracking_get_fn)(dml_txn *, dml_bytes, dml_bytes, dml_object_id *, dml_error *);
+typedef dml_status (*tracking_delete_fn)(dml_txn *, dml_bytes, dml_bytes, const dml_object_id *, dml_error *);
+typedef dml_status (*tracking_advance_fn)(dml_txn *, dml_bytes, dml_bytes, const dml_object_id *,
+                                          const dml_object_id *, dml_error *);
+
+static PyObject *tracking_get(PyObject *self, PyObject *args, tracking_get_fn get) {
   PyObject *capsule, *remote_obj, *name_obj;
-  if (!PyArg_ParseTuple(args, "OOO:txn_tracking_ref_get", &capsule, &remote_obj, &name_obj)) return NULL;
+  if (!PyArg_ParseTuple(args, "OOO", &capsule, &remote_obj, &name_obj)) return NULL;
   txn_handle *handle = get_txn(capsule);
   dml_bytes remote, name;
   if (handle == NULL || !read_bytes(remote_obj, &remote) || !read_bytes(name_obj, &name)) return NULL;
   dml_object_id id;
   dml_error error = {0};
-  dml_status status = dml_txn_tracking_ref_get(handle->txn, remote, name, &id, &error);
+  dml_status status = get(handle->txn, remote, name, &id, &error);
   return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
 }
 
-static PyObject *txn_tracking_ref_delete_expected(PyObject *self, PyObject *args) {
+static PyObject *txn_tracking_ref_get(PyObject *self, PyObject *args) {
+  return tracking_get(self, args, dml_txn_tracking_ref_get);
+}
+
+static PyObject *txn_tracking_tag_get(PyObject *self, PyObject *args) {
+  return tracking_get(self, args, dml_txn_tracking_tag_get);
+}
+
+static PyObject *tracking_delete(PyObject *self, PyObject *args, tracking_delete_fn delete) {
   PyObject *capsule, *remote_obj, *name_obj, *expected_obj;
-  if (!PyArg_ParseTuple(args, "OOOO:txn_tracking_ref_delete_expected",
-                       &capsule, &remote_obj, &name_obj, &expected_obj)) return NULL;
+  if (!PyArg_ParseTuple(args, "OOOO", &capsule, &remote_obj, &name_obj, &expected_obj)) return NULL;
   txn_handle *handle = get_txn(capsule);
   dml_bytes remote, name;
   dml_object_id expected;
   if (handle == NULL || !read_bytes(remote_obj, &remote) || !read_bytes(name_obj, &name) ||
       !read_id(expected_obj, &expected)) return NULL;
   dml_error error = {0};
-  dml_status status = dml_txn_tracking_ref_delete_expected(handle->txn, remote, name, &expected, &error);
+  dml_status status = delete(handle->txn, remote, name, &expected, &error);
   if (status != DML_OK) return raise_status(self, status, &error);
   Py_RETURN_NONE;
+}
+
+static PyObject *txn_tracking_ref_delete_expected(PyObject *self, PyObject *args) {
+  return tracking_delete(self, args, dml_txn_tracking_ref_delete_expected);
+}
+
+static PyObject *txn_tracking_tag_delete_expected(PyObject *self, PyObject *args) {
+  return tracking_delete(self, args, dml_txn_tracking_tag_delete_expected);
+}
+
+static PyObject *tracking_advance(PyObject *self, PyObject *args, tracking_advance_fn advance) {
+  PyObject *capsule, *remote_obj, *name_obj, *target_obj, *expected_obj;
+  if (!PyArg_ParseTuple(args, "OOOOO", &capsule, &remote_obj, &name_obj, &target_obj, &expected_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes remote, name;
+  dml_object_id target, expected;
+  if (handle == NULL || !read_bytes(remote_obj, &remote) || !read_bytes(name_obj, &name) ||
+      !read_id(target_obj, &target) || (expected_obj != Py_None && !read_id(expected_obj, &expected))) return NULL;
+  dml_error error = {0};
+  dml_status status = advance(handle->txn, remote, name, &target,
+                              expected_obj == Py_None ? NULL : &expected, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
+static PyObject *txn_tracking_ref_advance_expected(PyObject *self, PyObject *args) {
+  return tracking_advance(self, args, dml_txn_tracking_ref_advance_expected);
+}
+
+static PyObject *txn_tracking_tag_advance_expected(PyObject *self, PyObject *args) {
+  return tracking_advance(self, args, dml_txn_tracking_tag_advance_expected);
 }
 
 static dml_status append_ref(void *context, dml_bytes name, const dml_object_id *target,
@@ -733,20 +776,31 @@ static PyObject *txn_tag_list(PyObject *self, PyObject *capsule) {
   return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
 }
 
-static PyObject *txn_tracking_ref_list(PyObject *self, PyObject *args) {
+typedef dml_status (*tracking_list_fn)(dml_txn *, const dml_bytes *, dml_tracking_ref_visitor,
+                                       void *, dml_error *);
+
+static PyObject *tracking_list(PyObject *self, PyObject *args, tracking_list_fn list) {
   PyObject *capsule, *remote_obj = Py_None;
-  if (!PyArg_ParseTuple(args, "O|O:txn_tracking_ref_list", &capsule, &remote_obj)) return NULL;
+  if (!PyArg_ParseTuple(args, "O|O", &capsule, &remote_obj)) return NULL;
   txn_handle *handle = get_txn(capsule);
   dml_bytes remote;
   if (handle == NULL || (remote_obj != Py_None && !read_bytes(remote_obj, &remote))) return NULL;
   PyObject *rows = PyList_New(0);
   if (rows == NULL) return NULL;
   dml_error error = {0};
-  dml_status status = dml_txn_tracking_ref_list(handle->txn, remote_obj == Py_None ? NULL : &remote,
-                                               append_tracking_ref, rows, &error);
+  dml_status status = list(handle->txn, remote_obj == Py_None ? NULL : &remote,
+                            append_tracking_ref, rows, &error);
   if (status == DML_OK) return rows;
   Py_DECREF(rows);
   return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
+}
+
+static PyObject *txn_tracking_ref_list(PyObject *self, PyObject *args) {
+  return tracking_list(self, args, dml_txn_tracking_ref_list);
+}
+
+static PyObject *txn_tracking_tag_list(PyObject *self, PyObject *args) {
+  return tracking_list(self, args, dml_txn_tracking_tag_list);
 }
 
 static PyObject *remote_write(PyObject *self, PyObject *args, bool create) {
@@ -1261,6 +1315,11 @@ static PyMethodDef methods[] = {
   {"txn_remote_delete_expected", txn_remote_delete_expected, METH_VARARGS, NULL},
   {"txn_tracking_ref_list", txn_tracking_ref_list, METH_VARARGS, NULL},
   {"txn_tracking_ref_delete_expected", txn_tracking_ref_delete_expected, METH_VARARGS, NULL},
+  {"txn_tracking_ref_advance_expected", txn_tracking_ref_advance_expected, METH_VARARGS, NULL},
+  {"txn_tracking_tag_get", txn_tracking_tag_get, METH_VARARGS, NULL},
+  {"txn_tracking_tag_list", txn_tracking_tag_list, METH_VARARGS, NULL},
+  {"txn_tracking_tag_delete_expected", txn_tracking_tag_delete_expected, METH_VARARGS, NULL},
+  {"txn_tracking_tag_advance_expected", txn_tracking_tag_advance_expected, METH_VARARGS, NULL},
   {"object_decode", object_decode, METH_O, NULL},
   {"object_view_parent", object_view_parent, METH_VARARGS, NULL},
   {"object_view_entry", object_view_entry, METH_VARARGS, NULL},

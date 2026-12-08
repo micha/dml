@@ -39,7 +39,9 @@ new-process resume and ambiguous acknowledgments:
   Completion files are global within this new profile's external directory.
 
 Only the named destination head is published. Fetch changes only its guarded
-tracking ref, even for rewind/divergence, never any local head. Complete assembly
+tracking **head** at `refs/remotes/<remote>/heads/<name>`, even for rewind/divergence,
+never any local head or tag. Local tracking tags are offline native state, not
+supported by this wire profile. Complete assembly
 rechecks typed identity, strong frame hash, size and stream digest. Native final
 import independently checks exact closure, ordering, every parent, existing
 byte agreement, destination guard and old published history **before insertion**.

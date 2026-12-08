@@ -157,13 +157,17 @@ def _tracking_pairs(expected_tracking):
     return rows
 
 
-def _replace(repo, name, expected_backend, expected_target, replacement, expected_tracking):
+def _replace(repo, name, expected_backend, expected_target, replacement,
+             expected_tracking, expected_tracking_tags):
     _name(name)
     previous = canonical_target(expected_backend, expected_target)
-    rows = _tracking_pairs(expected_tracking)
+    heads = _tracking_pairs(expected_tracking)
+    tags = _tracking_pairs(expected_tracking_tags)
     with _transaction(repo, core.TXN_WRITE) as txn:
-        for tracking_name, tip in rows:
+        for tracking_name, tip in heads:
             core.txn_tracking_ref_delete_expected(txn, name, tracking_name, tip)
+        for tracking_name, tip in tags:
+            core.txn_tracking_tag_delete_expected(txn, name, tracking_name, tip)
         # The native guard rejects any remaining namespace row, including rows
         # fetched after inspection, dangling tips, and malformed keys/values.
         core.txn_remote_delete_expected(txn, name, expected_backend, previous)
@@ -172,12 +176,16 @@ def _replace(repo, name, expected_backend, expected_target, replacement, expecte
             core.txn_remote_create(txn, name, backend, data)
 
 
-def remove_remote(repo, name, expected_backend, expected_target, *, expected_tracking=()):
-    """Atomically prune explicitly expected tracking tips and remove a definition."""
-    _replace(repo, name, expected_backend, expected_target, None, expected_tracking)
+def remove_remote(repo, name, expected_backend, expected_target, *,
+                  expected_tracking=(), expected_tracking_tags=()):
+    """Atomically prune explicitly expected head/tag tips and remove a definition."""
+    _replace(repo, name, expected_backend, expected_target, None,
+             expected_tracking, expected_tracking_tags)
 
 
-def retarget_remote(repo, name, expected_backend, expected_target, backend, target, *, expected_tracking=()):
+def retarget_remote(repo, name, expected_backend, expected_target, backend, target, *,
+                    expected_tracking=(), expected_tracking_tags=()):
     """Atomically prune, compare/delete the old definition, then create the new one."""
     replacement = backend, canonical_target(backend, target)
-    _replace(repo, name, expected_backend, expected_target, replacement, expected_tracking)
+    _replace(repo, name, expected_backend, expected_target, replacement,
+             expected_tracking, expected_tracking_tags)

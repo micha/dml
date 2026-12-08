@@ -136,9 +136,11 @@ dml_status dml_txn_ref_list(dml_txn *txn, dml_ref_visitor visitor, void *context
 dml_status dml_txn_tracking_ref_list(dml_txn *txn, const dml_bytes *remote_filter,
                                       dml_tracking_ref_visitor visitor, void *context,
                                       dml_error *error);
-/* Read the local tracking tip for a (remote, head name) pair, in a separate
- * namespace from heads. Both components use dml_name_validate(). The read
- * uses the same target validation and output rules as dml_txn_ref_get(). */
+/* Head-only tracking uses refs/remotes/<remote>/heads/<name>. Tag tracking
+ * uses refs/remotes/<remote>/tags/<name>. Both names use dml_name_validate().
+ * Get validates target commit/direct refs; list validates names/raw widths, not
+ * objects. Every selected remote namespace must contain only typed, well-shaped
+ * head/tag rows, even when a sibling kind is excluded from results. */
 dml_status dml_txn_tracking_ref_get(dml_txn *txn, dml_bytes remote, dml_bytes name,
                                     dml_object_id *out, dml_error *error);
 /* Delete only if the stored target ID matches expected. Does not validate or
@@ -146,6 +148,23 @@ dml_status dml_txn_tracking_ref_get(dml_txn *txn, dml_bytes remote, dml_bytes na
 dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_object_id *expected,
                                        dml_error *error);
 dml_status dml_txn_tracking_ref_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+                                                const dml_object_id *expected, dml_error *error);
+/* Atomic local-only CAS to an already-local valid commit. NULL expected requires
+ * absence; otherwise the raw ID must match. Either presence conflict returns
+ * INVALID_STATE. Target validation precedes CAS; dangling old IDs can be repaired.
+ * Same-tip success does not write. No ancestry, retry, receipt or remote IO.
+ * Every advance/delete failure poisons a writable transaction. Guards compare
+ * IDs, not generations (ABA is not detected). */
+dml_status dml_txn_tracking_ref_advance_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+    const dml_object_id *target, const dml_object_id *expected, dml_error *error);
+dml_status dml_txn_tracking_tag_advance_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
+    const dml_object_id *target, const dml_object_id *expected, dml_error *error);
+dml_status dml_txn_tracking_tag_get(dml_txn *txn, dml_bytes remote, dml_bytes name,
+                                    dml_object_id *out, dml_error *error);
+dml_status dml_txn_tracking_tag_list(dml_txn *txn, const dml_bytes *remote_filter,
+                                      dml_tracking_ref_visitor visitor, void *context,
+                                      dml_error *error);
+dml_status dml_txn_tracking_tag_delete_expected(dml_txn *txn, dml_bytes remote, dml_bytes name,
                                                 const dml_object_id *expected, dml_error *error);
 /* Local tags use refs/tags/<name>, independently of heads/tracking. Names,
  * target validation, list callbacks and transaction failure/output rules match
