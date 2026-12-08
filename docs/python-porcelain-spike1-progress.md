@@ -108,6 +108,13 @@ validation** or approval to merge that larger implementation wholesale.
   `build/core-check-quint/meson-logs/` and
   `build/porcelain-m1-packaging-logs/`; build paths are disposable.
 
+## M1 delivery identity
+
+Implementation: [`e359f44bb69220d5cf4fd7d67cd4f1d274198d63`](https://github.com/micha/dml/commit/e359f44bb69220d5cf4fd7d67cd4f1d274198d63).
+Delivery PR: [#95](https://github.com/micha/dml/pull/95).
+Hosted check outcomes and merge identity are recorded by that PR; this handoff
+does not assert a green or merged state.
+
 ## Known boundaries and risks
 
 - Native thread ownership, one-active-transaction and one-open-handle-per-physical
