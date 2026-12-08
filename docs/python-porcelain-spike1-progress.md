@@ -328,8 +328,11 @@ Private M4 integration seams (not supported public APIs):
   M1/M2 branches and the unmerged full draft were preserved. No whole-draft merge,
   cherry-pick or inherited validation evidence was used.
 
-Hosted checks and actual merge identity are recorded by the M3 delivery PR;
-local results above do not imply hosted success.
+Implementation:
+[`95a23428fe218091bef4e7e2ce92abfea2162c4d`](https://github.com/micha/dml/commit/95a23428fe218091bef4e7e2ce92abfea2162c4d).
+Delivery PR: [#97](https://github.com/micha/dml/pull/97). Hosted checks and actual
+merge identity are recorded by that PR; local results above do not imply hosted
+success. The handoff-only delivery-link commit changes no frozen gate inputs.
 
 ## Next milestone: M4 graph merge and final Spike 1 audit
 
