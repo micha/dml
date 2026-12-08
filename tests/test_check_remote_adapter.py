@@ -178,7 +178,8 @@ def main():
                                   "error": str(error), "stdout_bytes": len(getattr(error, "output", None) or b""),
                                   "stderr_bytes": len(getattr(error, "stderr", None) or b"")}, sort_keys=True), flush=True)
                 raise
-            assert child.returncode == 1, (fault, "expected checker rejection, not success/lifecycle failure", child.returncode, child.stdout)
+            assert child.returncode == 1, (fault, "expected checker rejection, not success/lifecycle failure",
+                                           child.returncode, child.stdout, child.stderr, child.audit)
             assert child.audit["tree_cleaned"], (fault, child.audit)
             report = json.loads(child.stdout)
             if fault == "delete-head-lost-reply":

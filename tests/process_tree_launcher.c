@@ -1,9 +1,69 @@
 /* Test-only generic subtree boundary for Python watchdogs, never installed. */
 #ifdef _WIN32
-#include <windows.h>
 #include <wchar.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef DML_TEST_WINDOWS_STUB
+#include "process_tree_windows_stub.h"
+#else
+#include <windows.h>
+#endif
+
+static BOOL live_descendants(HANDLE job, DWORD root_pid, DWORD *live, DWORD *error) {
+    const DWORD capacity = 1024;
+    DWORD bytes = (DWORD)(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) +
+                          (capacity - 1) * sizeof(ULONG_PTR));
+    JOBOBJECT_BASIC_PROCESS_ID_LIST *ids = calloc(1, bytes);
+    BOOL valid = FALSE;
+    *live = 0;
+    if (ids == NULL) {
+        *error = ERROR_NOT_ENOUGH_MEMORY;
+        return FALSE;
+    }
+    if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, ids, bytes, NULL)) {
+        *error = GetLastError();
+        goto done;
+    }
+    if (ids->NumberOfAssignedProcesses > ids->NumberOfProcessIdsInList ||
+            ids->NumberOfProcessIdsInList > capacity) {
+        *error = ERROR_MORE_DATA;
+        goto done;
+    }
+    for (DWORD index = 0; index < ids->NumberOfProcessIdsInList; index++) {
+        DWORD pid = (DWORD)ids->ProcessIdList[index];
+        if ((ULONG_PTR)pid != ids->ProcessIdList[index]) {
+            *error = ERROR_INVALID_PARAMETER;
+            goto done;
+        }
+        if (pid == root_pid) continue; /* Retained root HANDLE is already signaled. */
+        HANDLE member = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (member == NULL) {
+            *error = GetLastError();
+            if (*error == ERROR_INVALID_PARAMETER) { /* Exited since the snapshot. */
+                *error = 0;
+                continue;
+            }
+            goto done;
+        }
+        BOOL belongs = FALSE;
+        if (!IsProcessInJob(member, job, &belongs)) {
+            *error = GetLastError();
+            CloseHandle(member);
+            goto done;
+        }
+        DWORD waited = belongs ? WaitForSingleObject(member, 0) : WAIT_OBJECT_0;
+        CloseHandle(member);
+        if (waited == WAIT_TIMEOUT) (*live)++;
+        else if (waited != WAIT_OBJECT_0) {
+            *error = ERROR_GEN_FAILURE;
+            goto done;
+        }
+    }
+    valid = TRUE;
+done:
+    free(ids);
+    return valid;
+}
 
 int main(void) {
     /* Python already quoted [launcher, executable, args...] with list2cmdline.
@@ -27,15 +87,15 @@ int main(void) {
     const wchar_t *audit = _wgetenv(L"DML_TEST_TREE_AUDIT_FILE");
     STARTUPINFOW startup = {0};
     PROCESS_INFORMATION process = {0};
-    DWORD status = 125;
-    BOOL cancelled = FALSE;
+    DWORD status = 125, root_exit = 125, query_error = 0, live = 0;
+    DWORD active_before = 0, active_after = 0;
+    BOOL cancelled = FALSE, root_reaped = FALSE;
     if (command == NULL || job == NULL) {
         free(command);
         if (job != NULL) CloseHandle(job);
         return 125;
     }
-    /* The job HANDLE is not inheritable: killing the launcher MUST close the
-       last job HANDLE even if descendants retain stdout/stderr handles. */
+    /* Non-inheritable: killing this launcher closes the final job HANDLE. */
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
         free(command);
@@ -60,50 +120,77 @@ int main(void) {
     for (;;) {
         DWORD waited = WaitForSingleObject(process.hProcess, 10);
         if (waited == WAIT_OBJECT_0) {
-            GetExitCodeProcess(process.hProcess, &status);
+            root_reaped = TRUE;
+            if (!GetExitCodeProcess(process.hProcess, &root_exit)) query_error = GetLastError();
+            status = root_exit;
             break;
         }
         if (waited == WAIT_FAILED || (cancel != NULL && GetFileAttributesW(cancel) != INVALID_FILE_ATTRIBUTES)) {
-            TerminateJobObject(job, 125);
             status = 125;
             cancelled = TRUE;
             break;
         }
     }
-    /* A checker exiting while a worker survives is failure, even when that
-       checker returned zero. Cleanup is not permission to report success. */
     if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation,
-                                   &accounting, sizeof(accounting), NULL)
-            || accounting.ActiveProcesses != 0) {
-        if (!cancelled) fputs("supervised checker leaked a descendant\n", stderr);
+                                   &accounting, sizeof(accounting), NULL)) query_error = GetLastError();
+    active_before = accounting.ActiveProcesses;
+    /* Accounting may retain terminated/signaled members until references are
+       released. Only a genuinely LIVE member at normal root exit is an orphan;
+       a grace wait must not hide one. Unknown membership/access still fails. */
+    DWORD membership_error = 0;
+    if (!cancelled && (!live_descendants(job, process.dwProcessId, &live, &membership_error) || live != 0)) {
+        fputs("supervised checker leaked a descendant or membership could not be verified\n", stderr);
         status = 125;
     }
-    TerminateJobObject(job, 125);
+    if (membership_error != 0) query_error = membership_error;
+    if (query_error != 0) status = 125;
     ULONGLONG until = GetTickCount64() + 5000;
+    BOOL terminated = TerminateJobObject(job, 125);
+    if (!terminated) query_error = GetLastError();
+    /* Reap and RELEASE retained root references BEFORE requiring empty job
+       accounting. Holding those references while waiting can deadlock teardown. */
+    ULONGLONG now = GetTickCount64();
+    DWORD remaining = now < until ? (DWORD)(until - now) : 0;
+    if (WaitForSingleObject(process.hProcess, remaining) == WAIT_OBJECT_0) {
+        root_reaped = TRUE;
+        if (!GetExitCodeProcess(process.hProcess, &root_exit)) query_error = GetLastError();
+    } else root_reaped = FALSE;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
     BOOL cleaned = FALSE;
     do {
         if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation,
-                                       &accounting, sizeof(accounting), NULL)) break;
-        if (accounting.ActiveProcesses == 0 && WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0) {
+                                       &accounting, sizeof(accounting), NULL)) {
+            query_error = GetLastError();
+            break;
+        }
+        active_after = accounting.ActiveProcesses;
+        if (active_after == 0 && root_reaped && terminated) {
             cleaned = TRUE;
             break;
         }
         Sleep(1);
     } while (GetTickCount64() < until);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
     CloseHandle(job);
-    if (cleaned && audit != NULL) {
+    if (audit != NULL) {
+        char report[512];
+        int count = snprintf(report, sizeof(report),
+            "{\"clean\":%s,\"root_reaped\":%s,\"active_before\":%lu,\"active_after\":%lu,"
+            "\"live_descendants\":%lu,\"root_exit\":%lu,\"cancelled\":%s,\"query_error\":%lu}\n",
+            cleaned ? "true" : "false", root_reaped ? "true" : "false",
+            (unsigned long)active_before, (unsigned long)active_after, (unsigned long)live,
+            (unsigned long)root_exit, cancelled ? "true" : "false", (unsigned long)query_error);
+        if (count < 0 || (size_t)count >= sizeof(report)) return 125;
         HANDLE output = CreateFileW(audit, GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         DWORD written = 0;
         if (output == INVALID_HANDLE_VALUE) return 125;
-        BOOL saved = WriteFile(output, "clean\n", 6, &written, NULL);
+        BOOL saved = WriteFile(output, report, (DWORD)count, &written, NULL);
         CloseHandle(output);
-        if (!saved || written != 6) return 125;
+        if (!saved || written != (DWORD)count) return 125;
     }
-    return cleaned ? (int)status : 125;
+    return cleaned && query_error == 0 ? (int)status : 125;
 }
 #else
 #include <unistd.h>
