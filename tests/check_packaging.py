@@ -191,9 +191,11 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_authoring_smoke.py"])
     checks.run("installed-porcelain-collections", [core_python, "-IB",
                ROOT / "tests/porcelain_collections_smoke.py"])
+    checks.run("installed-porcelain-spike1", [core_python, "-IB",
+               ROOT / "tests/porcelain_spike1_smoke.py"])
     for suite in ("test_porcelain.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
-                  "test_porcelain_collections.py"):
+                  "test_porcelain_collections.py", "test_porcelain_merge.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
     dml = checks.script(core_python, "dml")
     adapter = checks.script(adapter_python, "dml-remote-s3")

@@ -1,7 +1,8 @@
 # Python porcelain Spike 1 milestone progress
 
-Status: Milestones 1–3 implementation and continuation handoff. Milestone-scoped
-validation results are recorded below. This is not the full Spike 1 delivery.
+Status: Milestones 1–4 implementation and cumulative handoff. M1–M3 sections
+preserve historical, milestone-scoped evidence; final Spike 1 scope, acceptance
+audit and fresh M4 evidence are recorded in the M4 sections below.
 
 ## Authority boundary
 
@@ -116,7 +117,7 @@ Delivery PR: [#95](https://github.com/micha/dml/pull/95).
 Hosted check outcomes and merge identity are recorded by that PR; this handoff
 does not assert a green or merged state.
 
-## Known boundaries and risks
+## M1 boundaries and risks (historical)
 
 - Native thread ownership, one-active-transaction and one-open-handle-per-physical
   repository restrictions still apply. There are no retries or generation/ABA
@@ -334,7 +335,7 @@ Delivery PR: [#97](https://github.com/micha/dml/pull/97). Hosted checks and actu
 merge identity are recorded by that PR; local results above do not imply hosted
 success. The handoff-only delivery-link commit changes no frozen gate inputs.
 
-## Next milestone: M4 graph merge and final Spike 1 audit
+## M3 next-milestone handoff (historical)
 
 Use a fresh team/PR from the merged M3 interfaces. Implement bounded iterative
 commit-graph traversal with cycle rejection; no-op/ancestor and fast-forward
@@ -347,3 +348,147 @@ cross-review and fresh full/installed-wheel gates; then perform the final Spike 
 scope/contract audit. Spike 2 sync/tags and Spike 3 execution/maintenance remain
 outside this next task. Preserve the unmerged full draft pointer and M1–M3 evidence;
 selective inspection is not permission to merge the draft or inherit its results.
+
+## Milestone 4 implementation
+
+M4 installs `Head.merge(other, *, ff_only=False)` and `MergeConflictError`,
+completing the local Spike 1 surface. The
+[owning merge contract](spec/python.md#guarded-local-merge) defines pinned inputs,
+all-path destination CAS, total union-closure bounds, native diagnostics, genuine
+LCA selection, three-way Tree edits and atomic ordered-parent publication.
+
+Private helpers in `_porcelain` are not public APIs: `_commit_graph` validates the
+full union parent closure with iterative tri-color DFS; `_ancestor_ids` and
+`_lowest_common_ancestors` use a constant number of bounded graph passes; the
+common-parent frontier excludes non-lowest ancestors without distance ranking or
+per-candidate traversal. `_merge_trees` compares exact DAG IDs/absence. Limits are
+100,000 distinct commits and 1,000,000 parent edges, not a recursion-depth limit.
+`Head._guard(..., graph=True)` distinguishes an unchanged damaged target from a
+moved/deleted ref on exceptional native graph-validation errors when raw refs
+remain readable; ordinary authoring and deletion retain their prior guards. Only successful native transaction commit
+advances the Python Head, including fast-forward. No native mechanism changed.
+
+## Final original Spike 1 acceptance audit
+
+The [original handoff](python-porcelain-spike1-handoff.md#scope-of-spike-1) is the
+scope target, not an as-built authority. This map covers every included area;
+contracts remain owned by [Python APIs](spec/python.md#local-python-porcelain).
+The exact full flow is retained in
+[`porcelain_spike1_smoke.py`](../tests/porcelain_spike1_smoke.py), including
+cross-branch unpacking and `main.merge(branch)`, without replacing it with a
+milestone subset. Earlier checks remain active rather than inheriting old results.
+
+| Original acceptance area | Implementation and fresh-check ownership |
+| --- | --- |
+| New/default/custom/ref-less repository; existing storage and deleted-main non-resurrection; close/context lifetime | `_porcelain.Repository`; `test_porcelain` lifecycle cases and foundations smoke |
+| Heads mapping lookup/create-only/get/contains/keys/values/items/iteration/length; `del`/`pop` defaults; atomic expected deletion | `_porcelain.Heads`; `test_porcelain` refs cases |
+| Pinned Head and immutable Commit IDs/ordered parents/Tree mapping; no Commit authoring or merge method | `_porcelain.Head`/`Commit`; foundations and merge metadata cases |
+| Immediate named/anonymous authoring, immutable reassignment, exact direct aliases, Tree preservation and DAG-entry deletion | `_porcelain_builder`; authoring cases inspect native Node/DAG IDs and historical values |
+| No transaction across user code; short CAS publication, no implicit commit, abort/seal/reentry/inactive/foreign ownership | Builder and publication seams; authoring/collections cases check native transactions, interleavings and lifetimes |
+| Missing-target and map-full failure rollback; no Head advance or staged promotion before success | Real native authoring failures; merge native-update/transaction-failure cases |
+| Node `.value` vs user `.dag`; read-only Dag mappings and absent `Dag.value`; identity hashing/equality | `_porcelain_nodes`; reader/authoring/collections cases and all smokes |
+| Mixed Node LIST/SET/MAP members and selectors retain actual native edges, exact user boundaries and immutable earlier inputs | Builder/profiles; collections cases inspect native `NODE_SUBDAG`/member/container/key/index edges |
+| Indexing, unpacking, iteration, keys/items and read-only projections; active nested ownership; no sixteen-item cap | Node/profile cases cover 65-member collections and deep iterative publication/projection chains |
+| Cross-branch retention after source deletion/GC, without adding a history parent; integrity and no read-side writes | Authoring/collections retention cases, native reports and collections smoke; exact final flow checks ordered merge separately |
+| All ten exact scalar/container kinds; strict types/I64 bounds; NFC/URI/float canonicalization; fresh containers | Datum and reader suites, native packed-record checks and installed authoring smoke |
+| Canonical duplicate keys/members, including equivalent Node datums and unordered nested collections | Datum/collections duplicate cases, rejected before publication |
+| Explicit `Map`/`Set`, unhashable or Python-colliding keys/members, loud `.value` refusal and lossless Node traversal | Datum/reader/collections cases, installed collections smoke |
+| Typed native diagnostics plus stale-head `ConflictError` and merge-specific hierarchy | Error translation/guards; foundations and merge cases preserve status/code/detail |
+| Equal/ancestor no-op, fast-forward, divergent `ff_only`, every one-sided/identical add/update/delete and conflicting edit pair | `test_porcelain_merge` native histories, both merge directions and complete 64-case Tree helper table |
+| Unique genuine LCA vs distance ranking; unrelated/criss-cross rejection; complete closure/deep/shared/cyclic/bounded traversal | Merge native topology/deep/limit cases, explicitly synthetic cycle/damage fixtures and independent graph oracle |
+| All-path destination staleness/deletion, source pinning, ordered parents and rollback/unchanged state on rejection | Merge CAS, source-ref, native fault and metadata cases; full installed acceptance smoke |
+| Pure Python, zero runtime dependencies, top-level installed modules, public exports and legacy-module preservation | Meson registration, isolated installed suites/smokes, wheel audits and excluded-path Git diff |
+
+## M4 design and independent review
+
+Before runtime implementation, the
+[finite merge design](../spec/porcelain_merge_design.qnt) passed TLC: **8,301
+states generated, 8,297 distinct, depth 2, queue empty**. It covers all 64 acyclic
+four-commit parent graphs, all 16 ordered tip pairs and ff-only/stale/fault bits;
+a factored branch covers all 27 one-name Tree triples (absence/two DAG IDs).
+Four deliberately incorrect controls produced expected invariant violations:
+missing CAS, Tree overwrite, partial publication and treating all common ancestors
+as lowest. A second reviewer independently reran safety and the mathematical
+negative control with the same outcomes. Commands and assumptions are in
+[the test guide](../tests/README.md#local-python-porcelain). This is finite design
+evidence, not implementation replay, exhaustive concurrency, cycle/resource/native
+codec proof, liveness or crash/ABA coverage.
+
+Both teammates independently read the complete M1–M4 runtime, original scope and
+owning contracts. Runtime and test/smoke/packaging/docs ownership were split and
+cross-reviewed. Review strengthened the non-distance-minimal LCA fixture, added
+explicit deleted fast-forward/divergent destinations, checked no-op ref-write
+absence and fast-forward failure rollback, and distinguished moved-to-damaged
+refs from damage in the unchanged pinned history. A separate fixed-point
+implementation oracle checked all **25,600** five-vertex DAG/tip pairs and all **64** Tree triples
+against runtime helpers. Final focused and full-gate outcomes follow below.
+
+## M4 validation and delivery
+
+- Fresh final gate: `nix develop .#quint -c ./scripts/check.sh --quint`
+  passed **72/72 Meson suites, zero failures**, including all **78** porcelain
+  cases (9 foundations + 6 readers + 12 authoring + 10 datum + 17 collections +
+  24 merge). The 71-suite/54-case M3 baseline remains green; no old result was
+  inherited. The final gate and packaging ran serially on frozen sources.
+- Fresh installed-wheel gate: `nix develop .#quint -c
+  /tmp/dml-porcelain-tools.gXpies/bin/python -B tests/check_packaging.py --log-dir
+  build/porcelain-m4-packaging-logs` passed using a pip-enabled Python 3.13 venv.
+  Both wheel audits passed; daggerml retains **zero runtime dependencies**.
+  The isolated core-only wheel passed all **78 cases and four smokes**, including
+  the exact original full acceptance flow with merge. Existing real-SDK S3
+  loopback checks passed **28/28 for each target arrangement**; no real
+  AWS/IAM/TLS check ran. Existing opaque-fixture ancestry skips are not counted
+  as passing checks or new merge evidence.
+- Both teammates independently reran all 78 focused cases and four smokes,
+  reviewed the other's runtime/tests/docs/packaging, rechecked all substantive
+  fixes and agreed the original included Spike 1 scope has no unresolved gap.
+  Both independent Markdown checks accepted **255 repository-local links/anchors
+  across five changed docs**; `git diff --check` and excluded-path diffs passed.
+- Before runtime implementation, an initial model parser invocation rejected a
+  reserved identifier; it was corrected. An initial unfactored TLC attempt timed
+  out; the documented factored model then completed, including negative controls,
+  and was independently rechecked. An early focused run exposed a remaining M3
+  `Head.merge`-absence assertion; it was fixed and all focused checks rerun.
+  A host-only link-check invocation lacked `python`; the Nix invocation above
+  completed. None of these failed/empty attempts counts as passing evidence.
+  Both final full gates passed on their first frozen-source invocations.
+- The path-sorted per-file SHA-256 manifest covers **374 source files**, excluding
+  only this progress/evidence document. SHA-256 of canonical lines
+  `<file-sha256>  <path>\n` (LF line endings) is
+  `fff632409307292bf399ea856e0529d9075e292e80f79eafd97acfd943af3fec`.
+  Every entry was rechecked unchanged after both gates. Only this evidence text
+  changes afterward. Local logs: `/tmp/porcelain-m4-focused.log`,
+  `/tmp/porcelain-m4-peer-focused.log`, `/tmp/porcelain-m4-design*.log`,
+  `/tmp/porcelain-m4-quint.log`, `/tmp/porcelain-m4-packaging.log`,
+  `build/core-check-quint/meson-logs/` and
+  `build/porcelain-m4-packaging-logs/` (build outputs are disposable).
+- Hosted CI and actual rebase-merge identity will be recorded by the M4 delivery
+  PR; local gates do not imply hosted success. Delivery is pending until all
+  eight hosted jobs pass and the actual merged SHA/Tree are verified.
+
+## Final boundaries and deferred work
+
+- Spike 1 is local Python porcelain only. Tags/tracking/remotes porcelain and sync
+  extensions remain Spike 2; `func`/closures/reuse/adapters, maintenance/history
+  porcelain and explicit provenance inspection remain Spike 3. None is installed
+  as a placeholder or started here. Existing native modules remain available.
+- Native thread ownership, one-active-transaction and one-open-handle-per-physical
+  repository rules still apply. Handles do not pin detached objects against GC;
+  no implicit retries, map growth, filesystem creation lock or generation/ABA
+  guard is added. Merge holds one write transaction during graph examination.
+- Graph-count bounds do not promise low memory use, streaming, wall-clock limits
+  or a native-byte budget. Native reads also validate direct referenced records.
+  Merge validates commit ancestry and selected Trees, not every computational
+  object transitively; native integrity/GC remain separate operations.
+- Work began from merged M3 `origin/master` at
+  `176e33b88bc511e6c96669688fa70cec8502f268`; PR #97 was verified merged and all
+  eight hosted jobs successful. The clean M3 branch Tree matched that base.
+  New branch `feat/python-porcelain-m4` was created from `origin/master`.
+  Local `master` at `2e4c6ffaef89d71d0b8db058575ed3e65e7ce29f`, M1/M2/M3 branches
+  and the unmerged draft at `faa82de085c83a5023b4b62f68e23d6f03cf9373` were
+  preserved. No whole-draft merge/cherry-pick or inherited evidence was used.
+- No `src/`, `include/`, `python/dml_core.c`, existing builtin/calls/remotes/CLI
+  module or LMDB diagram change is part of M4. The schema and depicted native
+  fields/boundaries are unchanged. New fault injection exists only in tests.
+
+After verified M4 delivery, STOP. No Spike 2/3 task is authorized by this handoff.

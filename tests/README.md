@@ -39,22 +39,52 @@ and insufficient history coverage fail the suite.
 ## Local Python porcelain
 
 `test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring`,
-`test_porcelain_datums` and `test_porcelain_collections` run stdlib unittest suites
-through Meson against the public native module. They cover M1 repository/ref
+`test_porcelain_datums`, `test_porcelain_collections` and `test_porcelain_merge`
+run stdlib unittest suites through Meson against the public native module. They cover M1 repository/ref
 foundations and read-only native-authored snapshots, M2 literal authoring,
 short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
 identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
 lossless traversal, exact native profile recognition and deleted-source retention
-through GC. Actual missing-target and map-full failures check rollback.
+through GC. M4 covers no-op/fast-forward/unique-LCA merge, every one-sided and
+identical Tree edit, conflicts, unsupported topologies, pinned sources,
+stale/deleted destinations, deep/bounded traversal and ordered publication.
+Actual missing-target and map-full failures check authoring rollback; test-only
+post-update and pre-commit faults check merge rollback of real native writes.
+Synthetic retrieval fixtures cover cycles and malformed ancestry, which valid
+content-addressed writes cannot construct. All four-commit acyclic graphs/tip
+pairs and all 64 absent/three-ID Tree triples independently check private helpers.
 These application-level checks are separate from one-call core replay; finite
 interleavings do not establish exhaustive concurrency coverage.
 [`porcelain_foundations_smoke.py`](porcelain_foundations_smoke.py),
-[`porcelain_authoring_smoke.py`](porcelain_authoring_smoke.py) and
-[`porcelain_collections_smoke.py`](porcelain_collections_smoke.py) exercise the
-[implemented slice](../docs/spec/python.md#local-python-porcelain).
-Packaging repeats all five suites and three smokes in its isolated core-only
-installed-wheel environment. The M3 smoke exercises the handoff acceptance flow
-except the deferred merge operation; it is not full Spike 1 delivery.
+[`porcelain_authoring_smoke.py`](porcelain_authoring_smoke.py),
+[`porcelain_collections_smoke.py`](porcelain_collections_smoke.py) and
+[`porcelain_spike1_smoke.py`](porcelain_spike1_smoke.py) exercise the
+[implemented contract](../docs/spec/python.md#local-python-porcelain).
+Packaging repeats all six suites and four smokes in its isolated core-only
+installed-wheel environment. The Spike 1 smoke runs the complete original
+[handoff acceptance snippet](../docs/python-porcelain-spike1-handoff.md#target-acceptance-snippet-informative),
+including composition, ordered two-parent merge, branch deletion and reopen.
+
+The preimplementation [finite merge design](../spec/porcelain_merge_design.qnt)
+checks all 64 acyclic graphs on four topologically ordered commits and all 16
+ordered tip pairs, plus fast-forward-only, stale-head and publication-fault bits.
+A separate branch checks all 27 one-name Tree triples (absence/two exact DAG IDs)
+on a divergent unique-base graph. TLC checked **8,297 distinct states, depth 2**
+with no safety violation. The LCA oracle uses path reachability, not shortest
+ancestry distance. Four deliberate controls found violations: missing guard,
+Tree overwrite, partial publication and treating every common ancestor as lowest.
+This is a finite design check, not implementation replay or a proof of native
+codecs, cycle rejection, resource limits, ABA, crashes, liveness or concurrency.
+With Java and Quint on `PATH`, run from a disposable working directory:
+
+```sh
+quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety
+# Each control must report an invariant violation (nonzero exit):
+quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badLostGuard
+quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badTreeOverwrite
+quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
+quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=badAllCommonAreLowest
+```
 
 ## Unified CLI
 
@@ -296,9 +326,9 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   incremental helpers must import without Boto3. Removed Gen1/Gen2/public
   incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
-- A also runs all five M1–M3 porcelain unittest suites and the foundations,
-  authoring and collections smokes against installed `daggerml`, without importing runtime code
-  from the checkout.
+- A also runs all six M1–M4 porcelain unittest suites and the foundations,
+  authoring, collections and complete Spike 1 smokes against installed `daggerml`,
+  without importing runtime code from the checkout.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the
   installed executable rejects arguments, bad handshakes and invalid targets,

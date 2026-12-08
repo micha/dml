@@ -6,12 +6,12 @@ from ._porcelain_builder import DagBuilder
 from ._porcelain_datums import Uri, Map, Set
 from ._porcelain_errors import (
     DmlError, NotFoundError, InvalidArgumentError, InvalidStateError,
-    IntegrityError, MapFullError, StorageError, ConflictError,
+    IntegrityError, MapFullError, StorageError, ConflictError, MergeConflictError,
 )
 
 __all__ = [
     "open", "Repository", "Head", "Commit", "Dag", "DagBuilder", "Node",
     "Uri", "Map", "Set", "DmlError", "NotFoundError", "InvalidArgumentError",
     "InvalidStateError", "IntegrityError", "MapFullError", "StorageError",
-    "ConflictError",
+    "ConflictError", "MergeConflictError",
 ]

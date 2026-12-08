@@ -22,7 +22,7 @@ that records fixed calls through this binding.
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
 `DagBuilder`, `Node`, `Uri`, `Map`, `Set` and the error classes below. These
 stdlib-only helpers provide repository/ref administration, DAG authoring,
-provenance-preserving collections and snapshot inspection. They compose the
+provenance-preserving collections, guarded local merging and snapshot inspection. They compose the
 native API without changing native records, CLI initialization, `builtin`,
 `calls` or `remotes`. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
@@ -47,9 +47,9 @@ native API without changing native records, CLI initialization, `builtin`,
   16-byte `bytes`; `parents` is an ordered tuple of `Commit`s. It has no `dag`
   method. Commit equality compares repository identity and commit ID.
 - `Head` delegates snapshot reads and exposes `name`, `id`, `parents`, `commit`,
-  `dag(name)`, DAG-entry deletion and `delete()`. A lookup does not refresh
-  existing handles. Successful authoring or DAG-entry deletion advances that
-  handle in place; other handles remain pinned.
+  `dag(name)`, DAG-entry deletion, `merge(other, *, ff_only=False)` and `delete()`.
+  A lookup does not refresh existing handles. Successful authoring, DAG-entry
+  deletion or merge advances that handle in place; other handles remain pinned.
   `head.delete()` compares the stored ref with the handle's observed ID in the
   same write transaction; a moved or deleted branch raises `ConflictError`.
   This is a value-based guard, not a generation/ABA guard.
@@ -91,8 +91,48 @@ while user Python runs. Names use the native name profile.
 
 Collections containing Nodes preserve their exact native member edges as
 [ordinary sub-DAGs](#collection-and-projection-provenance), rather than flattening
-`.value`. `Head` has no merge operation. The installed native modules remain
-separately available.
+`.value`. The installed native modules remain separately available.
+
+### Guarded local merge
+
+`head.merge(other, *, ff_only=False)` accepts only a `Head` or `Commit` from the
+identical `Repository` wrapper; `ff_only` requires an exact `bool`. Both inputs
+are pinned snapshots. Moving or deleting the source Head's ref does not refresh
+its selected Commit or prevent its use while the objects still exist.
+
+Every path, including a no-op, uses one native write transaction. It first
+compares the destination ref to the saved `head.id`; a moved or deleted ref
+raises `ConflictError`, including a move to an unreadable commit when the raw
+ref namespace remains readable. An unreadable ref namespace fails closed with
+its native integrity error. It then validates the complete union of both inputs'
+commit-parent closures with iterative cycle detection. Malformed or missing
+commit-graph records raise `IntegrityError`, retaining native status/code/detail
+when available; ordinary storage/resource failures retain their typed errors.
+Traversal rejects more than **100,000 distinct commits** or **1,000,000 parent
+edges** across that union with `IntegrityError`. Shared ancestors count once;
+these are total-graph limits, not depth limits.
+
+- Equal input or `other` already an ancestor of ours: return the current Commit
+  without publishing objects or changing the ref.
+- Ours an ancestor of `other`: update the ref to `other` and return that Commit.
+- Divergence with `ff_only=True`: raise `MergeConflictError`.
+- Other divergence: compute genuine lowest common ancestors by ancestry, not
+  shortest-path distance. No common ancestor or multiple lowest common ancestors
+  (including criss-cross histories) raises `MergeConflictError`.
+- A unique base permits a three-way Tree merge by DAG name and exact DAG ID.
+  Unchanged entries survive; one-sided addition/update/deletion applies; identical
+  changes on both sides, including deletion, apply. Differing changes to one
+  name raise `MergeConflictError`. DAG contents are never merged internally.
+
+A successful divergent merge writes the merged Tree and a Commit with ordered
+parents `(ours, theirs)`, then updates the destination ref in that same guarded
+transaction. Only native transaction success advances the Head; every error
+rolls back its writes and leaves the pinned handle unchanged. There are no retries
+or generation/ABA guards. The Python ancestry/LCA passes use a constant number of
+linear graph traversals, not per-candidate reachability searches. Bounds do not
+promise a wall-clock, native-byte, streaming or memory-use limit: native reads
+also validate direct references, and merge holds the write transaction while
+examining history. It is not a full computational-object integrity scan.
 
 ### Exact literal datum input
 
@@ -213,6 +253,8 @@ failures retain those diagnostics. Focused subclasses are `NotFoundError`,
 `InvalidArgumentError` (also `ValueError`), `InvalidStateError`, `IntegrityError`,
 `MapFullError` and `StorageError`; other native statuses use `DmlError`.
 `ConflictError(InvalidStateError)` marks a stale head publication or deletion.
+`MergeConflictError(ConflictError)` marks divergent fast-forward-only merge,
+conflicting Tree edits, unrelated history or multiple lowest common ancestors.
 
 ## Handles and errors
 

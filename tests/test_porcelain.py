@@ -146,7 +146,7 @@ class PorcelainFoundationsTests(unittest.TestCase):
         self.assertEqual(len(first), 1)
         self.assertEqual(len({first, current.parents[0]}), 1)
         # Native histories can have any ordered parent list; reading one does
-        # not expose a porcelain merge operation.
+        # not turn immutable Commit snapshots into authoring targets.
         with self.repo._transaction(write=True) as tx:
             _, tree_id, _ = core.object_decode(core.txn_get_object(tx, core.REC_COMMIT, second_id))
             native_id = core.txn_put_object(tx, core.REC_COMMIT,
@@ -156,15 +156,15 @@ class PorcelainFoundationsTests(unittest.TestCase):
             first["missing"]
         for snapshot in (root, first):
             self.assertFalse(hasattr(snapshot, "dag"))
-        for snapshot in (root, first, current):
+        for snapshot in (root, first):
             self.assertFalse(hasattr(snapshot, "merge"))
         self.assertTrue(callable(current.dag))
+        self.assertTrue(callable(current.merge))
         with self.assertRaises(TypeError):
             del first["first"]
         with self.assertRaises(AttributeError):
             first.id = root.id
-        for deferred in ("MergeConflictError",):
-            self.assertFalse(hasattr(dml, deferred), deferred)
+        self.assertTrue(issubclass(dml.MergeConflictError, dml.ConflictError))
 
     def test_foreign_repository_and_invalid_ref_targets(self):
         with dml.open(Path(self.temp.name) / "foreign", create=True) as foreign:

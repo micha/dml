@@ -244,7 +244,7 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(self.head["literal"].value, {"a": [1]})
         self.assertEqual([key.value for key in node], ["a"])
         self.assertEqual([(key.value, value.value) for key, value in node.items()], [("a", [1])])
-        self.assertFalse(hasattr(self.head, "merge"))
+        self.assertTrue(callable(self.head.merge))
 
     def test_closed_repository_guards_builder_and_staged_nodes(self):
         with self.head.dag("closed") as dag:

@@ -1,11 +1,12 @@
 # Python porcelain API sketch
 
-Status: Non-normative target sketch. Spike 1 milestones 1–3 implement
-repository/ref foundations, snapshot inspection, DAG authoring, exact datum
-input, mixed-Node collections and lossless collection/index provenance; see
-[Python APIs](spec/python.md#local-python-porcelain) for the contract and the
-[milestone progress handoff](python-porcelain-spike1-progress.md) for scope and
-continuation. Merge below remains target behavior, not an installed porcelain API.
+Status: Non-normative target sketch. Spike 1 implements local repository/head
+foundations, snapshot inspection, DAG authoring, exact datum input, mixed-Node
+collections, lossless collection/index provenance and guarded local merge. See
+[Python APIs](spec/python.md#local-python-porcelain) for the implemented contract
+and the [cumulative milestone handoff](python-porcelain-spike1-progress.md) for
+scope, acceptance audit and evidence. Tags/remote porcelain and execution or
+maintenance porcelain below remain deferred Spike 2/3 targets.
 
 ## Authority boundary
 
@@ -94,12 +95,11 @@ meta/remotes/<name>               -> repo.remotes[name]                    # Rem
   - `del repo.refs.heads["exp"]` / `repo.refs.heads.pop("exp")` (and
     `head.delete()` for CAS against the checked-out `head.commit`).
   - `del repo.refs.tags["v0"]` / `repo.refs.tags.pop("v0")`.
-- `head.merge(other, *, ff_only=False)`:
-  - Fast-forwards if `head.commit` is an ancestor of `other`.
-  - Creates a 2-parent merge commit (the sole way to create a 2-parent commit)
-    when the two branches diverged without conflicting DAG edits (unless
-    `ff_only=True`).
-  - Rejects conflicting edits to the same DAG name.
+- Local `head.merge(other, *, ff_only=False)` is implemented with pinned-head
+  CAS, bounded iterative genuine-LCA traversal and three-way Tree merging. It
+  fails closed on conflicting edits, unrelated histories and multiple LCAs;
+  the [owning merge contract](spec/python.md#guarded-local-merge) defines details
+  and limits. Tag and remote operations in this section remain target sketches.
 
 ## Authoring and reading DAGs
 
@@ -270,10 +270,10 @@ with dml.open("./repo") as repo:
     tag push/fetch protocol support.
   - Guarded local tracking-ref advance for an already-local commit (so
     confirmed `push` can atomically advance local tracking state).
-- **Built-in operations:**
-  - Synchronous built-in collection constructors (`list`, `set`, general `map`
-    with non-string keys) and relaxed/unbounded collection limits beyond
-    `daggerml.builtin`'s current prototype caps.
+- **Other sketch operations:** Spike 1's collection constructors and projections
+  are implemented as [ordinary native sub-DAG profiles](spec/python.md#collection-and-projection-provenance)
+  without `daggerml.builtin` changes or its prototype collection caps. This does
+  not install general evaluation, execution adapters or `func` authoring.
 
 ### Deferred to subsequent design spikes
 
