@@ -462,9 +462,19 @@ against runtime helpers. Final focused and full-gate outcomes follow below.
   `/tmp/porcelain-m4-quint.log`, `/tmp/porcelain-m4-packaging.log`,
   `build/core-check-quint/meson-logs/` and
   `build/porcelain-m4-packaging-logs/` (build outputs are disposable).
-- Hosted CI and actual rebase-merge identity will be recorded by the M4 delivery
-  PR; local gates do not imply hosted success. Delivery is pending until all
-  eight hosted jobs pass and the actual merged SHA/Tree are verified.
+- Hosted CI outcomes and actual rebase-merge SHA/Tree are recorded by the
+  [M4 delivery PR](https://github.com/micha/dml/pull/98), not inferred from local
+  results. Final delivery requires all eight hosted jobs to pass and the actual
+  merged identity to be verified; the PR's delivery record owns those outcomes.
+
+## M4 delivery identity
+
+Implementation:
+[`b42af46436a9e721bdb2818764f60ff21a71dd22`](https://github.com/micha/dml/commit/b42af46436a9e721bdb2818764f60ff21a71dd22).
+Delivery PR: [#98](https://github.com/micha/dml/pull/98). The handoff-only
+link commit changes no frozen gate input. The PR records final hosted outcomes,
+actual merged SHA/Tree and clean-worktree verification without a self-referential
+merge-SHA claim in this source document.
 
 ## Final boundaries and deferred work
 
