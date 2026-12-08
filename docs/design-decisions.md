@@ -9,22 +9,29 @@ historical context.
 ## Python plumbing and porcelain
 
 **Status:** Initial public plumbing implemented. See the
-[Python core binding contract](spec/python.md). Broader plumbing and
-porcelain remain open. The installed [unified `dml` CLI](spec/cli.md)
+[Python core binding contract](spec/python.md). Broader plumbing remains open;
+an initial agent-facing porcelain direction is sketched in
+[python-porcelain-sketch.md](python-porcelain-sketch.md) (non-normative, not
+yet implemented). The installed [unified `dml` CLI](spec/cli.md)
 now provides explicit local administration and named-remote incremental sync as
 an application boundary, not new native repository semantics. Runtime transport
 options stay external; `dml` is the sole public sync CLI.
 
-- **C core:** Owns repository semantics. A supported operation that creates a
-  DML commit and moves a ref atomically belongs in the core, including its
-  preconditions, stale-ref handling and rollback. Keep the individual primitives
-  available too. This does not make every application workflow a core operation.
+- **C core:** Owns repository semantics. Supported storage primitives—such as
+  ref/tag namespaces, guarded tracking-ref updates, and atomic commit/ref
+  preconditions—belong in the core, including stale-ref handling and rollback.
+  Keep the individual primitives available too. This does not make every
+  application workflow a core operation.
 - **Python plumbing:** Keep the public binding thin and expose core operations
-  directly. Private replay instrumentation does not define the public API.
-- **Python porcelain:** Add Python idioms such as transaction context managers,
-  not new repository workflows. A context manager can manage transaction lifetime
-  and abort on exception. It does not choose a ref or implement commit-and-ref
-  publication in Python.
+  directly for debugging, repair, low-level tooling, and core replay. Private
+  replay instrumentation does not define the public API.
+- **Python porcelain:** Provide the agent-facing authoring API over explicit
+  refs, DAGs, nodes, datums, and remotes so semantically invalid repository
+  states (such as detached-HEAD commits, arbitrary non-merge multi-parent
+  commits, or silent ref overwrites) are unrepresentable, without inventing
+  hidden repo-wide `HEAD` state or bypassing C-core transactional guards. See
+  the [Python porcelain sketch](python-porcelain-sketch.md) for the current
+  spike scope.
 - **Validation:** As the public binding grows, use it for Quint core replay.
   Use focused Python tests for Python-specific presentation and lifetime
   behavior. See the [validation policy](validation-policy.md) for current
