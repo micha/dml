@@ -233,6 +233,17 @@ if get_option('quint_tests')
   adapter_testrepo = executable('dml-remote-testrepo', 'tests/remote_adapter_launcher.c', install: false)
   adapter_testcas = executable('dml-remote-testcas', 'tests/remote_adapter_launcher.c', install: false)
   adapter_testnative = executable('dml-remote-testnative', 'tests/remote_adapter_launcher.c', install: false)
+  process_launcher = executable('dml-test-process-tree', 'tests/process_tree_launcher.c', install: false)
+  test(
+    'process-watchdog', python,
+    args: ['-B', files('tests/test_process_watchdog.py'), '--process-launcher', process_launcher],
+    timeout: replay_timeout,
+  )
+  test(
+    'ci-inventory-controls', python,
+    args: ['-B', files('tests/test_check_ci_inventory.py')],
+    timeout: replay_timeout,
+  )
   cli_ssh = executable('cli-ssh', 'tests/cli_ssh_launcher.c', install: false)
   test(
     'staging-admin-boundaries', python,
@@ -323,8 +334,9 @@ if get_option('quint_tests')
     timeout: 2 * replay_timeout,
   )
   test(
-    'remote-adapter-black-box-controls', python,
-    args: ['-B', files('tests/test_check_remote_adapter.py'), '--testcas-exe', adapter_testcas],
+    'remote-adapter-black-box-controls', process_launcher,
+    args: [python.full_path(), '-B', files('tests/test_check_remote_adapter.py'),
+           '--testcas-exe', adapter_testcas, '--process-launcher', process_launcher],
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,

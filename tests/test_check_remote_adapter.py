@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from check_remote_adapter import Wire, remove_staged_executable
 import check_remote_adapter as checker
+from process_watchdog import supervised_run
 
 
 def cleanup_order():
@@ -20,6 +22,7 @@ def cleanup_order():
     events = []
     fake = Wire.__new__(Wire)
     fake.closed, fake.timed_out = False, False
+    fake.started = time.monotonic()
     fake.runner = SimpleNamespace(report={"wire_children": []})
     handle = SimpleNamespace(closed=False)
     def release():
@@ -37,8 +40,10 @@ def cleanup_order():
         fake.cleanup()
         fake.cleanup()  # Idempotent, including HANDLE release.
     assert events == ["cancel", "kill", "wait", "join", "handle", "stdin", "stdout"], events
-    assert fake.runner.report["wire_children"] == [{"pid": 123, "returncode": 0,
-                                                   "timed_out": False, "handle_released": True}]
+    row, = fake.runner.report["wire_children"]
+    assert {key: row[key] for key in ("pid", "returncode", "timed_out", "handle_released")} == {
+        "pid": 123, "returncode": 0, "timed_out": False, "handle_released": True}
+    assert 0 <= row["cleanup_seconds"] <= row["elapsed_seconds"]
     print("cleanup HANDLE release order: passed")
 
 
@@ -134,6 +139,7 @@ def wire_frame_bounds():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--testcas-exe", type=Path, required=True)
+    parser.add_argument("--process-launcher", type=Path)
     args = parser.parse_args()
     wire_frame_bounds()
     cleanup_order()
@@ -157,16 +163,29 @@ def main():
                    DML_TEST_ADAPTER_FIXTURE=str(Path(__file__).with_name("remote_adapter_fixture.py").absolute()))
         for fault, diagnostic in failures.items():
             target = Path(temporary) / fault
-            child = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("check_remote_adapter.py")),
-                                    "--executable", str(args.testcas_exe.absolute()), "--backend", "testcas",
-                                    "--target-json", json.dumps({"directory": str(target)}),
-                                    "--runtime-option", "fault=" + json.dumps(fault),
-                                    "--runtime-option", 'session_secret="first"',
-                                    "--alt-runtime-option", "fault=" + json.dumps(fault),
-                                    "--alt-runtime-option", 'session_secret="second"', "--timeout", "10", "--json"],
-                                   env=env, capture_output=True, timeout=30)
-            assert child.returncode != 0, (fault, "runner accepted broken adapter", child.stdout)
+            script = "slow_checker_fixture.py" if fault == "delete-head-lost-reply" else "check_remote_adapter.py"
+            try:
+                child = supervised_run([sys.executable, "-B", str(Path(__file__).with_name(script)),
+                                        "--executable", str(args.testcas_exe.absolute()), "--backend", "testcas",
+                                        "--target-json", json.dumps({"directory": str(target)}),
+                                        "--runtime-option", "fault=" + json.dumps(fault),
+                                        "--runtime-option", 'session_secret="first"',
+                                        "--alt-runtime-option", "fault=" + json.dumps(fault),
+                                        "--alt-runtime-option", 'session_secret="second"', "--timeout", "10", "--json"],
+                                       env=env, timeout=30, launcher=args.process_launcher)
+            except subprocess.SubprocessError as error:
+                print(json.dumps({"fault": fault, "watchdog": getattr(error, "audit", None),
+                                  "error": str(error), "stdout_bytes": len(getattr(error, "output", None) or b""),
+                                  "stderr_bytes": len(getattr(error, "stderr", None) or b"")}, sort_keys=True), flush=True)
+                raise
+            assert child.returncode == 1, (fault, "expected checker rejection, not success/lifecycle failure", child.returncode, child.stdout)
+            assert child.audit["tree_cleaned"], (fault, child.audit)
             report = json.loads(child.stdout)
+            if fault == "delete-head-lost-reply":
+                # Same late fault and assertions, deterministically healthy-slow:
+                # the former aggregate 30-second watchdog would always fail.
+                assert child.audit["elapsed_seconds"] > 30, child.audit
+                assert all(not row["timed_out"] for row in report["wire_children"]), report
             assert report["ok"] is False and diagnostic in report.get("error", ""), (fault, report, child.stderr)
             if os.name == "nt":
                 children = report["wire_children"]
@@ -178,6 +197,14 @@ def main():
                 print(json.dumps({"fault": fault, "original_error": report["error"],
                                   "all_reaped_handles_released": True, "deadline_expired": False,
                                   "wire_children": children, "staging_cleanup": report["staging_cleanup"]}, sort_keys=True))
+            print(json.dumps({"fault": fault, "watchdog": child.audit,
+                              "synthetic_completed_case_delay_seconds": 1.25 if fault == "delete-head-lost-reply" else 0,
+                              "wire_children": len(report["wire_children"]),
+                              "wire_max_elapsed_seconds": max(row["elapsed_seconds"] for row in report["wire_children"]),
+                              "wire_max_cleanup_seconds": max(row["cleanup_seconds"] for row in report["wire_children"]),
+                              "workers": len(report["workers"]),
+                              "worker_max_elapsed_seconds": max((row["elapsed_seconds"] for row in report["workers"]), default=0),
+                              "last_worker": report["workers"][-1] if report["workers"] else None}, sort_keys=True))
             print("rejected:", fault)
     print(f"black-box runner negative controls: {len(failures)} passed")
 
