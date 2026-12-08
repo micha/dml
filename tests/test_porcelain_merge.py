@@ -1,0 +1,510 @@
+"""M4 merge decisions over real native histories; synthetic graph faults are explicit."""
+
+from itertools import product
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import daggerml as dml
+from daggerml import core
+from daggerml import _porcelain as porcelain
+
+
+def stats(repo):
+    with repo._transaction() as tx:
+        return core.txn_stats(tx)
+
+
+def tree_ids(repo, commit):
+    with repo._transaction() as tx:
+        _, tree, _ = core.object_decode(core.txn_get_object(tx, core.REC_COMMIT, commit.id))
+        view, _, count = core.object_decode(core.txn_get_object(tx, core.REC_TREE, tree))
+        return {name.decode(): dag for dag, name in
+                (core.object_view_entry(view, i) for i in range(count))}
+
+
+def put(head, name, value):
+    with head.dag(name) as dag:
+        return dag.commit(value)
+
+
+def native_commit(repo, entries, parents=(), branch=None):
+    """Native plumbing permits arbitrary ordered-parent histories, not just merges."""
+    with repo._transaction(write=True) as tx:
+        tree = core.txn_put_object(tx, core.REC_TREE, core.object_encode(core.REC_TREE,
+            *(field for name, dag in entries.items() for field in (name.encode(), dag))))
+        identifier = core.txn_put_object(tx, core.REC_COMMIT,
+            core.object_encode(core.REC_COMMIT, tree, *(parent.id for parent in parents)))
+        if branch is not None:
+            core.txn_ref_update(tx, branch.encode(), identifier)
+    return dml.Commit(repo, identifier)
+
+
+class MergeTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.repo = dml.open(Path(self.directory.name) / "repo", create=True)
+        self.head = self.repo.refs.heads["main"]
+
+    def tearDown(self):
+        self.repo.close()
+        self.directory.cleanup()
+
+    def fork(self, name="other", source=None):
+        self.repo.refs.heads[name] = self.head if source is None else source
+        return self.repo.refs.heads[name]
+
+    def assert_clean(self):
+        with self.repo._transaction() as tx:
+            report = core.txn_check_integrity(tx)
+        for field in ("broken_refs", "invalid_entries", "invalid_objects",
+                      "broken_reachable_edges", "broken_unreachable_edges", "broken_unreachable_objects"):
+            self.assertEqual(report[field], 0, report)
+
+    def test_equal_and_ancestor_noops_write_no_objects_or_refs(self):
+        root = self.head.commit
+        put(self.head, "x", 1)
+        current = self.head.commit
+        for target in (current, self.head, root):
+            before = stats(self.repo)
+            with patch.object(core, "txn_ref_update", wraps=core.txn_ref_update) as update:
+                self.assertIs(self.head.merge(target), current)
+                update.assert_not_called()
+            after = stats(self.repo)
+            # A successful empty write transaction need not preserve physical txn IDs.
+            for field in ("entries", "datums", "nodes", "dags", "trees", "commits", "heads"):
+                self.assertEqual(after[field], before[field])
+            self.assertIs(self.head.commit, current)
+        self.assertEqual(self.repo.refs.heads["main"].id, current.id)
+        self.assert_clean()
+
+    def test_fast_forward_reuses_commit_and_only_advances_destination_handle(self):
+        stale_destination = self.repo.refs.heads["main"]
+        other = self.fork()
+        tip = put(other, "x", [1, 2])
+        before = stats(self.repo)
+        result = self.head.merge(other, ff_only=True)
+        self.assertEqual(result, tip)
+        self.assertEqual(self.head.id, tip.id)
+        self.assertNotEqual(stale_destination.id, tip.id)
+        self.assertEqual(self.head["x"].value, [1, 2])
+        self.assertEqual(stats(self.repo)["commits"], before["commits"])
+        self.assertEqual(stats(self.repo)["trees"], before["trees"])
+        self.assertEqual(self.repo.refs.heads["main"].commit, tip)
+        self.assert_clean()
+
+    def test_source_head_is_pinned_not_refreshed_and_may_be_deleted(self):
+        other = self.fork()
+        pinned = put(other, "x", "pinned")
+        source = self.repo.refs.heads["other"]
+        put(other, "x", "newer")
+        del self.repo.refs.heads["other"]
+        self.assertEqual(self.head.merge(source), pinned)
+        self.assertEqual(self.head["x"].value, "pinned")
+
+    def test_clean_merge_preserves_exact_dag_ids_and_ordered_parents(self):
+        other = self.fork()
+        ours = put(self.head, "ours", 1)
+        theirs = put(other, "theirs", 2)
+        expected = {**tree_ids(self.repo, ours), **tree_ids(self.repo, theirs)}
+        before = stats(self.repo)
+        merged = self.head.merge(other)
+        self.assertEqual(merged.parents, (ours, theirs))
+        self.assertEqual(tree_ids(self.repo, merged), expected)
+        self.assertEqual(list(merged), ["ours", "theirs"])
+        self.assertEqual(merged, self.head.commit)
+        self.assertEqual(self.repo.refs.heads["main"].commit, merged)
+        self.assertEqual(other.commit, theirs)
+        self.assertEqual(stats(self.repo)["commits"], before["commits"] + 1)
+        self.assert_clean()
+
+    def test_three_way_all_add_update_delete_identical_cases_in_both_directions(self):
+        # None here means absence, not the NULL datum. Each case really diverges
+        # via side-only entries, so equal/no-op/FF paths cannot mask Tree logic.
+        cases = [(None, None, 1), (None, 1, None), (None, 1, 1),
+                 (1, 1, 2), (1, 2, 1), (1, 2, 2),
+                 (1, None, 1), (1, 1, None), (1, None, None), (1, 1, 1)]
+        root = self.head.commit
+        for index, (base, ours, theirs) in enumerate(cases):
+            with self.subTest(base=base, ours=ours, theirs=theirs):
+                left = self.fork(f"left{index}", root)
+                if base is not None:
+                    put(left, "x", base)
+                right = self.fork(f"right{index}", left)
+                for branch, value in ((left, ours), (right, theirs)):
+                    if value is None and base is not None:
+                        del branch["x"]
+                    elif value is not None and value != base:
+                        put(branch, "x", value)
+                put(left, "left", index)
+                put(right, "right", index)
+                old_left, old_right = left.commit, right.commit
+                expected = theirs if ours == base else ours
+                forward = left.merge(old_right)
+                backward = right.merge(old_left)
+                self.assertEqual(tree_ids(self.repo, forward), tree_ids(self.repo, backward))
+                if expected is None:
+                    self.assertNotIn("x", forward)
+                else:
+                    self.assertEqual(forward["x"].value, expected)
+                self.assertEqual(forward.parents, (old_left, old_right))
+                self.assertEqual(backward.parents, (old_right, old_left))
+        self.assert_clean()
+
+    def test_conflicting_add_update_and_delete_update_roll_back_both_directions(self):
+        cases = [(None, 1, 2), (1, 2, 3), (1, None, 2), (1, 2, None)]
+        root = self.head.commit
+        for index, (base, ours, theirs) in enumerate(cases):
+            with self.subTest(base=base, ours=ours, theirs=theirs):
+                left = self.fork(f"left{index}", root)
+                if base is not None:
+                    put(left, "x", base)
+                right = self.fork(f"right{index}", left)
+                for branch, value in ((left, ours), (right, theirs)):
+                    if value is None:
+                        del branch["x"]
+                    else:
+                        put(branch, "x", value)
+                for destination, source in ((left, right), (right, left)):
+                    old, before = destination.commit, stats(self.repo)
+                    with self.assertRaises(dml.MergeConflictError):
+                        destination.merge(source)
+                    self.assertEqual(destination.commit, old)
+                    self.assertEqual(stats(self.repo), before)
+        self.assert_clean()
+
+    def test_divergent_ff_only_is_typed_conflict_and_atomic(self):
+        other = self.fork()
+        put(self.head, "ours", 1)
+        put(other, "theirs", 2)
+        before = stats(self.repo)
+        with self.assertRaises(dml.MergeConflictError) as raised:
+            self.head.merge(other, ff_only=True)
+        self.assertIsInstance(raised.exception, dml.ConflictError)
+        self.assertIsInstance(raised.exception, dml.InvalidStateError)
+        self.assertEqual(raised.exception.status, "invalid_state")
+        self.assertEqual(stats(self.repo), before)
+
+    def test_stale_and_deleted_destination_conflicts_even_for_noop_and_ff(self):
+        root = self.head.commit
+        stale = self.repo.refs.heads["main"]
+        winner = put(self.head, "x", 1)
+        for target in (root, winner):
+            before = stats(self.repo)
+            with self.assertRaises(dml.ConflictError):
+                stale.merge(target)
+            self.assertEqual(stats(self.repo), before)
+            self.assertEqual(stale.commit, root)
+        stale = self.repo.refs.heads["main"]
+        descendant_branch = self.fork("descendant", stale)
+        descendant = put(descendant_branch, "later", 2)
+        divergent_branch = self.fork("divergent", root)
+        divergent = put(divergent_branch, "other", 3)
+        del self.repo.refs.heads["main"]
+        for target in (stale, root, descendant, divergent):
+            before = stats(self.repo)
+            with self.assertRaises(dml.ConflictError):
+                stale.merge(target)
+            self.assertEqual(stats(self.repo), before)
+        self.assertNotIn("main", self.repo.refs.heads)
+
+    def test_stale_divergent_destination_never_publishes(self):
+        other = self.fork()
+        put(self.head, "ours", 1)
+        put(other, "theirs", 2)
+        stale = self.repo.refs.heads["main"]
+        winner = put(self.head, "winner", 3)
+        before = stats(self.repo)
+        with self.assertRaises(dml.ConflictError):
+            stale.merge(other)
+        self.assertEqual(stats(self.repo), before)
+        self.assertEqual(self.repo.refs.heads["main"].commit, winner)
+
+    def test_unrelated_and_crisscross_histories_fail_closed(self):
+        root = self.head.commit
+        put(self.head, "x", 1)
+        unrelated = native_commit(self.repo, tree_ids(self.repo, self.head.commit))
+        before = stats(self.repo)
+        with self.assertRaises(dml.MergeConflictError):
+            self.head.merge(unrelated)
+        self.assertEqual(stats(self.repo), before)
+        a = self.head.commit
+        other = self.fork(source=root)
+        b = put(other, "y", 2)
+        entries = {**tree_ids(self.repo, a), **tree_ids(self.repo, b)}
+        native_commit(self.repo, entries, (a, b), "main")
+        native_commit(self.repo, entries, (b, a), "other")
+        left, right = self.repo.refs.heads["main"], self.repo.refs.heads["other"]
+        before = stats(self.repo)
+        with self.assertRaises(dml.MergeConflictError):
+            left.merge(right)
+        self.assertEqual(stats(self.repo), before)
+        self.assert_clean()
+
+    def test_genuine_lca_not_shortest_distance_with_shortcut_parents(self):
+        root = self.head.commit
+        base = put(self.head, "x", 1)
+        theirs = self.fork()
+        put(self.head, "x", 2)
+        intermediate_ours = self.head.commit
+        ours = native_commit(self.repo, tree_ids(self.repo, intermediate_ours),
+                             (intermediate_ours, root), "main")
+        put(theirs, "y", 3)
+        intermediate_theirs = theirs.commit
+        their_tip = native_commit(self.repo, tree_ids(self.repo, intermediate_theirs),
+                                  (intermediate_theirs, root), "other")
+        # Root is one edge from both tips, while the unique genuine LCA base
+        # is two edges from each. A shortest-distance heuristic selects root.
+        self.head = self.repo.refs.heads["main"]
+        merged = self.head.merge(their_tip)
+        self.assertEqual(merged["x"].value, 2)
+        self.assertEqual(merged["y"].value, 3)
+        self.assertEqual(merged.parents, (ours, their_tip))
+        self.assert_clean()
+
+    def test_deep_history_is_iterative_and_shared_ancestors_are_not_cycles(self):
+        root = self.head.commit
+        with self.repo._transaction(write=True) as tx:
+            _, tree, _ = core.object_decode(core.txn_get_object(tx, core.REC_COMMIT, root.id))
+            current = root.id
+            for _ in range(1400):
+                current = core.txn_put_object(tx, core.REC_COMMIT,
+                    core.object_encode(core.REC_COMMIT, tree, current))
+        tip = dml.Commit(self.repo, current)
+        self.assertEqual(self.head.merge(tip).id, current)
+        self.assertEqual(self.head.merge(root).id, current)
+        self.assert_clean()
+
+    def test_vertex_and_edge_bounds_are_union_counts_and_fail_before_writes(self):
+        other = self.fork()
+        put(self.head, "ours", 1)
+        put(other, "theirs", 2)
+        before = stats(self.repo)
+        # Union graph has three vertices and two parent edges, despite a shared root.
+        with patch.object(porcelain, "_MERGE_MAX_COMMITS", 2):
+            with self.assertRaises(dml.IntegrityError):
+                self.head.merge(other)
+        with patch.object(porcelain, "_MERGE_MAX_EDGES", 1):
+            with self.assertRaises(dml.IntegrityError):
+                self.head.merge(other)
+        self.assertEqual(stats(self.repo), before)
+        with patch.object(porcelain, "_MERGE_MAX_COMMITS", 3), \
+             patch.object(porcelain, "_MERGE_MAX_EDGES", 2):
+            self.assertEqual(len(self.head.merge(other).parents), 2)
+
+    def test_missing_or_garbage_collected_other_commit_is_integrity_failure(self):
+        before = stats(self.repo)
+        with self.assertRaises(dml.IntegrityError) as raised:
+            self.head.merge(dml.Commit(self.repo, b"z" * 16))
+        self.assertEqual(raised.exception.status, "not_found")
+        self.assertEqual(stats(self.repo), before)
+        other = self.fork()
+        detached = put(other, "detached", 1)
+        del self.repo.refs.heads["other"]
+        with self.repo._transaction(write=True) as tx:
+            core.txn_collect_garbage(tx)
+        before = stats(self.repo)
+        with self.assertRaises(dml.IntegrityError):
+            self.head.merge(detached)
+        self.assertEqual(stats(self.repo), before)
+
+    def test_equal_noop_validates_complete_ancestor_closure_and_preserves_resource_errors(self):
+        root = self.head.commit
+        put(self.head, "one", 1)
+        put(self.head, "two", 2)
+        put(self.head, "three", 3)
+        read = core.txn_get_object
+        before = stats(self.repo)
+        for status, cls in (("invalid_header", dml.IntegrityError),
+                            ("map_full", dml.MapFullError),
+                            ("storage_error", dml.StorageError)):
+            def damaged_ancestor(tx, kind, identifier):
+                if kind == core.REC_COMMIT and identifier == root.id:
+                    raise core.Error(status, 41, "test-only ancestor failure")
+                return read(tx, kind, identifier)
+            with self.subTest(status=status), patch.object(core, "txn_get_object", damaged_ancestor):
+                with self.assertRaises(cls) as raised:
+                    self.head.merge(self.head)
+                self.assertEqual((raised.exception.status, raised.exception.native_code, raised.exception.detail),
+                                 (status, 41, "test-only ancestor failure"))
+            self.assertEqual(stats(self.repo), before)
+
+    def test_merge_guard_distinguishes_deleted_or_moved_ref_from_damaged_target(self):
+        # Valid native puts cannot produce damaged refs; simulate just the get
+        # failure and inspect the real raw ref row through the exception path.
+        statuses = ("not_found", "invalid_header", "invalid_bounds", "invalid_kind",
+                    "invalid_payload", "invalid_utf8", "unsupported_schema", "integrity_error")
+        for status in statuses:
+            error = core.Error(status, 31, "test-only malformed commit")
+            with self.subTest(unchanged=status), patch.object(core, "txn_ref_get", side_effect=error):
+                with self.assertRaises(dml.IntegrityError) as raised:
+                    self.head.merge(self.head)
+                self.assertEqual((raised.exception.status, raised.exception.native_code, raised.exception.detail),
+                                 (status, 31, "test-only malformed commit"))
+        stale = self.repo.refs.heads["main"]
+        put(self.head, "winner", 1)
+        for status in statuses:
+            with self.subTest(moved=status), patch.object(core, "txn_ref_get",
+                    side_effect=core.Error(status, 31, "test-only malformed commit")):
+                with self.assertRaises(dml.ConflictError):
+                    stale.merge(stale)
+        del self.repo.refs.heads["main"]
+        for status in statuses:
+            with self.subTest(deleted=status), patch.object(core, "txn_ref_get",
+                    side_effect=core.Error(status, 31, "test-only malformed commit")):
+                with self.assertRaises(dml.ConflictError):
+                    self.head.merge(self.head)
+        # If raw enumeration itself is unreadable, no safe comparison can be
+        # inferred; propagate its integrity diagnostics rather than guessing.
+        with patch.object(core, "txn_ref_get", side_effect=core.Error("not_found", 31, "missing")), \
+             patch.object(core, "txn_ref_list", side_effect=core.Error("invalid_header", 32, "bad namespace")):
+            with self.assertRaises(dml.IntegrityError) as raised:
+                self.head.merge(self.head)
+        self.assertEqual((raised.exception.status, raised.exception.native_code, raised.exception.detail),
+                         ("invalid_header", 32, "bad namespace"))
+
+    def test_transaction_commit_failure_never_advances_python_head(self):
+        other = self.fork()
+        ours = put(self.head, "ours", 1)
+        put(other, "theirs", 2)
+        before = stats(self.repo)
+        # The actual Tree/Commit/ref writes happen; failure before native commit
+        # causes the real transaction to abort, not a fake object-store rollback.
+        with patch.object(core, "txn_commit", side_effect=core.Error("storage_error", 42, "commit fault")):
+            with self.assertRaises(dml.StorageError):
+                self.head.merge(other)
+        self.assertEqual(self.head.commit, ours)
+        self.assertEqual(self.repo.refs.heads["main"].commit, ours)
+        self.assertEqual(stats(self.repo), before)
+
+    def test_fast_forward_update_and_commit_faults_roll_back_ref_and_python_head(self):
+        other = self.fork()
+        tip = put(other, "theirs", 2)
+        ours = self.head.commit
+        before = stats(self.repo)
+        update = core.txn_ref_update
+        def fail_after_update(tx, name, target):
+            update(tx, name, target)
+            raise core.Error("storage_error", 43, "FF post-update fault")
+        for operation, failure in (("txn_ref_update", fail_after_update),
+                                   ("txn_commit", core.Error("storage_error", 44, "FF commit fault"))):
+            kwargs = {"side_effect": failure} if isinstance(failure, Exception) else {"new": failure}
+            with self.subTest(operation=operation), patch.object(core, operation, **kwargs):
+                with self.assertRaises(dml.StorageError):
+                    self.head.merge(other)
+            self.assertEqual(self.head.commit, ours)
+            self.assertEqual(self.repo.refs.heads["main"].commit, ours)
+            self.assertEqual(stats(self.repo), before)
+        self.assertEqual(self.head.merge(other), tip)
+
+    def test_native_update_failure_rolls_back_real_new_tree_commit_and_ref(self):
+        other = self.fork()
+        ours = put(self.head, "ours", 1)
+        put(other, "theirs", 2)
+        before = stats(self.repo)
+        update = core.txn_ref_update
+        def fail_after_real_update(tx, name, target):
+            update(tx, name, target)
+            raise core.Error("storage_error", 73, "test-only post-update fault")
+        with patch.object(core, "txn_ref_update", fail_after_real_update):
+            with self.assertRaises(dml.StorageError) as raised:
+                self.head.merge(other)
+        self.assertEqual((raised.exception.native_code, raised.exception.detail),
+                         (73, "test-only post-update fault"))
+        self.assertEqual(self.head.commit, ours)
+        self.assertEqual(self.repo.refs.heads["main"].commit, ours)
+        self.assertEqual(stats(self.repo), before)
+        self.assertEqual(len(self.head.merge(other).parents), 2)  # No retry state leaked.
+        self.assert_clean()
+
+    def test_input_guards_foreign_repository_and_closed_lifetime(self):
+        before = stats(self.repo)
+        for target in (None, self.head.id, 1, object()):
+            with self.assertRaises(dml.InvalidArgumentError):
+                self.head.merge(target)
+        for ff_only in (None, 0, 1, "yes", object()):
+            with self.assertRaises(dml.InvalidArgumentError):
+                self.head.merge(self.head, ff_only=ff_only)
+        with dml.open(Path(self.directory.name) / "foreign", create=True) as repo:
+            for target in (repo.refs.heads["main"], repo.refs.heads["main"].commit):
+                with self.assertRaises(dml.InvalidArgumentError):
+                    self.head.merge(target)
+        self.assertEqual(stats(self.repo), before)
+        self.repo.close()
+        with self.assertRaises(dml.InvalidStateError):
+            self.head.merge(self.head)
+
+
+class SyntheticGraphTests(unittest.TestCase):
+    """Cycles cannot be authored through valid immutable content-addressed puts.
+
+    These fixtures mock only native retrieval; encodings and view accessors are
+    real. Positive/atomic merge tests above use real native storage throughout.
+    """
+
+    def load(self, graph, roots):
+        tree = b"t" * 16
+        records = {node: core.object_encode(core.REC_COMMIT, tree, *parents)
+                   for node, parents in graph.items()}
+        def read(tx, kind, identifier):
+            self.assertEqual(kind, core.REC_COMMIT)
+            return records[identifier]
+        with patch.object(core, "txn_get_object", read):
+            return porcelain._commit_graph(object(), roots)
+
+    def test_self_and_multi_vertex_cycles_reject(self):
+        a, b, c = (bytes([i]) * 16 for i in (1, 2, 3))
+        for graph in ({a: (a,)}, {a: (b,), b: (a,)}, {a: (b,), b: (c,), c: (a,)}):
+            with self.subTest(graph=graph), self.assertRaises(dml.IntegrityError):
+                self.load(graph, (a,))
+        diamond = {a: (), b: (a,), c: (b, a)}
+        self.assertEqual(self.load(diamond, (c, b)), diamond)
+
+    def test_all_four_commit_dags_and_tip_pairs_match_independent_lca_oracle(self):
+        vertices = tuple(range(4))
+        possible = [(child, parent) for child in vertices for parent in vertices if parent < child]
+        for mask in range(1 << len(possible)):
+            graph = {node: tuple(parent for index, (child, parent) in enumerate(possible)
+                                 if child == node and mask & (1 << index)) for node in vertices}
+            def reaches(start, target):
+                # Enumerate every finite simple parent path, independently of
+                # the runtime's ancestor-set/frontier implementation.
+                paths = [(start,)]
+                while paths:
+                    path = paths.pop()
+                    if path[-1] == target:
+                        return True
+                    paths.extend(path + (parent,) for parent in graph[path[-1]])
+                return False
+            for ours, theirs in product(vertices, repeat=2):
+                shared = {v for v in vertices if reaches(ours, v) and reaches(theirs, v)}
+                expected = {v for v in shared if not any(v != w and reaches(w, v) for w in shared)}
+                self.assertEqual(porcelain._lowest_common_ancestors(graph, ours, theirs), expected,
+                                 (graph, ours, theirs))
+
+    def test_three_way_tree_helper_complete_identity_truth_table(self):
+        ids = (None, b"a" * 16, b"b" * 16, b"c" * 16)
+        for base, ours, theirs in product(ids, repeat=3):
+            inputs = [{"x": value} if value is not None else {} for value in (base, ours, theirs)]
+            if ours != theirs and ours != base and theirs != base:
+                with self.assertRaises(dml.MergeConflictError):
+                    porcelain._merge_trees(*inputs)
+            else:
+                expected = theirs if ours == base else ours
+                self.assertEqual(porcelain._merge_trees(*inputs),
+                                 {} if expected is None else {"x": expected})
+
+    def test_graph_native_damage_normalizes_but_resource_errors_keep_types(self):
+        for status in ("not_found", "invalid_header", "invalid_bounds", "invalid_kind",
+                       "invalid_payload", "invalid_utf8", "integrity_error"):
+            with self.subTest(status=status), \
+                 patch.object(core, "txn_get_object", side_effect=core.Error(status, 17, "damaged graph")):
+                with self.assertRaises(dml.IntegrityError) as raised:
+                    porcelain._commit_graph(object(), (b"a" * 16,))
+                self.assertEqual((raised.exception.status, raised.exception.native_code, raised.exception.detail),
+                                 (status, 17, "damaged graph"))
+
+
+if __name__ == "__main__":
+    unittest.main()

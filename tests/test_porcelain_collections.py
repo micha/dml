@@ -463,7 +463,7 @@ class CollectionTests(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     operation()
             dag.commit(source)
-        self.assertFalse(hasattr(self.head, "merge"))
+        self.assertTrue(callable(self.head.merge))
 
 
 if __name__ == "__main__":

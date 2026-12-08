@@ -1,4 +1,4 @@
-"""M3 isolated installed-wheel acceptance flow; graph merge remains deferred."""
+"""M3 isolated installed-wheel collection, retention and lossless traversal flow."""
 
 from pathlib import Path
 import tempfile
@@ -59,7 +59,6 @@ with tempfile.TemporaryDirectory() as directory:
             assert unreachable == [], unreachable
             for field in ("broken_refs", "invalid_entries", "invalid_objects", "broken_reachable_edges"):
                 assert report[field] == 0, report
-        assert not hasattr(main, "merge")
     with dml.open(path) as repo:
         assert repo.refs.heads["main"]["loud"].value[-1] == "!!"
 print("Installed porcelain M3 collections smoke passed")

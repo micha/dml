@@ -41,6 +41,10 @@ class ConflictError(InvalidStateError):
     """The observed branch tip no longer matches storage."""
 
 
+class MergeConflictError(ConflictError):
+    """Divergence, conflicting Tree edits or an unsupported merge topology."""
+
+
 def translate(error):
     status, native_code, detail = error.args
     cls = {
