@@ -38,7 +38,7 @@ create-only local tags and separate head/tag tracking refs. Read-only integrity/
 explicit GC and validated compact copies are separate operations; compaction
 never replaces a live source repository. Native transfer exports individual validated record frames;
 callers assemble dependency-first DMLL streams. Complete native imports are
-atomic, unpinned or staged, guarded to a head or tracking ref; incremental push
+atomic, unpinned or staged, guarded to a head, create-only tag or typed tracking ref; incremental push
 receipts retain historical acknowledgment without retaining objects, with explicit
 exact-value inspection and guarded pruning.
 
@@ -46,7 +46,9 @@ The [`dml` CLI](cli.md) combines local administration, inspection, guarded refs,
 named remote lifecycle and explicit incremental sync. Filesystem, restricted
 SSH and executable adapters negotiate missing typed records across snapshots
 while preserving complete all-parent closure validation and guarded publication.
-Fetch only changes tracking refs; inspected local apply is separate and offline.
+Explicit filesystem/restricted-SSH tags have kind-bound create-only publication
+and tracking-tag-only fetch; executable/CAS tags remain unsupported. Fetch only
+changes tracking refs; inspected head-only local apply is separate and offline.
 Explicit exact-ID remote head deletion preserves local heads/tracking, immutable
 remote data and historical receipts; it is neither cancellation nor remote GC.
 Separate explicit CAS GC validates and retains every live head/receipt closure,
@@ -79,9 +81,11 @@ The embedded-client S3 replay bridge remains test-only and is not installed.
 The Gen1 `ssh_transfer`, `s3_transfer`, `_push_receipt`, Gen2 `full_sync`,
 `_sync_s3` and public `incremental_sync` module entry points are removed.
 DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
-imports, bounded record exports and DMLP version-1 incremental receipts remain.
-Only receipt format version 1 is accepted; no older development receipt format
-is a compatibility interface. Older saved state, remote layouts and receipt
+imports, bounded record exports and DMLP version-1 head/version-4 tag receipts
+remain. Versions 2/3 and other unsupported development receipt formats are not
+compatibility interfaces. Existing head-profile/DMLM2 artifacts remain head-only;
+explicit native tag-profile/DMLM3 artifacts require kind identity. Mixed artifacts
+and missing tag capabilities reject, never downgrade or migrate. Older saved state, remote layouts and receipt
 identities are not silently migrated. Start fresh operation state and use dedicated initialized
 repositories/empty authorized CAS prefixes; do not delete unrelated resources.
 

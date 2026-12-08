@@ -205,7 +205,8 @@ dml_status dml_txn_remote_get(dml_txn *txn, dml_bytes name, dml_buffer *backend,
  * poison writes. */
 dml_status dml_txn_remote_list(dml_txn *txn, dml_remote_visitor visitor, void *context,
                                 dml_error *error);
-/* Historical DMLP v1 metadata only: no current ref/object access or retention.
+/* Historical DMLP v1 head / v4 tag metadata only: no current ref/object access
+ * or retention.
  * Get copies the exact validated stored bytes into a required initially empty
  * output buffer; failure leaves it unchanged. List visits operation IDs in
  * lexicographic key order, including earlier uncommitted changes. Borrowed slices

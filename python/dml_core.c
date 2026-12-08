@@ -1004,6 +1004,8 @@ static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
     if (!PyArg_ParseTuple(args, "OOOOO", &owner, &path, &scratch, &name, &expected)) return NULL;
   } else if (operation == 3) {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &name, &expected, &operation_id)) return NULL;
+  } else if (operation == 5) {
+    if (!PyArg_ParseTuple(args, "OOOOO", &owner, &path, &scratch, &name, &operation_id)) return NULL;
   } else {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &remote, &name, &expected)) return NULL;
   }
@@ -1030,7 +1032,9 @@ static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
   else if (operation == 1) status = dml_repo_import_file_staged(repo->repo, p, s, head, &root, &error);
   else if (operation == 2) status = dml_repo_import_file_expected(repo->repo, p, s, head, g, &root, &error);
   else if (operation == 3) status = dml_repo_import_incremental_file_expected_receipt(repo->repo, p, s, head, g, id, &root, &error);
-  else status = dml_repo_import_file_tracking(repo->repo, p, s, label, head, g, &root, &error);
+  else if (operation == 4) status = dml_repo_import_file_tracking(repo->repo, p, s, label, head, g, &root, &error);
+  else if (operation == 5) status = dml_repo_import_incremental_file_tag_receipt(repo->repo, p, s, head, id, &root, &error);
+  else status = dml_repo_import_file_tracking_tag(repo->repo, p, s, label, head, g, &root, &error);
   Py_DECREF(encoded_path); Py_DECREF(encoded_scratch);
 #ifdef DML_PRIVATE_REPLAY
   (void)self;
@@ -1047,9 +1051,13 @@ static PyObject *repo_import_file_staged(PyObject *self, PyObject *args) { retur
 static PyObject *repo_import_file_expected(PyObject *self, PyObject *args) { return file_transfer(self, args, 2); }
 static PyObject *repo_import_incremental_file_expected_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 3); }
 static PyObject *repo_import_file_tracking(PyObject *self, PyObject *args) { return file_transfer(self, args, 4); }
-static PyObject *repo_lookup_incremental_file_push_receipt(PyObject *self, PyObject *args) {
-  PyObject *owner, *operation, *name, *expected, *root, *hash;
-  if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &operation, &name, &expected, &root, &hash)) return NULL;
+static PyObject *repo_import_incremental_file_tag_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 5); }
+static PyObject *repo_import_file_tracking_tag(PyObject *self, PyObject *args) { return file_transfer(self, args, 6); }
+static PyObject *lookup_file_push_receipt(PyObject *self, PyObject *args, bool tag) {
+  PyObject *owner, *operation, *name, *expected = Py_None, *root, *hash;
+  if (tag) {
+    if (!PyArg_ParseTuple(args, "OOOOO", &owner, &operation, &name, &root, &hash)) return NULL;
+  } else if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &operation, &name, &expected, &root, &hash)) return NULL;
   repo_handle *repo = get_repo(owner); dml_object_id guard, selected, result;
   dml_bytes id, head, digest;
   if (repo == NULL || !read_bytes(operation, &id) || !read_bytes(name, &head) ||
@@ -1058,7 +1066,8 @@ static PyObject *repo_lookup_incremental_file_push_receipt(PyObject *self, PyObj
 #ifdef DML_PRIVATE_REPLAY
   memset(result.bytes, 0xa5, sizeof(result.bytes));
 #endif
-  dml_status status = dml_repo_lookup_incremental_file_push_receipt(repo->repo, id, head,
+  dml_status status = tag ? dml_repo_lookup_incremental_file_tag_push_receipt(repo->repo, id, head,
+    &selected, digest, &result, &error) : dml_repo_lookup_incremental_file_push_receipt(repo->repo, id, head,
     expected == Py_None ? NULL : &guard, &selected, digest, &result, &error);
 #ifdef DML_PRIVATE_REPLAY
   (void)self;
@@ -1066,6 +1075,13 @@ static PyObject *repo_lookup_incremental_file_push_receipt(PyObject *self, PyObj
 #else
   return status == DML_OK ? id_bytes(&result) : raise_status(self, status, &error);
 #endif
+}
+
+static PyObject *repo_lookup_incremental_file_push_receipt(PyObject *self, PyObject *args) {
+  return lookup_file_push_receipt(self, args, false);
+}
+static PyObject *repo_lookup_incremental_file_tag_push_receipt(PyObject *self, PyObject *args) {
+  return lookup_file_push_receipt(self, args, true);
 }
 
 static PyObject *repo_apply_tracking(PyObject *self, PyObject *args) {
@@ -1337,6 +1353,9 @@ static PyMethodDef methods[] = {
   {"repo_import_file_staged", repo_import_file_staged, METH_VARARGS, NULL},
   {"repo_import_file_expected", repo_import_file_expected, METH_VARARGS, NULL},
   {"repo_import_file_tracking", repo_import_file_tracking, METH_VARARGS, NULL},
+  {"repo_import_file_tracking_tag", repo_import_file_tracking_tag, METH_VARARGS, NULL},
+  {"repo_import_incremental_file_tag_receipt", repo_import_incremental_file_tag_receipt, METH_VARARGS, NULL},
+  {"repo_lookup_incremental_file_tag_push_receipt", repo_lookup_incremental_file_tag_push_receipt, METH_VARARGS, NULL},
   {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},
   {"txn_check_integrity", txn_check_integrity, METH_VARARGS, NULL},

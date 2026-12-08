@@ -109,7 +109,25 @@ int main(int argc, char **argv) {
   write_file(bad, variant, len + extra_frame); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
   dml_buffer_free(&extra); free(variant);
   dml_repo *small = open_repo(tiny, true, 3 * 1024 * 1024);
-  reject(small, wire, scratch, DML_MAP_FULL); OK(dml_repo_close(&small, NULL));
+  reject(small, wire, scratch, DML_MAP_FULL);
+  /* Real capacity exhaustion after the first 2-MiB overflow datum spills must
+   * roll back both new typed tag destinations and the optional receipt. */
+  const dml_bytes remote = {(const uint8_t *)"origin", 6};
+  const dml_bytes tag_operation = {(const uint8_t *)"tag-map-full", 12};
+  for (size_t kind = 0; kind < 2; ++kind) {
+    memset(&out, 0xa5, sizeof(out));
+    dml_status status = kind == 0 ?
+      dml_repo_import_incremental_file_tag_receipt(small, wire, scratch, head, tag_operation, &out, NULL) :
+      dml_repo_import_file_tracking_tag(small, wire, scratch, remote, head, NULL, &out, NULL);
+    CHECK(status == DML_MAP_FULL);
+    for (size_t i = 0; i < sizeof(out.bytes); ++i) CHECK(out.bytes[i] == 0xa5);
+    CHECK(rows(small, 0) == 0);
+    dml_txn *txn = NULL; dml_repo_stats stats;
+    OK(dml_txn_begin(small, DML_TXN_READ, &txn, NULL)); OK(dml_txn_stats(txn, &stats, NULL));
+    CHECK(stats.tags == 0 && stats.tracking == 0 && stats.push_receipts == 0);
+    dml_txn_abort(&txn);
+  }
+  OK(dml_repo_close(&small, NULL));
   small = open_repo(tiny, false, 32 * 1024 * 1024); CHECK(rows(small, 0) == 0);
   OK(dml_repo_import_file_expected(small, wire, scratch, head, NULL, &out, NULL));
   CHECK(rows(small, 1) == 7); OK(dml_repo_close(&small, NULL));
@@ -139,6 +157,8 @@ int main(int argc, char **argv) {
   /* The reordered closure itself is valid; only its saved receipt collides. */
   OK(dml_repo_import_file_expected(b, bad, scratch, head, &root, &out, NULL));
   OK(dml_repo_close(&b, NULL)); b = open_repo(dest, false, 32 * 1024 * 1024); CHECK(rows(b, 1) == 7);
+  OK(dml_repo_import_file_tracking_tag(b, wire, scratch, remote, head, NULL, &out, NULL));
+  CHECK(rows(b, 2) == 7);
   OK(dml_repo_close(&b, NULL)); OK(dml_repo_close(&a, NULL));
   /* Damage the stored deep datum, not its ref or direct commit dependency.
    * Even a byte-correct incoming same-tip stream must not silently repair it. */
@@ -151,6 +171,9 @@ int main(int argc, char **argv) {
   CHECK(mdb_txn_commit(t) == MDB_SUCCESS); mdb_env_close(env);
   b = open_repo(dest, false, 32 * 1024 * 1024);
   CHECK(dml_repo_import_file_expected(b, wire, scratch, head, &root, &out, NULL) == DML_INTEGRITY_ERROR);
+  memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_file_tracking_tag(b, wire, scratch, remote, head, &root, &out, NULL) == DML_INTEGRITY_ERROR);
+  for (size_t i = 0; i < sizeof(out.bytes); ++i) CHECK(out.bytes[i] == 0xa5);
   OK(dml_repo_close(&b, NULL)); free(data);
   puts("native DMLL boundaries, map rollback, reopened retention and no-repair guard passed"); return 0;
 }

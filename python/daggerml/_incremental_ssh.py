@@ -61,9 +61,9 @@ def serve(path, map_size):
                         require(isinstance(item, dict) and item.keys() == {"digest", "size"},
                                 "SSH batch item", "protocol_error")
                     result = remote.has_batch(request["kind"], [(item["digest"], item["size"]) for item in items])
-                elif operation == "list_heads":
+                elif operation in ("list_heads", "list_refs"):
                     _fields(request)
-                    result = remote.list_heads()
+                    result = getattr(remote, operation)()
                 elif operation == "delete_head":
                     _fields(request, "ref", "expected")
                     result = remote.delete_head(request["ref"], request["expected"])
@@ -84,16 +84,16 @@ def serve(path, map_size):
                     _fields(request, "intent")
                     validate_intent(request["intent"])
                     result = getattr(remote, operation)(request["intent"])
-                elif operation == "select":
+                elif operation in ("select", "select_tag"):
                     _fields(request, "ref", "root")
-                    result = remote.select(request["ref"], request["root"])
-                elif operation == "tip":
+                    result = getattr(remote, operation)(request["ref"], request["root"])
+                elif operation in ("tip", "tip_tag"):
                     _fields(request, "ref")
-                    result = remote.tip(request["ref"])
+                    result = getattr(remote, operation)(request["ref"])
                 else:
                     raise SyncError("protocol_error", "SSH operation")
             maximum = BATCH_JSON_MAX if operation in ("has_batch", "inspect_receipt") else JSON_MAX
-            if operation in ("list_heads", "list_receipts"):
+            if operation in ("list_heads", "list_refs", "list_receipts"):
                 maximum = HEADS_JSON_MAX
                 require(len(encoded({"ok": result})) <= maximum, "SSH head list", "invalid_bounds")
             write_message(output, {"ok": result}, maximum)
@@ -123,7 +123,43 @@ class SSHEndpoint(FullEndpoint):
                     and set(self.features) <= {"has_batch", "list_heads", "push_receipts", "head_delete"}
                     and type(self.batch_max) is int and 0 < self.batch_max <= 256,
                     "SSH optional capabilities", "unsupported_profile")
+        self.typed_refs = isinstance(result, dict) and result.get("ref_kinds") == ["head", "tag"]
         return check_capabilities(result)
+
+    def tip_tag(self, ref):
+        require(getattr(self, "typed_refs", False), "SSH tag support", "unsupported_profile")
+        result = self.request("tip_tag", ref=checked_name(ref))
+        try:
+            checked_id(result)
+        except SyncError as error:
+            raise self._unknown(error) from error
+        return result
+
+    def select_tag(self, ref, root):
+        require(getattr(self, "typed_refs", False), "SSH tag support", "unsupported_profile")
+        checked_id(root)
+        result = self.request("select_tag", ref=checked_name(ref), root=root)
+        try:
+            require(isinstance(result, dict) and result.keys() == {"manifest_sha256", "root", "stream_sha256"}
+                    and result["root"] == root, "SSH tag selection", "protocol_error")
+            checked_digest(result["manifest_sha256"])
+            checked_digest(result["stream_sha256"])
+            checked_id(result["root"])
+        except SyncError as error:
+            raise self._unknown(error) from error
+        return result
+
+    def list_refs(self):
+        require(getattr(self, "typed_refs", False), "SSH typed refs", "unsupported_profile")
+        result = self.request("list_refs", reply_max=HEADS_JSON_MAX)
+        require(isinstance(result, dict) and result.keys() == {"heads", "tags"}, "SSH typed refs", "protocol_error")
+        for kind, refs in result.items():
+            require(isinstance(refs, dict), "SSH typed refs", "protocol_error")
+            for name, tip in refs.items():
+                checked_name(name)
+                checked_id(tip)
+            result[kind] = dict(sorted(refs.items()))
+        return result
 
     def has_batch(self, kind, items):
         require(0 < len(items) <= getattr(self, "batch_max", 256), "SSH batch bound", "invalid_bounds")
@@ -137,6 +173,9 @@ class SSHEndpoint(FullEndpoint):
                     and all(type(value) is bool for value in result), "SSH batch reply", "protocol_error")
             return result
         except (OSError, ValueError, SyncError) as error:
+            from ._sync_ssh import _RemoteError
+            if isinstance(error, _RemoteError):
+                raise
             raise self._unknown(error) from error
 
     def list_heads(self):
@@ -208,6 +247,16 @@ class SSHEndpoint(FullEndpoint):
 
     def preflight(self, intent):
         validate_intent(intent)
+        require(intent.get("ref_kind") != "tag" or getattr(self, "typed_refs", False),
+                "SSH tag support", "unsupported_profile")
+
+    def lookup(self, intent):
+        self.preflight(intent)
+        return super().lookup(intent)
+
+    def publish(self, intent):
+        self.preflight(intent)
+        return super().publish(intent)
 
     def inventory(self, digest):
         require(self.request("inventory", manifest_sha256=checked_digest(digest)) is None,

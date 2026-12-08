@@ -147,6 +147,16 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'quint-tag-transport', python,
+    args: ['-B', trace_interpreter, quint.full_path(), private_python_core, lmdb_inventory,
+           files('spec/tag_transport_histories.qnt', 'spec/tag_transport_rules.qnt'),
+           '--quint-module', files('spec/tag_transport_histories.qnt'),
+           '--quint-module', files('spec/transfer_histories.qnt'),
+           '--quint-module', files('spec/transfer_rules.qnt'),
+           '--quint-module', files('spec/transfer_fixture.qnt')] + quint_args,
+    timeout: replay_timeout,
+  )
+  test(
     'quint-typed-tracking', python,
     args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
            files('spec/typed_tracking_histories.qnt', 'spec/typed_tracking_rules.qnt'),
@@ -561,6 +571,23 @@ with tempfile.TemporaryDirectory() as tmp:
     'incremental-sync-filesystem', python,
     args: ['-B', files('tests/run_incremental_sync.py'), quint.full_path(), lmdb_inventory,
            files('spec/incremental_sync_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
+  test(
+    'tag-transport-workflow', python,
+    args: ['-B', files('tests/run_tag_transport.py'), quint.full_path(), lmdb_inventory,
+           files('spec/tag_transport_workflow_rules.qnt'), '--ssh-exe', cli_ssh] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
+  test(
+    'tag-transport-smoke', python,
+    args: ['-B', files('tests/tag_transport_smoke.py')],
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,

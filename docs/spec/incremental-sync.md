@@ -17,8 +17,10 @@ installed alternative to executable S3 adapters.
 
 ## Selection, identity and publication
 
-The explicit profile and SSH command token are `dml-incremental-sync-v1`.
-It selects one immutable commit and its **complete typed closure, including all
+The existing head profile and SSH command token are `dml-incremental-sync-v1`.
+Explicit filesystem/restricted-SSH tag operations use the separate saved-intent
+profile `dml-incremental-tags-v1`; the fixed SSH command token is unchanged.
+Both select one immutable commit and its **complete typed closure, including all
 parents**. Inventory determines which complete record frames need transport;
 it is never a closure-validity or publication authority. The final input is
 still a complete self-contained DMLL v1 stream, not a native thin import.
@@ -27,21 +29,25 @@ Preparation captures an immutable source offline; fetch captures the explicitly
 selected remote head. Saved state binds the exact original operation across
 new-process resume and ambiguous acknowledgments:
 
-- State requires the incremental profile and a DMLM **version 2** manifest.
-  Full-sync state, capabilities, completion scopes and layouts are not migrated
-  or reinterpreted. Unsupported capabilities/layouts reject before staging.
-- Repository-mode push uses native **DMLP receipt version 1**; every other
-  version byte rejects. The receipt binds the original head, expectation,
-  root and exact complete DMLL SHA-256; the sealed application intent additionally
-  binds profile, canonical manifest digest and original endpoint.
+- Head state requires the existing head profile and DMLM **version 2** manifest;
+  explicit tag state requires the tag profile, `ref_kind: "tag"` and DMLM **version 3**.
+  Full-sync/unsupported state, capabilities, completion scopes and layouts are
+  not migrated or reinterpreted. Unsupported capabilities/layouts reject before staging.
+- Native push uses **DMLP version 1 for heads, version 4 for tags**; retired
+  versions 2/3 and other versions reject. The receipt binds kind, destination,
+  expectation, root and exact complete DMLL SHA-256; the sealed application intent
+  additionally binds profile, canonical manifest digest and original endpoint.
 - Missing-record negotiation works across different selected streams and across
   arbitrary matching native receiver objects, not only earlier transfers.
   Completion files are global within this new profile's external directory.
 
-Only the named destination head is published. Fetch changes only its guarded
-tracking **head** at `refs/remotes/<remote>/heads/<name>`, even for rewind/divergence,
-never any local head or tag. Local tracking tags are offline native state, not
-supported by this wire profile. Complete assembly
+Head operations publish only the named head and fetch only its guarded tracking
+**head**. Explicit tag operations publish only the named create-only tag and fetch
+only its guarded tracking **tag**, including rewind/divergence. Fetch never
+changes local heads/tags, adopts a tag or invokes head apply. Equal names in both
+kinds remain independent. Fresh tag publication requires absence even at the same
+ID; only an exact historical kind-bound receipt can recover a previous success.
+Complete assembly
 rechecks typed identity, strong frame hash, size and stream digest. Native final
 import independently checks exact closure, ordering, every parent, existing
 byte agreement, destination guard and old published history **before insertion**.
@@ -55,6 +61,32 @@ An explicit retry can acknowledge an exact historical receipt without source,
 payload, graph or current-head access. Publication is not automatically retried
 after an ambiguous final response. Inspection and [guarded local apply](transfer.md#guarded-local-apply)
 are separate offline operations.
+
+## Explicit native tag identity and compatibility
+
+Tag intents MUST include `ref_kind: "tag"`, the tag profile and an absent expected
+value for pushes. Their DMLM 3 manifests include the literal `tag` kind; head
+profile/DMLM 2 artifacts remain explicitly supported **head-only**. Missing or
+mixed tag identity, wrong-kind manifests, unsupported profiles, old tag layouts
+and altered saved state reject without migration or tag-as-head fallback.
+The existing DMLL v1 record bytes are shared: deduplicating immutable records does
+not deduplicate ref names, operation IDs or receipt identity.
+
+Native capabilities explicitly advertise `ref_kinds: ["head", "tag"]`. A tag
+client requires that exact support before source selection or remote staging.
+Base-only capabilities remain head-only; they never authorize tag requests.
+Restricted SSH adds only `tip_tag`, `select_tag` and `list_refs` allowlisted
+operations. Existing `tip`, `select`, `list_heads`, head deletion and local apply
+remain head-only. `list_refs` returns separate `heads` and `tags` maps; typed
+selection uses the observed kind/name and exact pinned source ID in one read
+snapshot, never an ID-to-name inference. Source integrity, every-parent capture,
+native inventory, exact stream/manifest verification, missing-only transfer,
+conservative unknown outcomes and explicit recovery rules apply to both kinds.
+
+Executable repository/CAS adapters do not implement tag transport. Tag requests
+to any non-filesystem/non-SSH target MUST reject with `unsupported_profile` before
+creating state, capturing objects, launching an adapter or mutating metadata.
+There are no descriptor, synchronization-porcelain or adapter tag stubs.
 
 ## Guarded remote head deletion
 
@@ -132,6 +164,15 @@ A canonical ASCII manifest starts with:
 ```text
 DMLM 2 ROOT COUNT TOTAL FRAME_BYTES STREAM_SHA256\n
 ```
+
+That header selects the head-only profile. Explicit native tags instead require:
+
+```text
+DMLM 3 tag ROOT COUNT TOTAL FRAME_BYTES STREAM_SHA256\n
+```
+
+Manifest kind is checked against the sealed intent before inventory/publication;
+record rows, object identities and complete DMLL assembly remain identical.
 
 Exactly `COUNT` rows follow in dependency-first stream order:
 
@@ -238,7 +279,8 @@ updates from ordinary reads are not a no-atime guarantee. It reports presence,
 counts and logical byte lengths of SHA-256-valid completed pieces/manifests,
 recognized temporary files/directories, and sorted issues. A completed piece must
 also have a bounded, well-shaped typed frame header; a completed manifest must
-satisfy the version-2 header, row/count/total grammar. This is not a native object
+satisfy the supported head-version-2 or explicit-tag-version-3 header and
+row/count/total grammar. This is not a native object
 integrity audit or proof that every manifest dependency is present.
 
 The sidecar root permits only `pieces`, `manifests` and the following current
@@ -325,7 +367,7 @@ may cause clean rejection, never a partial native publication.
 recovery privileges.** After server-side staging cleanup, a paused SSH fetch can
 fail closed; its saved state does not authorize a new wire operation or arbitrary
 unreachable-root capture. Start a fresh fetch of the current explicitly selected
-head (which recaptures it), or restore the required verified staging. CAS stores
+head or tag (which recaptures it), or restore the required verified staging. CAS stores
 retain their independent selected-source/preflight integrity rules. Do not clean
 server staging while expecting an old SSH fetch selection to remain resumable.
 
@@ -369,9 +411,9 @@ zero. After attempted publication, framing/timeout/exit failure is
 `outcome_unknown`; no automatic publication retry occurs. Before publication it
 is `transport_error`. One deadline covers the SSH session. Bounds are: ordinary requests and replies are at most 4096 bytes;
 `has_batch` requests/replies, `prune_receipt` requests and `inspect_receipt`
-replies are at most 64 KiB; `list_heads` and `list_receipts` replies may be at most
+replies are at most 64 KiB; `list_heads`, `list_refs` and `list_receipts` replies may be at most
 10 MiB (10,485,760 bytes). Each bound includes the JSON
-envelope and excludes the newline. `list_heads` requests retain the ordinary
+envelope and excludes the newline. `list_heads` and `list_refs` requests retain the ordinary
 4096-byte bound. Enumeration is not paginated: if the complete reply exceeds
 10 MiB, the server sends a bounded terminal `invalid_bounds` error and exits
 cleanly, without partial heads. A client rejects an oversized peer reply as a

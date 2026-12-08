@@ -503,11 +503,44 @@ module python_binding_histories {
         begin("source", "read"), check(list, List("txn"), emptyRows), abort, close("source"),
         check("retained_refs", List("tracking-copy"), rows)))
   }
+  pure val simpleDigest = "52cd940a9bf2684337190db16f4193c5059a2edaa7cc57b980a08d9a641c563d"
+  pure val tagTransportBoundary = writer("source").concat(putObject("tree", List(), "tree"))
+    .concat(putObject("commit", List("tree"), "root")).concat(List(
+      check("repo_import_incremental_file_tag_receipt", List("py:bytes:", simpleStream, "scratch", "main", "op", "bad"), typeError),
+      check("repo_import_file_tracking_tag", List("py:bytes:", simpleStream, "scratch", "origin", "main", "none", "bad"), typeError),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("py:bytes:", "op", "main", "root", simpleDigest, "bad"), typeError),
+      commit,
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "py:str:6d61696e", "op", "bad"), typeError),
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "main", "py:bytearray:6f70", "bad"), typeError),
+      check("repo_import_incremental_file_tag_receipt", List("source", "py:bytearray:", "scratch", "main", "op", "bad"), typeError),
+      check("repo_import_file_tracking_tag", List("source", simpleStream, "scratch", "origin", "main", "py:short_id:root", "bad"), idLength),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("source", "op", "main", "py:short_id:root", simpleDigest, "bad"), idLength),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("source", "op", "main", "root", "py:bytearray:00", "bad"), typeError),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("source", "op", "main", "root", "00", "bad"), nativeError("invalid_argument", "")),
+      check("repo_import_incremental_file_tag_receipt", List("py:worker:source", simpleStream, "scratch", "main", "op", "bad"), workerRejected),
+      check("repo_import_file_tracking_tag", List("py:worker:source", simpleStream, "scratch", "origin", "main", "none", "bad"), workerRejected),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("py:worker:source", "op", "main", "root", simpleDigest, "bad"), workerRejected),
+      begin("source", "read"),
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "main", "op", "bad"), nativeError("invalid_state", "")),
+      check("repo_import_file_tracking_tag", List("source", simpleStream, "scratch", "origin", "main", "none", "bad"), nativeError("invalid_state", "")),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("source", "op", "main", "root", simpleDigest, "bad"), nativeError("invalid_state", "")), abort,
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "bad/name", "op", "bad"), nativeError("invalid_argument", "")),
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "main", "op", "accepted"), { ...bytesResult, value: Saved("root"), writes: true }),
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "main", "op", "retry"), { ...bytesResult, value: Saved("root") }),
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "main", "fresh", "bad"), nativeError("invalid_state", "")),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("source", "op", "main", "root", simpleDigest, "looked"), { ...bytesResult, value: Saved("root") }),
+      check("repo_import_file_tracking_tag", List("source", simpleStream, "scratch", "origin", "main", "none", "fetched"), { ...bytesResult, value: Saved("root"), writes: true }),
+      check("repo_import_file_tracking_tag", List("source", simpleStream, "scratch", "origin", "main", "root", "same"), { ...bytesResult, value: Saved("root") }),
+      check("repo_close", List("py:keep:source"), ok),
+      check("repo_import_incremental_file_tag_receipt", List("source", simpleStream, "scratch", "main", "op", "bad"), nativeError("invalid_argument", "")),
+      check("repo_import_file_tracking_tag", List("source", simpleStream, "scratch", "origin", "main", "none", "bad"), nativeError("invalid_argument", "")),
+      check("repo_lookup_incremental_file_tag_push_receipt", List("source", "op", "main", "root", simpleDigest, "bad"), nativeError("invalid_argument", "")), release("repo", "source")))
+
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
     remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary, tagBoundary,
-    trackingBoundary("ref"), trackingBoundary("tag"))
+    trackingBoundary("ref"), trackingBoundary("tag"), tagTransportBoundary)
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))
   action step = histories' = histories

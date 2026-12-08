@@ -171,12 +171,12 @@ namespace. The value has no record envelope or padding:
 | Byte offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Version `1`: [incremental DMLL guarded publication](transfer.md#receipted-guarded-publication), using SHA-256. Every other version byte, including `0`, `2` and `3`, MUST reject. |
+| 4 | 1 | Version `1` for guarded head publication, or `4` for create-only tag publication, using SHA-256. Versions `0`, `2`, `3` and all others MUST reject. |
 | 5 | 1 | Expectation tag: `0` for absent, `1` for expected commit |
 | 6 | 16 | Raw expected commit ID, or all zeros for absence |
 | 22 | 16 | Raw selected commit ID |
 | 38 | 32 | SHA-256 digest of all received DMLL stream bytes |
-| 70 | 1–128 | Destination head name bytes, no terminator |
+| 70 | 1–128 | Destination name bytes, no terminator; version selects head or tag |
 
 The IDs in the value are literals, not object references. Receipt metadata
 MUST NOT retain objects or be included in a DMLL stream. Valid receipts
@@ -186,9 +186,11 @@ operation ID rejects rather than treating it as absent. Integrity checks validat
 structure, not what a caller sent or whether the listed IDs still exist.
 
 The complete value is 71–198 bytes. The format version is part of the matched
-intent. Any version other than 1 is malformed metadata, not a migrated
-acknowledgment: lookup/import reject it with `integrity_error`, integrity checks
-report an invalid entry, and collection rejects it. The repository schema and
+intent and separates head and tag identity, even for equal names and targets.
+Version 4 MUST have expectation tag 0 and zero expected bytes: a fresh remote tag
+publication is absent-only. An unsupported version or malformed supported value
+is not a migrated acknowledgment: lookup/import reject it with `integrity_error`,
+integrity checks report an invalid entry, and collection rejects it. The repository schema and
 other key families are unchanged.
 External incremental pieces, manifests, saved intents, native scratch
 indexes and validated temporary spools are not LMDB repository entities or
@@ -196,8 +198,8 @@ retention roots. Incremental inventory materializes bounded native frames in a
 read snapshot; it does not add stored inventory/progress metadata or native GC
 roots. See [native inventory](transfer.md#native-incremental-inventory-and-receipt-isolation).
 
-The receiver creates at most one retained receipt per operation ID. Receipts
-survive head changes and explicit garbage collection. There is no expiry or
+The receiver creates at most one retained receipt per operation ID across both
+kinds. Receipts survive head/tag changes and explicit garbage collection. There is no expiry or
 overwrite API; explicit guarded pruning below is separate from object GC.
 Successful fresh IDs consume LMDB map capacity until deliberately pruned.
 
@@ -208,7 +210,7 @@ objects, stream files or external staging. All three reject unsupported LMDB
 database flags with `integrity_error`:
 
 - `dml_txn_push_receipt_get()` accepts a read or write transaction and copies the
-  exact validated DMLP version-1 value into one required, initially empty
+  exact validated DMLP version-1 head or version-4 tag value into one required, initially empty
   `dml_buffer`. The caller owns the returned bytes. Failure leaves the output
   unchanged; absence is `not_found`, malformed selected metadata `integrity_error`.
 - `dml_txn_push_receipt_list()` visits operation IDs and exact validated values in
@@ -495,10 +497,11 @@ operations fail closed on malformed selected tracking namespaces. Both kinds
 retain complete history/object closures and participate in integrity, GC,
 statistics and validated compaction. `tracking` remains the aggregate statistics
 count for both kinds; the statistics struct and its 24 Python keys are unchanged.
-[Guarded tracking receive](transfer.md#guarded-tracking-receive) and
-[local apply](transfer.md#guarded-local-apply) remain head-only; the latter can
-advance a local head without changing tracking. There is no tag wire receive or
-tag apply operation.
+The existing [guarded tracking receive](transfer.md#guarded-tracking-receive)
+and [local apply](transfer.md#guarded-local-apply) remain head-only; the latter can
+advance a local head without changing tracking. Explicit tracking-tag receive
+atomically imports a complete closure into only the tag tracking kind. There is
+no tag apply operation.
 
 ### Ref enumeration
 

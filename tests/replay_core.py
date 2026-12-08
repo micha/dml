@@ -85,6 +85,9 @@ OPERATIONS = {
     "repo_lookup_incremental_file_push_receipt": Operation(("repo", "name", "name", "optional_id", "id", "digest"), "id", observes_failure=True),
     "repo_import_file_expected": Operation(("repo", "path", "path", "name", "optional_id"), "id", observes_failure=True),
     "repo_import_file_tracking": Operation(("repo", "path", "path", "name", "name", "optional_id"), "id", observes_failure=True),
+    "repo_import_file_tracking_tag": Operation(("repo", "path", "path", "name", "name", "optional_id"), "id", observes_failure=True),
+    "repo_import_incremental_file_tag_receipt": Operation(("repo", "path", "path", "name", "name"), "id", observes_failure=True),
+    "repo_lookup_incremental_file_tag_push_receipt": Operation(("repo", "name", "name", "id", "digest"), "id", observes_failure=True),
     "txn_collect_garbage": Operation(("txn",), "count", observes_failure=True),
     "txn_check_integrity": Operation(("txn",), "integrity"),
 }

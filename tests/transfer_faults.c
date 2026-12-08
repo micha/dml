@@ -8,8 +8,8 @@
 /* Faults are linked into test copies, never the installed library. Private
  * scratch writes must succeed so late receiver faults reach publication. */
 static size_t fail_at, allocation_count;
-static bool fail_put, fail_commit, fail_receipt_put, fail_receipt_delete;
-static size_t object_puts, head_puts, receipt_puts;
+static bool fail_put, fail_commit, fail_receipt_put, fail_receipt_delete, fail_tag_put;
+static size_t object_puts, head_puts, receipt_puts, tag_puts;
 static const char *fault_repo;
 static const dml_bytes stage_ref = {(const uint8_t *)"incoming", 8};
 static const dml_bytes remote = {(const uint8_t *)"origin", 6};
@@ -28,8 +28,9 @@ static bool prefix(const MDB_val *key, const char *text) {
 int dml_fault_put(MDB_txn *txn, MDB_dbi db, MDB_val *key, MDB_val *value, unsigned flags) {
   if (receiving(txn)) {
     bool receipt = prefix(key, "meta/push-receipts/");
-    object_puts += prefix(key, "objects/"); head_puts += prefix(key, "refs/heads/"); receipt_puts += receipt;
-    if (fail_put || (receipt && fail_receipt_put)) return MDB_MAP_FULL;
+    bool tag = prefix(key, "refs/tags/") || prefix(key, "refs/remotes/origin/tags/");
+    object_puts += prefix(key, "objects/"); head_puts += prefix(key, "refs/heads/"); receipt_puts += receipt; tag_puts += tag;
+    if (fail_put || (receipt && fail_receipt_put) || (tag && fail_tag_put)) return MDB_MAP_FULL;
   }
   return mdb_put(txn, db, key, value, flags);
 }
@@ -186,6 +187,82 @@ static void receipt_faults(dml_repo *repo, const char *wire, const char *scratch
   dml_buffer_free(&missing); dml_txn_abort(&txn); dml_buffer_free(&a); dml_buffer_free(&b);
   ref_present(repo, remote, root, DML_OK); object_present(repo, DML_REC_TREE, tree, DML_OK);
 }
+static void tag_faults(dml_repo *repo, const char *wire, const char *scratch,
+                        const dml_object_id *root, const dml_object_id *tree) {
+  const dml_bytes operation = {(const uint8_t *)"tag-operation", 13};
+  const dml_bytes other = {(const uint8_t *)"tag-new", 7};
+  dml_object_id out; dml_txn *txn = NULL; dml_buffer receipt = {0};
+  memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, stage_ref, operation, NULL, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, (dml_bytes){0}, operation, &out, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_repo_import_file_tracking_tag(repo, wire, scratch, (dml_bytes){0}, stage_ref, NULL, &out, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_repo_lookup_incremental_file_tag_push_receipt(repo, operation, stage_ref, root, (dml_bytes){0}, &out, NULL) == DML_INVALID_ARGUMENT);
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, stage_ref, operation, &out, NULL) == DML_INVALID_STATE);
+  CHECK(dml_repo_import_file_tracking_tag(repo, wire, scratch, remote, stage_ref, NULL, &out, NULL) == DML_INVALID_STATE);
+  dml_txn_abort(&txn); sentinel(&out);
+  for (size_t i = 0; i < 3; ++i) {
+    memset(&out, 0xa5, sizeof(out)); object_puts = head_puts = receipt_puts = tag_puts = 0;
+    fail_tag_put = i == 0; fail_receipt_put = i == 1; fail_commit = i == 2;
+    dml_status s = dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, stage_ref, operation, &out, NULL);
+    fail_tag_put = fail_receipt_put = fail_commit = false;
+    CHECK(s == DML_MAP_FULL && object_puts > 1 && tag_puts == 1 && head_puts == 0);
+    CHECK(receipt_puts == (i == 0 ? 0 : 1)); sentinel(&out);
+    object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+    object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+    OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+    CHECK(dml_txn_tag_get(txn, stage_ref, &out, NULL) == DML_NOT_FOUND);
+    CHECK(dml_txn_push_receipt_get(txn, operation, &receipt, NULL) == DML_NOT_FOUND);
+    dml_txn_abort(&txn);
+  }
+  /* Allocation failure in each native transfer allocation also rolls back. */
+  for (size_t attempt = 1; attempt < 256; ++attempt) {
+    memset(&out, 0xa5, sizeof(out)); allocation_count = 0; fail_at = attempt;
+    dml_status s = dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, stage_ref, operation, &out, NULL);
+    fail_at = 0;
+    if (s == DML_OK) { CHECK(attempt > 1 && allocation_count == attempt - 1); break; }
+    CHECK(attempt != 255 && s == DML_OUT_OF_MEMORY); sentinel(&out);
+    object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+  }
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  OK(dml_txn_tag_get(txn, stage_ref, &out, NULL)); CHECK(memcmp(out.bytes, root->bytes, 16) == 0);
+  CHECK(dml_txn_ref_get(txn, stage_ref, &out, NULL) == DML_NOT_FOUND);
+  OK(dml_txn_push_receipt_get(txn, operation, &receipt, NULL));
+  CHECK(receipt.len == 78 && memcmp(receipt.data, "DMLP\4\0", 6) == 0);
+  for (size_t i = 6; i < 22; ++i) CHECK(receipt.data[i] == 0);
+  dml_txn_abort(&txn);
+  memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, stage_ref, other, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
+  CHECK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, stage_ref, NULL, operation, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
+  dml_bytes digest = {receipt.data + 38, 32};
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, operation, stage_ref, NULL, root, digest, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_tag_delete_expected(txn, stage_ref, root, NULL));
+  size_t removed; OK(dml_txn_collect_garbage(txn, &removed, NULL)); CHECK(removed > 1);
+  OK(dml_txn_commit(&txn, NULL));
+  fail_put = fail_commit = true;
+  OK(dml_repo_lookup_incremental_file_tag_push_receipt(repo, operation, stage_ref, root, digest, &out, NULL));
+  OK(dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, stage_ref, operation, &out, NULL));
+  fail_put = fail_commit = false;
+  object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+  /* Tracking-tag receive has the same late-publication rollback boundary. */
+  for (size_t i = 0; i < 2; ++i) {
+    memset(&out, 0xa5, sizeof(out)); fail_tag_put = i == 0; fail_commit = i == 1;
+    dml_status s = dml_repo_import_file_tracking_tag(repo, wire, scratch, remote, stage_ref, NULL, &out, NULL);
+    fail_tag_put = fail_commit = false; CHECK(s == DML_MAP_FULL); sentinel(&out);
+    object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+  }
+  OK(dml_repo_import_file_tracking_tag(repo, wire, scratch, remote, stage_ref, NULL, &out, NULL));
+  fail_put = fail_commit = true;
+  OK(dml_repo_import_file_tracking_tag(repo, wire, scratch, remote, stage_ref, root, &out, NULL));
+  fail_put = fail_commit = false;
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_tracking_tag_delete_expected(txn, remote, stage_ref, root, NULL));
+  OK(dml_txn_collect_garbage(txn, &removed, NULL)); CHECK(removed > 1);
+  OK(dml_txn_push_receipt_delete_expected(txn, operation, (dml_bytes){receipt.data, receipt.len}, NULL));
+  OK(dml_txn_commit(&txn, NULL)); dml_buffer_free(&receipt);
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 4);
   dml_repo *source = NULL, *dest = NULL; const dml_repo_options options = {.create = true};
@@ -195,7 +272,8 @@ int main(int argc, char **argv) {
   CHECK(wire != NULL && scratch != NULL); OK(example_export_stream(source, &root, wire, NULL));
   fault_repo = argv[2]; stage_faults(dest, wire, scratch, &root, &tree); apply_faults(dest, wire, scratch, &root);
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_open(argv[3], &options, &dest, NULL));
-  fault_repo = argv[3]; receipt_faults(dest, wire, scratch, &root, &tree); fault_repo = NULL;
+  fault_repo = argv[3]; tag_faults(dest, wire, scratch, &root, &tree);
+  receipt_faults(dest, wire, scratch, &root, &tree); fault_repo = NULL;
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_close(&source, NULL));
   CHECK(remove(wire) == 0); free(wire); free(scratch);
   puts("DMLL staging/apply allocation and receiver publication/receipt rollback faults passed"); return 0;

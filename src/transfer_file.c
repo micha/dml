@@ -285,7 +285,7 @@ static dml_status require_old(file_input *in, dml_txn *txn, const dml_object_id 
 }
 static dml_status import_file(dml_repo *repo, const char *path, const char *scratch,
                                const dml_bytes *remote, dml_bytes name, const dml_object_id *expected,
-                               const dml_bytes *operation, bool staged, bool unpinned,
+                               const dml_bytes *operation, bool staged, bool unpinned, bool tag,
                                dml_object_id *out, dml_error *e) {
   if (path == NULL || out == NULL) return fail(e, DML_INVALID_ARGUMENT, "import file requires path and output");
   dml_status s = dml_repo_transfer_ready(repo, e);
@@ -295,14 +295,14 @@ static dml_status import_file(dml_repo *repo, const char *path, const char *scra
   if (s != DML_OK) return s;
   file_input in = {0};
   s = parse_file(&in, path, scratch, e);
-  dml_push_intent intent = {.head = name, .expected = expected, .root = &in.root};
+  dml_push_intent intent = {.head = name, .tag = tag, .expected = expected, .root = &in.root};
   memcpy(intent.bundle_hash, in.digest, DML_SHA256_SIZE);
   dml_txn *txn = NULL; bool matched = false;
   if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_WRITE, &txn, e);
   if (s == DML_OK && operation != NULL) s = dml_txn_match_push_receipt(txn, *operation, &intent, &matched, e);
   dml_object_id actual;
   if (s == DML_OK && !matched && !unpinned) {
-    s = dml_txn_read_ref_id(txn, remote, name, &actual, e);
+    s = dml_txn_read_typed_ref_id(txn, remote, tag, name, &actual, e);
     if (s == DML_NOT_FOUND && expected == NULL) { s = DML_OK; dml_error_clear(e); }
     else if (staged && s == DML_OK)
       s = dml_set_error(e, DML_INVALID_STATE, MDB_KEYEXIST, "ref already exists");
@@ -319,7 +319,11 @@ static dml_status import_file(dml_repo *repo, const char *path, const char *scra
       if (s == DML_OK) s = dml_txn_spill_transfer(txn, e);
     }
   }
-  if (s == DML_OK && !matched && !same && !unpinned) s = dml_txn_write_ref(txn, remote, name, &in.root, expected == NULL, e);
+  if (s == DML_OK && !matched && !same && !unpinned) {
+    if (!tag) s = dml_txn_write_ref(txn, remote, name, &in.root, expected == NULL, e);
+    else if (remote == NULL) s = dml_txn_tag_create(txn, name, &in.root, e);
+    else s = dml_txn_tracking_tag_advance_expected(txn, *remote, name, &in.root, expected, e);
+  }
   if (s == DML_OK && !matched && operation != NULL) s = dml_txn_create_push_receipt(txn, *operation, &intent, e);
   if (s == DML_OK && !matched && (!same || operation != NULL)) s = dml_txn_commit(&txn, e);
   dml_txn_abort(&txn);
@@ -329,39 +333,50 @@ static dml_status import_file(dml_repo *repo, const char *path, const char *scra
 }
 dml_status dml_repo_import_file(dml_repo *repo, const char *path, const char *scratch,
                                  dml_object_id *out, dml_error *e) {
-  return import_file(repo, path, scratch, NULL, (dml_bytes){0}, NULL, NULL, false, true, out, e);
+  return import_file(repo, path, scratch, NULL, (dml_bytes){0}, NULL, NULL, false, true, false, out, e);
 }
 dml_status dml_repo_import_file_staged(dml_repo *repo, const char *path, const char *scratch,
                                         dml_bytes name, dml_object_id *out, dml_error *e) {
-  return import_file(repo, path, scratch, NULL, name, NULL, NULL, true, false, out, e);
+  return import_file(repo, path, scratch, NULL, name, NULL, NULL, true, false, false, out, e);
 }
 dml_status dml_repo_import_file_expected(dml_repo *repo, const char *path, const char *scratch,
                                          dml_bytes name, const dml_object_id *expected,
                                          dml_object_id *out, dml_error *e) {
-  return import_file(repo, path, scratch, NULL, name, expected, NULL, false, false, out, e);
+  return import_file(repo, path, scratch, NULL, name, expected, NULL, false, false, false, out, e);
 }
 dml_status dml_repo_import_incremental_file_expected_receipt(dml_repo *repo, const char *path,
                                                              const char *scratch, dml_bytes name,
                                                              const dml_object_id *expected,
                                                              dml_bytes operation, dml_object_id *out,
                                                              dml_error *e) {
-  return import_file(repo, path, scratch, NULL, name, expected, &operation, false, false, out, e);
+  return import_file(repo, path, scratch, NULL, name, expected, &operation, false, false, false, out, e);
 }
 dml_status dml_repo_import_file_tracking(dml_repo *repo, const char *path, const char *scratch,
                                          dml_bytes remote, dml_bytes name, const dml_object_id *expected,
                                          dml_object_id *out, dml_error *e) {
-  return import_file(repo, path, scratch, &remote, name, expected, NULL, false, false, out, e);
+  return import_file(repo, path, scratch, &remote, name, expected, NULL, false, false, false, out, e);
 }
-dml_status dml_repo_lookup_incremental_file_push_receipt(dml_repo *repo, dml_bytes operation,
-                                                        dml_bytes name, const dml_object_id *expected,
-                                                        const dml_object_id *root, dml_bytes hash,
-                                                        dml_object_id *out, dml_error *e) {
+dml_status dml_repo_import_file_tracking_tag(dml_repo *repo, const char *path, const char *scratch,
+                                             dml_bytes remote, dml_bytes name, const dml_object_id *expected,
+                                             dml_object_id *out, dml_error *e) {
+  return import_file(repo, path, scratch, &remote, name, expected, NULL, false, false, true, out, e);
+}
+dml_status dml_repo_import_incremental_file_tag_receipt(dml_repo *repo, const char *path,
+                                                        const char *scratch, dml_bytes name,
+                                                        dml_bytes operation, dml_object_id *out,
+                                                        dml_error *e) {
+  return import_file(repo, path, scratch, NULL, name, NULL, &operation, true, false, true, out, e);
+}
+static dml_status lookup_file_push_receipt(dml_repo *repo, dml_bytes operation,
+                                           dml_bytes name, const dml_object_id *expected,
+                                           const dml_object_id *root, dml_bytes hash, bool tag,
+                                           dml_object_id *out, dml_error *e) {
   if (root == NULL || out == NULL || hash.data == NULL || hash.len != DML_SHA256_SIZE)
     return fail(e, DML_INVALID_ARGUMENT, "file receipt lookup requires root, digest and output");
   dml_status s = dml_repo_transfer_ready(repo, e);
   if (s == DML_OK) s = dml_name_validate(operation, e);
   if (s == DML_OK) s = dml_name_validate(name, e);
-  dml_push_intent intent = {.head = name, .expected = expected, .root = root};
+  dml_push_intent intent = {.head = name, .tag = tag, .expected = expected, .root = root};
   memcpy(intent.bundle_hash, hash.data, DML_SHA256_SIZE);
   dml_txn *txn = NULL; bool matches = false;
   if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_READ, &txn, e);
@@ -370,4 +385,15 @@ dml_status dml_repo_lookup_incremental_file_push_receipt(dml_repo *repo, dml_byt
   if (s == DML_OK && !matches) s = fail(e, DML_NOT_FOUND, "file push receipt not found as of read");
   if (s == DML_OK) { *out = *root; dml_error_clear(e); }
   return s;
+}
+dml_status dml_repo_lookup_incremental_file_push_receipt(dml_repo *repo, dml_bytes operation,
+                                                        dml_bytes name, const dml_object_id *expected,
+                                                        const dml_object_id *root, dml_bytes hash,
+                                                        dml_object_id *out, dml_error *e) {
+  return lookup_file_push_receipt(repo, operation, name, expected, root, hash, false, out, e);
+}
+dml_status dml_repo_lookup_incremental_file_tag_push_receipt(dml_repo *repo, dml_bytes operation,
+                                                            dml_bytes name, const dml_object_id *root,
+                                                            dml_bytes hash, dml_object_id *out, dml_error *e) {
+  return lookup_file_push_receipt(repo, operation, name, NULL, root, hash, true, out, e);
 }

@@ -491,7 +491,8 @@ static const char push_receipt_prefix[] = "meta/push-receipts/";
 #define REF_KEY_MAX (sizeof(tracking_prefix) - 1 + 2 * DML_NAME_MAX_SIZE + 1 + 6)
 #define PUSH_RECEIPT_KEY_MAX (sizeof(push_receipt_prefix) - 1 + DML_NAME_MAX_SIZE)
 
-/* DMLP version 1 identifies incremental DMLL guarded publication. */
+/* DMLP v1 identifies guarded head publication; v4 is absent-only tag
+ * publication. Retired development versions 2/3 remain invalid. */
 static const uint8_t push_receipt_header[] = {'D', 'M', 'L', 'P', 1};
 enum {
   PUSH_RECEIPT_TAG = sizeof(push_receipt_header),
@@ -705,6 +706,7 @@ static MDB_val push_receipt_key(dml_bytes id, uint8_t key[PUSH_RECEIPT_KEY_MAX])
 
 static MDB_val push_receipt_value(const dml_push_intent *intent, uint8_t value[PUSH_RECEIPT_VALUE_MAX]) {
   memcpy(value, push_receipt_header, sizeof(push_receipt_header));
+  if (intent->tag) value[4] = 4;
   value[PUSH_RECEIPT_TAG] = intent->expected != NULL;
   if (intent->expected != NULL) memcpy(value + PUSH_RECEIPT_EXPECTED, intent->expected->bytes, DML_OBJECT_ID_SIZE);
   else memset(value + PUSH_RECEIPT_EXPECTED, 0, DML_OBJECT_ID_SIZE);
@@ -718,7 +720,8 @@ static bool valid_push_receipt(const MDB_val *value) {
   const uint8_t *bytes = value->mv_data;
   static const uint8_t absent[DML_OBJECT_ID_SIZE] = {0};
   return value->mv_size > PUSH_RECEIPT_HEAD && value->mv_size <= PUSH_RECEIPT_VALUE_MAX &&
-         memcmp(bytes, push_receipt_header, sizeof(push_receipt_header)) == 0 &&
+         memcmp(bytes, push_receipt_header, 4) == 0 &&
+         (bytes[4] == 1 || (bytes[4] == 4 && bytes[PUSH_RECEIPT_TAG] == 0)) &&
          bytes[PUSH_RECEIPT_TAG] <= 1 && (bytes[PUSH_RECEIPT_TAG] == 1 ||
            memcmp(bytes + PUSH_RECEIPT_EXPECTED, absent, sizeof(absent)) == 0) &&
          dml_name_validate((dml_bytes){bytes + PUSH_RECEIPT_HEAD, value->mv_size - PUSH_RECEIPT_HEAD}, NULL) == DML_OK;
@@ -792,7 +795,7 @@ dml_status dml_txn_push_receipt_delete_expected(dml_txn *txn, dml_bytes id,
   dml_status status = dml_name_validate(id, error);
   MDB_val guard = {expected.len, (void *)expected.data};
   if (status == DML_OK && (expected.data == NULL || !valid_push_receipt(&guard))) {
-    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected receipt must be valid DMLP version 1 bytes");
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected receipt must be valid DMLP version 1 or 4 bytes");
   }
   uint8_t key_data[PUSH_RECEIPT_KEY_MAX];
   MDB_val key, value;
@@ -1357,13 +1360,18 @@ static dml_status validate_tracking_namespace(dml_txn *txn, dml_bytes remote, dm
   return status;
 }
 
-dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
-                               dml_object_id *out, dml_error *error) {
+dml_status dml_txn_read_typed_ref_id(dml_txn *txn, const dml_bytes *remote, bool tag,
+                                     dml_bytes name, dml_object_id *out, dml_error *error) {
   char bytes[REF_KEY_MAX];
   MDB_val key;
-  dml_status status = ref_key(remote, false, name, bytes, &key, error);
+  dml_status status = ref_key(remote, tag, name, bytes, &key, error);
   if (status == DML_OK && remote != NULL) status = validate_tracking_namespace(txn, *remote, error);
   return status == DML_OK ? read_ref_id(txn, &key, out, error) : status;
+}
+
+dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
+                               dml_object_id *out, dml_error *error) {
+  return dml_txn_read_typed_ref_id(txn, remote, false, name, out, error);
 }
 
 static dml_status get_ref(dml_txn *txn, const dml_bytes *remote, bool tag, dml_bytes name,
