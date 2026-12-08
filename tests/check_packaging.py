@@ -185,6 +185,10 @@ def installed_checks(checks, args, wheels):
                                                "daggerml._push_receipt,daggerml.incremental_sync", "core"])
     checks.run("adapter-provenance", [adapter_python, "-I", "-c", PROVENANCE,
                                       "dml_remote_s3,boto3", "daggerml", "adapter"])
+    checks.run("installed-porcelain-foundations", [core_python, "-IB",
+               ROOT / "tests/porcelain_foundations_smoke.py"])
+    for suite in ("test_porcelain.py", "test_porcelain_nodes.py"):
+        checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
     dml = checks.script(core_python, "dml")
     adapter = checks.script(adapter_python, "dml-remote-s3")
     version = checks.run("installed-dml-version", [dml, "--json", "version"])

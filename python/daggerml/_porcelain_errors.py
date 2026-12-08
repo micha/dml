@@ -1,0 +1,60 @@
+"""Typed errors for the local Python porcelain (the native API is unchanged)."""
+
+
+class DmlError(RuntimeError):
+    """A porcelain guard or native failure, with stable native diagnostics."""
+
+    status = "error"
+
+    def __init__(self, detail, *, status=None, native_code=0):
+        self.status = status or type(self).status
+        self.native_code = native_code
+        self.detail = str(detail)
+        super().__init__(self.detail)
+
+
+class NotFoundError(DmlError, KeyError):
+    status = "not_found"
+
+
+class InvalidArgumentError(DmlError, ValueError):
+    status = "invalid_argument"
+
+
+class InvalidStateError(DmlError):
+    status = "invalid_state"
+
+
+class IntegrityError(DmlError):
+    status = "integrity_error"
+
+
+class MapFullError(DmlError):
+    status = "map_full"
+
+
+class StorageError(DmlError):
+    status = "storage_error"
+
+
+class ConflictError(InvalidStateError):
+    """The observed branch tip no longer matches storage."""
+
+
+def translate(error):
+    status, native_code, detail = error.args
+    cls = {
+        "not_found": NotFoundError,
+        "invalid_argument": InvalidArgumentError,
+        "invalid_bounds": InvalidArgumentError,
+        "invalid_header": IntegrityError,
+        "invalid_kind": InvalidArgumentError,
+        "invalid_payload": InvalidArgumentError,
+        "invalid_utf8": InvalidArgumentError,
+        "unsupported_schema": IntegrityError,
+        "invalid_state": InvalidStateError,
+        "integrity_error": IntegrityError,
+        "map_full": MapFullError,
+        "storage_error": StorageError,
+    }.get(status, DmlError)
+    return cls(detail, status=status, native_code=native_code)

@@ -1,13 +1,19 @@
 # Python porcelain API sketch
 
-Status: Non-normative working sketch for the first implementation spike.
+Status: Non-normative target sketch. Only Spike 1 milestone 1 repository/ref
+foundations and minimal read-only snapshots are implemented; see
+[Python APIs](spec/python.md#local-python-porcelain) for that contract and the
+[milestone progress handoff](python-porcelain-spike1-progress.md) for scope and
+continuation. Authoring, merge, full datum authoring and collection/projection
+provenance below are target behavior, not installed porcelain APIs.
 
 ## Authority boundary
 
 This document records the agreed working sketch for the agent-facing Python
-porcelain API (`daggerml`). It does not describe implemented behavior or
-approve a stable contract. For implemented behavior, see the
-[Python core binding](spec/python.md), [local repository](spec/repository.md),
+porcelain API (`daggerml`), not a stable contract. The implemented foundation subset
+is owned by [Local Python porcelain](spec/python.md#local-python-porcelain).
+For other implemented behavior, see the
+[Python APIs](spec/python.md), [local repository](spec/repository.md),
 [objects](spec/objects.md), [records](spec/records.md),
 [internal built-ins](internal-builtins.md), and [unified CLI](spec/cli.md).
 For overarching architectural direction, see [design decisions](design-decisions.md).
@@ -273,6 +279,7 @@ with dml.open("./repo") as repo:
 
 - `func` authoring, composition, closures, reuse/selections, versioning, and
   execution adapters.
-- Repository maintenance, history navigation, and errors (`log`, `gc`, `check`,
-  `stats`, `compact`, read-only open, exception hierarchy).
+- Repository maintenance and history navigation (`log`, `gc`, `check`,
+  `stats`, `compact`, read-only open). Milestone 1's typed foundation errors are
+  implemented.
 - Node/DAG provenance inspection API.
