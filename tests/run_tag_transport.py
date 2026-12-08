@@ -269,7 +269,10 @@ def main():
     args = parser.parse_args()
     args.scanner, args.ssh_exe = args.scanner.absolute(), args.ssh_exe.absolute()
     with TemporaryDirectory(prefix="dml-tag-transport-") as tmp:
-        directory = Path(tmp)
+        # Staging administration intentionally rejects symlinked ancestors.
+        # macOS temporary roots may use /var -> /private/var; select the owned
+        # fixture's ordinary canonical path rather than weakening that guard.
+        directory = Path(tmp).resolve()
         observations = []
         for backend in ("filesystem", "ssh"):
             work = directory / backend
