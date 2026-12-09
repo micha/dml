@@ -237,11 +237,11 @@ unconditional or all-remotes form. Stop every namespace user as required by the
 Successful inspection has exactly these fields (values are informative):
 
 ```json
-{"collectible":true,"foreign_count":0,"foreign_keys":[],"foreign_keys_truncated":false,"heads":1,"live":{"bytes":2000,"count":6},"metadata_etag":"\"opaque-etag\"","profile":"dml-cas-gc-v1","receipts":1,"token":"<64 lowercase hex>","unreachable":{"bytes":100,"count":2}}
+{"collectible":true,"foreign_count":0,"foreign_keys":[],"foreign_keys_truncated":false,"heads":1,"live":{"bytes":2000,"count":6},"metadata_etag":"\"opaque-etag\"","profile":"dml-cas-gc-v1","receipts":1,"tags":0,"token":"<64 lowercase hex>","unreachable":{"bytes":100,"count":2}}
 ```
 
 `live` and `unreachable` count distinct recognized immutable keys and their
-listed logical bytes, excluding metadata and foreign keys. All current heads
+listed logical bytes, excluding metadata and foreign keys. All current heads/tags
 and retained receipts pin complete validated closures. `foreign_count` counts
 all unrecognized/malformed key names; `foreign_keys` is the first at most **128**
 in UTF-8 byte order, with `foreign_keys_truncated` indicating omitted findings.
@@ -319,7 +319,7 @@ List is sorted by operation ID. List/inspect read historical metadata only: they
 neither stage payload nor certify current heads, graph integrity or retention.
 
 Head inspection records have exactly `operation_id`, `token`, `ref`, `expected`
-(commit ID or JSON null), `root`, and `stream_sha256`. Native tag records additionally
+(commit ID or JSON null), `root`, and `stream_sha256`. Native and CAS tag records additionally
 have `ref_kind: "tag"`; their `expected` is always null. The opaque token binds
 kind even for equal names/IDs. The opaque lowercase-hex
 token is the complete native DMLP value or canonical CAS saved intent; it is not
@@ -423,9 +423,11 @@ serve REPO_PATH
 `tip`, `prepare`, one-shot `push` and `fetch` accept explicit
 `--ref-kind head|tag` (default `head`). `ls-remote` additionally accepts `all`:
 head/tag selection returns the existing name/ID array, while `all` adds `kind`
-(`head` or `tag`) to each row, sorted by kind then name. Filesystem/restricted SSH
-support tags; executable/CAS targets reject tag/all selection before state,
-object capture or adapter launch. Tag pushes require `--expected absent`; a
+(`head` or `tag`) to each row, sorted by kind then name. Filesystem/restricted SSH,
+explicitly typed executable repository adapters and the versioned shared CAS
+orchestrator support tags. Unsupported adapters/layouts reject before state,
+object capture or staging; executable capability negotiation necessarily launches
+the trusted adapter. Tag pushes require `--expected absent`; a
 non-absent guard is usage exit 2 before state creation. Saved-state push/resume
 uses its sealed kind, never a CLI override or ID-to-name inference. Saved-state
 `push --state` rejects an explicit `--ref-kind` selector as usage exit 2 before
@@ -447,8 +449,16 @@ CAS adapters retain their separate 1-MiB `metadata.json` bound. See the owning
 [incremental SSH](incremental-sync.md#filesystem-and-restricted-ssh-layout) and
 [adapter framing](remote-adapters.md#framing-and-lifecycle-normative) contracts.
 
-Prepare captures the explicit immutable local source offline into a **new** state
+Prepare captures the explicit immutable local source into a **new** state
 directory and seals the endpoint, selection, destination guard and operation ID.
+Head and filesystem/SSH tag preparation remain offline. Only the newly supported
+executable-tag form first performs read-only capability/bounded-metadata negotiation
+and verified clean close, after local operand/target/absent-only validation and
+before any source capture, state/cache/staging creation or mutation. See the
+[narrow exception and revalidation contract](incremental-sync.md#explicit-native-tag-identity-and-compatibility).
+Handshake failures are pre-mutation transport/unsupported errors, not publication
+ambiguity. This is not a reservation or remote acknowledgement; push/resume
+revalidates independently. No lazy-descriptor/ref lookup gains network IO.
 Push consumes saved push state; the one-shot form prepares then pushes while
 retaining that state. Both forms require explicit guards and never retry an
 ambiguous publication automatically. Partial preparation may leave external state

@@ -35,8 +35,9 @@ def head_delete_faults(work, server, environment, runner):
         pointer = {"root": root, "manifest_sha256": "a" * 64, "stream_sha256": "b" * 64}
         intent = {"profile": "dml-incremental-sync-v1", "action": "push", "target": {"backend": "s3", **target},
                   "ref": "review", "expected": None, **pointer, "operation_id": "retained"}
-        state = {"profile": intent["profile"], "inventory_scope": "typed-sha256", "version": 1,
-                 "heads": {"review": pointer, "other": pointer}, "receipts": {"retained": intent}}
+        state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+                 "heads": {"review": {"ref_kind": "head", **pointer}, "other": {"ref_kind": "head", **pointer}},
+                 "tags": {}, "receipts": {"retained": intent}}
         path = server.objects / target["prefix"] / "metadata.json"
         path.parent.mkdir(parents=True)
         original = encoded(state)
@@ -81,8 +82,8 @@ def gc_faults(work, server, environment, runner):
         target = {"bucket": BUCKET, "region": REGION, "prefix": "gc-faults/" + uuid4().hex}
         directory = server.objects / target["prefix"]
         directory.mkdir(parents=True)
-        metadata = {"profile": "dml-incremental-sync-v1", "inventory_scope": "typed-sha256", "version": 1,
-                    "heads": {}, "receipts": {}}
+        metadata = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+                    "heads": {}, "tags": {}, "receipts": {}}
         original = encoded(metadata)
         (directory / "metadata.json").write_bytes(original)
         orphan = "pieces/" + sha256(b"orphan").hexdigest()

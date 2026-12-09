@@ -29,8 +29,8 @@ JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
 HEADS_JSON_MAX = 10 << 20
 LIST_JSON_MAX = 1 << 20
-EMPTY = {"profile": "dml-incremental-sync-v1", "inventory_scope": "typed-sha256",
-         "version": 1, "heads": {}, "receipts": {}}
+EMPTY = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256",
+         "version": 2, "heads": {}, "tags": {}, "receipts": {}}
 BINARY = b'\n\r\x00{"ok":"not a frame"}\n' + bytes(range(128, 256)) + bytes(range(128))
 DIGEST = sha256(BINARY).hexdigest()
 MISSING = sha256(b"missing conformance object").hexdigest()
@@ -217,6 +217,9 @@ def capabilities(value, mode):
     fields = {"protocol", "mode", "identity", "limits", "features"}
     if actual == "cas-store":
         fields.add("checksum")
+    elif "ref_kinds" in value:
+        fields.add("ref_kinds")
+        equal(value["ref_kinds"], ["head", "tag"], "typed repository ref kinds")
     check(value.keys() == fields and value["protocol"] == PROTOCOL, "capability schema/protocol")
     check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
           "capability identity")
@@ -439,7 +442,7 @@ class Runner:
                                ("select", {"ref": "conformance-absent", "root": "0" * 32})):
                 with self.wire() as wire:
                     wire.error("not_found", op, **fields)
-            intent = {"profile": EMPTY["profile"], "action": "push", "target": {"backend": self.args.backend, **self.wire_target},
+            intent = {"profile": "dml-incremental-sync-v1", "action": "push", "target": {"backend": self.args.backend, **self.wire_target},
                           "ref": "conformance-absent", "expected": "0" * 32, "root": "1" * 32,
                           "stream_sha256": MISSING, "manifest_sha256": MISSING, "operation_id": "conformance-missing"}
             with self.wire() as wire:
@@ -540,10 +543,10 @@ class Runner:
         changed = self.work / "changed"
         later = self.work / "later"
         target = {"backend": self.args.backend, **self.target}
-        def state(path, label, expected, operation, ref="review"):
+        def state(path, label, expected, operation, ref="review", ref_kind="head"):
             path.mkdir()
-            manifest = capture(source, ids[label], Files(path / "data"), app.MAP_SIZE)
-            intent = {"profile": app.PROFILE, "action": "push", "target": target, "ref": ref,
+            manifest = capture(source, ids[label], Files(path / "data"), app.MAP_SIZE, ref_kind=ref_kind)
+            intent = {**app.ref_fields(ref_kind), "action": "push", "target": target, "ref": ref,
                       "expected": ids[expected].hex() if expected else None, "root": manifest.root,
                       "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
                       "operation_id": operation}
@@ -560,6 +563,12 @@ class Runner:
         state(stale, "next", "base", "conformance-stale")
         divergent = self.work / "divergent"
         state(divergent, "divergent", "merge", "conformance-divergent")
+        typed = self.caps["mode"] == "cas-store" or self.caps.get("ref_kinds") == ["head", "tag"]
+        tag_state, duplicate_tag, collision_tag = (self.work / name for name in ("tag", "duplicate-tag", "collision-tag"))
+        if typed:
+            state(tag_state, "tag-merge", None, "conformance-tag", ref_kind="tag")
+            state(duplicate_tag, "tag-merge", None, "conformance-duplicate-tag", ref_kind="tag")
+            state(collision_tag, "tag-merge", None, original["operation_id"], ref_kind="tag")
         with repository(local, app.MAP_SIZE, create=True) as repo:
             import_expected(repo, streams["side"], b"main", None)
         def resume(path, status="ok", **extra):
@@ -573,6 +582,46 @@ class Runner:
             tip("base")
         self.case("client.paused-push-after-source-retirement", paused_push)
         self.case("client.second-head", lambda: equal(resume(mirror), ids["base"].hex(), "mirror push"))
+        if typed:
+            def tag_sync():
+                equal(resume(tag_state), ids["tag-merge"].hex(), "create-only typed tag publication")
+                equal(self.worker("tip_tag", ref="review"), ids["tag-merge"].hex(), "equal-name tag selection")
+                tip("base")
+                resume(duplicate_tag, "invalid_state")
+                self.worker("lookup", "invalid_state", state=str(collision_tag), no_payload=True)
+                receipt = self.worker("inspect_receipt", operation_id="conformance-tag")
+                equal(receipt["ref_kind"], "tag", "receipt inspection preserves explicit kind")
+                equal(receipt["expected"], None, "tag receipt absent expectation")
+                shutil.rmtree(tag_state / "data")
+                equal(self.worker("lookup", state=str(tag_state), no_payload=True), ids["tag-merge"].hex(),
+                      "payload-free exact typed recovery")
+                tag_local = self.work / "tag-local"
+                with repository(tag_local, app.MAP_SIZE, create=True) as handle:
+                    import_expected(handle, streams["side"], b"main", None)
+                equal(self.worker("fetch", state=str(self.work / "tag-fetch"), root=ids["tag-merge"].hex(),
+                                  local=str(tag_local), expected=None, ref_kind="tag"), ids["tag-merge"].hex(), "typed tag fetch")
+                with repository(tag_local, app.MAP_SIZE) as handle:
+                    txn = core.txn_begin(handle, core.TXN_READ)
+                    try:
+                        equal(core.txn_tracking_tag_get(txn, b"upstream", b"review").hex(), ids["tag-merge"].hex(), "tracking tag")
+                        equal(core.txn_tag_list(txn), [], "fetch did not adopt local tags")
+                        equal(core.txn_ref_get(txn, b"main").hex(), ids["side"].hex(), "tag fetch preserved local head")
+                        for (kind, identifier), (packed, label) in records.items():
+                            if label not in ("base", "side", "tag-parent", "tag-merge"):
+                                continue
+                            actual = (core.txn_get_datum(txn, identifier) if kind == core.REC_DATUM
+                                      else core.txn_get_object(txn, kind, identifier))
+                            equal(actual.hex(), packed.hex(), "all-parent tag closure readback")
+                    finally:
+                        core.txn_abort(txn)
+                # Pruning releases the receipt only. Subsequent GC must retain
+                # this tag-only history, including both parents and every datum.
+                self.worker("prune_receipt", operation_id="conformance-tag", token=receipt["token"])
+                self.worker("lookup", "not_found", state=str(tag_state), no_payload=True)
+            self.case("client.explicit-tag-sync", tag_sync)
+        else:
+            self.report["checks"].append({"name": "client.explicit-tag-sync", "status": "skipped",
+                                           "detail": "repository adapter did not negotiate typed refs"})
         def listing():
             if self.caps["mode"] == "repository" and "list_heads" not in self.caps["features"]:
                 self.worker("list_heads", "unsupported_profile")
@@ -672,6 +721,7 @@ class Runner:
                     return
                 receipts = self.worker("list_receipts")
                 heads = self.worker("list_heads")
+                refs = self.worker("list_refs")
                 data = b"unreachable black-box GC object"
                 key = "pieces/" + sha256(data).hexdigest()
                 with Wire(self, self.target) as wire:
@@ -679,6 +729,7 @@ class Runner:
                           {"created": True}, "GC candidate staged")
                 report = self.worker("gc_inspect")
                 equal(report["profile"], "dml-cas-gc-v1", "GC report profile")
+                equal(report["tags"], 1, "tag-only root is counted independently")
                 check(report["collectible"] and report["foreign_count"] == 0 and report["foreign_keys"] == []
                       and report["unreachable"]["count"] >= 1 and report["unreachable"]["bytes"] >= len(data)
                       and report["live"]["count"] > 0 and re.fullmatch(r"[0-9a-f]{64}", report["token"]), "GC inventory classification")
@@ -692,6 +743,13 @@ class Runner:
                 equal(result["removed_bytes"], report["unreachable"]["bytes"], "GC removed exact inspected bytes")
                 equal(self.worker("list_receipts"), receipts, "GC preserves exact receipt metadata")
                 equal(self.worker("list_heads"), heads, "GC preserves exact head metadata")
+                equal(self.worker("list_refs"), refs, "GC preserves exact typed ref metadata")
+                tag_local = self.work / "post-gc-tag-local"
+                with repository(tag_local, app.MAP_SIZE, create=True):
+                    pass
+                equal(self.worker("fetch", state=str(self.work / "post-gc-tag-fetch"), root=ids["tag-merge"].hex(),
+                                  local=str(tag_local), expected=None, ref_kind="tag"), ids["tag-merge"].hex(),
+                      "tag-only all-parent closure survives receipt pruning and CAS GC")
                 after = self.worker("gc_inspect")
                 equal(after["unreachable"], {"count": 0, "bytes": 0}, "GC reinspection remainder")
                 equal(after["live"], report["live"], "GC live content preserved")
@@ -724,6 +782,8 @@ class Runner:
             equal(self.worker("delete_head", ref="review", expected=ids["next"].hex(), metadata_only=True),
                   None, "guarded head deletion result")
             self.worker("tip", "not_found", ref="review")
+            if typed:
+                equal(self.worker("tip_tag", ref="review"), ids["tag-merge"].hex(), "head deletion preserves equal-name tag")
             self.worker("delete_head", "not_found", ref="review", expected=ids["next"].hex(), metadata_only=True)
             equal(self.worker("tip", ref="mirror"), ids["base"].hex(), "unrelated head preserved")
             if receipts is not None:
@@ -737,6 +797,39 @@ class Runner:
                     check(header.get("exists") is True, "last deletion removed metadata")
                     metadata = decode(wire.payload(header["size"]))
                     equal(metadata["heads"], {}, "last deletion preserves empty heads object")
+                if {"list_page", "delete_object"} <= set(self.caps["features"]):
+                    check(not (self.work / "retired-source").exists(), "tag-only lifecycle retained source")
+                    report = self.worker("gc_inspect")
+                    equal(report["heads"], 0, "all remote heads were explicitly deleted")
+                    equal(report["tags"], 1, "tag-only publication remains a full retention root")
+                    self.worker("gc_collect", expected=report["token"], quiescent=True)
+                    tag_only = self.work / "tag-only-no-heads-local"
+                    with repository(tag_only, app.MAP_SIZE, create=True) as handle:
+                        import_expected(handle, streams["side"], b"discard", None)
+                        txn = core.txn_begin(handle, core.TXN_WRITE)
+                        try:
+                            core.txn_ref_delete_expected(txn, b"discard", ids["side"])
+                            core.txn_collect_garbage(txn)
+                            core.txn_commit(txn)
+                        finally:
+                            core.txn_abort(txn)
+                    equal(self.worker("fetch", state=str(self.work / "tag-only-no-heads-fetch"), root=ids["tag-merge"].hex(),
+                                      local=str(tag_only), expected=None, ref_kind="tag"), ids["tag-merge"].hex(),
+                          "tag fetch survives source and all local/remote head deletion plus CAS GC")
+                    with repository(tag_only, app.MAP_SIZE) as handle:
+                        txn = core.txn_begin(handle, core.TXN_READ)
+                        try:
+                            equal(core.txn_ref_list(txn), [], "tag-only fetch did not recreate local heads")
+                            equal(core.txn_tag_list(txn), [], "tag-only fetch did not adopt local tags")
+                            equal(core.txn_tracking_tag_get(txn, b"upstream", b"review").hex(), ids["tag-merge"].hex(),
+                                  "tag-only tracking root after GC")
+                            for (kind, identifier), (packed, label) in records.items():
+                                if label in ("base", "side", "tag-parent", "tag-merge"):
+                                    actual = (core.txn_get_datum(txn, identifier) if kind == core.REC_DATUM
+                                              else core.txn_get_object(txn, kind, identifier))
+                                    equal(actual.hex(), packed.hex(), "tag-only all-parent native record after GC")
+                        finally:
+                            core.txn_abort(txn)
             elif "list_heads" in self.caps["features"]:
                 equal(self.worker("list_heads"), {}, "all explicitly deleted heads absent")
             equal(sha256((local / "data.mdb").read_bytes()).hexdigest(), before,
@@ -780,7 +873,8 @@ def seed(source):
                 records[(kind, identifier)] = (packed, label)
                 return identifier
             for label, value, parents in (("base", 1, ()), ("side", 2, ()), ("merge", 3, ("side", "base")),
-                                          ("next", 4, ("merge",)), ("divergent", 5, ())):
+                                          ("next", 4, ("merge",)), ("divergent", 5, ()),
+                                          ("tag-parent", 6, ("base",)), ("tag-merge", 7, ("tag-parent", "side"))):
                 packed = core.datum_encode(core.DATUM_I64, value)
                 datum = core.txn_put_datum(txn, packed)
                 records[(core.REC_DATUM, datum)] = (packed, label)
@@ -851,9 +945,10 @@ def worker(request):
             path.mkdir()
             with remote_adapter.open_adapter(request["backend"], request["target"], args.runtime_options,
                                              args.timeout, args.map_size) as endpoint:
-                caps = endpoint.capabilities()
-                selected = endpoint.select("review", request["root"])
-                intent = {"profile": app.PROFILE, "action": "fetch", "target": {"backend": request["backend"], **request["target"]},
+                ref_kind = request.get("ref_kind", "head")
+                caps = app.check_capabilities(endpoint.capabilities(), ref_kind)
+                selected = (endpoint.select_tag if ref_kind == "tag" else endpoint.select)("review", request["root"])
+                intent = {**app.ref_fields(ref_kind), "action": "fetch", "target": {"backend": request["backend"], **request["target"]},
                           "ref": "review", "expected": request["expected"], **selected,
                           "local_repository": request["local"], "remote_label": "upstream"}
                 app.save_state(path, intent)
@@ -865,6 +960,11 @@ def worker(request):
                                              args.timeout, args.map_size) as endpoint:
                 if operation == "tip":
                     value = endpoint.tip(request["ref"])
+                elif operation == "tip_tag":
+                    app.check_capabilities(endpoint.capabilities(), "tag")
+                    value = endpoint.tip_tag(request["ref"])
+                elif operation == "list_refs":
+                    value = endpoint.list_refs()
                 elif operation == "list_receipts":
                     value = endpoint.list_receipts()
                 elif operation == "inspect_receipt":

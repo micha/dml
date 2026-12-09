@@ -8,7 +8,7 @@ module cas_gc_workflow_rules {
     metadataPreserved: bool, localPreserved: bool, operations: List[str],
     liveCount: int, liveBytes: int, unreachableCount: int, unreachableBytes: int,
     profile: str, token: str, etag: str, collectible: bool, foreignKeys: List[str],
-    foreignCount: int, foreignTruncated: bool, heads: int, receipts: int,
+    foreignCount: int, foreignTruncated: bool, heads: int, tags: int, receipts: int,
     removed: int, removedBytes: int }
   type Observation = { attempts: List[Attempt] }
   pure val labels = List("missing-metadata", "unsupported-filesystem", "unsupported-repository",
@@ -55,7 +55,7 @@ module cas_gc_workflow_rules {
     else if (Set("delete-denied", "partial-sweep").contains(label)) "write_rejected"
     else if (ambiguous.contains(label)) "outcome_unknown" else "ok"
   pure val inspectionKeys = List("collectible", "foreign_count", "foreign_keys", "foreign_keys_truncated",
-    "heads", "live", "metadata_etag", "profile", "receipts", "token", "unreachable")
+    "heads", "live", "metadata_etag", "profile", "receipts", "tags", "token", "unreachable")
   pure def hasOperation(row: Attempt, name: str): bool = row.operations.indices().exists(i => row.operations[i] == name)
   pure def inspection(row: Attempt): bool = {
     val live = row.before.foldl(List(), (out, entry) => if (protected(row.phase).contains(entry.key)) out.append(entry) else out)
@@ -63,7 +63,7 @@ module cas_gc_workflow_rules {
     all { row.resultKeys == inspectionKeys, row.profile == "dml-cas-gc-v1", row.etag != "",
       row.liveCount == live.length(), row.liveBytes == bytes(live),
       row.unreachableCount == garbageRows.length(), row.unreachableBytes == bytes(garbageRows),
-      row.heads == (if (row.phase == "initial") 2 else 1),
+      row.heads == (if (row.phase == "initial") 2 else 1), row.tags == 0,
       row.receipts == (if (Set("initial", "pinned", "updated").contains(row.phase)) 2 else 1),
       row.foreignCount == (if (row.label == "foreign-inspect") 2 else if (row.label == "escaping-inspect") 1 else 0),
       row.foreignKeys == (if (row.label == "foreign-inspect") List("notes.txt", "pieces/ABC") else if (row.label == "escaping-inspect") List("../foreign") else List()),
@@ -106,7 +106,7 @@ module cas_gc_workflow_rules {
     operations: List("capabilities", "get_metadata", "list_page", "get", "get_metadata", "close"),
     liveCount: -1, liveBytes: -1, unreachableCount: -1, unreachableBytes: -1,
     profile: "", token: "", etag: "quoted-etag", collectible: false, foreignKeys: List(),
-    foreignCount: -1, foreignTruncated: false, heads: -1, receipts: -1, removed: 0, removedBytes: 0 }
+    foreignCount: -1, foreignTruncated: false, heads: -1, tags: -1, receipts: -1, removed: 0, removedBytes: 0 }
   pure val controlsPass = all {
     verdict(control) == "pass",
     verdict({...control, removedKeys: List("base:2"), after: List()}) != "pass",

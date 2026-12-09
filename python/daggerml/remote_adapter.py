@@ -127,6 +127,10 @@ class AdapterSession:
         names = {"protocol", "mode", "identity", "limits", "features"}
         if mode == "cas-store":
             names.add("checksum")
+        elif "ref_kinds" in caps:
+            names.add("ref_kinds")
+            require(caps["ref_kinds"] == ["head", "tag"],
+                    "adapter ref kinds", "unsupported_profile")
         _fields(caps, names)
         require(caps["protocol"] == PROTOCOL and mode in ("repository", "cas-store"),
                 "adapter protocol/mode", "unsupported_profile")
@@ -161,7 +165,7 @@ class AdapterSession:
 
     def _reply(self, operation):
         limit = (LIST_JSON_MAX if operation == "list_page" else
-                 HEADS_JSON_MAX if operation in ("list_heads", "list_receipts") else
+                 HEADS_JSON_MAX if operation in ("list_heads", "list_refs", "list_receipts") else
                  BATCH_JSON_MAX if operation in ("has_batch", "head_batch", "inspect_receipt") else JSON_MAX)
         line = self.process.stdout.readline(limit + 2)
         require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
@@ -238,14 +242,23 @@ class SubprocessRepoEndpoint:
 
     def capabilities(self):
         from ._incremental_sync import capabilities
-        return capabilities(self.session.caps["identity"])
+        return capabilities(self.session.caps["identity"], typed_refs="ref_kinds" in self.session.caps)
+
+    def _typed(self):
+        require(self.session.caps.get("ref_kinds") == ["head", "tag"],
+                "adapter typed refs", "unsupported_profile")
+
+    def _intent(self, intent):
+        from ._incremental_sync import validate_intent
+        validate_intent(intent)
+        if intent.get("ref_kind") == "tag":
+            self._typed()
 
     def set_scope(self, digest):
         checked_digest(digest)
 
     def preflight(self, intent):
-        from ._incremental_sync import validate_intent
-        validate_intent(intent)
+        self._intent(intent)
 
     def inventory(self, digest):
         with self.session.guard():
@@ -280,8 +293,16 @@ class SubprocessRepoEndpoint:
                                      kind=kind, digest=digest, size=size)["size"]
 
     def select(self, ref, root):
+        return self._select("select", ref, root)
+
+    def select_tag(self, ref, root):
+        self._typed()
+        return self._select("select_tag", ref, root)
+
+    def _select(self, operation, ref, root):
+        checked_id(root)
         with self.session.guard():
-            result = self.session.request("select", ref=checked_name(ref), root=root)
+            result = self.session.request(operation, ref=checked_name(ref), root=root)
             _fields(result, {"root", "manifest_sha256", "stream_sha256"})
             require(result["root"] == root, "adapter selection", "protocol_error")
             checked_id(result["root"])
@@ -290,8 +311,15 @@ class SubprocessRepoEndpoint:
             return result
 
     def tip(self, ref):
+        return self._tip("tip", ref)
+
+    def tip_tag(self, ref):
+        self._typed()
+        return self._tip("tip_tag", ref)
+
+    def _tip(self, operation, ref):
         with self.session.guard():
-            result = self.session.request("tip", ref=checked_name(ref))
+            result = self.session.request(operation, ref=checked_name(ref))
             checked_id(result)
             return result
 
@@ -304,6 +332,18 @@ class SubprocessRepoEndpoint:
                 checked_name(name)
                 checked_id(tip)
             return dict(sorted(result.items()))
+
+    def list_refs(self):
+        self._typed()
+        with self.session.guard():
+            result = self.session.request("list_refs")
+            _fields(result, {"heads", "tags"})
+            for group in result.values():
+                require(isinstance(group, dict), "adapter typed listing", "protocol_error")
+                for name, tip in group.items():
+                    checked_name(name)
+                    checked_id(tip)
+            return {kind: dict(sorted(group.items())) for kind, group in result.items()}
 
     def delete_head(self, ref, expected):
         checked_name(ref)
@@ -336,6 +376,7 @@ class SubprocessRepoEndpoint:
                     "adapter receipt prune", "protocol_error")
 
     def _publication(self, operation, intent):
+        self._intent(intent)
         with self.session.guard():
             result = self.session.request(operation, intent=intent)
             require(result == intent["root"], "adapter publication root", "protocol_error")

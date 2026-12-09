@@ -9,11 +9,12 @@ from tempfile import TemporaryDirectory
 
 from daggerml import core
 from ._sync_files import (FRAME, Files, SyncError, checked_digest, checked_id,
-                         copy_bytes, decoded, encoded, file_hash, repository, require)
-from ._incremental_files import PROFILE, Manifest
+                         decoded, encoded, repository, require)
+from ._incremental_files import Manifest
 from ._incremental_sync import capabilities, native_capability, validate_intent, validate_target
 
 METADATA_MAX = 1 << 20
+METADATA_PROFILE = "dml-cas-typed-refs-v1"
 GC_PROFILE = "dml-cas-gc-v1"
 GC_LIST_MAX = 128
 GC_FOREIGN_MAX = 128
@@ -29,6 +30,7 @@ class ObjectStoreEndpoint:
         self.manifest_cache = (manifest_cache if isinstance(manifest_cache, Files) else
                                Files(manifest_cache) if manifest_cache is not None else None)
         self.scope = None
+        self._publication = None
 
     def set_scope(self, stream_hash):
         self.scope = checked_digest(stream_hash)
@@ -42,32 +44,36 @@ class ObjectStoreEndpoint:
         # 64-KiB streaming reads, including native scratch validation.
         etag, data = self.store.get_metadata()
         if data is None:
-            return None, {"profile": PROFILE, "inventory_scope": "typed-sha256", "version": 1,
-                          "heads": {}, "receipts": {}}
+            return None, {"profile": METADATA_PROFILE, "inventory_scope": "typed-sha256", "version": 2,
+                          "heads": {}, "tags": {}, "receipts": {}}
         require(isinstance(etag, str) and 2 <= len(etag) <= 256 and etag[0] == etag[-1] == '"'
                 and all(0x21 <= ord(ch) <= 0x7e and ch != '"' for ch in etag[1:-1]), "metadata ETag")
         require(isinstance(data, bytes) and len(data) <= METADATA_MAX, "metadata size", "invalid_bounds")
         state = decoded(data)
-        require(isinstance(state, dict) and state.keys() == {"profile", "inventory_scope", "version", "heads", "receipts"}
-                and state["profile"] == PROFILE and state["inventory_scope"] == "typed-sha256"
-                and type(state["version"]) is int and state["version"] == 1,
+        require(isinstance(state, dict) and state.keys() == {"profile", "inventory_scope", "version", "heads", "tags", "receipts"}
+                and state["profile"] == METADATA_PROFILE and state["inventory_scope"] == "typed-sha256"
+                and type(state["version"]) is int and state["version"] == 2,
                 "S3 metadata profile", "unsupported_profile")
-        require(isinstance(state["heads"], dict) and isinstance(state["receipts"], dict), "S3 metadata")
+        require(all(isinstance(state[key], dict) for key in ("heads", "tags", "receipts")), "S3 metadata")
         from ._sync_files import checked_name
-        for name, pointer in state["heads"].items():
-            checked_name(name)
-            self._pointer(pointer)
+        for namespace, ref_kind in (("heads", "head"), ("tags", "tag")):
+            for name, pointer in state[namespace].items():
+                checked_name(name)
+                self._pointer(pointer, ref_kind)
         for operation_id, intent in state["receipts"].items():
-            checked_name(operation_id)
-            validate_intent(intent)
+            try:
+                checked_name(operation_id)
+                validate_intent(intent)
+            except SyncError as error:
+                raise SyncError("integrity_error", "S3 stored receipt metadata") from error
             require(intent["action"] == "push" and intent["operation_id"] == operation_id
                     and intent["target"] == self.target, "S3 receipt metadata")
         return etag, state
 
     @staticmethod
-    def _pointer(value):
-        require(isinstance(value, dict) and value.keys() == {"root", "manifest_sha256", "stream_sha256"},
-                "S3 head pointer")
+    def _pointer(value, ref_kind):
+        require(isinstance(value, dict) and value.keys() == {"ref_kind", "root", "manifest_sha256", "stream_sha256"}
+                and value["ref_kind"] == ref_kind, "S3 typed ref pointer")
         checked_id(value["root"])
         checked_digest(value["manifest_sha256"])
         checked_digest(value["stream_sha256"])
@@ -76,7 +82,12 @@ class ObjectStoreEndpoint:
     def capabilities(self):
         native_capability()
         self._snapshot()  # Legacy or unsupported profiles fail before staging.
-        return capabilities(self.store.identity)
+        return capabilities(self.store.identity, typed_refs=True)
+
+    @staticmethod
+    def _roots(state):
+        from itertools import chain
+        return chain(state["heads"].values(), state["tags"].values(), state["receipts"].values())
 
     def _manifest(self, pointer, files):
         from ._incremental_sync import _manifest_from_remote
@@ -93,19 +104,21 @@ class ObjectStoreEndpoint:
         return manifest
 
     def preflight(self, intent):
+        self._publication = None
         try:
-            return self._preflight(intent)
+            etag, state = self._preflight(intent)
+            self._publication = (encoded(intent), etag, state)
         except sqlite3.Error as error:
             raise SyncError("storage_error", "S3 inventory index") from error
 
     def _preflight(self, intent):
         # Global keys MUST NOT let staging repair ANY published history,
-        # including another head or a retained historical receipt's manifest.
-        # Explicit pruning releases that receipt's pin, never a live head's.
+        # including another head/tag or any retained historical receipt.
+        # Explicit pruning releases that receipt's pin, never a live ref's.
         # Check all remaining pointers BEFORE any PUT, independently of cache.
         validate_intent(intent)
         require(intent["target"] == self.target and intent["action"] == "push", "S3 intent target", "invalid_argument")
-        _, state = self._snapshot()
+        etag, state = self._snapshot()
         self._guard(state, intent)
         with TemporaryDirectory(prefix="dml-incremental-preflight-") as tmp:
             files = self.cache if self.cache is not None else Files(Path(tmp) / "data")
@@ -115,15 +128,14 @@ class ObjectStoreEndpoint:
                 index.execute("PRAGMA cache_size=-1024")
                 index.execute("PRAGMA temp_store=FILE")
                 index.execute("PRAGMA journal_mode=OFF")
-                index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT)")
+                index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT, ref_kind TEXT)")
                 index.execute("CREATE TABLE pieces (digest TEXT PRIMARY KEY, size INTEGER, kind INTEGER, id BLOB)")
-                from itertools import chain
-                for pointer in chain(state["heads"].values(), state["receipts"].values()):
+                for pointer in self._roots(state):
                     digest = pointer["manifest_sha256"]
-                    row = (digest, pointer["root"], pointer["stream_sha256"])
-                    added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?, ?, ?)", row).rowcount
+                    row = (digest, pointer["root"], pointer["stream_sha256"], pointer.get("ref_kind", "head"))
+                    added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?, ?, ?, ?)", row).rowcount
                     if not added:
-                        require(index.execute("SELECT root, stream FROM manifests WHERE digest=?", (digest,)).fetchone() == row[1:],
+                        require(index.execute("SELECT root, stream, ref_kind FROM manifests WHERE digest=?", (digest,)).fetchone() == row[1:],
                                 "S3 published manifest identity")
                         continue
                     manifest = self._manifest(pointer, files)
@@ -143,6 +155,7 @@ class ObjectStoreEndpoint:
                 with closing(index.execute("SELECT digest, size FROM pieces")) as rows:
                     for group in batches(rows, self.batch_max):
                         require(all(self.has_batch("pieces", group)), "missing published piece")
+        return etag, state
 
     def _gc_stable(self, etag, state):
         current_etag, current = self._snapshot()
@@ -163,7 +176,7 @@ class ObjectStoreEndpoint:
                     index.execute("PRAGMA journal_mode=OFF")
                     index.execute("CREATE TABLE objects (key TEXT PRIMARY KEY, size INTEGER, kind TEXT, live INTEGER DEFAULT 0)")
                     index.execute("CREATE TABLE continuations (token TEXT PRIMARY KEY)")
-                    index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT)")
+                    index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT, ref_kind TEXT)")
                     index.execute("CREATE TABLE pieces (digest TEXT PRIMARY KEY, size INTEGER, kind INTEGER, id BLOB)")
                     token = hashlib.sha256(encoded({"profile": GC_PROFILE, "target": self.target,
                                                    "metadata_etag": etag, "metadata": state}))
@@ -207,14 +220,13 @@ class ObjectStoreEndpoint:
                     # live remote data. Manifests and the dedup index are on disk;
                     # distinct pieces are GET/hash checked in 64-KiB blocks.
                     files = Files(Path(tmp) / "data")
-                    from itertools import chain
                     from ._incremental_sync import _manifest_from_remote
-                    for pointer in chain(state["heads"].values(), state["receipts"].values()):
+                    for pointer in self._roots(state):
                         digest = pointer["manifest_sha256"]
-                        identity = (pointer["root"], pointer["stream_sha256"])
-                        added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?,?,?)", (digest, *identity)).rowcount
+                        identity = (pointer["root"], pointer["stream_sha256"], pointer.get("ref_kind", "head"))
+                        added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?,?,?,?)", (digest, *identity)).rowcount
                         if not added:
-                            require(index.execute("SELECT root,stream FROM manifests WHERE digest=?", (digest,)).fetchone() == identity,
+                            require(index.execute("SELECT root,stream,ref_kind FROM manifests WHERE digest=?", (digest,)).fetchone() == identity,
                                     "GC published manifest identity")
                             continue
                         manifest = _manifest_from_remote(self, digest, files)
@@ -267,7 +279,8 @@ class ObjectStoreEndpoint:
                     foreign_count = index.execute("SELECT count(*) FROM objects WHERE kind='foreign'").fetchone()[0]
                     foreign = [row[0] for row in index.execute("SELECT key FROM objects WHERE kind='foreign' ORDER BY key LIMIT ?", (GC_FOREIGN_MAX,))]
                     report = {"profile": GC_PROFILE, "metadata_etag": etag,
-                              "heads": len(state["heads"]), "receipts": len(state["receipts"]),
+                              "heads": len(state["heads"]), "tags": len(state["tags"]),
+                              "receipts": len(state["receipts"]),
                               "live": summary(1), "unreachable": summary(0),
                               "foreign_count": foreign_count, "foreign_keys": foreign,
                               "foreign_keys_truncated": foreign_count > GC_FOREIGN_MAX,
@@ -405,16 +418,27 @@ class ObjectStoreEndpoint:
         raise SyncError("conflict", "receipt metadata pruning")
 
     def tip(self, ref):
+        return self._tip(ref, "heads")
+
+    def tip_tag(self, ref):
+        return self._tip(ref, "tags")
+
+    def _tip(self, ref, namespace):
         from ._sync_files import checked_name
         checked_name(ref)
         _, state = self._snapshot()
-        pointer = state["heads"].get(ref)
+        pointer = state[namespace].get(ref)
         require(pointer is not None, "S3 source", "not_found")
         return pointer["root"]
 
     def list_heads(self):
         _, state = self._snapshot()
         return {name: pointer["root"] for name, pointer in sorted(state["heads"].items())}
+
+    def list_refs(self):
+        _, state = self._snapshot()
+        return {kind: {name: pointer["root"] for name, pointer in sorted(state[kind].items())}
+                for kind in ("heads", "tags")}
 
     def delete_head(self, ref, expected):
         from ._sync_files import checked_name
@@ -439,19 +463,28 @@ class ObjectStoreEndpoint:
         raise SyncError("conflict", "head metadata deletion")
 
     def select(self, ref, root):
+        return self._select(ref, root, "heads")
+
+    def select_tag(self, ref, root):
+        return self._select(ref, root, "tags")
+
+    def _select(self, ref, root, namespace):
         checked_id(root)
         from ._sync_files import checked_name
         checked_name(ref)
         _, state = self._snapshot()
-        pointer = state["heads"].get(ref)
+        pointer = state[namespace].get(ref)
         require(pointer is not None, "S3 source", "not_found")
         require(pointer["root"] == root, "source", "invalid_state")
-        return dict(pointer)  # Immutable manifest/pieces survive subsequent head motion.
+        # Selection fields compose with ref_fields; never inject a tag kind into
+        # a legacy head intent or let the selected pointer choose the namespace.
+        return {key: pointer[key] for key in ("root", "manifest_sha256", "stream_sha256")}
 
     @staticmethod
     def _guard(state, intent):
-        old = state["heads"].get(intent["ref"])
-        require((old["root"] if old else None) == intent["expected"], "S3 head guard", "invalid_state")
+        namespace = "tags" if intent.get("ref_kind") == "tag" else "heads"
+        old = state[namespace].get(intent["ref"])
+        require((old["root"] if old else None) == intent["expected"], "S3 typed ref guard", "invalid_state")
         return old
 
     def _load(self, pointer, files, work, label):
@@ -465,10 +498,17 @@ class ObjectStoreEndpoint:
     def publish(self, intent):
         validate_intent(intent)
         require(intent["target"] == self.target and intent["action"] == "push", "S3 intent target", "invalid_argument")
-        etag, state = self._snapshot()
-        receipt = self._receipt(state, intent)
-        if receipt is not None:
-            return receipt
+        if self._publication is None or self._publication[0] != encoded(intent):
+            _, current = self._snapshot()
+            receipt = self._receipt(current, intent)
+            if receipt is not None:
+                return receipt
+            self.preflight(intent)
+        _, etag, state = self._publication
+        self._publication = None
+        # Never adopt a later metadata snapshot after uploads: it may contain a
+        # root/receipt that this publication has not preflighted. The original
+        # ETag either atomically preserves the validated snapshot or loses CAS.
         old = self._guard(state, intent)
         with TemporaryDirectory(prefix="dml-full-s3-") as tmp:
             files = self.cache if self.cache is not None else Files(Path(tmp) / "data")
@@ -499,11 +539,18 @@ class ObjectStoreEndpoint:
                         if error.args[0] in ("map_full", "out_of_memory", "storage_error"):
                             raise
                         raise SyncError("integrity_error", "S3 old committed closure") from error
-                root = core.repo_import_file_expected(repo, path, Path(tmp) / "new-index", name,
-                                                     checked_id(intent["expected"], absent=True))
+                if intent.get("ref_kind") == "tag":
+                    root = core.repo_import_incremental_file_tag_receipt(
+                        repo, path, Path(tmp) / "new-index", name, intent["operation_id"].encode("ascii"))
+                else:
+                    root = core.repo_import_file_expected(repo, path, Path(tmp) / "new-index", name,
+                                                         checked_id(intent["expected"], absent=True))
                 require(root.hex() == intent["root"], "S3 native root")
         if intent["root"] != intent["expected"]:
-            state["heads"][intent["ref"]] = {key: intent[key] for key in ("root", "manifest_sha256", "stream_sha256")}
+            ref_kind = intent.get("ref_kind", "head")
+            namespace = "tags" if ref_kind == "tag" else "heads"
+            state[namespace][intent["ref"]] = {"ref_kind": ref_kind,
+                **{key: intent[key] for key in ("root", "manifest_sha256", "stream_sha256")}}
         state["receipts"][intent["operation_id"]] = intent
         data = encoded(state)
         require(len(data) <= METADATA_MAX, "S3 metadata capacity", "invalid_bounds")

@@ -41,6 +41,8 @@ def inspection(operation_id, value):
         require(intent["action"] == "push" and intent["operation_id"] == operation_id
                 and encoded(intent) == value, "CAS receipt identity", "invalid_argument")
         fields = {key: intent[key] for key in ("ref", "expected", "root", "stream_sha256")}
+        if intent.get("ref_kind") == "tag":
+            fields["ref_kind"] = "tag"
     return {"operation_id": operation_id, "token": value.hex(), **fields}
 
 

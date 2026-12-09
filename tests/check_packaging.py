@@ -223,6 +223,14 @@ def installed_checks(checks, args, wheels):
         require(path.is_file(), f"missing compiled helper {name}: {path}")
     quint = [args.quint]
     extra = ["--quint-script", args.quint_script] if args.quint_script else []
+    checks.run("installed-cas-tags-workflow", [core_python, "-EB", ROOT / "tests/run_cas_tags.py",
+               *quint, ROOT / "spec/cas_tags_rules.qnt", *extra])
+    checks.run("installed-adapter-tags-smoke", [core_python, "-EB", ROOT / "tests/adapter_tags_smoke.py",
+               "--testnative-exe", helper["dml-remote-testnative"], "--testcas-exe", helper["dml-remote-testcas"]])
+    checks.run("installed-adapter-tags-workflow", [core_python, "-EB", ROOT / "tests/run_adapter_tags.py",
+               *quint, ROOT / "spec/adapter_tags_workflow_rules.qnt",
+               "--testnative-exe", helper["dml-remote-testnative"], "--testcas-exe", helper["dml-remote-testcas"],
+               "--evidence", checks.logs / "adapter-tags-observations.json", *extra])
     checks.run("installed-public-binding", [core_python, "-EB", ROOT / "tests/run_histories.py",
                *quint, "daggerml.core", helper["lmdb_inventory"],
                ROOT / "spec/python_binding_histories.qnt", ROOT / "spec/python_binding_rules.qnt",
@@ -282,7 +290,7 @@ def installed_checks(checks, args, wheels):
     finally:
         if evidence.exists():
             shutil.copytree(evidence, checks.logs / "s3-evidence", dirs_exist_ok=True)
-    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=28)
+    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=29)
               for label in ("two-target", "single-target")}
     return {"s3_loopback": counts}
 

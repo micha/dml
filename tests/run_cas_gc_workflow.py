@@ -134,7 +134,8 @@ def workflow(work, args):
                "etag": result.get("metadata_etag", "").encode("utf-8").hex(), "collectible": result.get("collectible", False),
                "foreignKeys": result.get("foreign_keys", []), "foreignCount": result.get("foreign_count", -1),
                "foreignTruncated": result.get("foreign_keys_truncated", False),
-               "heads": result.get("heads", -1), "receipts": result.get("receipts", -1),
+               "heads": result.get("heads", -1), "tags": result.get("tags", -1),
+               "receipts": result.get("receipts", -1),
                "removed": result.get("removed", -1), "removedBytes": result.get("removed_bytes", -1)}
         rows.append(row)
         return output
@@ -207,7 +208,8 @@ def workflow(work, args):
         path.write_bytes(damaged)
         aliases["manifests/" + digest] = "invalid:manifest"
         state = json.loads(original_metadata)
-        state["heads"]["retired"] = {"root": header[2].decode(), "stream_sha256": header[6].decode(), "manifest_sha256": digest}
+        state["heads"]["retired"] = {"ref_kind": "head", "root": header[2].decode(),
+                                     "stream_sha256": header[6].decode(), "manifest_sha256": digest}
         metadata.write_bytes(encoded(state))
         collect(token, label="digest-valid-" + scenario)
         metadata.write_bytes(original_metadata)
