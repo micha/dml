@@ -200,6 +200,7 @@ def main():
                                   "wire_children": children, "staging_cleanup": report["staging_cleanup"]}, sort_keys=True))
             print(json.dumps({"fault": fault, "watchdog": child.audit,
                               "synthetic_completed_case_delay_seconds": 1.25 if fault == "delete-head-lost-reply" else 0,
+                              "case_total_elapsed_seconds": sum(row["elapsed_seconds"] for row in report["checks"]),
                               "wire_children": len(report["wire_children"]),
                               "wire_max_elapsed_seconds": max(row["elapsed_seconds"] for row in report["wire_children"]),
                               "wire_max_cleanup_seconds": max(row["cleanup_seconds"] for row in report["wire_children"]),
