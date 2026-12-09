@@ -1086,9 +1086,9 @@ first: [Python sync](spec/python.md#guarded-synchronization-porcelain),
 
 ### Finite design and independent substantive review
 
-Both reviewers independently ran pinned Quint **0.33.1** TLC before production
-changes. The boundary-combination model passed **6,913 generated / 49 distinct,
- depth 2, empty queue**, with all eight genuine invariant-violation controls.
+Before initial production changes, both reviewers independently ran the boundary-
+combination model with pinned Quint **0.33.1** TLC: **6,913 generated / 49 distinct,
+depth 2, empty queue**, with all eight genuine invariant-violation controls.
 Its whole-trace macro abstraction enumerates independent boundary snapshots and
 outcomes; it alone does not establish sequential ordering. At the lead's explicit
 review request, the pair added and independently checked the sequential lifecycle
@@ -1156,10 +1156,10 @@ maximum-size, unbounded concurrency or power-loss guarantee follows. Spike 3
 
 ### Fresh final evidence and delivery
 
-The corrected final source freeze covers **437 files**, excluding only this
-informative cumulative progress document. The path-sorted canonical JSON per-file
-SHA-256 manifest digest is
-`26319850d8ad08739d077677bd87e3a7fb9b5951e4a16432b260be5b7cde8ad7`.
+The corrected final ASCII-status source freeze covers **437 files**, excluding
+only this informative cumulative progress document. The path-sorted canonical JSON
+per-file SHA-256 manifest digest is
+`68df01e75a84ad845cdfe5ed353b4bca75d78aef657caa300c4c94a1016174a1`.
 Both reviewers independently verified every byte and the exact set before/after
 validation. Packaging generated exactly six owned adapter `.egg-info` files; those
 build outputs were removed and the complete 437-file source set matched again.
@@ -1179,8 +1179,8 @@ logs/manifests and reran focused/installed consumers:
   cases and earlier native integrity/retention/GC/schema checks.
 - Fresh pip-enabled CPython **3.13** under `nix develop .#quint` ran
   `python -B tests/check_packaging.py --build-dir
-  build/spike2-m6-corrected-packaging-check --log-dir
-  build/spike2-m6-corrected-packaging-logs`: both wheel audits and isolated
+  build/spike2-m6-ascii-packaging-check --log-dir
+  build/spike2-m6-ascii-packaging-logs`: both wheel audits and isolated
   core-only/adapter-only consumers passed, including **141 cases, ten smokes**
   (nine preserved plus the new full acceptance), new **58** workflows,
   **30 binding histories** and previous CLI/maintenance/staging/receipts/head-delete/
@@ -1225,7 +1225,7 @@ logs/manifests and reran focused/installed consumers:
   control, assertion or guard relaxation. Linux stub results are not Windows OS
   evidence.
 
-### Attributable validation failure and corrected fresh gates
+### Attributable validation failures and corrected fresh gates
 
 The first frozen identity (437 files, manifest
 `4c300eec2848c6c5c386d9acec725f60357754557f9b4c4c18a4635f173b9c6b`)
@@ -1238,10 +1238,34 @@ checked the correction: retain all M5 offline CRUD/options/no-endpoint checks,
 remove only `fetch` from absent snapshot attributes and assert its explicit method
 is callable without invoking it. No runtime/model/timeout changed. A grep audit
 found only intentionally network-free offline tracking handles still asserting
-absence. The new manifest differs in **that smoke file only**. Both complete
-serial gates were then rerun fresh as reported above, not replaced by the old
-93-suite result. Both runtime wheels are byte-identical because the fix changes
-only a noninstalled test.
+absence. The second manifest
+`26319850d8ad08739d077677bd87e3a7fb9b5951e4a16432b260be5b7cde8ad7`
+differs in **that smoke file only**. Both complete serial gates then passed fresh;
+they were not replaced by the old 93-suite result.
+
+That second identity was published as PR 106 candidate
+`f2b454037df895c6fc59ec6a4b02b28496350324`, tree
+`346ae0aa26ff8e3675ddceb8ed3c69778dc9df5c`. Hosted run **48233301381,
+attempt 1** completed with **nine green / one failed**, never all ten green.
+Both Windows core slices and aggregate passed their exact 92-suite union, but
+Windows packaging failed while forwarding the new full acceptance smoke's status.
+The child had actually passed **all 41 checks**, returned zero and produced no
+stderr: its CP1252 stdout encoded the en dash in `M1–M6` as byte `0x96`.
+The existing packaging supervisor decoded UTF-8 with replacement, then its CP1252
+stdout could not encode `U+FFFD`, raising `UnicodeEncodeError`.
+Both independently inspected the actual attempt-scoped child artifact and
+reproduced that exact output pipeline. The sole further source fix replaces the
+**status-line en dash with ASCII `M1-M6`**. No assertion, runtime, model, guard,
+encoding supervisor, deadline or budget changed. Both independently ran the actual
+41-check child under CP1252 and the identical parent output pipeline: genuine old
+control failed, corrected child/pipeline passed. The final 437-file manifest above
+differs from the published second identity in **that status file only**.
+
+Both complete gates were then run **fresh and serially again** on this final
+ASCII identity, as reported above, followed by both independent actual-wheel
+installed/real-backend consumers. Historical local/hosted passes are not
+substituted for the final gates or new exact-head hosted delivery. All runtime
+wheels remain byte-identical because both corrections affect noninstalled tests.
 
 Core wheel SHA-256:
 `3eb7ed9a3511e96558eb7a11500733fa64866bb428c173dd6d0791e2751002a5`;
@@ -1255,13 +1279,25 @@ execution; initial workflow observation omitted successful fetch's operation ID.
 Each was corrected and independently checked. The copied-owned-state bug had a
 genuine before/fix regression, not a hidden retry. No safeguard was bypassed.
 
-Temporary evidence includes `/tmp/dml-m6-corrected-final-quint.log`,
-`/tmp/dml-m6-corrected-final-packaging.log`, the preserved initial failed packaging
-log, `/tmp/dml-m6-{liaison,peer}-final-installed.log`, corresponding
-`final-*-backends` logs/reports, model/control logs, installed-C/Valgrind logs,
-`build/core-check-quint/meson-logs/` and
-`build/spike2-m6-corrected-packaging-logs/`. These are disposable; this record and
-hosted delivery preserve summaries, not temp paths.
+Temporary final evidence includes `/tmp/dml-m6-ascii-final-quint.log`,
+`/tmp/dml-m6-ascii-final-packaging.log`,
+`/tmp/dml-m6-{liaison,peer}-ascii-final-installed.log`, corresponding final public
+backend logs/reports, both CP1252 controls, model/control and installed-C/Valgrind
+logs, `build/core-check-quint/meson-logs/` and
+`build/spike2-m6-ascii-packaging-logs/`. Initial/second gate logs, failed Windows
+packaging artifact/output and the second source manifest are preserved separately.
+These are disposable; this record and hosted delivery preserve summaries, not
+reliance on temp paths.
+
+A user pause followed the final fresh serial gates. Direct continuations reached
+both teammate sessions before the controlling assigner confirmed the coordinated
+team resume; only read-only reconciliation and fresh outside-checkout installed
+consumers ran in that interval. No source edit, commit, push, new CI run or merge
+occurred during it, and nothing was undone. A renewed coordination hold was
+honored. The controlling user then explicitly selected **Resume milestone 6**,
+authorizing final validation, the Windows fix push and merge only after all checks
+pass. Delivery resumed under that confirmation. Paused or incomplete work is not
+claimed as delivery.
 
 The PR delivery record owns exact-head ten-check hosted outcomes, both Windows
 artifacts' exact disjoint inventory union and supported guarded **rebase merge**

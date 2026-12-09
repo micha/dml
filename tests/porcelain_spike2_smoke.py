@@ -135,7 +135,7 @@ def main():
                 check(len(remote.refs.heads["main"].parents) == 2)
             check(dml.SyncOperation.load(operation.state_path).lookup() == merged.id)
             check(source.refs.tags.pop("same").tag_name == "same" and alias.tag_name == "same")
-    print(f"Full Spike 2 M1–M6 acceptance: {checks} checks passed")
+    print(f"Full Spike 2 M1-M6 acceptance: {checks} checks passed")
 
 
 if __name__ == "__main__":
