@@ -14,7 +14,7 @@ from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_c
 
 MODES = (
     "filesystem", "ssh", "s3", "plugin", "duplicate", "nested_duplicate", "nonobject", "unknown",
-    "runtime", "credential", "nested_credential", "oversize", "backend", "nonfinite", "relative",
+    "runtime", "credential", "nested_credential", "piece_budget", "nested_piece_budget", "oversize", "backend", "nonfinite", "relative",
     "nul", "surrogate", "tracking_argument", "tracking_duplicate", "noncanonical",
     "remove_active", "remove_partial", "remove_stale", "remove_mismatch", "fetch_race",
     "retarget_partial", "retarget_mismatch", "retarget", "remove", "exports", "gc",
@@ -81,6 +81,8 @@ def observe(mode, directory):
             "runtime": {"host": "one", "ssh_config": "/tmp/config"},
             "credential": {"host": "one", "credentials": "secret"},
             "nested_credential": {"nested": {"credentials": "secret"}},
+            "piece_budget": {"piece_budget": 1},
+            "nested_piece_budget": {"nested": [{"PiEcE_BuDgEt": 1}]},
             "oversize": {"x": "a" * 4096}, "nonfinite": b'{"x":NaN}',
             "relative": {"repository": "relative"},
             "nul": b'{"repository":' + fs_json[:-1] + b'\\u0000b"}',
@@ -96,7 +98,7 @@ def observe(mode, directory):
             backend = b"bad/backend"
         elif mode in invalid:
             target = invalid[mode]
-            if mode in ("nested_duplicate", "nested_credential", "oversize", "nonfinite"):
+            if mode in ("nested_duplicate", "nested_credential", "piece_budget", "nested_piece_budget", "oversize", "nonfinite"):
                 backend = b"custom"
             elif mode in ("relative", "nul", "surrogate"):
                 backend = b"filesystem"

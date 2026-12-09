@@ -20,7 +20,9 @@ trusted code, not a sandbox. `daggerml` has no third-party runtime dependencies.
 A target is a bounded canonical JSON object. Backend is a separate selector;
 reserved runtime/credential fields are rejected recursively by the
 [remote helper](python.md). Built-in filesystem/SSH/S3 target schemas are checked
-offline; other schemas are checked by the adapter handshake. Credentials and
+offline; other schemas are checked by the adapter handshake. Python
+[descriptor construction and lazy ref selection](python.md#typed-remote-definitions-and-lazy-selectors)
+never perform that handshake or discover an executable. Credentials and
 runtime options MUST NOT be saved in remote definitions, intent seals or binding
 files. Runtime options MAY vary between explicitly resumed sessions; they MUST
 NOT change endpoint identity. Arbitrary plugin-specific secret field names

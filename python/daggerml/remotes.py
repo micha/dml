@@ -21,7 +21,7 @@ _NAME = re.compile(rb"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 # from arbitrary JSON; adapters validate their target schema during negotiation.
 _EXTERNAL = frozenset({
     "backend", "runtime_options", "credentials", "credential", "ssh_config", "timeout",
-    "manifest_cache", "cache_directory", "cache_dir", "profile", "aws_profile",
+    "manifest_cache", "piece_budget", "cache_directory", "cache_dir", "profile", "aws_profile",
     "access_key", "access_key_id", "secret_key", "secret_access_key", "session_token",
     "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "password",
     "private_key", "tls", "tls_verify", "tls_ca", "endpoint_url",
@@ -123,19 +123,34 @@ def add_remote(repo, name, backend, target):
         core.txn_remote_create(txn, name, backend, data)
 
 
+def _read_definition(txn, name):
+    """Read validated canonical bytes inside the caller's existing transaction."""
+    backend, data = core.txn_remote_get(txn, name)
+    _decoded(backend, data)
+    return backend, data
+
+
+def _list_definitions(txn):
+    """Copy and validate definitions without opening or ending a transaction."""
+    rows = core.txn_remote_list(txn)
+    for _, backend, data in rows:
+        _decoded(backend, data)
+    return rows
+
+
 def get_remote(repo, name):
     """Return (backend bytes, target dict); no endpoint is contacted."""
     _name(name)
     with _transaction(repo, core.TXN_READ) as txn:
-        backend, data = core.txn_remote_get(txn, name)
-    return backend, _decoded(backend, data)
+        backend, data = _read_definition(txn, name)
+    return backend, json.loads(data)
 
 
 def list_remotes(repo):
     """Return copied (name bytes, backend bytes, target dict) rows in key order."""
     with _transaction(repo, core.TXN_READ) as txn:
-        rows = core.txn_remote_list(txn)
-    return [(name, backend, _decoded(backend, data)) for name, backend, data in rows]
+        rows = _list_definitions(txn)
+    return [(name, backend, json.loads(data)) for name, backend, data in rows]
 
 
 def _tracking_pairs(expected_tracking):
@@ -157,6 +172,26 @@ def _tracking_pairs(expected_tracking):
     return rows
 
 
+def _replace_in_transaction(txn, name, expected_backend, expected_data,
+                            replacement, heads=(), tags=()):
+    """Apply already-validated canonical bytes/pairs in the caller's writer.
+
+    Native failures poison that writer. The caller owns commit/abort; this seam
+    never opens a nested transaction, refreshes expected bytes, or prunes a row
+    not explicitly listed by kind and ID.
+    """
+    for tracking_name, tip in heads:
+        core.txn_tracking_ref_delete_expected(txn, name, tracking_name, tip)
+    for tracking_name, tip in tags:
+        core.txn_tracking_tag_delete_expected(txn, name, tracking_name, tip)
+    # Any remaining row, including a malformed/dangling or newly fetched one,
+    # blocks the exact-prefix native guard and rolls back every earlier prune.
+    core.txn_remote_delete_expected(txn, name, expected_backend, expected_data)
+    if replacement is not None:
+        backend, data = replacement
+        core.txn_remote_create(txn, name, backend, data)
+
+
 def _replace(repo, name, expected_backend, expected_target, replacement,
              expected_tracking, expected_tracking_tags):
     _name(name)
@@ -164,16 +199,8 @@ def _replace(repo, name, expected_backend, expected_target, replacement,
     heads = _tracking_pairs(expected_tracking)
     tags = _tracking_pairs(expected_tracking_tags)
     with _transaction(repo, core.TXN_WRITE) as txn:
-        for tracking_name, tip in heads:
-            core.txn_tracking_ref_delete_expected(txn, name, tracking_name, tip)
-        for tracking_name, tip in tags:
-            core.txn_tracking_tag_delete_expected(txn, name, tracking_name, tip)
-        # The native guard rejects any remaining namespace row, including rows
-        # fetched after inspection, dangling tips, and malformed keys/values.
-        core.txn_remote_delete_expected(txn, name, expected_backend, previous)
-        if replacement is not None:
-            backend, data = replacement
-            core.txn_remote_create(txn, name, backend, data)
+        _replace_in_transaction(txn, name, expected_backend, previous,
+                                replacement, heads, tags)
 
 
 def remove_remote(repo, name, expected_backend, expected_target, *,

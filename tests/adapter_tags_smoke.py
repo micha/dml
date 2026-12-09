@@ -27,7 +27,7 @@ def main():
             assert final["remote"]["heads"] == ["release=base"] and final["remote"]["tags"] == ["release=merge"]
             assert final["local"]["objects"] == final["local"]["reachable"] == 15
             count += len(rows)
-    print(f"M4-only executable native/CAS tag smoke passed ({count} attempts); M5/M6 remain deferred")
+    print(f"M4-only executable native/CAS tag smoke passed ({count} attempts); not full Spike 2 acceptance")
 
 
 if __name__ == "__main__":

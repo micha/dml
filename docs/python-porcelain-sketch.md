@@ -10,8 +10,8 @@ scope, acceptance audit and evidence. Spike 2 M1 adds native local tags and
 records the six-milestone roadmap and current evidence. M2 implements offline
 head/tag tracking inspection and explicit pruning. M3 adds explicit low-level
 filesystem/restricted-SSH tag transport; M4 adds explicitly negotiated executable
-and typed-CAS tag synchronization/retention. Remote descriptors and sync porcelain
-remain later Spike 2 targets. Execution and maintenance
+and typed-CAS tag synchronization/retention. M5 adds typed remote definitions and offline lazy selectors; synchronization
+porcelain remains the M6 target. Execution and maintenance
 porcelain remain Spike 3 targets.
 
 ## Authority boundary
@@ -218,7 +218,11 @@ with dml.open("./repo") as repo:
     repo.remotes["origin"] = dml.SshRemote(host="dml-peer")
     origin = repo.remotes["origin"]
 
-    # Lazy remote-ref handles mirror local repo.refs (no network IO until called)
+    # Implemented M5: lazy remote-ref selectors, no endpoint IO or observed ID.
+    main = origin.refs.heads["main"]
+    release = origin.refs.tags["v0"]
+
+    # M6 target ONLY: these synchronization methods are not installed in M5.
     repo.remotes.fetch()                                           # fetch all remotes
     origin.fetch()                                                 # fetch all heads & tags from origin
     origin.refs.heads["main"].fetch(commit=None)                   # optional exact commit= pin
@@ -281,7 +285,8 @@ with dml.open("./repo") as repo:
   - M3 implements explicit low-level filesystem/restricted-SSH tag push/fetch;
     see [typed native transport](spec/incremental-sync.md#explicit-native-tag-identity-and-compatibility).
     M4 adds explicitly negotiated executable/CAS tags and full CAS tag/receipt
-    retention; remote descriptors and sync porcelain remain deferred.
+    retention. M5 adds [typed remote definitions and lazy selectors](spec/python.md#typed-remote-definitions-and-lazy-selectors);
+    sync porcelain remains deferred to M6.
 - **Other sketch operations:** Spike 1's collection constructors and projections
   are implemented as [ordinary native sub-DAG profiles](spec/python.md#collection-and-projection-provenance)
   without `daggerml.builtin` changes or its prototype collection caps. This does

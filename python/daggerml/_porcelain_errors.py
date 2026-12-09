@@ -38,7 +38,7 @@ class StorageError(DmlError):
 
 
 class ConflictError(InvalidStateError):
-    """The observed branch tip no longer matches storage."""
+    """An observed branch tip or pinned remote definition no longer matches."""
 
 
 class MergeConflictError(ConflictError):
