@@ -3,7 +3,7 @@
 ## Authority boundary
 
 This document owns the private incremental sync implementation behind the
-public [`dml` CLI](cli.md), typed inventory negotiation, versioned manifest, external staging,
+public [`dml` CLI](cli.md) and [Python synchronization porcelain](python.md#guarded-synchronization-porcelain), typed inventory negotiation, versioned manifest, external staging,
 and filesystem/restricted SSH/executable-adapter workflows, including guarded remote head deletion.
 [Remote adapters](remote-adapters.md) owns executable discovery, the two-mode
 wire protocol, process lifecycle and shared CAS-store validation.
@@ -99,7 +99,8 @@ initialization is authorized. Unsupported capability/layout or failed close leav
 no capture/state and reports a pre-mutation failure, not publication ambiguity.
 Head preparation and filesystem/SSH tag preparation remain offline. Descriptor/ref
 lookup remains offline; [typed descriptor CRUD/lazy selectors](python.md#typed-remote-definitions-and-lazy-selectors)
-add no handshake or synchronization methods.
+add no implicit handshake. Explicit porcelain synchronization is separately
+owned by the Python contract.
 This handshake is not publication, acknowledgement, reservation or an ETag/lifetime
 guarantee. Execute/resume independently revalidates support and current metadata,
 then uses the original typed identity and one guarded publication without hidden

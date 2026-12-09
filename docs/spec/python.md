@@ -20,11 +20,12 @@ that records fixed calls through this binding.
 ## Local Python porcelain
 
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
-`DagBuilder`, `Node`, `Uri`, `Map`, `Set`, the remote descriptors/handles below
-and the error classes below. These
+`DagBuilder`, `Node`, `Uri`, `Map`, `Set`, the remote descriptors/handles below,
+`SyncOperation` and the error classes below. These
 stdlib-only helpers provide repository/ref administration, DAG authoring,
 provenance-preserving collections, immutable local tags, offline typed tracking snapshots,
-guarded local merging, typed remote definitions and lazy remote-ref selection.
+guarded local merging, typed remote definitions/lazy selection and explicit guarded
+synchronization with sealed recovery.
 They compose the native API without changing native records, CLI initialization,
 `builtin`, `calls` or the compatible `remotes` plumbing module. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
@@ -154,8 +155,124 @@ encoded within 4096 bytes. They may contain credentials; callers must keep these
 external values out of targets, persisted state and diagnostics. Plugin-specific
 secret names cannot be inferred by the library. Invalid descriptors/options raise
 `InvalidArgumentError`; malformed saved canonical targets raise `IntegrityError`.
-No descriptor/handle operation creates sync state or installs fetch/push/pull,
-prepare or remote-ref deletion methods.
+Construction, definition lookup and lazy selection create no sync state and do
+not perform IO. Synchronization is explicit through the following methods.
+
+### Guarded synchronization porcelain
+
+`Remote.prepare(source, *, state=None, operation_id=None, **options)` captures a
+push and returns `SyncOperation`; `Remote.push` has the same operands and prepares
+then explicitly resumes it, returning a same-Repository `Commit`. Source must be
+a same-Repository `Head` (pinned name and ID) or a `Commit` with observed local
+`tag_name`. Ordinary historical and tracking snapshots have no push name and
+reject; names are never inferred from equal IDs. Moving/deleting/recreating the
+source ref does not refresh the selected snapshot. Head expectation is solely the
+observed same-name local tracking head ID or absence; no manual override exists.
+Tags always require remote absence, even for a fresh same-tip operation. Exact
+historical typed receipt recovery is the only exception.
+
+`RemoteRef.fetch(commit=None, *, state=None, operation_id=None, **options)` returns
+a pinned tracking `Commit`. `commit` is `None` to observe the current typed tip,
+exact 16-byte ID, or a same-Repository `Head`/`Commit` snapshot. The named typed
+source must still match that selected ID. Only the matching tracking kind/name
+changes, never local heads/tags. The final native receive compares the original
+canonical remote definition and original tracking guard in the same writer as
+complete closure import and tracking publication. Missing/retargeted definitions,
+stale tracking and native errors leave the entire receive unchanged.
+
+`Remote.fetch(**options)` enumerates all heads and tags once, then fetches each
+exact typed selection. It returns `{"heads": {name: Commit}, "tags": {name: Commit}}`;
+`repo.remotes.fetch(**options)` returns `{remote_name: result}` for saved remote
+definitions. These are ordered sequential operations, not an atomic network
+snapshot or multi-ref transaction. A later selection/fetch failure leaves earlier
+successful tracking updates. A per-ref bulk error exposes `remote_ref` (the failing
+typed selector, including failure before state capture); earlier inventory or
+negotiation failure has no selected ref. All-remotes errors expose `remote_name`;
+`operation` is available only after a resumable checkpoint exists. Missing
+remote refs do not prune tracking and no fetched ref is adopted locally.
+
+`Remote.pull(head, *, ff_only=True, state=None, operation_id=None, **options)`
+requires a same-Repository local `Head`, fetches its same-name remote head to
+tracking, then merges that exact snapshot through `Head.merge`. Fast-forward-only
+is the default; divergence, stale local head or merge failure leaves fetched
+tracking intact and the local Head unchanged. `del remote.refs.heads[name]`
+requires an existing local tracking head as the sole remote expected-ID guard.
+Deletion preserves all local refs/tracking, remote tags, objects and receipts.
+There is no remote tag deletion, force, automatic retry or guard override.
+
+New synchronization and attachment reject an already changed local repository
+path identity before using its borrowed handle. Stable, trusted path entries remain
+a precondition, not protection against hostile replacement during IO. A weak live
+Repository registry defensively rejects second wrapper opens and already-open
+filesystem targets, including physical aliases; it neither owns/rebinds handles nor
+discovers raw `core.repo_open` consumers. Raw-core callers retain the explicit
+one-physical-repository restriction.
+
+Remote actions and bound resume first check the original definition pin in a short
+local transaction and always use the original target. Metadata-only unbound lookup
+uses the sealed original target without accessing a local definition or source. This is not an IO reservation:
+in-flight original IO can finish after a retarget/delete. Confirmed push ACK is
+recorded separately from a later local failure. Only after clean acknowledged
+completion does one local writer compare both original definition and tracking
+expectation and call the native already-local advance to the exact pushed ID.
+Unknown/paused/failed source or transport never advance tracking. A failed local
+CAS is not suppressed even if a rival selected the same pushed ID. No local
+transaction spans network, process IO or user Python. Value ABA remains invisible.
+
+The original Repository stays open: capture, local materialization and receiving
+import borrow its live native handle without reopening or closing it. Filesystem
+self-sync, including physical `data.mdb` aliases, rejects before capture/endpoint
+open; it is an explicit limit, not implicit handle substitution. The native
+one-handle/one-active-transaction and thread restrictions still apply.
+
+Call options are exactly the five keys accepted by `with_options`; supplied call
+values replace in-memory values, `runtime_options` replaces the whole object, and
+`None` clears an inherited option. Defaults are applied only afterward (timeout
+120 seconds, no budget/cache/config, empty runtime object). Options are defensively
+copied, external to all sealed state and omitted from repr/diagnostics.
+
+### SyncOperation state and recovery
+
+Every stateful single-ref path has a public unique `operation_id`: an explicit
+native-name string or an auto-generated UUID, including fetch (whose wire intent
+remains unchanged). `operation.state_path` exposes the state directory.
+`SyncOperation.load(state, *, repository=None, **options)` validates both the
+low-level intent seal and the separate porcelain envelope seal **offline**, without
+opening a repository/endpoint, requiring captured payload or persisting options.
+The envelope binds the exact original named definition, typed selection, original
+tracking expectation, local repository physical identity, operation ID and state
+ownership; it is not a credential store or new LMDB entity.
+
+`operation.lookup(**options)` returns the historical 16-byte push ID after exact
+receipt lookup and clean close. It needs no local/source repository or payload,
+never publishes tracking and does not infer failure from `not_found`.
+`operation.resume(*, repository=None, **options)` requires its still-open original
+Repository or explicit attachment of a newly opened Repository for the same
+saved canonical-path/device/inode identity. Ordinary symlink path aliases resolve
+to that identity; a different canonical repository path is not silently rebound,
+even if its data file is hardlinked. It never silently replaces/reopens the user's handle. A loaded
+operation can be inspected/loaded offline before binding; attachment verifies local
+identity and the original definition, never a current replacement target. Explicit
+resume reuses the original sealed target/kind/name/ID/operation ID/guard; no automatic
+unknown-outcome resubmission, ID regeneration, new selection or guard refresh occurs.
+A repeat after an earlier successful local publication may conflict with its
+original guard; no idempotent guard widening or rollback of newer tracking occurs.
+
+Default state is an owned temporary directory. Definite complete success or proven
+never-attempted pre-external failure removes only that owned directory. A durable
+intent/envelope-bound attempt marker precedes execution; an independent ACK marker
+follows clean push acknowledgement and precedes local publication. Offline load
+validates/restores both markers. Later failed prechecks cannot discard an earlier
+attempt's unknown/paused state. Lookup itself remains state-read-only. Unknown/paused outcomes
+and any post-ACK local failure retain recovery state. Ownership survives load at the original temporary directory: the sealed envelope
+binds `owned_directory` (canonical path plus directory device/inode), or `None` for
+explicit state. Cleanup requires that exact path and physical directory identity.
+Copied, moved or replaced state remains usable but is treated as caller-owned for
+cleanup; explicit caller-owned `state=` is never silently deleted. Errors expose
+`error.operation`; confirmed remote ACK remains separately observable as
+`operation.remote_acknowledged` even if later local publication fails. Such a
+local failure retains its own error type/status and is not relabeled unknown,
+rolled back remotely, or reported as discarded recovery state.
 
 ### Tag snapshot origin
 
@@ -173,8 +290,8 @@ an open repository and objects still present; detached snapshots can become
 unreadable after GC. Ordinary `Commit(repo, id)`, Head snapshots and parent
 wrappers have `tag_name=None`. Branching or fast-forwarding a Head from a tag
 produces an ordinary Head snapshot without inheriting its origin. This explicit
-identity seam does not install remote push/fetch; remote tracking never inherits
-this local-tag origin.
+identity supplies tag push selection; remote tracking never inherits local-tag
+origin.
 
 ### Literal DAG authoring
 
@@ -378,6 +495,10 @@ failures retain those diagnostics. Focused subclasses are `NotFoundError`,
 missing/changed pinned remote definition.
 `MergeConflictError(ConflictError)` marks divergent fast-forward-only merge,
 conflicting Tree edits, unrelated history or multiple lowest common ancestors.
+`OutcomeUnknownError(DmlError)` and `PausedError(DmlError)` have statuses
+`outcome_unknown` and `paused`; they expose the preserved `operation`. Other sync
+failures use the existing hierarchy and retain native status/code/detail when
+available. Runtime credentials/options are not interpolated into sync diagnostics.
 
 ## Handles and errors
 
@@ -434,6 +555,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_file_expected(repo, path, scratch_path, name, expected)` | Atomic DMLL guarded head receive; returns the root ID. |
 | `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-head-only receive; permits rewind/divergence, never changes a local head. |
 | `repo_import_file_tracking_tag(repo, path, scratch_path, remote, name, expected)` | Atomic complete DMLL receive into only the guarded tracking-tag kind; never creates local tags/heads. |
+| `repo_import_file_tracking_remote_expected(repo, path, scratch_path, remote, name, expected, expected_backend, expected_target)`, `repo_import_file_tracking_tag_remote_expected(...)` | Head/tag receive additionally compares the exact named remote definition inside the receiving writer before insertion; backend/target are bytes. Legacy importers remain unchanged. |
 | `repo_import_incremental_file_tag_receipt(repo, path, scratch_path, name, operation_id)` | Atomic create-only tag receive with kind-bound DMLP version-4 receipt; no expected argument, fresh operations require absence even at the same tip. |
 | `repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name, root, stream_sha256)` | Metadata-only exact tag receipt lookup; digest is exactly 32 raw SHA-256 bytes, result is the historical root. |
 | `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Complete atomic DMLL guarded head receive, with an isolated native [version-1 DMLP receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
@@ -488,7 +610,8 @@ but no scratch path. The [native limits and resource qualifications](transfer.md
 apply; these functions do not add Python network or resume semantics. There is
 no public whole-stream exporter or buffer-based DMLB transfer API. Complete
 DMLL capture is application-owned; head receipt APIs accept DMLP version 1 and explicit tag receipt APIs version 4;
-versions 2 and 3 remain unsupported. No tag transport porcelain is added.
+versions 2 and 3 remain unsupported. These thin native calls themselves perform
+no network IO; the explicit porcelain composes them as described above.
 
 Ref lists work in live read or write transactions and contain copied `bytes`.
 They inspect ref names and raw target widths, not target objects or closure;

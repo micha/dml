@@ -2,8 +2,9 @@
 
 Status: M1 local tags, M2 typed tracking, M3 native filesystem/SSH transport,
 M4 explicitly typed executable/CAS synchronization/retention and M5 typed remote
-descriptors/config CRUD/offline lazy selectors. Cumulative evidence and continuation
-handoff below. M6 remains direction, not implemented contracts or validation.
+descriptors/config CRUD/offline lazy selectors, and M6 guarded synchronization,
+sealed recovery and full acceptance. Cumulative historical evidence is preserved;
+the final M6 section owns current scope, audit, fresh evidence and continuation.
 
 ## Authority boundary
 
@@ -1028,3 +1029,242 @@ absent-only fresh tags, exact historical typed receipts, original preflight ETag
 CAS, all-parent closure/no damaged-root repair, full head/tag/receipt CAS retention,
 explicit GC, no implicit adoption and no automatic unknown-outcome resubmission.
 Spike 3 execution/maintenance/history remains out of scope. **Stop after M5.**
+
+## M6 guarded synchronization, recovery and complete Spike 2 audit
+
+### Base, interfaces and preservation
+
+This fresh final team verified PR [#105](https://github.com/micha/dml/pull/105)
+**MERGED with all ten checks successful**, fetched `origin/master`
+`c17d6b070d35708a774e30f19f5a2ecb6592430c`, tree
+`532b02065930a2920e2a4e401d46e663e34aabd3`, and created outside-build worktree
+`/tmp/dml-m6`, branch `feat/python-porcelain-spike2-m6`. The original reliability
+checkout stays at `9b1c08f`; original local master
+`e2d401ed0cf4614f7c9856557307b479d751688a`, M3 continuation `4bc2eaf`, M4
+`1394b48`, M5 `8ca39b5`, archived M3 `57c7e50`, every prior ref/draft and user
+work are preserved. No old checkout, unmerged draft or inherited passing result
+was substituted for this base or fresh validation.
+
+The pair agreed exact signatures/evidence before implementation, independently
+reviewed actual native/runtime/porcelain/models, and received the lead's approval
+for the necessary additive atomic native boundary. Owning contracts were updated
+first: [Python sync](spec/python.md#guarded-synchronization-porcelain),
+[SyncOperation](spec/python.md#syncoperation-state-and-recovery), and
+[definition-guarded receive](spec/transfer.md#definition-guarded-tracking-receive).
+
+- `Remote.prepare(source, *, state=None, operation_id=None, **options)` returns
+  `SyncOperation`; `push` with the same operands returns a tracking-neutral-origin
+  `Commit`. Pinned Head name/ID or observed local-tag origin selects the source,
+  never reverse ID inference. Sole head guard is observed local tracking or
+  absence; fresh tags require absence even at the same tip.
+- `RemoteRef.fetch(commit=None, *, state=None, operation_id=None, **options)`
+  receives only its matching typed tracking label. Exact bytes or same-Repository
+  snapshots pin selection. `Remote.fetch` returns separate name-preserving head/tag
+  maps; `repo.remotes.fetch` adds remote-name maps. Bulk can leave earlier progress;
+  failing selectors/remotes are exposed even before a resumable checkpoint.
+- `pull(head, *, ff_only=True, state=None, operation_id=None, **options)` fetches
+  then merges into the entry-pinned Head. Divergence/staleness leaves fetched
+  tracking, not an implicitly adopted local head. Remote head deletion uses only
+  the local tracking ID and preserves local refs/tracking, remote tags and receipts.
+- `SyncOperation.load(state, *, repository=None, **options)` is offline.
+  `lookup` returns a historical bytes ID without local/source/payload access or
+  tracking mutation. `resume` requires the original open Repository or explicitly
+  attached same-physical new-open wrapper, uses original sealed typed intent and
+  guards, and never silently reopens/replaces a user handle or retries unknown IO.
+- Attempt and independent ACK markers preserve uncertainty and known remote
+  success across reload/local failure. Known-ACK local CAS/definition failure is
+  not relabeled unknown or rollback. Auto cleanup requires original temporary
+  path/device/inode ownership; copied/moved/replaced and explicit state are not
+  silently deleted. Runtime options remain defensive, external and nonserialized.
+- The new head/tag native imports compare explicit remote-name definition bytes
+  and original tracking guard in the same receiving writer before insertion.
+  Confirmed push similarly checks definition and tracking in one short already-
+  local writer. Legacy APIs remain unchanged. Live handles are borrowed for
+  capture/materialization/import, never second-opened or closed by sync. A weak
+  defensive registry rejects known physical aliases/FS targets; raw-core handle
+  restrictions remain the caller's responsibility.
+
+### Finite design and independent substantive review
+
+Both reviewers independently ran pinned Quint **0.33.1** TLC before production
+changes. The boundary-combination model passed **6,913 generated / 49 distinct,
+ depth 2, empty queue**, with all eight genuine invariant-violation controls.
+Its whole-trace macro abstraction enumerates independent boundary snapshots and
+outcomes; it alone does not establish sequential ordering. At the lead's explicit
+review request, the pair added and independently checked the sequential lifecycle
+supplement before durable marker fixes: **783 generated / 456 distinct, depth 11,
+empty queue**, plus eight genuine causal controls. It separates attempt durability,
+IO/clean close, rival definition/tracking writes, ACK persistence, local publication,
+cleanup and unknown→offline load→lookup/original-intent resume. Controls reject
+premature ACK, lost guard/definition, unsafe cleanup, forgotten attempt/ACK,
+lookup publication and refreshed resume. Bounds, assumptions and commands live in
+[the test guide](../tests/README.md#spike-2-m6-synchronization-and-full-acceptance).
+Neither model proves native/codec/OS-crash/ABA, unbounded concurrency or liveness.
+
+Each reviewed the other's contribution and rechecked substantive fixes. Review
+caught the otherwise unsafe precheck/import race (resolved by the additive native
+writer guard), lost recovery state on a loaded retry's local precheck failure,
+missing durable known-ACK state, same-ID CAS suppression, mutable pull-handle
+refresh, missing bulk failure context, changed live-path identity, and copied
+owned-state deletion. The last had a genuine before/fix regression: the old code
+removed the copied caller directory after actual publication; the identity-bound
+fix preserves it. Tests also cover actual native malformed/late failure/output
+boundaries, alias/weak wrapper lifetime and original tag snapshots after deletion/
+recreation. The diagram changes only depicted importer/ACK/external-state boundaries;
+schema 2, twelve families, DMLR and DMLP layouts remain unchanged.
+
+### Whole-sketch and original-roadmap acceptance map
+
+This is a final included-scope audit, not a new feature roadmap. The original
+[Spike 1 included scope and Spike 2 roadmap](python-porcelain-spike1-handoff.md#scope-of-spike-1),
+[complete sketch](python-porcelain-sketch.md) and the earlier
+[Spike 1 acceptance audit](python-porcelain-spike1-progress.md#final-original-spike-1-acceptance-audit)
+were rechecked against current contracts, sources and active fresh tests.
+
+| Included target | Implemented ownership and active acceptance |
+| --- | --- |
+| Explicit repository lifecycle/default root/no resurrection/ref-less CLI; pinned Head/immutable Commit and all head mapping operations | Python Repository/snapshot contract; preserved foundations/ref/lifetime suites and Spike 1 smoke |
+| DAG authoring/reassignment/abort/CAS/linear history; Node vs Dag; cross-branch computational provenance | Builder/reader contracts; preserved authoring, collections, deep/projection/retention suites and full original Spike 1 flow |
+| Ten strict datums, canonical duplicates, Uri, fresh values, lossless Python-colliding/unhashable collections, explicit Map/Set | Datum/collection contracts; preserved exact input/native edge tests, collection smoke, zero runtime dependencies |
+| Genuine bounded-LCA three-way merge, FF/no-op/divergence/conflicts, all stale paths and ordered parents | Guarded local merge contract; preserved merge topology/native-fault tests and both full acceptance smokes |
+| Native create-only local tags, same-ID explicit local origin, full closure retention/schema compatibility | Repository tags/origin contracts; native local tags/GC/compaction, binding histories, tag suites/smoke; no detached authoring |
+| Typed head/tag tracking namespaces, offline inspection/pruning, atomic guard/rollback and native already-local advance | Repository tracking/Python offline contracts; typed native faults/core replay/installed consumer, tracking suites/smoke |
+| Filesystem/restricted-SSH/executable/CAS typed tags; absent-only publication, exact historical receipts, full all-parent retention and explicit GC | Transfer/incremental/adapter contracts; all earlier M3/M4 real workflows, native inventories/faults, CAS lifecycle/SDK loopback; no old-layout migration or damaged-root repair |
+| Typed descriptor CRUD/create-only, both-kind atomic prune/retarget, offline lazy selectors and external replace/clear options | Python remote contract; preserved 26 public M5 and 38 helper modes, raw inventories/controls, descriptor suite/smoke |
+| All-remotes/all-refs/per-ref exact-pin fetch with kind/name/source retained; no implicit adoption | Guarded sync contract; 58 separate live Quint workflows, focused public cases, full 41-check Spike 2 smoke and actual installed SSH/S3 consumer |
+| Pinned head/tag push, sole tracking expectation, absent-only tags, confirmed clean ACK then strict local CAS/definition check | Sync/native guard contracts; real separate-process post-ACK races, lost reply/close, paused/native source faults, typed receipts and installed consumer |
+| Fetch-first pull, default FF, stale/divergent local head preservation, guarded remote head delete without local pruning | Sync/merge/delete contracts; public workflows/units/full smoke and actual installed backend deletion/receipt checks |
+| Public SyncOperation/typed unknown+paused errors; auto vs explicit state; offline load, exact lookup/resume, no credentials | State contract; cross-process recovery, marker/ownership/identity tests, real lost-response backend recovery and payload/source-free lookup |
+| Pure top-level installed modules/public exports/legacy core,builtin,calls,remotes,CLI | Meson/public exports/wheel audits, isolated core-only and adapter-only consumers; no S3 SDK dependency or fault supervisor installed in core |
+
+The new `porcelain_spike2_smoke.py` runs the full **41-check M1–M6 flow** through an
+owned initialized filesystem endpoint, not an external `dml-peer` assumption.
+`smoke_porcelain_backends.py` independently exercises new public methods through
+actual installed local restricted OpenSSH and actual installed SDK/SigV4 S3 HTTP
+loopback. Earlier smokes remain active rather than relabeled full acceptance.
+
+Approved clarifications/limits are explicit: bulk is sequential/non-atomic and may
+partially progress; selectors remain lazy/offline until explicit action; lookup
+is historical and never publishes tracking; resume requires explicit live binding
+and may conflict after an earlier local publication rather than widen guards;
+self/already-open filesystem targets reject; retarget is not cancellation or an IO
+reservation; value ABA, trusted endpoints/stable paths, explicit capacity and
+non-pinning snapshots remain. No external SSH-host deployment, AWS/IAM/TLS,
+maximum-size, unbounded concurrency or power-loss guarantee follows. Spike 3
+`func`/execution/closures/reuse, maintenance/history/provenance inspection remain
+**deferred without public stubs**. Native maintenance/CLI plumbing is preserved.
+
+### Fresh final evidence and delivery
+
+The corrected final source freeze covers **437 files**, excluding only this
+informative cumulative progress document. The path-sorted canonical JSON per-file
+SHA-256 manifest digest is
+`26319850d8ad08739d077677bd87e3a7fb9b5951e4a16432b260be5b7cde8ad7`.
+Both reviewers independently verified every byte and the exact set before/after
+validation. Packaging generated exactly six owned adapter `.egg-info` files; those
+build outputs were removed and the complete 437-file source set matched again.
+No frozen runtime/model/test/contract input changed afterward.
+
+The liaison ran the corrected complete gates **fresh and serially**, first
+invocation each on this corrected identity; the peer independently checked their
+logs/manifests and reran focused/installed consumers:
+
+- `nix develop .#quint -c ./scripts/check.sh --quint`: **93/93 suites OK**, zero
+  failures, exact complete unsliced inventory with final `verified=True`. Expected
+  Windows registration is 92 (one existing Unix-only wrapper absent), not a local
+  Windows OS result. Includes all **141 porcelain cases** (107 preserved plus 34
+  M6), new **58** real public workflows and **41-check** full Spike 2 smoke, the
+  new one-CAPI native guarded-receive history and **30 public binding histories**,
+  preserved **26 M5 public / 38 helper**, **68 FS/SSH**, **71 executable + 31 CAS**
+  cases and earlier native integrity/retention/GC/schema checks.
+- Fresh pip-enabled CPython **3.13** under `nix develop .#quint` ran
+  `python -B tests/check_packaging.py --build-dir
+  build/spike2-m6-corrected-packaging-check --log-dir
+  build/spike2-m6-corrected-packaging-logs`: both wheel audits and isolated
+  core-only/adapter-only consumers passed, including **141 cases, ten smokes**
+  (nine preserved plus the new full acceptance), new **58** workflows,
+  **30 binding histories** and previous CLI/maintenance/staging/receipts/head-delete/
+  CAS-GC workflows. Actual SDK/SigV4 S3 loopback passed **29/29 each** single/two
+  target, including independent native all-parent readback and real GC/tag/receipt
+  retention. Existing explicit opaque-fixture ancestry skips are not new native/
+  tag evidence. Core `Requires-Dist` stays empty; no test supervisor/fault state or
+  nested Python package is installed.
+- Both independently installed the **actual corrected packaging wheels** in fresh
+  outside-checkout core-only/adapter-only environments and verified site-packages
+  provenance and no core SDK dependency. The liaison independently repeated all
+  **141 cases and ten smokes**; the peer repeated all **34 M6 cases and 41 full
+  acceptance checks**. Each independently passed **28 actual new-public-API
+  backend checks**: **14 real local restricted OpenSSH + 14 actual SDK/SigV4 HTTP
+  S3 loopback**, with no patched installed methods. Initial push sent **2,507**
+  record-body bytes, deduplicated tag push **zero**, fetch received **2,395**;
+  actual lost final reply sent **382**, remained `outcome_unknown` and did not
+  advance tracking. Exact lookup/resume after payload deletion and lookup after
+  head/local-source retirement used **zero record-body bytes**. SSH observations
+  count payload events; S3 observations count HTTP events. No external SSH host,
+  AWS/IAM/TLS or deployment claim follows.
+- Both independently freshly installed C public headers/archive and compiled/ran
+  the strengthened consumer using **only installed inputs**, including both new
+  definition guards, full rollback/output checks, native retention/GC and source
+  preservation. Both freshly ran current native transfer faults under Valgrind
+  **3.26.0**: **14,999 allocations/frees, zero exit blocks, zero errors** (large
+  scratch-map address warnings are not faults). The liaison's allocation-byte
+  total was **1,086,614,301**; path-sized allocations can differ between runs.
+- Both cross-reviewed all contributions and independently rechecked substantive
+  fixes. The peer independently replayed all **58** current-source public workflows
+  and synthetic controls; the liaison independently replayed the peer's **34**
+  focused cases/full **41** smoke. Offline Chromium checked nine cards/twelve key
+  families, unchanged schema/DMLR/DMLP layouts, new displayed guard/ACK/external-
+  state boundaries, keyboard reset and zero runtime errors; the screenshot was
+  visually reviewed by both. Markdown accepted **758 local inline links in 42
+  documents** before this evidence append; whitespace checks passed.
+- Reliability remains unchanged: **30-second semantic inactivity**, maximum
+  **256** finite completed-work checkpoints, Wire **10s** and worker **30s**, all
+  **18** original negative configurations, **16** watchdog, **13** native-JSON and
+  **14** actual-Windows-branch API-stub controls, strict disjoint Windows slices,
+  attempt-scoped artifacts and protected aggregate, with no deadline/job-budget,
+  control, assertion or guard relaxation. Linux stub results are not Windows OS
+  evidence.
+
+### Attributable validation failure and corrected fresh gates
+
+The first frozen identity (437 files, manifest
+`4c300eec2848c6c5c386d9acec725f60357754557f9b4c4c18a4635f173b9c6b`)
+passed the complete **93/93** gate, but packaging stopped at the preserved
+M5-only smoke: its historical assertion still required a lazy RemoteRef to have
+**no `fetch` method**. This was an attributable test compatibility oversight,
+not a runtime failure, waiver, inherited passing result or permission to retry
+unchanged. Both independently reproduced the exact old assertion failure and
+checked the correction: retain all M5 offline CRUD/options/no-endpoint checks,
+remove only `fetch` from absent snapshot attributes and assert its explicit method
+is callable without invoking it. No runtime/model/timeout changed. A grep audit
+found only intentionally network-free offline tracking handles still asserting
+absence. The new manifest differs in **that smoke file only**. Both complete
+serial gates were then rerun fresh as reported above, not replaced by the old
+93-suite result. Both runtime wheels are byte-identical because the fix changes
+only a noninstalled test.
+
+Core wheel SHA-256:
+`3eb7ed9a3511e96558eb7a11500733fa64866bb428c173dd6d0791e2751002a5`;
+adapter wheel SHA-256:
+`96138dc2802e29b01e70c3612a120303f907b71a7227d7ce2251e427bbc19af5`.
+Other development/setup failures are not passing evidence: login-shell PATH
+selected host Quint 0.34 before corrected pinned commands; initial model reserved
+names/assignment precedence and workflow List/Map syntax or uncopied fixture
+imports stopped before verdicts; an obsolete focused test name stopped before
+execution; initial workflow observation omitted successful fetch's operation ID.
+Each was corrected and independently checked. The copied-owned-state bug had a
+genuine before/fix regression, not a hidden retry. No safeguard was bypassed.
+
+Temporary evidence includes `/tmp/dml-m6-corrected-final-quint.log`,
+`/tmp/dml-m6-corrected-final-packaging.log`, the preserved initial failed packaging
+log, `/tmp/dml-m6-{liaison,peer}-final-installed.log`, corresponding
+`final-*-backends` logs/reports, model/control logs, installed-C/Valgrind logs,
+`build/core-check-quint/meson-logs/` and
+`build/spike2-m6-corrected-packaging-logs/`. These are disposable; this record and
+hosted delivery preserve summaries, not temp paths.
+
+The PR delivery record owns exact-head ten-check hosted outcomes, both Windows
+artifacts' exact disjoint inventory union and supported guarded **rebase merge**
+SHA/tree. Incomplete/failed/canceled attempts are never counted passing. This
+external identity record avoids a self-referential post-green source commit.
+**STOP after verified M6 delivery; no Spike 3.**

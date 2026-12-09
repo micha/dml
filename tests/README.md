@@ -235,6 +235,96 @@ ordinary/create/read-only open rejection without migration. Native old-layout or
 malformed typed rows fail closed, including when the selected operation is the
 other kind. This is a repository-format boundary, not safe old-binary compatibility.
 
+### Spike 2 M6 synchronization and full acceptance
+
+`test_porcelain_sync` checks actual filesystem push/fetch/pull/delete, pinned local
+head/tag origins, exact original guards, aliases/lifetimes, defensive option and
+state validation, bulk partial progress, cross-process load/resume, source-free
+lookup, attempt/ACK markers, known-ACK local failures and identity-bound cleanup.
+Copied auto state remains caller-owned. Test-only fault/line controls do not add
+installed runtime knobs. The physical replacement case attempts the owned rename:
+where Windows file sharing prevents it, the test verifies original identity and
+successful original operation instead; it does not skip or claim replacement.
+
+`porcelain-sync-workflow` observes **58** actual public workflows: **13 filesystem,
+15 deterministic restricted-SSH, 15 executable native repository and 15 shared
+CAS**. Separate native processes race after confirmed close/before the local
+writer and immediately before definition-guarded native fetch import, using a
+test-only Python tracer with its exact source line asserted. No client method is
+patched. The existing deterministic SSH server fixture supplies lost-reply and
+separate failed-close faults. Every worker uses the existing verified process-tree
+supervisor (30-second bound); no inherited deadline is relaxed. Independent
+[Quint rules](../spec/porcelain_sync_workflow_rules.qnt) check returned snapshot IDs,
+kind/name bulk results, absence of adoption, full initial and final raw inventories,
+fixture closure bytes, exact rival changes, ACK/state custody and no routine GC IO.
+Synthetic controls reject extra initial/final rows, wrong bytes/return IDs,
+premature tracking, false ACK, lost state and delete IO. This is application replay,
+not one-CAPI core replay or exhaustive implementation verification.
+
+`quint-named-tracking` independently replays the two new native
+[definition-guarded receive APIs](../docs/spec/transfer.md#definition-guarded-tracking-receive),
+one C call per step, with closed whole inventories and sentinel outputs.
+`quint-python-binding` adds two installed/public boundary histories.
+`native-transfer-faults` additionally checks both guards, invalid operands, active
+transactions, every transfer allocation failure and late put/commit rollback;
+the installed C consumer uses only installed headers/archive. Earlier native
+tag/tracking/retention/GC/schema and filesystem/SSH/executable/CAS suites remain.
+
+The new `porcelain-spike2-smoke` is **full M1–M6 acceptance**, not a relabelled
+milestone smoke. Its **41 checks** run the complete sketch flow with an owned
+filesystem endpoint, typed same-ID aliases, real multiparent graphs, pause/load/
+resume/lookup, all fetch forms, explicit adoption, pull/divergence/merge, push and
+guarded deletion/pruning. The final Quint gate and isolated core-only packaging
+both run it, preserving the nine earlier smokes and all original Spike 1 checks.
+
+Before implementation, pinned Quint **0.33.1** TLC checked the
+[boundary-combination design](../spec/porcelain_sync_design.qnt): **6,913 generated,
+49 distinct states, depth 2, empty queue**. Its one-step traces enumerate independent
+original/current guards, definition, clean/unknown/paused/premutation outcomes,
+lookup/resume and verified directory ownership. This macro abstraction exposes
+incorrect boundary decisions, but not sequential causality. The separate
+[sequential lifecycle design](../spec/porcelain_sync_lifecycle_design.qnt) checks
+**783 generated, 456 distinct states, depth 11, empty queue**: durable attempt → IO
+→ clean ACK → rival definition/tracking write → ACK marker → local CAS → cleanup,
+and unknown → offline load → metadata lookup/explicit original-intent resume.
+Each design has eight genuine invariant-violation controls, independently checked.
+Bounds are one typed selection, absence/two IDs, one rival writer/restart/recovery;
+complete native closure, honest endpoints, trusted state and atomic writers are
+abstract assumptions. These are not codec/native/OS-crash/ABA, unbounded concurrency
+or liveness proofs. The `owned` model bit means verified original directory
+ownership, not merely a copied flag. With Java and pinned Quint on PATH:
+
+```sh
+quint verify /path/to/spec/porcelain_sync_design.qnt --backend=tlc --invariant=safety
+for step in badEarlyTracking badLostGuard badDefinitionRefresh badPartialImport badStateCleanup badResumeRefresh badLookupPublication badSuppressCAS; do
+  quint verify /path/to/spec/porcelain_sync_design.qnt --backend=tlc --invariant=safety --step="$step"
+done
+quint verify /path/to/spec/porcelain_sync_lifecycle_design.qnt --backend=tlc --invariant=safety
+for step in badEarlyPublication badLostGuard badLostDefinition badCleanup badForgetAttempt badForgetAck badLookupPublication badResumeRefresh; do
+  quint verify /path/to/spec/porcelain_sync_lifecycle_design.qnt --backend=tlc --invariant=safety --step="$step"
+done
+```
+
+Every control must report its intended invariant violation, not a setup failure.
+
+After building/installing the actual new core-only wheel and optional adapter in
+separate environments, the opt-in consumer runs new public APIs over **real local
+restricted OpenSSH** and **actual SDK/SigV4 HTTP S3 loopback**, without patched
+installed methods. It checks pause, typed dedup/fetch/bulk/pull, genuine lost final
+reply, exact payload-free lookup/resume and deletion/source retirement. For example,
+from outside the checkout with `PYTHONPATH` unset:
+
+```sh
+CORE/bin/python -B /checkout/tests/smoke_porcelain_backends.py /tmp/fresh-evidence \
+  --dml CORE/bin/dml --s3-adapter ADAPTER/bin/dml-remote-s3
+```
+
+The evidence directory must be fresh; `--backend ssh|s3|all` selects the owned
+fixture. The report distinguishes SSH payload events from S3 HTTP events. These
+local consumers establish neither external-host deployment nor AWS/IAM/TLS or
+maximum-size coverage. Final actual results belong to the
+[cumulative handoff](../docs/python-porcelain-spike2-progress.md), not these commands.
+
 ## Unified CLI
 
 `cli-workflow` runs [`dml` commands](../docs/spec/cli.md) in separate

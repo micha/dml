@@ -4,6 +4,7 @@ from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
 import os
 import re
+import weakref
 
 from . import core
 from ._porcelain_errors import (
@@ -21,6 +22,24 @@ _MERGE_GRAPH_ERRORS = frozenset({
     "not_found", "invalid_header", "invalid_bounds", "invalid_kind",
     "invalid_payload", "invalid_utf8", "unsupported_schema", "integrity_error",
 })
+
+
+_OPEN_REPOSITORIES = weakref.WeakSet()
+
+
+def _physical_repository(path):
+    try:
+        stat = os.stat(os.path.join(os.fsdecode(path), "data.mdb"))
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+def _check_not_open(path):
+    identity = _physical_repository(path)
+    if identity is not None and any(repo._handle is not None and repo._physical_key == identity
+                                    for repo in list(_OPEN_REPOSITORIES)):
+        raise InvalidStateError("physical repository already has a live Repository")
 
 
 def _name(value):
@@ -137,8 +156,12 @@ class Repository:
         path = os.fspath(path)
         data = os.path.join(path, b"data.mdb" if isinstance(path, bytes) else "data.mdb")
         new = create and not os.path.lexists(data)
+        _check_not_open(path)
         try:
             self._handle = core.repo_open(path, create, map_size)
+            self._path = os.path.realpath(os.path.abspath(os.fsdecode(path)))
+            self._physical_key = _physical_repository(self._path)
+            _OPEN_REPOSITORIES.add(self)
             self.refs = Refs(self)
             from ._porcelain_remotes import Remotes
             self.remotes = Remotes(self)
@@ -149,6 +172,8 @@ class Repository:
                         tree = _put(tx, core.REC_TREE)
                         root = _put(tx, core.REC_COMMIT, tree)
                         core.txn_ref_create(tx, _name(default_branch), root)
+            with self._transaction() as tx:
+                self._map_size = core.txn_stats(tx)["map_size"]
         except core.Error as error:
             self.close()
             raise translate(error) from error
@@ -159,6 +184,11 @@ class Repository:
     def _ensure_open(self):
         if self._handle is None:
             raise InvalidStateError("repository is closed")
+
+    def _ensure_identity(self):
+        self._ensure_open()
+        if _physical_repository(self._path) != self._physical_key:
+            raise ConflictError("open repository path identity changed")
 
     @contextmanager
     def _transaction(self, write=False):
@@ -182,6 +212,7 @@ class Repository:
             except core.Error as error:
                 raise translate(error) from error
             self._handle = None
+            _OPEN_REPOSITORIES.discard(self)
 
     def __enter__(self):
         self._ensure_open()

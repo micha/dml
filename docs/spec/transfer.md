@@ -149,6 +149,26 @@ and the tracking tag commit together, preventing an unpinned import/GC gap. A
 concurrent tracking update makes a stale expectation reject the entire receive;
 there is no refresh, retry, tag adoption or use of head apply.
 
+### Definition-guarded tracking receive
+
+`dml_repo_import_file_tracking_remote_expected` and
+`dml_repo_import_file_tracking_tag_remote_expected` take the respective existing
+tracking import operands followed by `expected_backend` and `expected_target`
+`dml_bytes`, before output/error. The explicit `remote` operand selects both the
+tracking label and the named definition key. Backend uses the native name profile;
+target uses the native opaque UTF-8 target bounds. No endpoint or JSON parsing is
+performed by C.
+
+After complete stream validation, the receiving write transaction reads that
+named definition and compares both byte strings **before any insertion or tracking
+publication**, including same-tip receives. Missing/changed definition returns
+`invalid_state`; malformed definition retains `integrity_error`; ordinary native
+errors retain their status. Definition check, complete import, original tracking
+CAS and publication share one writer. Failures preserve all committed objects,
+refs, metadata and output. Legacy importers still accept a label without a
+saved definition and are unchanged. This is a value guard, not a generation,
+endpoint authentication, IO reservation or network-held transaction.
+
 ### Guarded local apply
 
 `dml_repo_apply_tracking()` uses only tracking **heads**, no stream or network.

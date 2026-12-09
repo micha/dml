@@ -5,6 +5,8 @@
 #include "sha256.h"
 
 dml_status dml_repo_transfer_ready(dml_repo *repo, dml_error *error);
+/* Opaque named-definition operand validation shared with guarded file receive. */
+dml_status dml_validate_remote_target(dml_bytes target, dml_error *error);
 /* Spill unpublished dirty payload pages through the pinned LMDB adapter.
  * Only the new file receiver calls this; it does not commit a transaction. */
 dml_status dml_txn_spill_transfer(dml_txn *txn, dml_error *error);

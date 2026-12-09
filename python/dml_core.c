@@ -995,7 +995,7 @@ static PyObject *txn_export_record_file(PyObject *self, PyObject *args) {
  * return allocation precedes any filesystem/repository mutation. */
 static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
   PyObject *owner, *path, *scratch, *remote = NULL, *name = NULL;
-  PyObject *expected = Py_None, *operation_id = NULL;
+  PyObject *expected = Py_None, *operation_id = NULL, *backend = NULL, *target = NULL;
   if (operation == 0) {
     if (!PyArg_ParseTuple(args, "OOO", &owner, &path, &scratch)) return NULL;
   } else if (operation == 1) {
@@ -1006,13 +1006,17 @@ static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &name, &expected, &operation_id)) return NULL;
   } else if (operation == 5) {
     if (!PyArg_ParseTuple(args, "OOOOO", &owner, &path, &scratch, &name, &operation_id)) return NULL;
+  } else if (operation == 7 || operation == 8) {
+    if (!PyArg_ParseTuple(args, "OOOOOOOO", &owner, &path, &scratch, &remote, &name, &expected, &backend, &target)) return NULL;
   } else {
     if (!PyArg_ParseTuple(args, "OOOOOO", &owner, &path, &scratch, &remote, &name, &expected)) return NULL;
   }
   repo_handle *repo = get_repo(owner);
   dml_object_id guard, root;
-  dml_bytes head = {0}, label, id;
+  dml_bytes head = {0}, label, id, expected_backend, expected_target;
   if (repo == NULL || (name != NULL && !read_bytes(name, &head)) ||
+      (backend != NULL && !read_bytes(backend, &expected_backend)) ||
+      (target != NULL && !read_bytes(target, &expected_target)) ||
       (remote != NULL && !read_bytes(remote, &label)) ||
       (operation_id != NULL && !read_bytes(operation_id, &id)) ||
       (expected != Py_None && !read_id(expected, &guard))) return NULL;
@@ -1034,7 +1038,11 @@ static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
   else if (operation == 3) status = dml_repo_import_incremental_file_expected_receipt(repo->repo, p, s, head, g, id, &root, &error);
   else if (operation == 4) status = dml_repo_import_file_tracking(repo->repo, p, s, label, head, g, &root, &error);
   else if (operation == 5) status = dml_repo_import_incremental_file_tag_receipt(repo->repo, p, s, head, id, &root, &error);
-  else status = dml_repo_import_file_tracking_tag(repo->repo, p, s, label, head, g, &root, &error);
+  else if (operation == 6) status = dml_repo_import_file_tracking_tag(repo->repo, p, s, label, head, g, &root, &error);
+  else if (operation == 7) status = dml_repo_import_file_tracking_remote_expected(repo->repo, p, s, label, head, g,
+                                                                              expected_backend, expected_target, &root, &error);
+  else status = dml_repo_import_file_tracking_tag_remote_expected(repo->repo, p, s, label, head, g,
+                                                                  expected_backend, expected_target, &root, &error);
   Py_DECREF(encoded_path); Py_DECREF(encoded_scratch);
 #ifdef DML_PRIVATE_REPLAY
   (void)self;
@@ -1053,6 +1061,8 @@ static PyObject *repo_import_incremental_file_expected_receipt(PyObject *self, P
 static PyObject *repo_import_file_tracking(PyObject *self, PyObject *args) { return file_transfer(self, args, 4); }
 static PyObject *repo_import_incremental_file_tag_receipt(PyObject *self, PyObject *args) { return file_transfer(self, args, 5); }
 static PyObject *repo_import_file_tracking_tag(PyObject *self, PyObject *args) { return file_transfer(self, args, 6); }
+static PyObject *repo_import_file_tracking_remote_expected(PyObject *self, PyObject *args) { return file_transfer(self, args, 7); }
+static PyObject *repo_import_file_tracking_tag_remote_expected(PyObject *self, PyObject *args) { return file_transfer(self, args, 8); }
 static PyObject *lookup_file_push_receipt(PyObject *self, PyObject *args, bool tag) {
   PyObject *owner, *operation, *name, *expected = Py_None, *root, *hash;
   if (tag) {
@@ -1354,6 +1364,8 @@ static PyMethodDef methods[] = {
   {"repo_import_file_expected", repo_import_file_expected, METH_VARARGS, NULL},
   {"repo_import_file_tracking", repo_import_file_tracking, METH_VARARGS, NULL},
   {"repo_import_file_tracking_tag", repo_import_file_tracking_tag, METH_VARARGS, NULL},
+  {"repo_import_file_tracking_remote_expected", repo_import_file_tracking_remote_expected, METH_VARARGS, NULL},
+  {"repo_import_file_tracking_tag_remote_expected", repo_import_file_tracking_tag_remote_expected, METH_VARARGS, NULL},
   {"repo_import_incremental_file_tag_receipt", repo_import_incremental_file_tag_receipt, METH_VARARGS, NULL},
   {"repo_lookup_incremental_file_tag_push_receipt", repo_lookup_incremental_file_tag_push_receipt, METH_VARARGS, NULL},
   {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},

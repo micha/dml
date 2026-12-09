@@ -536,11 +536,32 @@ module python_binding_histories {
       check("repo_import_file_tracking_tag", List("source", simpleStream, "scratch", "origin", "main", "none", "bad"), nativeError("invalid_argument", "")),
       check("repo_lookup_incremental_file_tag_push_receipt", List("source", "op", "main", "root", simpleDigest, "bad"), nativeError("invalid_argument", "")), release("repo", "source")))
 
+  pure def namedTrackingBoundary(tag: bool): List[Check] = {
+    val op = if (tag) "repo_import_file_tracking_tag_remote_expected" else "repo_import_file_tracking_remote_expected"
+    writer("source").concat(putObject("tree", List(), "tree"))
+      .concat(putObject("commit", List("tree"), "root")).concat(List(
+      check("txn_remote_create", List("txn", "origin", "filesystem", "A"), ok),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "none", "filesystem", "A", "bad"), nativeError("invalid_state", "")), commit,
+      check(op, List("py:bytes:", simpleStream, "scratch", "origin", "main", "none", "filesystem", "A", "bad"), typeError),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "none", "py:str:66696c6573797374656d", "A", "bad"), typeError),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "none", "filesystem", "py:bytearray:41", "bad"), typeError),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "py:short_id:root", "filesystem", "A", "bad"), idLength),
+      check(op, List("py:worker:source", simpleStream, "scratch", "origin", "main", "none", "filesystem", "A", "bad"), workerRejected),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "none", "filesystem", "B", "bad"), nativeError("invalid_state", "")),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "none", "filesystem", "A", "selected"), { ...bytesResult, value: Saved("root"), writes: true }),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "root", "filesystem", "A", "same"), { ...bytesResult, value: Saved("root") }),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "root", "filesystem", "B", "bad"), nativeError("invalid_state", "")),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "none", "filesystem", "A", "bad"), nativeError("invalid_state", "")),
+      check("repo_close", List("py:keep:source"), ok),
+      check(op, List("source", simpleStream, "scratch", "origin", "main", "root", "filesystem", "A", "bad"), nativeError("invalid_argument", "")), release("repo", "source")))
+  }
+
   pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
     remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary, tagBoundary,
-    trackingBoundary("ref"), trackingBoundary("tag"), tagTransportBoundary)
+    trackingBoundary("ref"), trackingBoundary("tag"), tagTransportBoundary,
+    namedTrackingBoundary(false), namedTrackingBoundary(true))
   var histories: List[List[Request]]
   action init = histories' = cases.foldl(List(), (out, history) => out.append(history.mapList(checkRow => checkRow.request)))
   action step = histories' = histories

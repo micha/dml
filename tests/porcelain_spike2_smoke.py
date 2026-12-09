@@ -1,0 +1,142 @@
+"""Full Spike 2 public acceptance: M1–M6 together on real owned repositories.
+
+Core-only, self-contained and installed-consumer safe. Earlier milestone smokes
+remain separate regressions; this actually exercises the complete public sync
+surface rather than relabeling one of those earlier smokes.
+"""
+
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+
+import daggerml as dml
+
+
+def author(head, name, value):
+    with head.dag(name) as dag:
+        dag["input"] = value
+        dag.commit([dag["input"], "accepted"])
+    return head.commit
+
+
+def main():
+    checks = 0
+    def check(condition):
+        nonlocal checks
+        assert condition
+        checks += 1
+
+    with TemporaryDirectory(prefix="dml-spike2-acceptance-") as temporary:
+        base = Path(temporary).resolve()
+        endpoint = base / "endpoint"
+        with dml.open(endpoint, create=True, default_branch=None):
+            pass
+        with dml.open(base / "source", create=True) as source:
+            head = source.refs.heads["main"]
+            root = head.commit
+            author(head, "left", {"value": 1})
+            source.refs.heads["side"] = root
+            side = source.refs.heads["side"]
+            author(side, "right", {"value": 2})
+            merged = head.merge(side)
+            check(len(merged.parents) == 2)
+            source.refs.tags["v0"] = merged
+            source.refs.tags["same"] = merged
+            first, alias = source.refs.tags["v0"], source.refs.tags["same"]
+            check(first == alias and first.tag_name == "v0" and alias.tag_name == "same")
+
+            source.remotes["origin"] = dml.FilesystemRemote(str(endpoint))
+            origin = source.remotes["origin"]
+            # All typed descriptors and options remain offline and immutable.
+            descriptors = (dml.SshRemote(host="fixture-peer"),
+                           dml.S3Remote(bucket="fixture-bucket", prefix="acceptance", region="us-east-1"),
+                           dml.PluginRemote("custom", {"scope": "acceptance"}))
+            check([value.backend for value in descriptors] == ["ssh", "s3", "custom"])
+            source.remotes["unused"] = descriptors[0]
+            unused = source.remotes["unused"].with_options(runtime_options={"secret": "not-persisted"})
+            changed = unused.retarget(descriptors[2])
+            check(changed.options == {} and unused.target == descriptors[0])
+            changed.delete()
+            check("unused" not in source.remotes)
+            lazy = origin.refs.tags["v0"]
+            check(lazy.kind == "tag" and lazy.name == "v0" and lazy.remote == origin)
+
+            operation = origin.prepare(head, state=base / "push", operation_id="acceptance-push", piece_budget=0)
+            try:
+                operation.resume()
+                raise AssertionError("nonempty initial capture did not pause")
+            except dml.PausedError as error:
+                check(error.operation is operation and operation.state_path.exists())
+                check(not operation.remote_acknowledged)
+            check("main" not in source.refs.remotes["origin"].heads)
+            restored = dml.SyncOperation.load(operation.state_path, repository=source)
+            check(restored.resume().id == merged.id and restored.remote_acknowledged)
+            check(source.refs.remotes["origin"].heads["main"].id == merged.id)
+            shutil.rmtree(operation.state_path / "data")
+            check(dml.SyncOperation.load(operation.state_path).lookup() == merged.id)
+            for selected in (first, alias):
+                result = origin.push(selected)
+                check(result.id == merged.id and result.tag_name is None)
+            # Equal names/IDs across head/tag namespaces stay independently typed.
+            source.refs.tags["main"] = head
+            origin.push(source.refs.tags["main"])
+            source.refs.heads["old"] = head
+            origin.push(source.refs.heads["old"])
+
+            with dml.open(base / "receiver", create=True) as receiver:
+                receiver.remotes["origin"] = dml.FilesystemRemote(str(endpoint))
+                receiver.remotes["mirror"] = dml.FilesystemRemote(str(endpoint))
+                incoming = receiver.remotes["origin"]
+                local = receiver.refs.heads["main"]
+                check(incoming.refs.heads["main"].fetch(commit=merged.id).id == merged.id)
+                tracked_tag = incoming.refs.tags["v0"].fetch()
+                check(tracked_tag.id == merged.id and tracked_tag.tag_name is None)
+                check(local.id == root.id and not receiver.refs.tags)
+                receiver.refs.tags["adopted"] = tracked_tag
+                receiver.refs.heads["adopted"] = tracked_tag
+                check(receiver.refs.tags["adopted"].tag_name == "adopted")
+                check(receiver.refs.heads["adopted"].commit.tag_name is None)
+                check(incoming.pull(local).id == merged.id)
+                inventory = incoming.fetch()
+                check(set(inventory["heads"]) == {"main", "old"})
+                check(set(inventory["tags"]) == {"v0", "same", "main"})
+                check(inventory["heads"]["main"].id == inventory["tags"]["main"].id)
+                all_remotes = receiver.remotes.fetch()
+                check(set(all_remotes) == {"origin", "mirror"})
+                check(set(all_remotes["mirror"]["tags"]) == {"v0", "same", "main"})
+
+                local_before = author(local, "local", 3)
+                remote_after = author(head, "remote", 4)
+                origin.push(head)
+                try:
+                    incoming.pull(local)
+                    raise AssertionError("default pull silently merged divergence")
+                except dml.MergeConflictError:
+                    check(local.id == local_before.id)
+                    check(receiver.refs.remotes["origin"].heads["main"].id == remote_after.id)
+                final = local.merge(receiver.refs.remotes["origin"].heads["main"])
+                check(tuple(parent.id for parent in final.parents) == (local_before.id, remote_after.id))
+                check(incoming.push(local).id == final.id)
+                check(local["left"].value == [{"value": 1}, "accepted"])
+                check(local["right"].value == [{"value": 2}, "accepted"])
+                check(local["local"].value == [3, "accepted"] and local["remote"].value == [4, "accepted"])
+                old = receiver.refs.remotes["origin"].heads["old"]
+                del incoming.refs.heads["old"]
+                check(receiver.refs.remotes["origin"].heads["old"].id == old.id)
+                check(receiver.refs.heads["main"].id == final.id)
+                # Explicit offline pruning keeps the immutable earlier wrapper.
+                receiver.refs.remotes["origin"].heads.delete_expected("old", old)
+                check("old" not in receiver.refs.remotes["origin"].heads and old.id == merged.id)
+                check(incoming.refs.tags["same"].fetch(commit=first.id).id == merged.id)
+
+            with dml.open(endpoint) as remote:
+                check("old" not in remote.refs.heads)
+                check(remote.refs.tags["v0"].id == merged.id)
+                check(len(remote.refs.heads["main"].parents) == 2)
+            check(dml.SyncOperation.load(operation.state_path).lookup() == merged.id)
+            check(source.refs.tags.pop("same").tag_name == "same" and alias.tag_name == "same")
+    print(f"Full Spike 2 M1–M6 acceptance: {checks} checks passed")
+
+
+if __name__ == "__main__":
+    main()

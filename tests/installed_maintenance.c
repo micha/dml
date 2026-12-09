@@ -41,6 +41,29 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   dml_repo *receiver = NULL; OK(dml_repo_open(destination, &(dml_repo_options){.create = true}, &receiver, NULL));
   dml_bytes tag = {(const uint8_t *)"v0", 2}, operation = {(const uint8_t *)"tag-push", 8};
   dml_bytes remote = {(const uint8_t *)"origin", 6}; dml_object_id out; dml_buffer receipt = {0};
+  /* New definition guard is inside receive, even for same-tip and both kinds. */
+  dml_bytes backend = {(const uint8_t *)"filesystem", 10}, target = {(const uint8_t *)"A", 1};
+  dml_bytes wrong = {(const uint8_t *)"B", 1}, named = {(const uint8_t *)"named", 5};
+  dml_repo_stats clean, after_guard;
+  OK(dml_txn_begin(receiver, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_remote_create(txn, remote, backend, target, NULL)); OK(dml_txn_commit(&txn, NULL));
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL)); OK(dml_txn_stats(txn, &clean, NULL)); dml_txn_abort(&txn);
+  memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_file_tracking_remote_expected(receiver, wire, scratch, remote, named, NULL,
+    backend, wrong, &out, NULL) == DML_INVALID_STATE);
+  CHECK(dml_repo_import_file_tracking_tag_remote_expected(receiver, wire, scratch, remote, named, NULL,
+    backend, wrong, &out, NULL) == DML_INVALID_STATE);
+  for (size_t i = 0; i < 16; ++i) CHECK(out.bytes[i] == 0xa5);
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL)); OK(dml_txn_stats(txn, &after_guard, NULL));
+  CHECK(clean.entries == after_guard.entries && after_guard.commits == 0 && after_guard.tracking == 0); dml_txn_abort(&txn);
+  OK(dml_repo_import_file_tracking_remote_expected(receiver, wire, scratch, remote, named, NULL, backend, target, &out, NULL));
+  OK(dml_repo_import_file_tracking_tag_remote_expected(receiver, wire, scratch, remote, named, NULL, backend, target, &out, NULL));
+  CHECK(dml_repo_import_file_tracking_remote_expected(receiver, wire, scratch, remote, named, root, backend, wrong, &out, NULL) == DML_INVALID_STATE);
+  OK(dml_txn_begin(receiver, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_tracking_ref_delete_expected(txn, remote, named, root, NULL));
+  OK(dml_txn_tracking_tag_delete_expected(txn, remote, named, root, NULL));
+  size_t guarded_removed; OK(dml_txn_collect_garbage(txn, &guarded_removed, NULL)); CHECK(guarded_removed == 2);
+  OK(dml_txn_commit(&txn, NULL));
   OK(dml_repo_import_incremental_file_tag_receipt(receiver, wire, scratch, tag, operation, &out, NULL));
   CHECK(memcmp(out.bytes, root->bytes, 16) == 0);
   OK(dml_repo_import_file_tracking_tag(receiver, wire, scratch, remote, tag, NULL, &out, NULL));

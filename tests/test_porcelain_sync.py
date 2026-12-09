@@ -1,0 +1,587 @@
+"""Public sync/lifecycle checks over real filesystem repositories.
+
+Fault patches are test-only ordering controls around completed real operations;
+no installed fault knobs or transport mocks substitute for the positive paths.
+"""
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import daggerml as dml
+from daggerml import core, _incremental_sync as wire
+from daggerml._sync_files import SyncError
+
+
+class PorcelainSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name).resolve()
+        self.local = self.base / "local"
+        self.remote = self.base / "remote"
+        self.other = self.base / "other"
+        for path in (self.remote, self.other):
+            with dml.open(path, create=True, default_branch=None):
+                pass
+        self.repo = dml.open(self.local, create=True)
+        self.repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+        self.origin = self.repo.remotes["origin"]
+        self.head = self.repo.refs.heads["main"]
+
+    def tearDown(self):
+        self.repo.close()
+        self.temp.cleanup()
+
+    def author(self, name="value", value=1):
+        with self.head.dag(name) as dag:
+            dag.commit(value)
+        return self.head.commit
+
+    def remote_tip(self, kind="heads", name="main"):
+        with dml.open(self.remote) as repo:
+            return getattr(repo.refs, kind)[name].id
+
+    def test_push_head_tracks_only_after_confirmed_success_and_preserves_live_handle(self):
+        selected = self.author()
+        result = self.origin.push(self.head)
+        self.assertIsInstance(result, dml.Commit)
+        self.assertEqual(result.id, selected.id)
+        self.assertIsNone(result.tag_name)
+        self.assertEqual(self.remote_tip(), selected.id)
+        self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id, selected.id)
+        next_commit = self.author(value=2)
+        self.assertEqual(self.origin.push(self.head).id, next_commit.id)
+        self.assertEqual(self.repo.refs.heads["main"].id, next_commit.id)
+        self.assertEqual(self.remote_tip(), next_commit.id)
+
+    def test_tag_alias_names_survive_equal_snapshot_ids_and_fresh_same_tip_rejects(self):
+        for name in ("one", "two"):
+            self.repo.refs.tags[name] = self.head
+        self.assertEqual(self.repo.refs.tags["one"], self.repo.refs.tags["two"])
+        for name in ("one", "two"):
+            result = self.origin.push(self.repo.refs.tags[name])
+            self.assertIsNone(result.tag_name)
+            self.assertEqual(self.remote_tip("tags", name), self.head.id)
+        with self.assertRaises(dml.DmlError) as caught:
+            self.origin.push(self.repo.refs.tags["one"], state=self.base / "tag-conflict")
+        self.assertFalse(caught.exception.operation.remote_acknowledged)
+        self.assertEqual(self.repo.refs.remotes["origin"].tags["two"].id, self.head.id)
+        with dml.open(self.remote) as repo:
+            self.assertEqual(list(repo.refs.heads), [])
+
+    def test_popped_tag_origin_pushes_pinned_snapshot_not_recreated_local_tag(self):
+        original = self.head.commit
+        self.repo.refs.tags["selected"] = original
+        selected = self.repo.refs.tags.pop("selected")
+        moved = self.author()
+        self.repo.refs.tags["selected"] = moved
+        self.assertEqual(selected.tag_name, "selected")
+        self.assertEqual(self.origin.push(selected).id, original.id)
+        self.assertEqual(self.remote_tip("tags", "selected"), original.id)
+        self.assertEqual(self.repo.refs.tags["selected"].id, moved.id)
+        self.assertEqual(self.repo.refs.remotes["origin"].tags["selected"].id, original.id)
+
+    def test_push_rejects_unnamed_and_foreign_snapshots_before_state_creation(self):
+        state = self.base / "invalid"
+        for value in (self.head.commit, self.head.id, None, "main"):
+            with self.subTest(value=type(value)), self.assertRaises(dml.InvalidArgumentError):
+                self.origin.prepare(value, state=state)
+            self.assertFalse(state.exists())
+        with dml.open(self.other) as repo:
+            with self.assertRaises(dml.InvalidArgumentError):
+                self.origin.prepare(dml.Commit(repo, self.head.id), state=state)
+
+    def test_prepare_captures_snapshot_without_refreshing_deleted_source(self):
+        selected = self.author()
+        state = self.base / "prepared"
+        operation = self.origin.prepare(self.head, state=state, operation_id="chosen")
+        self.author(value=2)
+        self.head.delete()
+        self.assertEqual(operation.resume().id, selected.id)
+        self.assertEqual(self.remote_tip(), selected.id)
+        self.assertEqual(operation.operation_id, "chosen")
+        self.assertTrue(state.exists())
+        self.assertTrue(operation.remote_acknowledged)
+        self.assertNotIn("main", self.repo.refs.heads)
+
+    def test_paused_default_state_retained_resume_overrides_budget_and_cleans(self):
+        self.author()
+        with self.assertRaises(dml.PausedError) as caught:
+            self.origin.with_options(piece_budget=0).push(self.head)
+        operation = caught.exception.operation
+        self.assertTrue(operation.state_path.is_dir())
+        self.assertFalse(operation.remote_acknowledged)
+        self.assertNotIn("main", self.repo.refs.remotes["origin"].heads)
+        with dml.open(self.remote) as repo:
+            self.assertNotIn("main", repo.refs.heads)
+        loaded = dml.SyncOperation.load(operation.state_path, repository=self.repo)
+        self.assertEqual(loaded.operation_id, operation.operation_id)
+        self.assertEqual(loaded.resume().id, self.head.id)
+        self.assertFalse(operation.state_path.exists())
+
+    def test_copied_auto_state_is_caller_owned_and_not_silently_removed(self):
+        operation = self.origin.prepare(self.head)
+        original = operation.state_path
+        copied = self.base / "copied-auto-state"
+        shutil.copytree(original, copied)
+        try:
+            loaded = dml.SyncOperation.load(copied, repository=self.repo)
+            self.assertEqual(loaded.resume().id, self.head.id)
+            self.assertTrue(loaded.remote_acknowledged)
+            self.assertTrue(copied.is_dir())
+            self.assertTrue(original.is_dir())
+            self.assertEqual(dml.SyncOperation.load(original).lookup(), self.head.id)
+        finally:
+            shutil.rmtree(original)
+
+    def test_success_default_state_removed_and_explicit_state_never_removed(self):
+        auto = self.origin.prepare(self.head)
+        self.assertTrue(auto.state_path.exists())
+        auto.resume()
+        self.assertFalse(auto.state_path.exists())
+        self.author()
+        explicit = self.origin.prepare(self.head, state=self.base / "explicit")
+        explicit.resume()
+        self.assertTrue(explicit.state_path.exists())
+
+    def test_load_offline_and_lookup_payload_free_without_local_repository(self):
+        operation = self.origin.prepare(self.head, state=self.base / "lookup")
+        operation.resume()
+        expected = self.head.id
+        self.repo.close()
+        shutil.rmtree(self.local)
+        shutil.rmtree(operation.state_path / "data")
+        before = {path.name: path.read_bytes() for path in operation.state_path.iterdir()}
+        loaded = dml.SyncOperation.load(operation.state_path)
+        self.assertEqual(loaded.lookup(), expected)
+        self.assertTrue(loaded.remote_acknowledged)
+        self.assertEqual(before, {path.name: path.read_bytes() for path in operation.state_path.iterdir()})
+        with self.assertRaises(dml.InvalidStateError):
+            loaded.resume()
+
+    def test_cross_process_load_resume_and_lookup(self):
+        operation = self.origin.prepare(self.head, state=self.base / "process")
+        expected = self.head.id.hex()
+        self.repo.close()
+        code = """import daggerml as dml,sys
+with dml.open(sys.argv[1]) as repo:
+    operation=dml.SyncOperation.load(sys.argv[2],repository=repo)
+    print(operation.resume().id.hex())
+print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
+"""
+        child = subprocess.run([sys.executable, "-B", "-c", code, str(self.local), str(operation.state_path)],
+                               check=True, capture_output=True, text=True)
+        self.assertEqual(child.stdout.splitlines(), [expected, expected])
+        self.repo = dml.open(self.local)
+        self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id.hex(), expected)
+
+    def test_load_requires_attachment_and_checks_physical_identity_before_network(self):
+        operation = self.origin.prepare(self.head, state=self.base / "attachment")
+        loaded = dml.SyncOperation.load(operation.state_path)
+        with self.assertRaises(dml.InvalidStateError):
+            loaded.resume()
+        with dml.open(self.other) as other:
+            with self.assertRaises(dml.ConflictError):
+                loaded.resume(repository=other)
+        self.assertTrue(operation.state_path.exists())
+        self.assertEqual(loaded.resume(repository=self.repo).id, self.head.id)
+
+    def test_envelope_and_intent_tampering_rejects_offline(self):
+        for name in ("intent.json", "porcelain.json", "porcelain-seal.json"):
+            operation = self.origin.prepare(self.head, state=self.base / name.replace(".", "-"))
+            path = operation.state_path / name
+            original = json.loads(path.read_text())
+            original["extra"] = "changed"
+            path.write_text(json.dumps(original))
+            with self.subTest(name=name), self.assertRaises(dml.DmlError):
+                dml.SyncOperation.load(operation.state_path)
+
+    def test_direct_selector_invalid_operands_and_invalid_load_paths_reject_offline(self):
+        state = self.base / "invalid-selector"
+        for kind, name in (("heads", "main"), ("head", "bad/name"), ("tag", "")):
+            with self.subTest(kind=kind, name=name), self.assertRaises(dml.InvalidArgumentError):
+                dml.RemoteRef(self.origin, kind, name).fetch(state=state)
+            self.assertFalse(state.exists())
+        for value in (None, 3, b"bytes-path", object()):
+            with self.subTest(path=type(value)), self.assertRaises(dml.InvalidArgumentError):
+                dml.SyncOperation.load(value)
+
+    def test_runtime_options_external_replaced_and_not_serialized(self):
+        marker = "SECRET-runtime-only"
+        operation = self.origin.with_options(runtime_options={"token": marker}, timeout=3).prepare(
+            self.head, state=self.base / "options", runtime_options={"different": marker}, timeout=None)
+        contents = b"".join(path.read_bytes() for path in operation.state_path.iterdir() if path.is_file())
+        self.assertNotIn(marker.encode(), contents)
+        self.assertNotIn(marker, repr(operation))
+        self.assertNotIn(b"timeout", contents)
+        self.assertEqual(operation.resume().id, self.head.id)
+
+    def test_stale_definition_before_execution_refuses_original_and_replacement_targets(self):
+        operation = self.origin.prepare(self.head, state=self.base / "pin")
+        self.origin.retarget(dml.FilesystemRemote(str(self.other)))
+        with self.assertRaises(dml.ConflictError):
+            operation.resume()
+        self.assertFalse(operation.remote_acknowledged)
+        for path in (self.remote, self.other):
+            with dml.open(path) as repo:
+                self.assertEqual(list(repo.refs.heads), [])
+
+    def test_confirmed_ack_then_tracking_conflict_is_preserved_not_hidden_same_tip(self):
+        operation = self.origin.prepare(self.head, state=self.base / "tracking-conflict")
+        with self.repo._transaction(write=True) as tx:
+            core.txn_tracking_ref_advance_expected(tx, b"origin", b"main", self.head.id, None)
+        with self.assertRaises(dml.ConflictError) as caught:
+            operation.resume()
+        self.assertIs(caught.exception.operation, operation)
+        self.assertTrue(operation.remote_acknowledged)
+        self.assertTrue(operation.state_path.exists())
+        self.assertEqual(self.remote_tip(), self.head.id)
+        self.assertEqual(operation.lookup(), self.head.id)
+
+    def test_confirmed_ack_then_retarget_is_reported_without_tracking_publication(self):
+        operation = self.origin.prepare(self.head, state=self.base / "retarget-inflight")
+        resume = wire.resume
+        def racing(*args, **kwargs):
+            result = resume(*args, **kwargs)
+            self.origin.retarget(dml.FilesystemRemote(str(self.other)))
+            return result
+        with patch.object(wire, "resume", racing), self.assertRaises(dml.ConflictError):
+            operation.resume()
+        self.assertTrue(operation.remote_acknowledged)
+        self.assertEqual(self.remote_tip(), self.head.id)
+        self.assertNotIn("main", self.repo.refs.remotes["origin"].heads)
+        self.assertTrue(operation.state_path.exists())
+
+    def test_unknown_does_not_advance_or_automatically_retry(self):
+        operation = self.origin.prepare(self.head)
+        with patch.object(wire, "resume", side_effect=SyncError("outcome_unknown")) as run:
+            with self.assertRaises(dml.OutcomeUnknownError) as caught:
+                operation.resume()
+            self.assertEqual(run.call_count, 1)
+        self.assertIs(caught.exception.operation, operation)
+        self.assertFalse(operation.remote_acknowledged)
+        self.assertTrue(operation.state_path.exists())
+        self.assertNotIn("main", self.repo.refs.remotes["origin"].heads)
+        shutil.rmtree(operation.state_path)
+
+    def test_prior_paused_auto_state_survives_loaded_precheck_failure(self):
+        self.author()
+        with self.assertRaises(dml.PausedError) as caught:
+            self.origin.push(self.head, piece_budget=0)
+        operation = caught.exception.operation
+        loaded = dml.SyncOperation.load(operation.state_path)
+        with dml.open(self.other) as wrong:
+            with self.assertRaises(dml.ConflictError):
+                loaded.resume(repository=wrong)
+        self.assertTrue(operation.state_path.exists())
+        self.assertTrue((operation.state_path / "attempt.json").exists())
+        self.assertEqual(loaded.resume(repository=self.repo).id, self.head.id)
+        self.assertFalse(operation.state_path.exists())
+
+    def test_confirmed_ack_survives_reload_and_repeat_resume_keeps_original_guard(self):
+        operation = self.origin.prepare(self.head, state=self.base / "ack-reload")
+        operation.resume()
+        loaded = dml.SyncOperation.load(operation.state_path, repository=self.repo)
+        self.assertTrue(loaded.remote_acknowledged)
+        with self.assertRaises(dml.ConflictError):
+            loaded.resume()
+        self.assertTrue(operation.state_path.exists())
+        self.assertTrue(loaded.remote_acknowledged)
+        self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id, self.head.id)
+
+    def test_ack_marker_storage_failure_preserves_known_ack_without_tracking(self):
+        from daggerml import _porcelain_sync as porcelain
+        operation = self.origin.prepare(self.head)
+        save = porcelain.save_json
+        def fail_ack(path, value):
+            if Path(path).name == "acknowledged.json":
+                raise OSError("test-only marker storage fault")
+            return save(path, value)
+        with patch.object(porcelain, "save_json", fail_ack), self.assertRaises(dml.StorageError) as caught:
+            operation.resume()
+        self.assertIs(caught.exception.operation, operation)
+        self.assertTrue(operation.remote_acknowledged)
+        self.assertTrue(operation.state_path.exists())
+        self.assertEqual(self.remote_tip(), self.head.id)
+        self.assertNotIn("main", self.repo.refs.remotes["origin"].heads)
+        loaded = dml.SyncOperation.load(operation.state_path)
+        self.assertEqual(loaded.lookup(), self.head.id)
+        self.assertEqual(loaded.resume(repository=self.repo).id, self.head.id)
+        self.assertFalse(operation.state_path.exists())
+
+    def test_changed_lifecycle_marker_and_binding_reject_offline(self):
+        operation = self.origin.prepare(self.head, state=self.base / "marker")
+        with patch.object(wire, "resume", side_effect=SyncError("paused")):
+            with self.assertRaises(dml.PausedError):
+                operation.resume()
+        marker = operation.state_path / "attempt.json"
+        value = json.loads(marker.read_text())
+        value["root"] = bytes(16).hex()
+        marker.write_text(json.dumps(value))
+        with self.assertRaises(dml.IntegrityError):
+            dml.SyncOperation.load(operation.state_path)
+        marker.unlink()
+        binding = operation.state_path / "binding.json"
+        binding.write_text(json.dumps({"intent_sha256": "wrong"}))
+        with self.assertRaises(dml.IntegrityError):
+            dml.SyncOperation.load(operation.state_path)
+
+    def test_fetch_definition_changes_at_native_boundary_leave_objects_and_tracking_unchanged(self):
+        selected = self.author()
+        self.origin.push(self.head)
+        with dml.open(self.base / "receiver", create=True) as repo:
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            origin = repo.remotes["origin"]
+            with repo._transaction() as tx:
+                before = core.txn_stats(tx)
+            receive = core.repo_import_file_tracking_remote_expected
+            def retarget_before_import(*args):
+                origin.retarget(dml.FilesystemRemote(str(self.other)))
+                return receive(*args)
+            with patch.object(core, "repo_import_file_tracking_remote_expected", retarget_before_import):
+                with self.assertRaises(dml.ConflictError) as caught:
+                    origin.refs.heads["main"].fetch(state=self.base / "racing-fetch")
+            self.assertIsNotNone(caught.exception.operation)
+            self.assertNotIn("main", repo.refs.remotes["origin"].heads)
+            with repo._transaction() as tx:
+                after = core.txn_stats(tx)
+            for family in ("datums", "nodes", "dags", "trees", "commits", "heads", "tracking", "tags"):
+                self.assertEqual(before[family], after[family])
+            self.assertNotEqual(repo.refs.heads["main"].id, selected.id)
+
+    def test_fetch_typed_snapshots_only_and_exact_selected_pin(self):
+        selected = self.author()
+        self.origin.push(self.head)
+        self.repo.refs.tags["main"] = selected
+        self.origin.push(self.repo.refs.tags["main"])
+        receiver = self.base / "receiver"
+        with dml.open(receiver, create=True) as repo:
+            initial = repo.refs.heads["main"].id
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            origin = repo.remotes["origin"]
+            head = origin.refs.heads["main"].fetch(selected.id)
+            tag = origin.refs.tags["main"].fetch(commit=head)
+            self.assertEqual(head.id, selected.id)
+            self.assertEqual(tag.id, selected.id)
+            self.assertIsNone(tag.tag_name)
+            self.assertEqual(repo.refs.heads["main"].id, initial)
+            self.assertEqual(list(repo.refs.tags), [])
+            with self.assertRaises(dml.DmlError):
+                origin.refs.heads["main"].fetch(bytes(16))
+            self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, selected.id)
+
+    def test_paused_fetch_operation_id_and_guarded_resume(self):
+        selected = self.author()
+        self.origin.push(self.head)
+        receiver = self.base / "receiver"
+        with dml.open(receiver, create=True) as repo:
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            with self.assertRaises(dml.PausedError) as caught:
+                repo.remotes["origin"].refs.heads["main"].fetch(piece_budget=0, operation_id="fetch-id")
+            operation = caught.exception.operation
+            self.assertEqual(operation.operation_id, "fetch-id")
+            self.assertNotIn("main", repo.refs.remotes["origin"].heads)
+            with self.assertRaises(dml.InvalidArgumentError):
+                operation.lookup()
+            self.assertEqual(operation.resume(piece_budget=None).id, selected.id)
+            self.assertFalse(operation.state_path.exists())
+
+    def test_bulk_preserves_equal_id_names_and_kinds_without_pruning(self):
+        self.origin.push(self.head)
+        for name in ("one", "two"):
+            self.repo.refs.tags[name] = self.head
+            self.origin.push(self.repo.refs.tags[name])
+        result = self.origin.fetch()
+        self.assertEqual(set(result), {"heads", "tags"})
+        self.assertEqual(set(result["heads"]), {"main"})
+        self.assertEqual(set(result["tags"]), {"one", "two"})
+        self.assertEqual(result["tags"]["one"].id, result["tags"]["two"].id)
+        self.assertIsNone(result["tags"]["one"].tag_name)
+        self.assertEqual(set(self.repo.remotes.fetch()), {"origin"})
+
+    def test_bulk_late_selection_failure_preserves_earlier_progress_and_names_failed_ref(self):
+        from daggerml import _porcelain_sync as porcelain
+        self.author()
+        self.origin.push(self.head)
+        self.repo.refs.tags["later"] = self.head
+        self.origin.push(self.repo.refs.tags["later"])
+        with dml.open(self.base / "receiver", create=True) as repo:
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            origin = repo.remotes["origin"]
+            local_before = repo.refs.heads["main"].id
+            fetch = porcelain.fetch
+            def remove_later_after_head(selector, *args, **kwargs):
+                result = fetch(selector, *args, **kwargs)
+                if selector.kind == "head":
+                    with dml.open(self.remote) as remote:
+                        del remote.refs.tags["later"]
+                return result
+            with patch.object(porcelain, "fetch", remove_later_after_head), self.assertRaises(dml.NotFoundError) as caught:
+                repo.remotes.fetch()
+            self.assertEqual(caught.exception.remote_name, "origin")
+            self.assertEqual(caught.exception.remote_ref.kind, "tag")
+            self.assertEqual(caught.exception.remote_ref.name, "later")
+            self.assertEqual(caught.exception.remote_ref.remote.name, "origin")
+            self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, self.head.id)
+            self.assertNotIn("later", repo.refs.remotes["origin"].tags)
+            self.assertEqual(repo.refs.heads["main"].id, local_before)
+            self.assertEqual(list(repo.refs.tags), [])
+
+    def test_pull_fast_forward_and_divergence_keeps_tracking(self):
+        self.origin.push(self.head)
+        receiver = self.base / "receiver"
+        with dml.open(receiver, create=True) as repo:
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            head = repo.refs.heads["main"]
+            selected = self.author("upstream", 1)
+            self.origin.push(self.head)
+            self.assertEqual(repo.remotes["origin"].pull(head).id, selected.id)
+            with head.dag("local") as dag:
+                dag.commit(2)
+            local = head.id
+            upstream = self.author("another", 3)
+            self.origin.push(self.head)
+            with self.assertRaises(dml.MergeConflictError):
+                repo.remotes["origin"].pull(head)
+            self.assertEqual(head.id, local)
+            self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, upstream.id)
+            merged = head.merge(repo.refs.remotes["origin"].heads["main"])
+            self.assertEqual(tuple(parent.id for parent in merged.parents), (local, upstream.id))
+
+    def test_pull_rejects_same_handle_changed_during_fetch_and_keeps_tracking(self):
+        from daggerml import _porcelain_sync as porcelain
+        self.origin.push(self.head)
+        with dml.open(self.base / "receiver", create=True) as repo:
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            head = repo.refs.heads["main"]
+            selected = self.author("upstream", 1)
+            self.origin.push(self.head)
+            fetch = porcelain.fetch
+            advanced = []
+            def mutate_after_fetch(*args, **kwargs):
+                result = fetch(*args, **kwargs)
+                with head.dag("during") as dag:
+                    advanced.append(dag.commit(2).id)
+                return result
+            with patch.object(porcelain, "fetch", mutate_after_fetch), self.assertRaises(dml.ConflictError):
+                repo.remotes["origin"].pull(head, ff_only=False)
+            self.assertEqual(head.id, advanced[0])
+            self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, selected.id)
+
+    def test_delete_head_uses_tracking_guard_and_preserves_all_local_state(self):
+        with self.assertRaises(dml.InvalidStateError):
+            del self.origin.refs.heads["main"]
+        self.origin.push(self.head)
+        expected = self.head.id
+        del self.origin.refs.heads["main"]
+        self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id, expected)
+        self.assertEqual(self.head.id, expected)
+        with dml.open(self.remote) as repo:
+            self.assertNotIn("main", repo.refs.heads)
+        with self.assertRaises(TypeError):
+            del self.origin.refs.tags["main"]
+
+    def test_replaced_live_repository_path_rejects_prepare_and_resume_before_network(self):
+        import os
+        operation = self.origin.prepare(self.head, state=self.base / "replace-operation")
+        retired = self.base / "retired"
+        try:
+            self.local.rename(retired)
+        except OSError as error:
+            if os.name != "nt":
+                raise
+            self.assertTrue(isinstance(error, PermissionError) or getattr(error, "winerror", None) in (5, 32, 33))
+            # Windows may prevent the replacement through native file-sharing
+            # rules. Observe that real prevention, then prove the still-original
+            # identity remains usable; this is not a skipped changed-path case.
+            self.repo._ensure_identity()
+            untouched = self.origin.prepare(self.head, state=self.base / "denied-replacement-prepare")
+            self.assertTrue(untouched.state_path.exists())
+            restored = dml.SyncOperation.load(operation.state_path, repository=self.repo)
+            self.assertEqual(restored.resume().id, self.head.id)
+            self.assertEqual(self.remote_tip(), self.head.id)
+            return
+        try:
+            with dml.open(self.local, create=True):
+                with self.assertRaises(dml.ConflictError):
+                    self.origin.prepare(self.head, state=self.base / "replacement-state")
+                with self.assertRaises(dml.ConflictError):
+                    operation.resume()
+                self.assertFalse((self.base / "replacement-state").exists())
+                self.assertTrue(operation.state_path.exists())
+                with dml.open(self.remote) as remote:
+                    self.assertEqual(list(remote.refs.heads), [])
+        finally:
+            shutil.rmtree(self.local)
+            retired.rename(self.local)
+
+    def test_live_repository_registry_rejects_direct_symlink_hardlink_and_endpoint_aliases(self):
+        import os
+        with self.assertRaises(dml.InvalidStateError):
+            dml.open(self.local)
+        peer = dml.open(self.remote)
+        try:
+            with self.assertRaises(dml.InvalidStateError):
+                self.origin.prepare(self.head, state=self.base / "live-target")
+            self.assertFalse((self.base / "live-target").exists())
+            aliases = []
+            symlink = self.base / "live-symlink"
+            try:
+                symlink.symlink_to(self.remote, target_is_directory=True)
+                aliases.append(symlink)
+            except OSError:
+                pass
+            hardlink = self.base / "live-hardlink"
+            hardlink.mkdir()
+            try:
+                os.link(self.remote / "data.mdb", hardlink / "data.mdb")
+                aliases.append(hardlink)
+            except OSError:
+                pass
+            for index, alias in enumerate(aliases):
+                with self.subTest(alias=index), self.assertRaises(dml.InvalidStateError):
+                    dml.open(alias)
+                self.repo.remotes[f"alias{index}"] = dml.FilesystemRemote(str(alias))
+                with self.assertRaises(dml.InvalidStateError):
+                    self.repo.remotes[f"alias{index}"].refs.heads["main"].fetch()
+        finally:
+            peer.close()
+        self.assertEqual(self.origin.push(self.head).id, self.head.id)
+
+    def test_registry_is_weak_and_successful_close_releases_identity(self):
+        import gc
+        import weakref
+        peer = dml.open(self.remote)
+        reference = weakref.ref(peer)
+        peer.close()
+        del peer
+        gc.collect()
+        self.assertIsNone(reference())
+        with dml.open(self.remote) as reopened:
+            self.assertEqual(list(reopened.refs.heads), [])
+
+    def test_filesystem_self_alias_rejected_before_state_capture(self):
+        self.repo.remotes["self"] = dml.FilesystemRemote(str(self.local))
+        state = self.base / "self-state"
+        with self.assertRaises(dml.InvalidArgumentError):
+            self.repo.remotes["self"].prepare(self.head, state=state)
+        self.assertFalse(state.exists())
+        if hasattr(Path, "symlink_to"):
+            alias = self.base / "alias"
+            try:
+                alias.symlink_to(self.local, target_is_directory=True)
+            except OSError:
+                return
+            self.repo.remotes["alias"] = dml.FilesystemRemote(str(alias))
+            with self.assertRaises(dml.InvalidArgumentError):
+                self.repo.remotes["alias"].refs.heads["main"].fetch(state=state)
+            self.assertFalse(state.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

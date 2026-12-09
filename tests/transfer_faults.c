@@ -263,6 +263,61 @@ static void tag_faults(dml_repo *repo, const char *wire, const char *scratch,
   OK(dml_txn_commit(&txn, NULL)); dml_buffer_free(&receipt);
 }
 
+static void definition_faults(dml_repo *repo, const char *wire, const char *scratch,
+                               const dml_object_id *root, const dml_object_id *tree) {
+  const dml_bytes backend = {(const uint8_t *)"filesystem", 10};
+  const dml_bytes target = {(const uint8_t *)"A", 1}, wrong = {(const uint8_t *)"B", 1};
+  const dml_bytes invalid_utf8 = {(const uint8_t *)"\xff", 1};
+  dml_status (*imports[])(dml_repo *, const char *, const char *, dml_bytes, dml_bytes,
+    const dml_object_id *, dml_bytes, dml_bytes, dml_object_id *, dml_error *) = {
+      dml_repo_import_file_tracking_remote_expected, dml_repo_import_file_tracking_tag_remote_expected };
+  dml_txn *txn = NULL; dml_object_id out;
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_remote_create(txn, remote, backend, target, NULL)); OK(dml_txn_commit(&txn, NULL));
+  for (size_t kind = 0; kind < 2; ++kind) {
+    memset(&out, 0xa5, sizeof(out));
+    CHECK(imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, wrong, &out, NULL) == DML_INVALID_STATE);
+    sentinel(&out); object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+    CHECK(imports[kind](repo, wire, scratch, review_ref, stage_ref, NULL, backend, target, &out, NULL) == DML_INVALID_STATE);
+    CHECK(imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, (dml_bytes){0}, &out, NULL) == DML_INVALID_ARGUMENT);
+    CHECK(imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, invalid_utf8, &out, NULL) == DML_INVALID_UTF8);
+    CHECK(imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, target, NULL, NULL) == DML_INVALID_ARGUMENT);
+    sentinel(&out);
+    OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+    CHECK(imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, target, &out, NULL) == DML_INVALID_STATE);
+    dml_txn_abort(&txn); sentinel(&out);
+    for (size_t late = 0; late < 2; ++late) {
+      object_puts = 0; fail_put = late == 0; fail_commit = late == 1;
+      dml_status status = imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, target, &out, NULL);
+      fail_put = fail_commit = false; CHECK(status == DML_MAP_FULL && object_puts > 0); sentinel(&out);
+      object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND); object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+    }
+    for (size_t attempt = 1; attempt < 256; ++attempt) {
+      allocation_count = 0; fail_at = attempt;
+      dml_status status = imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, target, &out, NULL);
+      fail_at = 0;
+      if (status == DML_OK) { CHECK(attempt > 1 && allocation_count == attempt - 1); break; }
+      CHECK(attempt != 255 && status == DML_OUT_OF_MEMORY); sentinel(&out);
+      object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+    }
+    CHECK(memcmp(out.bytes, root->bytes, 16) == 0);
+    memset(&out, 0xa5, sizeof(out));
+    CHECK(imports[kind](repo, wire, scratch, remote, stage_ref, root, backend, wrong, &out, NULL) == DML_INVALID_STATE);
+    sentinel(&out);
+    CHECK(imports[kind](repo, wire, scratch, remote, stage_ref, NULL, backend, target, &out, NULL) == DML_INVALID_STATE);
+    sentinel(&out); fail_put = fail_commit = true;
+    OK(imports[kind](repo, wire, scratch, remote, stage_ref, root, backend, target, &out, NULL));
+    fail_put = fail_commit = false;
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    if (kind == 0) OK(dml_txn_tracking_ref_delete_expected(txn, remote, stage_ref, root, NULL));
+    else OK(dml_txn_tracking_tag_delete_expected(txn, remote, stage_ref, root, NULL));
+    size_t removed = 0; OK(dml_txn_collect_garbage(txn, &removed, NULL)); CHECK(removed > 1);
+    OK(dml_txn_commit(&txn, NULL));
+  }
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_remote_delete_expected(txn, remote, backend, target, NULL)); OK(dml_txn_commit(&txn, NULL));
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 4);
   dml_repo *source = NULL, *dest = NULL; const dml_repo_options options = {.create = true};
@@ -273,6 +328,7 @@ int main(int argc, char **argv) {
   fault_repo = argv[2]; stage_faults(dest, wire, scratch, &root, &tree); apply_faults(dest, wire, scratch, &root);
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_open(argv[3], &options, &dest, NULL));
   fault_repo = argv[3]; tag_faults(dest, wire, scratch, &root, &tree);
+  definition_faults(dest, wire, scratch, &root, &tree);
   receipt_faults(dest, wire, scratch, &root, &tree); fault_repo = NULL;
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_close(&source, NULL));
   CHECK(remove(wire) == 0); free(wire); free(scratch);

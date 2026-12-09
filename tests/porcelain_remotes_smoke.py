@@ -23,7 +23,8 @@ with tempfile.TemporaryDirectory(prefix="dml-remotes-smoke-") as temp:
         assert head.kind == "head" and tag.kind == "tag" and head != tag
         assert head.name == tag.name == "same"
         assert list(repo.refs.remotes) == [] and not missing.exists()
-        assert all(not hasattr(tag, key) for key in ("id", "value", "dag", "fetch", "delete"))
+        assert all(not hasattr(tag, key) for key in ("id", "value", "dag", "delete"))
+        assert callable(tag.fetch)  # M6 adds explicit IO, never eager selection IO.
         secret = "external-smoke-token"
         configured = origin.with_options(timeout=10, runtime_options={"credentials": {"token": secret}})
         assert secret not in repr(configured) and secret not in repr(configured.refs.tags["v0"])

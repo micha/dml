@@ -14,6 +14,7 @@ original_publish = wire.LocalEndpoint.publish
 original_write = wire.write_message
 original_read = wire.read_message
 attempted = False
+current_operation = None
 
 
 def publish(self, intent):
@@ -29,10 +30,14 @@ def write_message(output, value, maximum=wire.JSON_MAX):
     if isinstance(value.get("ok"), dict) and "ref_kinds" in value["ok"] and fault == "old-capabilities":
         del value["ok"]["ref_kinds"]
     original_write(output, value, maximum)
+    if fault == "close-nonzero" and attempted and current_operation == "close":
+        raise SystemExit(7)
 
 
 def read_message(*args, **kwargs):
+    global current_operation
     request = original_read(*args, **kwargs)
+    current_operation = request.get("op")
     with Path(os.environ["DML_TEST_CLI_SSH_LOG"] + ".requests").open("a", encoding="ascii") as output:
         output.write(json.dumps(request) + "\n")
     return request

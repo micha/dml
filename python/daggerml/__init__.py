@@ -5,9 +5,11 @@ from ._porcelain_nodes import Dag, Node
 from ._porcelain_builder import DagBuilder
 from ._porcelain_datums import Uri, Map, Set
 from ._porcelain_remotes import FilesystemRemote, SshRemote, S3Remote, PluginRemote, Remote, RemoteRef
+from ._porcelain_sync import SyncOperation
 from ._porcelain_errors import (
     DmlError, NotFoundError, InvalidArgumentError, InvalidStateError,
     IntegrityError, MapFullError, StorageError, ConflictError, MergeConflictError,
+    OutcomeUnknownError, PausedError,
 )
 
 __all__ = [
@@ -15,5 +17,6 @@ __all__ = [
     "Uri", "Map", "Set", "DmlError", "NotFoundError", "InvalidArgumentError",
     "InvalidStateError", "IntegrityError", "MapFullError", "StorageError",
     "ConflictError", "MergeConflictError", "FilesystemRemote", "SshRemote",
-    "S3Remote", "PluginRemote", "Remote", "RemoteRef",
+    "S3Remote", "PluginRemote", "Remote", "RemoteRef", "SyncOperation",
+    "OutcomeUnknownError", "PausedError",
 ]
