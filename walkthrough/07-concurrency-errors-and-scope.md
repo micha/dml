@@ -84,23 +84,27 @@ Every porcelain and translated native error inherits from `dml.DmlError(RuntimeE
 DmlError (RuntimeError)
 ├── NotFoundError          (also KeyError — Mapping.get() and `in` work naturally)
 ├── InvalidArgumentError   (also ValueError — bad names/types/bounds/UTF-8/URI/cycles/dupes)
-├── InvalidStateError      (closed repo, sealed/inactive builder, existing branch on create)
-│   └── ConflictError      (stale or deleted Head on commit, del head[k], merge, or head.delete())
+├── InvalidStateError      (closed repo, sealed/inactive builder, existing branch/tag/remote on create)
+│   └── ConflictError      (stale/deleted Head or pinned Remote definition; tracking CAS conflict)
 │       └── MergeConflictError (ff_only divergence, Tree conflict, 0 or >1 LCAs)
-├── IntegrityError         (corrupt/missing merge-graph records, cycles, 100k/1M graph limits)
+├── IntegrityError         (corrupt/missing merge-graph records, cycles, 100k/1M limits, tampered state)
 ├── MapFullError           (LMDB map_size exhausted — pass larger map_size= to dml.open())
-└── StorageError           (I/O / storage failures)
+├── StorageError           (I/O / storage failures)
+├── OutcomeUnknownError    (sync publication may have occurred; inspect err.operation — Lesson 11)
+└── PausedError            (sync piece_budget reached; resume err.operation — Lesson 11)
 ```
 
-## Current scope: local porcelain vs. sibling modules
+## Where Lessons 1–7 fit in the full porcelain API
+
+Lessons 1–7 cover **local graph authoring and merging**. Lessons 8–11 continue with local tags, typed remote descriptors, offline tracking snapshots, guarded synchronization, and sealed operation recovery:
 
 | Layer | Where it lives | What it covers |
 | --- | --- | --- |
-| **Local porcelain** | `import daggerml as dml` | `open`, `Repository`, `Head`, `Commit`, `Dag`, `DagBuilder`, `Node`, `Uri`, `Map`, `Set`, typed errors (Lessons 1–7) |
+| **Local authoring & merge** | `import daggerml as dml` (Lessons 1–7) | `open`, `Repository`, `Head`, `Commit`, `Dag`, `DagBuilder`, `Node`, `Uri`, `Map`, `Set`, guarded `Head.merge`, typed errors |
+| **Tags, remotes & sync** | `import daggerml as dml` (Lessons 8–11) | `repo.refs.tags` (`Commit.tag_name`), `repo.refs.remotes`, `repo.remotes`, `FilesystemRemote` / `SshRemote` / `S3Remote` / `PluginRemote`, `Remote`, `RemoteRef`, `SyncOperation`, `OutcomeUnknownError`, `PausedError` |
 | **Native plumbing** | `from daggerml import core` | Explicit transactions, GC (`txn_collect_garbage`), integrity scans (`txn_check_integrity`), stats (`txn_stats`), compaction (`repo_compact`), read-only open, raw record encode/decode |
-| **Remotes & sync** | `from daggerml import remotes` / `dml` CLI | Named remote definitions and incremental sync over filesystem, SSH, S3, and adapters *(porcelain `repo.remotes` and `refs/tags` remain planned in the [API sketch](../docs/python-porcelain-sketch.md))* |
-| **Recorded calls** | `from daggerml import calls, builtin` | Recorded function/built-in call workflows *(porcelain `func` authoring remains deferred)* |
+| **CLI & recorded calls** | `dml` CLI / `daggerml.calls`, `daggerml.builtin` | Local/remote administration CLI and recorded function/built-in workflows *(porcelain `func` authoring and maintenance helpers remain deferred)* |
 
 ---
 
-Previous: [Lesson 6: Guarded local merging (`Head.merge`)](06-guarded-local-merge.md)
+Previous: [Lesson 6: Guarded local merging (`Head.merge`)](06-guarded-local-merge.md) | Next: [Lesson 8: Local tags (`repo.refs.tags`) and tag snapshot origin](08-local-tags-and-tag-origin.md)
