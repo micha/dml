@@ -962,9 +962,11 @@ The first complete 89-suite and packaging runs also passed against manifest
 `6aca6b92b003f05af884ce0b1a40d089cd611ebfd3bd878fab30f63ee2884ccf`.
 Final review noticed the preserved M4 smoke's status line still said “M5/M6 remain
 deferred.” Only that output string changed to “not full Spike 2 acceptance”; its
-23 cases/assertions did not change. Both independently checked the correction,
-created the new manifest above and reran both complete serial gates fresh. The
-old results are historical, not substituted for the final corrected identity.
+23 cases/assertions did not change. Both independently checked the correction.
+A new manifest was created and both complete serial gates were rerun fresh; the
+liaison executed the gates, while the peer independently verified manifests/logs
+and reran focused/installed checks. The old results are historical, not substituted
+for the final corrected identity.
 
 Development/setup failures are not passing evidence: initial finite-model reserved
 variable/conjunction syntax and missing Java, initial workflow-oracle typechecks
