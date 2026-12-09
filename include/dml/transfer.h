@@ -89,6 +89,19 @@ dml_status dml_repo_import_file_tracking_tag(dml_repo *repo, const char *path,
                                              const char *scratch_path, dml_bytes remote,
                                              dml_bytes name, const dml_object_id *expected,
                                              dml_object_id *out, dml_error *error);
+/* Definition-guarded tracking receive. The explicit remote name selects both
+ * tracking label and saved definition. Compare expected backend/opaque UTF-8
+ * target byte-exact in the receiving writer BEFORE insertion or tracking CAS,
+ * including same-tip. Missing/changed definition is INVALID_STATE; malformed
+ * stored definition retains INTEGRITY_ERROR. All legacy import rules apply;
+ * failure leaves committed state and output unchanged. No IO reservation/ABA. */
+dml_status dml_repo_import_file_tracking_remote_expected(dml_repo *repo, const char *path,
+    const char *scratch_path, dml_bytes remote, dml_bytes name, const dml_object_id *expected,
+    dml_bytes expected_backend, dml_bytes expected_target, dml_object_id *out, dml_error *error);
+dml_status dml_repo_import_file_tracking_tag_remote_expected(dml_repo *repo, const char *path,
+    const char *scratch_path, dml_bytes remote, dml_bytes name, const dml_object_id *expected,
+    dml_bytes expected_backend, dml_bytes expected_target, dml_object_id *out, dml_error *error);
+
 /* Absent-only local-tag publication with a DMLP v4 receipt. A fresh operation
  * rejects ANY existing tag, including the same root. Exact historical receipt
  * retry returns the original root without resolving current refs/objects or

@@ -503,7 +503,7 @@ enum {
   PUSH_RECEIPT_VALUE_MAX = PUSH_RECEIPT_HEAD + DML_NAME_MAX_SIZE,
 };
 
-static dml_status validate_remote_target(dml_bytes target, dml_error *error) {
+dml_status dml_validate_remote_target(dml_bytes target, dml_error *error) {
   if (target.data == NULL || target.len == 0 || target.len > DML_REMOTE_TARGET_MAX_SIZE ||
       memchr(target.data, '\0', target.len) != NULL) {
     return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "remote target must be nonempty NUL-free UTF-8 of at most 4096 bytes");
@@ -527,7 +527,7 @@ static bool decode_remote_value(const MDB_val *value, dml_bytes *backend, dml_by
   if (value->mv_size != 8 + backend_len + target_len) return false;
   *backend = (dml_bytes){data + 8, backend_len};
   *target = (dml_bytes){data + 8 + backend_len, target_len};
-  return dml_name_validate(*backend, NULL) == DML_OK && validate_remote_target(*target, NULL) == DML_OK;
+  return dml_name_validate(*backend, NULL) == DML_OK && dml_validate_remote_target(*target, NULL) == DML_OK;
 }
 
 static MDB_val remote_key(dml_bytes name, uint8_t key[REMOTE_KEY_MAX]) {
@@ -580,7 +580,7 @@ dml_status dml_txn_remote_create(dml_txn *txn, dml_bytes name, dml_bytes backend
   }
   dml_status status = dml_name_validate(name, error);
   if (status == DML_OK) status = dml_name_validate(backend, error);
-  if (status == DML_OK) status = validate_remote_target(target, error);
+  if (status == DML_OK) status = dml_validate_remote_target(target, error);
   uint8_t key_data[REMOTE_KEY_MAX];
   MDB_val key;
   if (status == DML_OK) {
@@ -674,7 +674,7 @@ dml_status dml_txn_remote_delete_expected(dml_txn *txn, dml_bytes name,
   }
   dml_status status = dml_name_validate(name, error);
   if (status == DML_OK) status = dml_name_validate(expected_backend, error);
-  if (status == DML_OK) status = validate_remote_target(expected_target, error);
+  if (status == DML_OK) status = dml_validate_remote_target(expected_target, error);
   uint8_t key_data[REMOTE_KEY_MAX];
   MDB_val key;
   if (status == DML_OK) {

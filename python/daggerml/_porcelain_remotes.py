@@ -1,4 +1,4 @@
-"""Typed target metadata and pinned, strictly offline remote-ref selectors."""
+"""Typed target metadata, offline selectors and explicit guarded synchronization."""
 
 from collections.abc import MutableMapping
 from contextlib import contextmanager
@@ -176,7 +176,7 @@ def _options(previous, changes):
 
 
 class Remotes(MutableMapping):
-    """Create-only definitions, never a remote network/ref inventory."""
+    """Create-only definitions; explicit fetch is sequential across named remotes."""
 
     def __init__(self, repo):
         self._repo = repo
@@ -219,9 +219,22 @@ class Remotes(MutableMapping):
         return Remote(self._repo, name, _from_definition(backend, data))
 
 
+    def fetch(self, **options):
+        from ._porcelain_errors import DmlError
+        _options(b"{}", options)
+        result = {}
+        for name in self:
+            try:
+                result[name] = self[name].fetch(**options)
+            except DmlError as error:
+                error.remote_name = name
+                raise
+        return result
+
+
 @dataclass(frozen=True, repr=False)
 class Remote:
-    """One observed definition. M6 must check this pin before external action."""
+    """One observed definition; external actions never refresh its pin."""
 
     _repo: object
     name: str
@@ -273,6 +286,31 @@ class Remote:
         # carried implicitly to a retargeted destination.
         return Remote(self._repo, self.name, descriptor)
 
+    def prepare(self, source, *, state=None, operation_id=None, **options):
+        from ._porcelain_sync import prepare
+        return prepare(self, source, state=state, operation_id=operation_id, **options)
+
+    def push(self, source, *, state=None, operation_id=None, **options):
+        from ._porcelain_sync import push
+        return push(self, source, state=state, operation_id=operation_id, **options)
+
+    def fetch(self, **options):
+        from ._porcelain_sync import fetch_all
+        return fetch_all(self, **options)
+
+    def pull(self, head, *, ff_only=True, state=None, operation_id=None, **options):
+        from ._porcelain import Head
+        if not isinstance(head, Head):
+            raise InvalidArgumentError("pull requires a local Head")
+        _same_commit(self._repo, head)
+        if type(ff_only) is not bool:
+            raise InvalidArgumentError("ff_only must be bool")
+        pinned_id = head.id
+        fetched = self.refs.heads[head.name].fetch(state=state, operation_id=operation_id, **options)
+        if head.id != pinned_id:
+            raise ConflictError("pull destination handle moved during fetch")
+        return head.merge(fetched, ff_only=ff_only)
+
     def __repr__(self):
         return f"Remote(name={self.name!r}, backend={self.target.backend!r})"
 
@@ -304,6 +342,13 @@ class _RemoteNames:
         return RemoteRef(self._remote, self._kind, name)
 
 
+    def __delitem__(self, name):
+        if self._kind != "head":
+            raise TypeError("remote tag deletion is not supported")
+        from ._porcelain_sync import delete_head
+        delete_head(self[name])
+
+
 @dataclass(frozen=True)
 class RemoteRef:
     """A lazy typed selector, not a Commit or an observation of a remote tip."""
@@ -311,3 +356,7 @@ class RemoteRef:
     remote: Remote
     kind: str
     name: str
+
+    def fetch(self, commit=None, *, state=None, operation_id=None, **options):
+        from ._porcelain_sync import fetch
+        return fetch(self, commit, state=state, operation_id=operation_id, **options)

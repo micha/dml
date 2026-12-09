@@ -79,8 +79,8 @@ module remote_descriptors_workflow_rules {
     else if (row.pinBefore != one or row.pinAfter != one) "pin_refreshed"
     else if (row.damage != damage(mode)) "damage_not_exercised"
     else if (mode == "lookup" and (row.selectors != List("head", "same", "origin", "tag", "same", "origin") or
-      row.surface != List("push:0", "fetch:0", "pull:0", "prepare:0", "push:0", "fetch:0", "pull:0", "prepare:0",
-        "push:0", "fetch:0", "pull:0", "prepare:0", "push:0", "fetch:0", "pull:0", "prepare:0"))) "lazy_identity"
+      row.surface != List("push:0", "fetch:1", "pull:0", "prepare:0", "push:1", "fetch:1", "pull:1", "prepare:1",
+        "push:0", "fetch:1", "pull:0", "prepare:0", "push:0", "fetch:1", "pull:0", "prepare:0"))) "lazy_identity"
     else if (Set("options", "options_retarget").contains(mode) and (row.markerInRepr != -1 or
       row.oldOptions != "7b2270696563655f627564676574223a302c2272756e74696d655f6f7074696f6e73223a7b2263726564656e7469616c73223a7b22746f6b656e223a5b227365637265742d65787465726e616c2d6f6e6c79225d7d7d2c2274696d656f7574223a337d" or
       row.options != (if (mode == "options_retarget") "7b7d" else

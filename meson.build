@@ -103,7 +103,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -151,6 +151,16 @@ if get_option('quint_tests')
     args: ['-B', trace_interpreter, quint.full_path(), private_python_core, lmdb_inventory,
            files('spec/tag_transport_histories.qnt', 'spec/tag_transport_rules.qnt'),
            '--quint-module', files('spec/tag_transport_histories.qnt'),
+           '--quint-module', files('spec/transfer_histories.qnt'),
+           '--quint-module', files('spec/transfer_rules.qnt'),
+           '--quint-module', files('spec/transfer_fixture.qnt')] + quint_args,
+    timeout: replay_timeout,
+  )
+  test(
+    'quint-named-tracking', python,
+    args: ['-B', trace_interpreter, quint.full_path(), private_python_core, lmdb_inventory,
+           files('spec/named_tracking_histories.qnt', 'spec/named_tracking_rules.qnt'),
+           '--quint-module', files('spec/named_tracking_histories.qnt'),
            '--quint-module', files('spec/transfer_histories.qnt'),
            '--quint-module', files('spec/transfer_rules.qnt'),
            '--quint-module', files('spec/transfer_fixture.qnt')] + quint_args,
@@ -621,6 +631,23 @@ with tempfile.TemporaryDirectory() as tmp:
     timeout: replay_timeout,
   )
 
+  test(
+    'porcelain-spike2-smoke', python,
+    args: ['-B', files('tests/porcelain_spike2_smoke.py')],
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'porcelain-sync-workflow', python,
+    args: ['-B', files('tests/run_porcelain_sync.py'), quint.full_path(), lmdb_inventory,
+           files('spec/porcelain_sync_workflow_rules.qnt'), '--ssh-exe', cli_ssh,
+           '--testnative-exe', adapter_testnative, '--testcas-exe', adapter_testcas,
+           '--process-launcher', process_launcher] + quint_args,
+    env: binding_env,
+    depends: [public_python_core, adapter_testnative, adapter_testcas, cli_ssh, process_launcher],
+    timeout: replay_timeout,
+  )
   test(
     'tag-transport-smoke', python,
     args: ['-B', files('tests/tag_transport_smoke.py')],

@@ -150,7 +150,7 @@ class PorcelainRemoteTests(unittest.TestCase):
         self.assertIn("origin", self.repo.remotes)
         self.assertEqual(self.repo.refs.remotes["origin"].tags["same"].id, self.root.id)
 
-    def test_lazy_selectors_are_typed_not_tracking_and_have_no_network_api(self):
+    def test_lazy_selectors_are_typed_not_tracking_and_lookup_remains_offline(self):
         with patch("daggerml._incremental_sync.endpoint", side_effect=AssertionError("endpoint IO")), \
              patch("subprocess.Popen", side_effect=AssertionError("process IO")), \
              patch("shutil.which", side_effect=AssertionError("adapter discovery")), \
@@ -163,9 +163,11 @@ class PorcelainRemoteTests(unittest.TestCase):
             self.assertNotEqual(head, tag)
             self.assertEqual(absent.kind, "tag")
             self.assertEqual(list(self.repo.refs.remotes), [])
-        for value in (origin, head, tag, self.repo.remotes):
-            for attr in ("fetch", "push", "pull", "prepare"):
+        for value in (head, tag, self.repo.remotes):
+            for attr in ("push", "pull", "prepare"):
                 self.assertFalse(hasattr(value, attr))
+        for attr in ("fetch", "push", "pull", "prepare"):
+            self.assertTrue(callable(getattr(origin, attr)))
         for selector in (head, tag):
             self.assertNotIsInstance(selector, dml.Commit)
             for attr in ("id", "value", "dag", "delete", "tag_name"):
@@ -174,7 +176,7 @@ class PorcelainRemoteTests(unittest.TestCase):
                 selector.name = "changed"
         with self.assertRaises(TypeError):
             list(origin.refs.heads)
-        with self.assertRaises(TypeError):
+        with self.assertRaises(dml.InvalidStateError):
             del origin.refs.heads["same"]
         self.advance("head")
         self.advance("tag")

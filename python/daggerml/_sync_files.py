@@ -149,7 +149,12 @@ def checked_digest(value):
 
 
 @contextmanager
-def repository(path, map_size=MAP_SIZE, create=False):
+def repository(path, map_size=MAP_SIZE, create=False, *, repo_handle=None):
+    # An explicit borrowed handle is never reopened or closed. Its caller owns
+    # path/physical-identity validation and the one-active-transaction lifetime.
+    if repo_handle is not None:
+        yield repo_handle
+        return
     repo = core.repo_open(path, create, map_size)
     try:
         yield repo

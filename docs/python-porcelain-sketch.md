@@ -10,9 +10,11 @@ scope, acceptance audit and evidence. Spike 2 M1 adds native local tags and
 records the six-milestone roadmap and current evidence. M2 implements offline
 head/tag tracking inspection and explicit pruning. M3 adds explicit low-level
 filesystem/restricted-SSH tag transport; M4 adds explicitly negotiated executable
-and typed-CAS tag synchronization/retention. M5 adds typed remote definitions and offline lazy selectors; synchronization
-porcelain remains the M6 target. Execution and maintenance
-porcelain remain Spike 3 targets.
+and typed-CAS tag synchronization/retention. M5 adds typed remote definitions and
+offline lazy selectors. M6 implements guarded sync, sealed operation recovery and
+full Spike 2 acceptance; the owning
+[Python contract](spec/python.md#guarded-synchronization-porcelain) specifies exact
+interfaces and limits. Execution and maintenance porcelain remain Spike 3 targets.
 
 ## Authority boundary
 
@@ -105,8 +107,8 @@ meta/remotes/<name>               -> repo.remotes[name]                    # Rem
   CAS, bounded iterative genuine-LCA traversal and three-way Tree merging. It
   fails closed on conflicting edits, unrelated histories and multiple LCAs;
   the [owning merge contract](spec/python.md#guarded-local-merge) defines details
-  and limits. Local tag creation/deletion is implemented; remote operations remain
-  target sketches. Returned tag snapshots retain an explicit
+  and limits. Local tag creation/deletion and explicit guarded remote synchronization are
+  implemented. Returned tag snapshots retain an explicit
   [tag origin](spec/python.md#tag-snapshot-origin), never inferred from their ID.
 
 ## Authoring and reading DAGs
@@ -222,7 +224,7 @@ with dml.open("./repo") as repo:
     main = origin.refs.heads["main"]
     release = origin.refs.tags["v0"]
 
-    # M6 target ONLY: these synchronization methods are not installed in M5.
+    # Implemented M6: explicit IO, tracking-only fetch, no implicit local adoption.
     repo.remotes.fetch()                                           # fetch all remotes
     origin.fetch()                                                 # fetch all heads & tags from origin
     origin.refs.heads["main"].fetch(commit=None)                   # optional exact commit= pin
@@ -271,6 +273,14 @@ with dml.open("./repo") as repo:
   explicit cross-process state can still pass `state=` or use
   `origin.prepare(...)` and `dml.SyncOperation.load(state)`.
 
+M6 clarifications: bulk fetch returns kind/name-preserving maps and can leave
+partial progress; lookup returns a historical ID without tracking mutation, while
+resume requires the original open Repository or explicit same-physical attachment.
+Filesystem self-sync and already-open filesystem targets reject rather than opening
+a second native handle. Exact state ownership, errors, options, definition races
+and repeated-resume limits belong to the
+[implemented contract](spec/python.md#syncoperation-state-and-recovery).
+
 ## Implementation prerequisites and open areas
 
 ### Core and runtime additions needed for full sketch coverage
@@ -281,12 +291,13 @@ with dml.open("./repo") as repo:
   - Typed head/tag tracking and guarded already-local advancement are implemented
     in M2; see [tracking refs](spec/repository.md#tracking-refs) and
     [offline tracking snapshots](spec/python.md#offline-tracking-snapshots).
-    They do not infer network acknowledgment or implement push/fetch.
+    They do not infer network acknowledgment; M6 establishes confirmed ACK before
+    guarded local tracking advancement.
   - M3 implements explicit low-level filesystem/restricted-SSH tag push/fetch;
     see [typed native transport](spec/incremental-sync.md#explicit-native-tag-identity-and-compatibility).
     M4 adds explicitly negotiated executable/CAS tags and full CAS tag/receipt
     retention. M5 adds [typed remote definitions and lazy selectors](spec/python.md#typed-remote-definitions-and-lazy-selectors);
-    sync porcelain remains deferred to M6.
+    M6 adds [guarded synchronization and recovery](spec/python.md#guarded-synchronization-porcelain).
 - **Other sketch operations:** Spike 1's collection constructors and projections
   are implemented as [ordinary native sub-DAG profiles](spec/python.md#collection-and-projection-provenance)
   without `daggerml.builtin` changes or its prototype collection caps. This does

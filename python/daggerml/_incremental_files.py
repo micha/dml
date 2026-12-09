@@ -112,12 +112,12 @@ def split_stream(path, files, manifest_path, ref_kind="head"):
     return result
 
 
-def capture(path, root, files, map_size, ref=None, ref_kind="head"):
+def capture(path, root, files, map_size, ref=None, ref_kind="head", *, repo_handle=None):
     require(ref_kind in ("head", "tag"), "capture ref kind", "invalid_argument")
     files.directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".capture-", dir=files.directory) as tmp:
         stream = Path(tmp) / "capture.dmll"
-        with repository(path, map_size) as repo:
+        with repository(path, map_size, repo_handle=repo_handle) as repo:
             from ._record_stream import export_stream
             selected = export_stream(repo, root, stream, ref.encode("ascii") if ref is not None else None,
                                      ref_kind=ref_kind)
@@ -126,7 +126,7 @@ def capture(path, root, files, map_size, ref=None, ref_kind="head"):
         return Manifest(files.path("manifests", manifest.digest), manifest.digest)
 
 
-def materialize(path, files, manifest, map_size):
+def materialize(path, files, manifest, map_size, *, repo_handle=None):
     """Copy native records in one local snapshot before advertising availability.
 
     Missing records are hints to transfer, not permission for a thin import.
@@ -134,7 +134,7 @@ def materialize(path, files, manifest, map_size):
     """
     files.directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".inventory-", dir=files.directory) as tmp:
-        with repository(path, map_size) as repo:
+        with repository(path, map_size, repo_handle=repo_handle) as repo:
             txn = core.txn_begin(repo, core.TXN_READ)
             try:
                 for kind, identifier, digest, size in manifest.records():

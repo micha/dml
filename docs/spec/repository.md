@@ -310,6 +310,11 @@ The existing low-level tracking import/apply operations still accept explicit
 remote labels without a definition. Defining a remote does not authenticate an
 endpoint, contact a network, or enforce an endpoint identity on these low-level
 calls. Named-remote workflow callers must resolve and use the saved endpoint.
+The additive [definition-guarded tracking receive](transfer.md#definition-guarded-tracking-receive)
+variants instead compare the explicit named definition and original typed tracking
+expectation in the same receiving writer, before insertion. Python confirmed-push
+publication similarly compares its pinned definition and tracking in one short
+already-local writer; neither mechanism reserves the definition across network IO.
 
 ## Transactions
 

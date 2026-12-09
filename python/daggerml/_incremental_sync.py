@@ -140,9 +140,10 @@ def receiver_identity(path):
 
 
 class LocalEndpoint:
-    def __init__(self, path, map_size=MAP_SIZE):
+    def __init__(self, path, map_size=MAP_SIZE, *, repo_handle=None):
         self.path = Path(path).resolve(strict=True)
         self.map_size = map_size
+        self.repo_handle = repo_handle
         self.files = Files(self.path / ".dml-incremental-sync-v1")
         self.scope = None
 
@@ -155,7 +156,7 @@ class LocalEndpoint:
 
     def capabilities(self):
         native_capability()
-        with repository(self.path, self.map_size):
+        with repository(self.path, self.map_size, repo_handle=self.repo_handle):
             pass
         return capabilities(receiver_identity(self.path), typed_refs=True)
 
@@ -443,7 +444,7 @@ def _copy_fetch(remote, files, manifest, budget=None):
         received += 1
 
 
-def resume(state, args, lookup=False):
+def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None):
     native_capability()
     intent = load_state(state)
     files = Files(Path(state) / "data")
@@ -452,7 +453,7 @@ def resume(state, args, lookup=False):
         dest_identity = None
         if intent["action"] == "fetch":
             require(not lookup, "lookup requires push", "invalid_argument")
-            local = LocalEndpoint(intent["local_repository"], args.map_size)
+            local = LocalEndpoint(intent["local_repository"], args.map_size, repo_handle=local_handle)
             dest_identity = local.capabilities()["identity"]
         bind_state(state, intent, caps, dest_identity)
         if lookup:
@@ -482,7 +483,7 @@ def resume(state, args, lookup=False):
             recover(intent)
         manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
         manifest.check_intent(intent)
-        materialize(intent["local_repository"], files, manifest, args.map_size)
+        materialize(intent["local_repository"], files, manifest, args.map_size, repo_handle=local_handle)
         _copy_fetch(remote, files, manifest, args.piece_budget)
         # Native/local reuse must not conceal missing or corrupt selected
         # source staging. This is control/checksum I/O, never old body GETs.
@@ -493,12 +494,18 @@ def resume(state, args, lookup=False):
     with TemporaryDirectory(prefix=".import-", dir=state) as tmp:
         stream = Path(tmp) / "input.dmll"
         manifest.assemble(files, stream)
-        with repository(intent["local_repository"], args.map_size) as repo:
-            importer = (core.repo_import_file_tracking_tag if intent.get("ref_kind") == "tag"
-                        else core.repo_import_file_tracking)
+        with repository(intent["local_repository"], args.map_size, repo_handle=local_handle) as repo:
+            tag = intent.get("ref_kind") == "tag"
+            if expected_remote is None:
+                importer = core.repo_import_file_tracking_tag if tag else core.repo_import_file_tracking
+                extra = ()
+            else:
+                importer = (core.repo_import_file_tracking_tag_remote_expected if tag
+                            else core.repo_import_file_tracking_remote_expected)
+                extra = tuple(expected_remote)
             return importer(
                 repo, stream, Path(tmp) / "scratch", intent["remote_label"].encode("ascii"),
-                intent["ref"].encode("ascii"), checked_id(intent["expected"], absent=True)).hex()
+                intent["ref"].encode("ascii"), checked_id(intent["expected"], absent=True), *extra).hex()
 
 
 def target_arguments(command):

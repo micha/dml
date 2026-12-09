@@ -45,6 +45,18 @@ class MergeConflictError(ConflictError):
     """Divergence, conflicting Tree edits or an unsupported merge topology."""
 
 
+class OutcomeUnknownError(DmlError):
+    """Publication may have happened; inspect the preserved operation explicitly."""
+
+    status = "outcome_unknown"
+
+
+class PausedError(DmlError):
+    """Payload budget exhausted; explicitly resume the preserved operation."""
+
+    status = "paused"
+
+
 def translate(error):
     status, native_code, detail = error.args
     cls = {

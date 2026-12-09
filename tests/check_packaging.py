@@ -18,7 +18,7 @@ from packaging_audit import audit_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
-           "dml-remote-testnative", "cli-ssh")
+           "dml-remote-testnative", "cli-ssh", "dml-test-process-tree")
 
 
 def require(condition, message):
@@ -204,9 +204,11 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_tracking_smoke.py"])
     checks.run("installed-porcelain-remotes", [core_python, "-IB",
                ROOT / "tests/porcelain_remotes_smoke.py"])
+    checks.run("installed-porcelain-spike2", [core_python, "-IB",
+               ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_nodes.py",
+    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
@@ -243,6 +245,11 @@ def installed_checks(checks, args, wheels):
     checks.run("installed-remote-descriptors-workflow", [core_python, "-EB", ROOT / "tests/run_remote_descriptors.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/remote_descriptors_workflow_rules.qnt",
                "--evidence", checks.logs / "remote-descriptors-observations.json", *extra])
+    checks.run("installed-porcelain-sync-workflow", [core_python, "-EB", ROOT / "tests/run_porcelain_sync.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/porcelain_sync_workflow_rules.qnt",
+               "--ssh-exe", helper["cli-ssh"], "--testnative-exe", helper["dml-remote-testnative"],
+               "--testcas-exe", helper["dml-remote-testcas"], "--process-launcher", helper["dml-test-process-tree"],
+               "--evidence", checks.logs / "porcelain-sync-observations.json", *extra])
     checks.run("installed-tag-transport-workflow", [core_python, "-EB", ROOT / "tests/run_tag_transport.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/tag_transport_workflow_rules.qnt",
                "--ssh-exe", helper["cli-ssh"], "--evidence", checks.logs / "tag-transport-observations.json", *extra])
