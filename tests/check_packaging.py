@@ -202,9 +202,11 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_tags_smoke.py"])
     checks.run("installed-porcelain-tracking", [core_python, "-IB",
                ROOT / "tests/porcelain_tracking_smoke.py"])
+    checks.run("installed-porcelain-remotes", [core_python, "-IB",
+               ROOT / "tests/porcelain_remotes_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_nodes.py",
+    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
@@ -238,6 +240,9 @@ def installed_checks(checks, args, wheels):
                "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
     checks.run("installed-typed-remote-pruning", [core_python, "-EB", ROOT / "tests/run_named_remotes.py",
                *quint, ROOT / "spec/named_remotes_workflow_rules.qnt", *extra])
+    checks.run("installed-remote-descriptors-workflow", [core_python, "-EB", ROOT / "tests/run_remote_descriptors.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/remote_descriptors_workflow_rules.qnt",
+               "--evidence", checks.logs / "remote-descriptors-observations.json", *extra])
     checks.run("installed-tag-transport-workflow", [core_python, "-EB", ROOT / "tests/run_tag_transport.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/tag_transport_workflow_rules.qnt",
                "--ssh-exe", helper["cli-ssh"], "--evidence", checks.logs / "tag-transport-observations.json", *extra])

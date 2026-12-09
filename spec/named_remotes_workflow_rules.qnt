@@ -4,7 +4,7 @@ module named_remotes_workflow_rules {
     importRows: List[str], removed: int, refs: int, reachable: int, unreachable: int }
   type Observation = { attempts: List[Attempt] }
   pure val modes = List("filesystem", "ssh", "s3", "plugin", "duplicate", "nested_duplicate", "nonobject", "unknown",
-    "runtime", "credential", "nested_credential", "oversize", "backend", "nonfinite", "relative", "nul", "surrogate",
+    "runtime", "credential", "nested_credential", "piece_budget", "nested_piece_budget", "oversize", "backend", "nonfinite", "relative", "nul", "surrogate",
     "tracking_argument", "tracking_duplicate", "noncanonical", "remove_active", "remove_partial", "remove_stale",
     "remove_mismatch", "fetch_race", "retarget_partial", "retarget_mismatch", "retarget", "remove", "exports", "gc",
     "remove_tags_omitted", "remove_tags_stale", "remove_tags_argument", "remove_tags_duplicate", "retarget_tags_omitted")
@@ -20,7 +20,7 @@ module named_remotes_workflow_rules {
   pure val tagTracking = List(origin, "61", a, origin2, "61", a)
   pure def tracking(race: bool): List[str] = List(origin, "61", a, origin, "7a", if (race) b else a).concat(otherTracking)
   pure val rejected = Set("duplicate", "nested_duplicate", "nonobject", "unknown", "runtime", "credential", "nested_credential",
-    "backend", "nonfinite", "relative", "nul", "surrogate", "oversize")
+    "piece_budget", "nested_piece_budget", "backend", "nonfinite", "relative", "nul", "surrogate", "oversize")
   pure val rollbacks = Set("tracking_argument", "tracking_duplicate", "remove_active", "remove_partial", "remove_stale",
     "remove_mismatch", "fetch_race", "retarget_partial", "retarget_mismatch",
     "remove_tags_omitted", "remove_tags_stale", "remove_tags_argument", "remove_tags_duplicate", "retarget_tags_omitted")

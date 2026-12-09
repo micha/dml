@@ -103,7 +103,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -182,6 +182,14 @@ if get_option('quint_tests')
     'named-remotes-workflow', python,
     args: ['-B', files('tests/run_named_remotes.py'), quint.full_path(),
            files('spec/named_remotes_workflow_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'remote-descriptors-workflow', python,
+    args: ['-B', files('tests/run_remote_descriptors.py'), quint.full_path(), lmdb_inventory,
+           files('spec/remote_descriptors_workflow_rules.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,

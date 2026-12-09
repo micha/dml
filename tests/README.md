@@ -40,7 +40,7 @@ and insufficient history coverage fail the suite.
 
 `test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring`,
 `test_porcelain_datums`, `test_porcelain_collections`, `test_porcelain_merge`
-`test_porcelain_tags` and `test_porcelain_tracking` run stdlib unittest suites through Meson against the
+`test_porcelain_tags`, `test_porcelain_tracking` and `test_porcelain_remotes` run stdlib unittest suites through Meson against the
 public native module. Spike 1 suites cover M1 repository/ref foundations and read-only native-authored snapshots, M2 literal authoring,
 short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
 identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
@@ -60,9 +60,12 @@ interleavings do not establish exhaustive concurrency coverage.
 [`porcelain_collections_smoke.py`](porcelain_collections_smoke.py) and
 [`porcelain_spike1_smoke.py`](porcelain_spike1_smoke.py) exercise the
 [implemented contract](../docs/spec/python.md#local-python-porcelain).
-Packaging repeats all eight suites and six smokes (including the
-[M1 local tags smoke](porcelain_tags_smoke.py) and
-[M2 offline tracking smoke](porcelain_tracking_smoke.py)) in its isolated core-only
+Packaging repeats all nine suites and nine smokes (including the
+[M1 local tags smoke](porcelain_tags_smoke.py),
+[M2 offline tracking smoke](porcelain_tracking_smoke.py),
+[M3 native tag transport](tag_transport_smoke.py),
+[M4 executable/CAS tags](adapter_tags_smoke.py) and
+[M5 descriptors](porcelain_remotes_smoke.py)) in its isolated core-only
 installed-wheel environment, plus the one-call public binding replay. The Spike 1
 smoke runs the complete original
 [handoff acceptance snippet](../docs/python-porcelain-spike1-handoff.md#target-acceptance-snippet-informative),
@@ -88,6 +91,57 @@ quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=badAllCommonAreLowest
 ```
+
+### Spike 2 M5 typed remote descriptors
+
+[`test_porcelain_remotes.py`](test_porcelain_remotes.py) covers all four descriptor
+kinds against canonical plumbing validation, recursive secret/runtime exclusion,
+create-only mapping/defaults, one-writer pop, explicit both-kind pruning, late
+transaction rollback, stale/missing pinned definitions, value ABA and adjacent
+remote preservation. It checks immutable defensive copies, external runtime
+option replacement/clearing, no credential carry-over on retarget, closed lifetime,
+lazy typed selectors versus tracking snapshots, legacy module imports and absent
+M6 methods. Endpoint/process/discovery/path-resolution tripwires check offline
+construction/lookup/selection; nonexistent actual targets and an unavailable plugin
+also work in the installed [M5-only smoke](porcelain_remotes_smoke.py).
+
+The separate [`remote-descriptors-workflow`](run_remote_descriptors.py) records
+live public API observations and raw native inventories, including malformed
+opposite-kind tracking keys/values injected only by the test executable.
+[Quint rules](../spec/remote_descriptors_workflow_rules.qnt) decide exact statuses,
+metadata/typed tracking/local preservation, rollback, offline selectors and option
+isolation; installed packaging repeats it. Existing one-C-call core histories and
+named-remote helper workflows remain separate and active. No installed fault
+state, third-party core dependency, network sync or full-Spike-2 claim is added.
+The compatible named-remote helper suite now includes 38 modes, including the
+new top-level and nested case-insensitive/list `piece_budget` exclusions.
+For a configured build (or installed consumer Python), run:
+
+```sh
+python -EB tests/run_remote_descriptors.py "$(command -v quint)" \
+  build/core-check-quint/lmdb_inventory spec/remote_descriptors_workflow_rules.qnt
+```
+
+Before runtime implementation, both reviewers checked the
+[finite design](../spec/remote_descriptors_design.qnt): **24,193 generated / 193
+distinct states, depth 2, empty queue**. Bounds are one pinned definition with two
+identities, equal-named typed tips (absent/two IDs/malformed), a serialized writer
+and fault, unchanged adjacent/local sentinels and offline selection/options.
+Six incorrect controls genuinely violate safety; this is not native/codec,
+unbounded concurrency, process/crash, ABA or liveness proof. With Java and pinned
+Quint 0.33.1 on PATH, run from a disposable directory:
+
+```sh
+quint verify /path/to/spec/remote_descriptors_design.qnt --backend=tlc --invariant=safety
+for step in badRefreshPin badBlindPrune badKindAlias badPartialPublish badEagerLookup badOrphanReuse; do
+  # Each must report an invariant violation, not merely fail to execute.
+  quint verify /path/to/spec/remote_descriptors_design.qnt --backend=tlc --invariant=safety --step="$step"
+done
+```
+
+The prior [named-remote ordering model](../spec/named_remotes_design.qnt) was
+independently inspected and freshly rechecked, not inherited as M5 proof. Its
+bounds and control commands remain [below](#named-remotes).
 
 ### Spike 2 M1 local tags
 
@@ -424,10 +478,11 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   incremental helpers must import without Boto3. Removed Gen1/Gen2/public
   incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
   installed package/library versions.
-- A also runs all eight porcelain unittest suites (Spike 1 M1–M4 and Spike 2 M1/M2
-  tags/tracking), foundations/authoring/collections/complete Spike 1/local-tags/offline-tracking smokes and
-  one-call public binding replay against installed `daggerml`, without importing
-  runtime code from the checkout.
+- A also runs all nine porcelain unittest suites (Spike 1 and Spike 2 local
+  tags/tracking/remote descriptors), all nine smokes (including M3 native tag,
+  M4 executable/CAS tag and M5 descriptor-only consumers), named-remote and public
+  descriptor workflows, and one-call public binding replay against installed
+  `daggerml`, without importing runtime code from the checkout.
 - Venv B installs only the adapter and its dependencies; both adapter/Boto3
   imports must originate there and daggerml must be absent. On **every OS**, the
   installed executable rejects arguments, bad handshakes and invalid targets,
@@ -439,8 +494,8 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   native/CAS fixture driver (single/two-target, batching/scalar fallback and the
   opaque repository fixture). SSH is a portable executable fixture, not OpenSSH.
 - On Unix, A runs [`smoke_adapter_conformance_s3.py`](smoke_adapter_conformance_s3.py)
-  against B's installed adapter and the SigV4 HTTP loopback, requiring **25/25**
-  passing checks for both two-target and single-target arrangements. Windows
+  against B's installed adapter and the SigV4 HTTP loopback, requiring every
+  configured check to pass for both two-target and single-target arrangements. Windows
   explicitly skips this check because its test wrappers need Unix shebangs and
   symlinks; it still runs all portable installed checks above.
 

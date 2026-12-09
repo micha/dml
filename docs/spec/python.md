@@ -20,12 +20,13 @@ that records fixed calls through this binding.
 ## Local Python porcelain
 
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
-`DagBuilder`, `Node`, `Uri`, `Map`, `Set` and the error classes below. These
+`DagBuilder`, `Node`, `Uri`, `Map`, `Set`, the remote descriptors/handles below
+and the error classes below. These
 stdlib-only helpers provide repository/ref administration, DAG authoring,
 provenance-preserving collections, immutable local tags, offline typed tracking snapshots,
-guarded local merging and snapshot inspection. They compose the
-native API without changing native records, CLI initialization, `builtin`,
-`calls` or `remotes`. Repository and thread restrictions in
+guarded local merging, typed remote definitions and lazy remote-ref selection.
+They compose the native API without changing native records, CLI initialization,
+`builtin`, `calls` or the compatible `remotes` plumbing module. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
 
 ### Repository and snapshots
@@ -90,6 +91,71 @@ named by a local tag. They can be explicitly adopted into a local head or local
 tag. Only a subsequent local-tag lookup/pop supplies local tag origin. Snapshot
 reads need an open repository and retained objects; wrappers themselves do not
 pin objects against GC.
+
+### Typed remote definitions and lazy selectors
+
+`FilesystemRemote(repository)`, `SshRemote(*, host)`,
+`S3Remote(*, bucket, prefix, region)` and `PluginRemote(backend, target)` are
+immutable target descriptors exported by `daggerml`. They use the existing
+[canonical target rules](#named-remote-helpers), including recursive reserved-field
+rejection and size bounds. Filesystem paths must already be absolute strings:
+construction does not resolve paths, test existence, open a target, discover an
+adapter or negotiate capabilities. Plugin backends cannot alias a built-in kind.
+`descriptor.backend` is a string; `descriptor.target` returns an independent JSON
+object. Representations omit target data and runtime options.
+
+`repo.remotes` is a mapping of saved definition names, separate from local
+`repo.refs.remotes` tracking observations. Assignment accepts only a typed descriptor
+and is create-only, including identical reassignment. Lookup returns an immutable
+`Remote` pinned to this Repository wrapper, name, backend and canonical target
+bytes. `Remote` and `RemoteRef` are returned handle types, not supported direct
+constructors; callers must obtain them through repository lookup/ref selection.
+Iteration is sorted; missing lookup raises `NotFoundError`, and `get`,
+membership and defaulted `pop` follow that status. `del`/`pop` select and delete in
+one native write transaction, prune nothing and reject any tracking row. `pop`
+returns the removed pinned handle.
+
+`remote.delete(*, expected_tracking=(), expected_tracking_tags=())` and
+`remote.retarget(descriptor, *, expected_tracking=(), expected_tracking_tags=())`
+compare the handle's original definition, without refreshing it. Each pruning
+argument is an iterable of unique `(name_string, same_repository_Head_or_Commit)`
+pairs for its own kind. Names may coincide across kinds. Pruning, exact-definition
+delete and optional create share **one** writer; stale/unlisted/malformed tracking,
+a stale definition or any later failure preserves the entire batch. Retarget
+returns a new pinned handle with empty options, so credentials are never carried
+implicitly to a different endpoint; the old handle and its options are unchanged.
+Adjacent remote labels are unaffected. Lookup-based deletion uses the definition selected by that call;
+handle mutations use the older pinned definition. Missing or changed pinned
+definitions raise `ConflictError`. Guards compare values, not generations: identical
+delete/recreate (ABA) is indistinguishable, and endpoint identity is not authenticated.
+
+`remote.refs.heads[name]` and `.tags[name]` return immutable `RemoteRef` selectors
+with `remote`, `kind` (`"head"`/`"tag"`) and `name`. These namespaces support only
+explicit name selection, not enumeration or inferred existence. They perform no
+endpoint IO, target open, adapter launch or tracking lookup. Equal names in both
+kinds remain distinct. Selectors have no current `id`, `value`, `dag`, authoring or
+remote mutation methods. They are not the offline pinned `Commit`s returned by
+`repo.refs.remotes[remote_name].heads/.tags`. Descriptor values and pinned handle
+identity remain inspectable after close; selection, option cloning and mutations
+require the original open Repository and obey native thread/transaction lifetime.
+
+`remote.with_options(**options)` returns another handle with the same definition
+pin, never a refreshed endpoint. Allowed keys are `timeout`, `ssh_config`,
+`manifest_cache`, `piece_budget`, `runtime_options`. Options are in-memory only,
+defensively copied on input and on `.options` access, and omitted from repr;
+metadata stores only the canonical descriptor. No defaults are materialized.
+Each supplied key replaces its previous value; `runtime_options` replaces the
+whole object, not a recursive merge. `None` removes an option. Timeout is an exact
+int/float, finite and in `(0, 86400]`; piece budget is a nonnegative exact int.
+Configuration/cache paths are nonempty NUL-free strings or string-valued PathLike
+inputs, without resolution or filesystem access. Runtime options are a strict JSON
+object (exact JSON scalar/container types, finite numbers, valid NUL-free Unicode),
+encoded within 4096 bytes. They may contain credentials; callers must keep these
+external values out of targets, persisted state and diagnostics. Plugin-specific
+secret names cannot be inferred by the library. Invalid descriptors/options raise
+`InvalidArgumentError`; malformed saved canonical targets raise `IntegrityError`.
+No descriptor/handle operation creates sync state or installs fetch/push/pull,
+prepare or remote-ref deletion methods.
 
 ### Tag snapshot origin
 
@@ -308,7 +374,8 @@ unchanged records, not new native types, evaluation or schema formats.
 failures retain those diagnostics. Focused subclasses are `NotFoundError`,
 `InvalidArgumentError` (also `ValueError`), `InvalidStateError`, `IntegrityError`,
 `MapFullError` and `StorageError`; other native statuses use `DmlError`.
-`ConflictError(InvalidStateError)` marks a stale head publication or deletion.
+`ConflictError(InvalidStateError)` marks a stale head publication/deletion or
+missing/changed pinned remote definition.
 `MergeConflictError(ConflictError)` marks divergent fast-forward-only merge,
 conflicting Tree edits, unrelated history or multiple lowest common ancestors.
 
@@ -503,7 +570,7 @@ additionally enforced):
 Built-ins reject unknown fields. A plugin backend may use any canonical JSON
 object, but credentials and runtime options MUST remain external. Reserved fields
 are rejected recursively, case-insensitively: `backend`, `runtime_options`,
-`credentials`, `credential`, `ssh_config`, `timeout`, `manifest_cache`,
+`credentials`, `credential`, `ssh_config`, `timeout`, `manifest_cache`, `piece_budget`,
 `cache_directory`, `cache_dir`, `profile`, `aws_profile`, `access_key`,
 `access_key_id`, `secret_key`, `secret_access_key`, `session_token`,
 `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`, `password`,

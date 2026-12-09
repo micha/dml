@@ -78,11 +78,36 @@ static int seed_inspection(const char *path, bool remote) {
   return code == MDB_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
+/* Narrow M5 workflow corruption fixture. The library remains uninstrumented. */
+static int damage_descriptor_tracking(const char *path, const char *shape) {
+  const bool width = strcmp(shape, "width") == 0;
+  if (!width && strcmp(shape, "suffix") != 0) return EXIT_FAILURE;
+  const char *key_text = width ? "refs/remotes/origin/tags/same" : "refs/remotes/origin/tags/same/extra";
+  static const unsigned char missing[16] = {0};
+  MDB_val key = {strlen(key_text), (void *)key_text};
+  MDB_val value = {width ? 5 : sizeof(missing), width ? (void *)"short" : (void *)missing};
+  MDB_env *env = NULL;
+  MDB_txn *txn = NULL;
+  MDB_dbi dbi;
+  int code = mdb_env_create(&env);
+  if (code == MDB_SUCCESS) code = mdb_env_open(env, path, 0, 0664);
+  if (code == MDB_SUCCESS) code = mdb_txn_begin(env, NULL, 0, &txn);
+  if (code == MDB_SUCCESS) code = mdb_dbi_open(txn, NULL, 0, &dbi);
+  if (code == MDB_SUCCESS) code = mdb_put(txn, dbi, &key, &value, 0);
+  if (code == MDB_SUCCESS) { code = mdb_txn_commit(txn); txn = NULL; }
+  if (txn != NULL) mdb_txn_abort(txn);
+  if (env != NULL) mdb_env_close(env);
+  if (code != MDB_SUCCESS) fprintf(stderr, "damaging descriptor fixture: %s\n", mdb_strerror(code));
+  return code == MDB_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
 int main(int argc, char **argv) {
+  if (argc == 4 && strcmp(argv[1], "--damage-descriptor-tracking") == 0)
+    return damage_descriptor_tracking(argv[2], argv[3]);
   if (argc == 3 && strcmp(argv[1], "--seed-ref-inspection") == 0) return seed_inspection(argv[2], false);
   if (argc == 3 && strcmp(argv[1], "--seed-remote-inspection") == 0) return seed_inspection(argv[2], true);
   if (argc != 2) {
-    fprintf(stderr, "usage: lmdb_inventory REPO | --seed-ref-inspection EMPTY_REPO | --seed-remote-inspection EMPTY_REPO\n");
+    fprintf(stderr, "usage: lmdb_inventory REPO | --seed-ref-inspection EMPTY_REPO | --seed-remote-inspection EMPTY_REPO | --damage-descriptor-tracking REPO width|suffix\n");
     return EXIT_FAILURE;
   }
 

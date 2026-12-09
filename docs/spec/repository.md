@@ -264,6 +264,8 @@ Invalid names/backends and empty, NUL-containing or oversized input targets retu
 values always return `integrity_error` instead.
 The [Python helpers](python.md#named-remote-helpers) seal canonical target JSON;
 credentials and runtime options are external, not persisted target data.
+The [typed Python descriptor/handle layer](python.md#typed-remote-definitions-and-lazy-selectors)
+uses this same metadata and transaction contract, not a new stored entity.
 
 The four transactional operations are:
 

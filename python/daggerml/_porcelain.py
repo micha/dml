@@ -140,6 +140,8 @@ class Repository:
         try:
             self._handle = core.repo_open(path, create, map_size)
             self.refs = Refs(self)
+            from ._porcelain_remotes import Remotes
+            self.remotes = Remotes(self)
             if new and default_branch is not None:
                 with self._transaction(write=True) as tx:
                     stats = core.txn_stats(tx)

@@ -98,7 +98,8 @@ this exchange; no staging/cache/inventory/upload/CAS/delete or repository/ref
 initialization is authorized. Unsupported capability/layout or failed close leaves
 no capture/state and reports a pre-mutation failure, not publication ambiguity.
 Head preparation and filesystem/SSH tag preparation remain offline. Descriptor/ref
-lookup remains offline; no descriptor or synchronization porcelain is installed.
+lookup remains offline; [typed descriptor CRUD/lazy selectors](python.md#typed-remote-definitions-and-lazy-selectors)
+add no handshake or synchronization methods.
 This handshake is not publication, acknowledgement, reservation or an ETag/lifetime
 guarantee. Execute/resume independently revalidates support and current metadata,
 then uses the original typed identity and one guarded publication without hidden
