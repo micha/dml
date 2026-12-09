@@ -61,9 +61,20 @@ def validate_target(target):
 def validate_ref_target(target, ref_kind="head"):
     validate_target(target)
     require(ref_kind in ("head", "tag"), "ref kind", "invalid_argument")
-    require(ref_kind == "head" or target["backend"] in ("filesystem", "ssh"),
-            "tag transport requires native filesystem/SSH", "unsupported_profile")
     return target
+
+
+def prepare_capabilities(target, args, ref_kind):
+    """Narrow executable-tag exception: negotiate/clean-close before capture.
+
+    Callers validate ALL local operands first. This exchange never reserves a
+    ref or a metadata ETag; execution independently revalidates the endpoint.
+    No operation cache is supplied and capability checks do not create one.
+    """
+    validate_ref_target(target, ref_kind)
+    if ref_kind == "tag" and target["backend"] not in ("filesystem", "ssh"):
+        with endpoint(target, args) as remote:
+            check_capabilities(remote.capabilities(), "tag")
 
 
 def ref_fields(ref_kind):
@@ -594,7 +605,11 @@ def main(argv=None):
                     "manifest cache requires CAS store", "invalid_argument")
             checked_name(args.ref)
             checked_name(args.operation_id)
+            checked_id(args.source_id)
+            checked_id(args.expected, absent=True)
             state = Path(args.state)
+            require(not state.exists(), "fresh state directory", "invalid_state")
+            prepare_capabilities(target, args, args.ref_kind)
             state.mkdir()
             manifest = capture(args.source, checked_id(args.source_id), Files(state / "data"), args.map_size,
                                ref_kind=args.ref_kind)
@@ -610,10 +625,11 @@ def main(argv=None):
             checked_name(args.ref)
             checked_name(args.remote_label)
             state = Path(args.state)
-            state.mkdir()
+            require(not state.exists(), "fresh state directory", "invalid_state")
             with endpoint(target, args) as remote:
                 caps = remote.capabilities()
                 check_capabilities(caps, args.ref_kind)
+                state.mkdir()
                 selector = remote.select_tag if args.ref_kind == "tag" else remote.select
                 selection = selector(args.ref, args.source_id)
                 require(selection["root"] == args.source_id, "source", "invalid_state")

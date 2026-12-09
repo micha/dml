@@ -586,6 +586,34 @@ with tempfile.TemporaryDirectory() as tmp:
   )
 
   test(
+    'cas-tags-workflow', python,
+    args: ['-B', files('tests/run_cas_tags.py'), quint.full_path(),
+           files('spec/cas_tags_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
+  test(
+    'adapter-tags-workflow', python,
+    args: ['-B', files('tests/run_adapter_tags.py'), quint.full_path(),
+           files('spec/adapter_tags_workflow_rules.qnt'), '--testnative-exe', adapter_testnative,
+           '--testcas-exe', adapter_testcas] + quint_args,
+    env: binding_env,
+    depends: [public_python_core, adapter_testnative, adapter_testcas],
+    timeout: replay_timeout,
+  )
+
+  test(
+    'adapter-tags-smoke', python,
+    args: ['-B', files('tests/adapter_tags_smoke.py'), '--testnative-exe', adapter_testnative,
+           '--testcas-exe', adapter_testcas],
+    env: binding_env,
+    depends: [public_python_core, adapter_testnative, adapter_testcas],
+    timeout: replay_timeout,
+  )
+
+  test(
     'tag-transport-smoke', python,
     args: ['-B', files('tests/tag_transport_smoke.py')],
     env: binding_env,

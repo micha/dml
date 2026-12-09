@@ -22,7 +22,8 @@ module tag_transport_workflow_rules {
     else if (conflicts.contains(a.label)) "invalid_state"
     else if (Set("corrupt-source", "head-manifest-rejected").contains(a.label)) "integrity_error"
     else if (Set("head-tag-only-tip", "head-tag-only-fetch").contains(a.label)) "not_found"
-    else if (Set("unsupported-backend", "old-capabilities").contains(a.label)) "unsupported_profile"
+    else if (a.label == "unsupported-backend") "transport_error"
+    else if (a.label == "old-capabilities") "unsupported_profile"
     else if (a.label == "lost-reply") "outcome_unknown"
     else if (Set("nonabsent-tag-guard", "saved-kind-override-head", "saved-kind-override-tag", "wrong-saved-kind", "unknown-saved-kind", "mixed-saved-profile", "missing-saved-kind").contains(a.label)) "invalid_argument" else ""
   pure def verdict(a: Attempt): str = {

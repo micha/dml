@@ -46,12 +46,13 @@ The [`dml` CLI](cli.md) combines local administration, inspection, guarded refs,
 named remote lifecycle and explicit incremental sync. Filesystem, restricted
 SSH and executable adapters negotiate missing typed records across snapshots
 while preserving complete all-parent closure validation and guarded publication.
-Explicit filesystem/restricted-SSH tags have kind-bound create-only publication
-and tracking-tag-only fetch; executable/CAS tags remain unsupported. Fetch only
+Explicit filesystem/restricted-SSH and safely negotiated executable/CAS tags have
+kind-bound create-only publication and tracking-tag-only fetch. Shared CAS metadata
+uses an incompatible explicit typed layout; old layouts reject untouched. Fetch only
 changes tracking refs; inspected head-only local apply is separate and offline.
 Explicit exact-ID remote head deletion preserves local heads/tracking, immutable
 remote data and historical receipts; it is neither cancellation nor remote GC.
-Separate explicit CAS GC validates and retains every live head/receipt closure,
+Separate explicit CAS GC validates and retains every live head/tag/receipt closure,
 requires an inspected metadata/inventory token and quiescence, blocks foreign
 keys and deletes only unreachable digest-named immutable keys, never metadata.
 Routine sync/metadata administration never invokes list/delete IO or needs S3
@@ -84,7 +85,8 @@ DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
 imports, bounded record exports and DMLP version-1 head/version-4 tag receipts
 remain. Versions 2/3 and other unsupported development receipt formats are not
 compatibility interfaces. Existing head-profile/DMLM2 artifacts remain head-only;
-explicit native tag-profile/DMLM3 artifacts require kind identity. Mixed artifacts
+explicit tag-profile/DMLM3 artifacts require kind identity. CAS metadata requires
+the new `dml-cas-typed-refs-v1` version-2 layout, without migration. Mixed artifacts
 and missing tag capabilities reject, never downgrade or migrate. Older saved state, remote layouts and receipt
 identities are not silently migrated. Start fresh operation state and use dedicated initialized
 repositories/empty authorized CAS prefixes; do not delete unrelated resources.

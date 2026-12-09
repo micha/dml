@@ -8,8 +8,10 @@ and the [cumulative milestone handoff](python-porcelain-spike1-progress.md) for
 scope, acceptance audit and evidence. Spike 2 M1 adds native local tags and
 `repo.refs.tags`; its [cumulative handoff](python-porcelain-spike2-progress.md)
 records the six-milestone roadmap and current evidence. M2 implements offline
-head/tag tracking inspection and explicit pruning. M3 adds explicit low-level filesystem/restricted-SSH tag transport; adapter tags
-and sync porcelain remain later Spike 2 targets. Execution and maintenance
+head/tag tracking inspection and explicit pruning. M3 adds explicit low-level
+filesystem/restricted-SSH tag transport; M4 adds explicitly negotiated executable
+and typed-CAS tag synchronization/retention. Remote descriptors and sync porcelain
+remain later Spike 2 targets. Execution and maintenance
 porcelain remain Spike 3 targets.
 
 ## Authority boundary
@@ -278,7 +280,8 @@ with dml.open("./repo") as repo:
     They do not infer network acknowledgment or implement push/fetch.
   - M3 implements explicit low-level filesystem/restricted-SSH tag push/fetch;
     see [typed native transport](spec/incremental-sync.md#explicit-native-tag-identity-and-compatibility).
-    Adapter/CAS tag sync, remote descriptors and sync porcelain remain deferred.
+    M4 adds explicitly negotiated executable/CAS tags and full CAS tag/receipt
+    retention; remote descriptors and sync porcelain remain deferred.
 - **Other sketch operations:** Spike 1's collection constructors and projections
   are implemented as [ordinary native sub-DAG profiles](spec/python.md#collection-and-projection-provenance)
   without `daggerml.builtin` changes or its prototype collection caps. This does

@@ -4,6 +4,7 @@ This thin wire bridge delegates all storage/publication authority to daggerml;
 it is never installed. The opaque transport fixture remains independent.
 """
 from pathlib import Path
+import os
 import sys
 
 from daggerml import core
@@ -57,12 +58,22 @@ def main():
         features.append("list_heads")
     if options.get("head_delete", True):
         features.append("head_delete")
-    reply({"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
-           "limits": {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
-                      "count_max": COUNT_MAX, "total_max": TOTAL_MAX, "batch_max": BATCH_MAX},
-           "features": features})
+    caps = {"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
+            "limits": {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
+                       "count_max": COUNT_MAX, "total_max": TOTAL_MAX, "batch_max": BATCH_MAX},
+            "features": features}
+    if options.get("typed_refs", True):
+        caps["ref_kinds"] = options.get("ref_kinds", ["head", "tag"])
+    trace = os.environ.get("DML_M4_ADAPTER_TRACE")
+    def log(value):
+        if trace:
+            with open(trace, "ab") as output:
+                output.write(encoded(value) + b"\n")
+    log(request)
+    reply(caps)
     while True:
         request = read_message()
+        log(request)
         try:
             operation = request["op"]
             if operation == "close":
@@ -96,9 +107,18 @@ def main():
                     if not isinstance(item, dict) or item.keys() != {"digest", "size"}:
                         raise SyncError("invalid_argument", "native fixture batch item")
                 result = [has(request["kind"], item["digest"], item["size"]) for item in items]
-            elif operation == "tip":
+            elif operation in ("tip", "tip_tag"):
                 fields(request, "ref")
-                result = remote.tip(checked_name(request["ref"]))
+                if operation == "tip_tag" and "ref_kinds" not in caps:
+                    raise SyncError("unsupported_profile", "native fixture typed refs")
+                result = (remote.tip_tag if operation == "tip_tag" else remote.tip)(checked_name(request["ref"]))
+            elif operation == "list_refs":
+                fields(request)
+                if "ref_kinds" not in caps:
+                    raise SyncError("unsupported_profile", "native fixture typed refs")
+                result = remote.list_refs()
+                if len(encoded({"ok": result})) > HEADS_JSON_MAX:
+                    raise SyncError("invalid_bounds", "native fixture typed list")
             elif operation == "list_heads":
                 fields(request)
                 result = remote.list_heads()
@@ -127,10 +147,12 @@ def main():
             elif operation == "prune_receipt":
                 fields(request, "operation_id", "token")
                 result = remote.prune_receipt(request["operation_id"], request["token"])
-            elif operation == "select":
+            elif operation in ("select", "select_tag"):
                 fields(request, "ref", "root")
                 checked_id(request["root"])
-                result = remote.select(checked_name(request["ref"]), request["root"])
+                if operation == "select_tag" and "ref_kinds" not in caps:
+                    raise SyncError("unsupported_profile", "native fixture typed refs")
+                result = (remote.select_tag if operation == "select_tag" else remote.select)(checked_name(request["ref"]), request["root"])
             elif operation == "inventory":
                 fields(request, "manifest_sha256")
                 remote.inventory(checked_digest(request["manifest_sha256"]))
@@ -138,6 +160,11 @@ def main():
             elif operation in ("publish", "lookup"):
                 fields(request, "intent")
                 intent = request["intent"]
+                if intent.get("ref_kind") == "tag" and "ref_kinds" not in caps:
+                    raise SyncError("unsupported_profile", "native fixture typed refs")
+                fault = options.get("fault")
+                if operation == "publish" and fault == "crash-before-publish":
+                    return 7
                 if operation == "publish":
                     # Recognize old exact receipts before checking today's head.
                     # This cheap wire-level stale guard does not replace the
@@ -148,7 +175,7 @@ def main():
                         if error.args[0] != "not_found":
                             raise
                         try:
-                            current = remote.tip(intent["ref"])
+                            current = (remote.tip_tag if intent.get("ref_kind") == "tag" else remote.tip)(intent["ref"])
                         except core.Error as absent:
                             if absent.args[0] != "not_found":
                                 raise
@@ -158,6 +185,8 @@ def main():
                         result = remote.publish(intent)
                 else:
                     result = remote.lookup(intent)
+                if operation == "publish" and fault == "crash-after-publish":
+                    return 7
             else:
                 raise SyncError("protocol_error", "native fixture operation")
             reply(result)

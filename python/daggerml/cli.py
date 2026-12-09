@@ -297,6 +297,11 @@ def _cache_guard(target, args):
 
 def _prepare(args, target):
     state = Path(args.state)
+    if state.exists():
+        raise SyncError('invalid_state', 'fresh state directory')
+    # argparse/_validate already checked every local operand. Only executable
+    # tags negotiate support and a clean close here, before state or capture.
+    sync.prepare_capabilities(target, args, args.ref_kind)
     state.mkdir()  # Never reuse an old intent or overwrite another operation.
     manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size,
                        ref_kind=args.ref_kind)
@@ -360,9 +365,11 @@ def _sync(args):
         root = _prepare(args, target)
         return {'id': root if command == 'prepare' else sync.resume(args.state, args)}
     state = Path(args.state)
-    state.mkdir()
+    if state.exists():
+        raise SyncError('invalid_state', 'fresh state directory')
     with sync.endpoint(target, args) as remote:
         caps = sync.check_capabilities(remote.capabilities(), kind)
+        state.mkdir()
         selection = (remote.select_tag if kind == 'tag' else remote.select)(args.ref, args.source_id)
         if selection['root'] != args.source_id:
             _failure('invalid_state', 'source selection changed')
@@ -622,7 +629,7 @@ def _parser():
     for name in ('tip', 'ls-remote', 'prepare', 'push', 'fetch'):
         command = commands.add_parser(name)
         command.add_argument('--ref-kind', choices=('head', 'tag', 'all') if name == 'ls-remote' else ('head', 'tag'),
-                             default=None if name == 'push' else 'head', help='explicit native ref kind; adapters remain head-only')
+                             default=None if name == 'push' else 'head', help='explicit ref kind; executable tags require negotiated support')
         command.add_argument('remote', type=_name, **({'nargs': '?'} if name == 'push' else {}))
         if name != 'ls-remote':
             command.add_argument('ref', type=_name, **({'nargs': '?'} if name == 'push' else {}))

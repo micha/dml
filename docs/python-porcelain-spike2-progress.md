@@ -1,8 +1,9 @@
 # Python porcelain Spike 2 milestone progress
 
-Status: M1 local tags, M2 typed tracking and M3 explicit native filesystem/SSH
-tag transport implementation, evidence and cumulative continuation handoff.
-M4–M6 remain direction, not implemented contracts or validation.
+Status: M1 local tags, M2 typed tracking, M3 native filesystem/SSH transport and
+M4 explicitly typed executable/CAS synchronization and retention implementation.
+Cumulative evidence and continuation handoff below. M5–M6 remain direction, not
+implemented contracts or validation.
 
 ## Authority boundary
 
@@ -667,3 +668,176 @@ no full-Spike-2 claim or future API stub. Schema 2, complete all-parent validati
 no repair of damaged old roots, no automatic unknown-outcome resubmission, local-only tag
 origin/tracking-origin separation, value-based ABA limits, explicit capacity,
 non-pinning snapshots and native handle/thread/transaction restrictions remain.
+
+## M4 explicitly typed executable/CAS synchronization and retention
+
+### Interfaces and deliberate compatibility boundary
+
+M4 adds only explicit low-level executable/CAS head/tag synchronization and full
+CAS tag/receipt retention. [Typed identity and preparation](spec/incremental-sync.md#explicit-native-tag-identity-and-compatibility),
+[CAS layout/integrity](spec/incremental-sync.md#cas-store-layout-and-integrity-boundary),
+[adapter negotiation](spec/remote-adapters.md#repository-mode) and
+[explicit CAS GC](spec/incremental-sync.md#explicit-cas-garbage-collection) own the
+implemented contracts. M5 descriptor/config CRUD and lazy handles, and M6 guarded
+sync porcelain/operation lifecycle/full acceptance remain deferred, without stubs.
+
+- Executable native repository mode authorizes tags only with exact
+  `ref_kinds: ["head","tag"]`; `tip_tag`, `select_tag` and separate-map `list_refs`
+  never route a tag through a head API. Old capabilities remain head-only.
+  The shared CAS orchestrator owns typing over unchanged kind-agnostic CAS IO.
+- CAS metadata has exact profile `dml-cas-typed-refs-v1`, version **2**, separate
+  `heads`, `tags`, `receipts`, and explicitly kind-bound pointers. All prior CAS
+  v1/unknown/mixed layouts reject untouched: no migration, reset, automatic
+  initialization of old state, repair or deletion of unrelated resources. Use a
+  fresh authorized empty namespace. Existing head saved profiles/DMLM2 remain
+  head-only; explicit tag states retain M3 TAG_PROFILE/ref_kind/DMLM3 identity.
+- Fresh tags always require absence, even at the same tip. Complete all-parent
+  native validation precedes one original-preflight-ETag metadata CAS publishing
+  tag plus exact typed receipt. Concurrent roots/receipts survive a conflict;
+  no hidden snapshot/guard adoption or publication retry exists. Only the exact
+  historical kind-bound operation recovers metadata-only after source/payload
+  deletion. Fetch uses the existing atomic native tracking-tag importer and
+  never creates/adopts a local head/tag; concurrent tracking CAS stays guarded.
+- Every live head/tag and every retained historical receipt contributes its full
+  closure to CAS preflight and explicit GC. Typed identity survives manifest
+  dedup/cache, receipt projection/tokens, listing and selection. Head deletion
+  preserves tags/receipts/immutables. Tag deletion porcelain is not added.
+  Routine sync still never invokes list/delete IO or automatic GC; the S3 SDK
+  remains only in the optional separately installed adapter, with no core runtime
+  dependencies or new installed modules.
+- The assigner approved a **narrow new executable-tag prepare exception**:
+  validated local operands/target/kind/name/absent guard precede read-only
+  capability/bounded-metadata negotiation and verified clean close; only then may
+  state/capture begin. Unsupported/malformed capabilities/layouts and failed close
+  produce no capture/state/cache/staging/publication. Existing head and
+  filesystem/SSH tag preparation remain offline; descriptor/ref lookup gains no
+  IO. This handshake is neither reservation nor acknowledgement/ETag lifetime
+  guarantee. Execute/resume independently revalidates and retains original guards.
+- Native schema **2**, schema-1 rejection preserving bytes, immutable local
+  `Commit.tag_name` origin and remote tracking `tag_name=None`, native APIs,
+  storage/record/DMLL/DMLP formats and C sources are unchanged. The diagram only
+  updates its displayed executable-tag boundary and external-CAS exclusion.
+
+### Preimplementation design and independent review
+
+Both independently inspected the owning contracts, full sketch, cumulative
+M1–M3 continuation and Windows handoff, native APIs, adapter/CAS runtime and tests.
+Before production changes both independently ran pinned Quint **0.33.1** TLC on
+[the finite M4 design](../spec/cas_tags_design.qnt): **11,233 generated / 175 distinct
+states, depth 2, empty queue**. All nine controls genuinely violated safety:
+kind alias **362/15**, same-tip overwrite **1,490/29**, receipt alias **60/10**,
+partial publication **75/13**, lost CAS **86/13**, legacy layout **2/2**, dropped
+tag pin **113/9**, dropped receipt pin **49/5**, unguarded GC **2/2** (generated /
+distinct). Bounds are one equal-name pair, absence/two IDs, exact typed receipt,
+one rival metadata writer and three closures sharing a piece. Exact capabilities/
+layout/clean close, complete all-parent validation, strong checksums/ETags and
+truthful quiescence are abstract assumptions; this is not codec/native/crash/ABA,
+unbounded-concurrency or liveness proof.
+
+Both cross-review all production, workflow/oracle, black-box, installed and doc
+changes. Review found an inherited preflight-to-publication fresh-snapshot
+adoption seam: publication now retains the exact validated preflight ETag/state
+rather than silently adopting a later writer's unvalidated roots. A real competing
+publication regression checks original-ETag conflict and preservation. Other
+review additions include typed manifest dedup identity, CAS receipt kind projection,
+pre-launch invalid operands, old/malformed native capability and fetch rejection,
+failed-close pre-capture behavior, concurrent tracking CAS and malformed retained
+metadata. Substantive fixes are independently rechecked.
+
+### Fresh validation and delivery
+
+Final gates ran **fresh and serially**, first invocation each, against a path-sorted
+SHA-256 manifest of **421 source files**, excluding only this cumulative evidence
+document. Manifest digest:
+`34e8a20cfe72115488fc6a25500436cefe284acddec72d547f4bcc7f643fde51`.
+Both independently verified every byte and the exact path set before gates and
+again afterward. Packaging generated six new owned adapter `.egg-info` files;
+those build artifacts were removed and the exact 421-file set matched again.
+No gate input changed.
+
+- `nix develop .#quint -c ./scripts/check.sh --quint`: **87/87 suites OK**, zero
+  failures, exact complete unsliced inventory audit. Includes all **71** real
+  executable tag workflow cases, **31** shared CAS publication/retention cases,
+  the **23-attempt M4-only smoke**, independent Quint controls, all **68** previous
+  filesystem/restricted-SSH tag cases, native faults and every previous porcelain,
+  binding and Spike 1 check. Reliability safeguards remain unchanged: all **18**
+  original negative controls, **16** portable watchdog configurations, **13** strict
+  native-JSON boundaries and **14** actual-Windows-C-branch API-stub controls pass.
+  Stub execution on Linux is not Windows OS evidence.
+- Fresh pip-enabled CPython **3.13** under `nix develop .#quint` ran
+  `python -B tests/check_packaging.py --build-dir build/spike2-m4-packaging-check
+  --log-dir build/spike2-m4-packaging-logs`. Both wheel audits and isolated
+  core-only/adapter-only consumers passed. The core wheel still has **zero runtime
+  dependencies**, only the existing top-level modules and no supervisor/fault
+  helper. Installed checks include all **94 porcelain cases, eight smokes**
+  (six preserved, M3-only and M4-only), **28 binding histories, 36 named-remote
+  modes, 68 filesystem/SSH tag cases**, new **71 + 31** M4 workflow cases and all
+  previous CLI/maintenance/staging/receipt/head-delete/CAS-GC workflows.
+- The actual installed executable/SDK/SigV4 HTTP S3 loopback passed **29/29 checks
+  each** single/two-target, including typed tags, exact receipts, source deletion,
+  expected-delete of all remote/local heads, explicit CAS/native GC and independent
+  readback of every record through both tag parents. Fault fixtures additionally
+  check conflicts, unrelated winners, denied/lost acknowledgements, pagination,
+  foreign keys and partial/ambiguous sweep reinspection. These are disposable
+  local test prefixes, **not external AWS/IAM/TLS** evidence. Explicit opaque
+  head-only fixture skips are not passing native/tag evidence.
+- Both independently installed public C headers/archive and passed the unchanged
+  standalone consumer, covering native tags/tracking/receipts/retention and schema
+  2 using **only installed inputs**. No C/ABI or memory-critical path changed;
+  this milestone does not claim a new native Valgrind run.
+- A fresh isolated consumer of the actual new wheel passed **nine real local
+  restricted OpenSSH checks**, using the external test-only byte relay and no
+  patched installed methods: first tag push **1,052** record-body bytes, native
+  dedup **zero**, fetch **712**, payload/source-free historical lookup/resume
+  **zero**. This is local OpenSSH regression evidence, not remote-host deployment.
+- Both independently rechecked focused workflows, model controls, owning contracts
+  and substantive fixes. Fresh offline Chromium checks accepted nine cards/twelve
+  key families, unchanged schema 2/native receipt and remote layouts, the displayed
+  executable-tag/external-CAS boundary, keyboard reset and zero runtime errors;
+  the screenshot was visually inspected. Markdown accepted **722 local inline
+  links in 42 documents**; whitespace checks passed.
+
+Development/setup failures are disclosed, not passing evidence: model reserved-name/
+effect syntax and initial missing Java PATH; an initial CAS oracle's incorrect
+`integrity_error` expectation for native missing-parent input (the native contract
+is `invalid_payload`); a black-box fixture's tag fetch pre-seeding the unrelated
+head-fetch receiver and eliminating its intended pause; and an initial Quint
+workflow using unsupported escaped JSON quotes. Fixtures/oracles were corrected
+without weakening runtime guards, then independently rechecked. Both frozen final
+gates passed without source changes, blind retries, waived safeguards or acceptance
+exceptions. Temporary logs include `/tmp/dml-m4-final-quint.log`,
+`/tmp/dml-m4-final-packaging.log`, `/tmp/dml-m4-adapter-tags-71.log`,
+`/tmp/dml-m4-cas-lifecycle-blackbox.log`, `/tmp/dml-m4-peer-prefreeze.log`,
+`/tmp/dml-m4-installed-c.log`, `/tmp/dml-m4-peer-installed-c.log`,
+`/tmp/dml-m4-installed-openssh.log`/`.json`, `/tmp/dml-m4-diagram.json`,
+`/tmp/dml-m4-liaison-tlc/`, `build/core-check-quint/meson-logs/` and
+`build/spike2-m4-packaging-logs/`. Temporary/build paths are disposable; this
+record and hosted delivery preserve the evidence summary.
+
+### Delivery and explicit M5 continuation
+
+Started from verified merged M3 `origin/master`
+`9ef79d762feae42a5674e40fd0a7b3f440e07f03` in fresh outside-build worktree
+`/tmp/dml-m4`, branch `feat/python-porcelain-spike2-m4`. The original reliability
+checkout stays clean at `9b1c08f`; `/tmp/dml-m3-continuation` at `4bc2eaf`, original
+M3 archive `57c7e50`, local master `e2d401ed0cf4614f7c9856557307b479d751688a`,
+all prior branches/drafts and user work are preserved. No stale checkout base,
+master reset or unrelated history import was used.
+
+The separate PR delivery record owns exact final-head **ten-check** hosted results,
+downloaded Windows inventory/control artifacts and supported guarded rebase merge
+SHA/tree after verification. Local Linux gates and earlier milestones do not
+substitute for those outcomes.
+
+**STOP after separately verified M4 merge.** A fresh M5 team must begin from the
+actual merged interfaces and implement only typed remote descriptors/config CRUD
+and lazy handles under their own design and fresh gates. Runtime/credential
+options remain external; lookup must remain offline. Preserve the narrow new
+executable-tag preparation exception without turning descriptor/ref lookup into
+network IO. M6 guarded sync porcelain, `SyncOperation` lifecycle/recovery, complete
+sketch acceptance audit and full-Spike-2 smoke remain deferred without stubs.
+Preserve schema 2, create-only tags, exact typed recovery, original guards/ETags,
+all-parent validation, full CAS head/tag/receipt retention, explicit quiescent GC,
+no native damaged-root repair, no implicit local adoption and no unknown-outcome
+resubmission. Value/ABA limits, trusted endpoint/quiescence assumptions, explicit
+map capacity, non-pinning snapshots and native thread/transaction lifetime remain.

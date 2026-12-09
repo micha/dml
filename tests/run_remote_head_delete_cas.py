@@ -73,8 +73,9 @@ def observe(directory, scenario):
     pointer = {"root": OLD, "stream_sha256": "a" * 64, "manifest_sha256": "b" * 64}
     intent = {"profile": PROFILE, "action": "push", "target": target,
               "ref": "review", "expected": None, **pointer, "operation_id": "first"}
-    state = {"profile": PROFILE, "inventory_scope": "typed-sha256", "version": 1,
-             "heads": {"review": pointer, "other": {**pointer, "root": OTHER}},
+    state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+             "heads": {"review": {"ref_kind": "head", **pointer},
+                       "other": {"ref_kind": "head", **pointer, "root": OTHER}}, "tags": {},
              "receipts": {"first": intent, "neighbor": {**intent, "operation_id": "neighbor"}}}
     if scenario == "missing":
         del state["heads"]["review"]

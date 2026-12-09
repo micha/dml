@@ -33,9 +33,12 @@ record export and incremental receipts, cross-snapshot native-inventory push/fet
 explicit typed-tag filesystem/restricted-SSH publication and tracking-only fetch
 (absent-only tags, kind-bound receipts, concurrent tracking CAS, source integrity,
 paused staging recovery and tag-only GC retention),
-exact receipt inspection/guarded pruning, exact-ID remote head deletion
-(including one-shot CAS conflicts and ambiguous writes/closes), explicit guarded
-CAS GC (complete live head/receipt closure validation, foreign/pagination rejection,
+explicit typed executable/CAS tag publication/tracking (pre-capture negotiation,
+absent-only tags, kind-bound receipts, original-preflight-ETag conflicts and full
+all-parent tag-only/receipt-only retention), exact receipt inspection/guarded
+pruning, exact-ID remote head deletion (including one-shot CAS conflicts and
+ambiguous writes/closes), explicit guarded CAS GC (complete live head/tag/receipt
+closure validation, foreign/pagination rejection,
 ETag/quiescence guards and partial/ambiguous sweep reinspection), local external-staging inspection and
 guarded cleanup (including paused filesystem/SSH push recovery, local fetch native
 rematerialization, closed SSH fetch rejection, no-follow containment and partial

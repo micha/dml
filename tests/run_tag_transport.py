@@ -214,7 +214,8 @@ def run(directory, args, backend):
     piece.write_bytes(original[:-1])
     observer.observe("corrupt-source", ["resume", corrupt], local=True, state=corrupt)
     piece.write_bytes(original)  # explicit fixture-owned repair, never protocol repair
-    # Reject unsupported executable/CAS tags before state creation or launch.
+    # Missing executable negotiation fails before state creation/capture; unlike
+    # M3, executable tag preparation now has a narrow read-only handshake.
     with repo(observer.source) as handle:
         remotes.add_remote(handle, b"unsupported", b"no-such-adapter", {})
     unsupported = directory / "unsupported"

@@ -482,7 +482,7 @@ subprocess cases](run_tag_transport.py), checked by [independent Quint rules](..
 It covers same-name kind isolation, exact source pins, full all-parent retention
 through GC, no local tag adoption, stale/concurrent tracking CAS, native reuse,
 source corruption, paused tag staging inspection/cleanup/resume, old capabilities,
-mixed saved identities, wrong-kind manifests, unsupported adapters and lost reply
+mixed saved identities, wrong-kind manifests, missing executable negotiation and lost reply
 with payload-free exact recovery. The [SSH fixture](tag_ssh_fixture.py) is an
 explicit deterministic wrapper around the actual installed server, not OpenSSH
 or external-host evidence. Packaging repeats this workflow and the
@@ -499,6 +499,59 @@ an external server, AWS, IAM or TLS:
 installed_python -EB tests/smoke_tag_openssh.py --dml /venv/bin/dml \
   --evidence /tmp/tag-openssh.json
 ```
+
+## Spike 2 M4 executable/CAS typed tags
+
+The [preimplementation finite design](../spec/cas_tags_design.qnt) bounds one
+equal-named head/tag pair, absence/two IDs, an exact typed receipt, one competing
+metadata writer and complete-closure validity. A second scenario checks explicit
+GC over three closures sharing a piece, with independent live heads/tags and
+retained receipts. Exact capabilities/layout/clean close, strong ETags/checksums,
+native complete validation and truthful GC quiescence are assumptions, not
+proofs of codecs, crash durability, unbounded concurrency, ABA or liveness.
+Both reviewers independently checked TLC safety: **11,233 generated / 175 distinct
+states, depth 2, empty queue**. All nine incorrect controls violated safety:
+
+```sh
+quint verify /path/to/spec/cas_tags_design.qnt --backend=tlc --invariant=safety
+for step in badKindAlias badTagOverwrite badReceiptAlias badPartialPublication \
+  badLostCAS badLegacyLayout badDroppedTagPin badDroppedReceiptPin badUnguardedGC; do
+  quint verify /path/to/spec/cas_tags_design.qnt --backend=tlc --invariant=safety --step="$step"
+done
+```
+
+`cas-tags-workflow` executes the unchanged native core and shared CAS engine
+against [disk-backed conditional IO](run_cas_tags.py); [Quint rules](../spec/cas_tags_rules.qnt)
+judge 31 observations with closed coverage and synthetic rejection controls.
+It checks incompatible old metadata untouched, malformed/mixed/foreign-target
+retained receipts and pointers, equal-name isolation, absent-only fresh tags,
+typed receipt collisions/projection/pruning, original-preflight-ETag
+conflict after a real competing publication, and manifest dedup kind identity.
+Warm local payload cannot repair missing tag-only or receipt-only remote data.
+Explicit CAS GC retains complete tag-only and receipt-only histories; releasing
+a historical receipt reclaims only its unreferenced closure. A fresh native
+tracking-tag import independently reads every record through both parents after
+GC, without local head/tag adoption. A digest-valid missing-parent stream reaches
+the native validator and rejects before metadata CAS.
+
+`adapter-tags-workflow` checks [71 real executable cases](run_adapter_tags.py)
+(36 native-backed repository and 35 shared-CAS) using [independent Quint rules](../spec/adapter_tags_workflow_rules.qnt)
+and seven synthetic controls. It covers the narrow executable-tag prepare
+handshake, head preparation remaining offline, pre-launch malformed name/ID/kind/
+operation/guard rejection, unsupported native fetch, malformed/old capabilities,
+old CAS metadata and failed clean close before capture/state/cache writes.
+Paused/new-process publication, absent-only same-tip rejection, same-name typed
+listing, all-parent/native dedup, wrong-kind manifests/receipts, concurrent tracking
+CAS, selected-source corruption, lost committed replies and payload/source-free
+historical recovery all execute through real subprocesses. Final native GC retains
+only tracking tags. The [M4-only smoke](adapter_tags_smoke.py) repeats 23 selected
+attempts against both modes, not full Spike 2 acceptance. Both use portable test
+launchers; fixture fault state remains outside installed runtime. The reusable [black-box checker](check_remote_adapter.py)
+adds typed tag publication/fetch, exact payload-free recovery, receipt kind,
+equal-name head deletion isolation and tag-only full-closure GC retention.
+Installed packaging repeats these consumers and the real SDK/SigV4 S3 loopback.
+The opaque head-only repository fixture is not native tag evidence. No external
+AWS, IAM, TLS, real-host SSH, M5 descriptors or M6 sync-porcelain claim follows.
 
 ## Named remotes
 

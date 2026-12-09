@@ -18,15 +18,16 @@ installed alternative to executable S3 adapters.
 ## Selection, identity and publication
 
 The existing head profile and SSH command token are `dml-incremental-sync-v1`.
-Explicit filesystem/restricted-SSH tag operations use the separate saved-intent
-profile `dml-incremental-tags-v1`; the fixed SSH command token is unchanged.
+Explicit filesystem/restricted-SSH and safely negotiated executable/CAS tag
+operations use the separate saved-intent profile `dml-incremental-tags-v1`; the fixed SSH command token is unchanged.
 Both select one immutable commit and its **complete typed closure, including all
 parents**. Inventory determines which complete record frames need transport;
 it is never a closure-validity or publication authority. The final input is
 still a complete self-contained DMLL v1 stream, not a native thin import.
 
-Preparation captures an immutable source offline; fetch captures the explicitly
-selected remote head. Saved state binds the exact original operation across
+Preparation captures an immutable source offline, except for the narrow new
+executable-tag negotiation described below; fetch captures the explicitly
+selected remote kind/name. Saved state binds the exact original operation across
 new-process resume and ambiguous acknowledgments:
 
 - Head state requires the existing head profile and DMLM **version 2** manifest;
@@ -83,10 +84,26 @@ snapshot, never an ID-to-name inference. Source integrity, every-parent capture,
 native inventory, exact stream/manifest verification, missing-only transfer,
 conservative unknown outcomes and explicit recovery rules apply to both kinds.
 
-Executable repository/CAS adapters do not implement tag transport. Tag requests
-to any non-filesystem/non-SSH target MUST reject with `unsupported_profile` before
-creating state, capturing objects, launching an adapter or mutating metadata.
-There are no descriptor, synchronization-porcelain or adapter tag stubs.
+Executable repository adapters require the explicit exact typed-ref capability
+in the [adapter contract](remote-adapters.md#repository-mode); older adapters
+remain head-only. Shared CAS orchestration supports tags only under its new exact
+[typed metadata boundary](#cas-store-layout-and-integrity-boundary). Generic CAS
+IO remains kind-agnostic; it is not a native head-to-tag fallback.
+
+**Executable-tag prepare exception:** after validating all local operands, target,
+kind/name and absent-only guard, new executable-tag preparation performs only
+capability and bounded read-only metadata negotiation and a verified clean close
+**before** creating state or capturing source objects. No source transaction spans
+this exchange; no staging/cache/inventory/upload/CAS/delete or repository/ref
+initialization is authorized. Unsupported capability/layout or failed close leaves
+no capture/state and reports a pre-mutation failure, not publication ambiguity.
+Head preparation and filesystem/SSH tag preparation remain offline. Descriptor/ref
+lookup remains offline; no descriptor or synchronization porcelain is installed.
+This handshake is not publication, acknowledgement, reservation or an ETag/lifetime
+guarantee. Execute/resume independently revalidates support and current metadata,
+then uses the original typed identity and one guarded publication without hidden
+retry. Runtime options remain external and follow the ordinary adapter deadline
+and error/clean-close contract.
 
 ## Guarded remote head deletion
 
@@ -449,17 +466,21 @@ any staging PUT.
 
 | Key relative to prefix | Content |
 | --- | --- |
-| `metadata.json` | Bounded JSON with exactly `profile`, `inventory_scope: typed-sha256`, `version: 1`, `heads`, `receipts` |
+| `metadata.json` | Bounded JSON with exactly `profile: dml-cas-typed-refs-v1`, `inventory_scope: typed-sha256`, `version: 2`, `heads`, `tags`, `receipts` |
 | `pieces/PIECE_SHA256` | Immutable complete typed frame, shared across streams |
-| `manifests/MANIFEST_SHA256` | Immutable canonical DMLM 2 manifest |
+| `manifests/MANIFEST_SHA256` | Immutable canonical head DMLM 2 or tag DMLM 3 manifest |
 
-Head pointers contain root, manifest SHA-256 and stream SHA-256. Receipts retain
-exact saved push intents. The [adapter checksum and CAS rules](remote-adapters.md#cas-store-mode)
-apply; keys are global and **all published history is protected before any
+Each pointer contains exactly `ref_kind` (`head` or `tag`, matching its map),
+root, manifest SHA-256 and stream SHA-256. Receipts retain exact saved push intents.
+All previous CAS version-1 layouts and unknown/mixed fields reject untouched,
+before staging PUT/CAS/delete. There is no in-place upgrade or metadata repair;
+use a new authorized empty namespace without deleting unrelated data. Existing
+head-profile/DMLM2 saved intents remain head-only against this new layout.
+The [adapter checksum and CAS rules](remote-adapters.md#cas-store-mode) apply; keys are global and **all published history is protected before any
 staging PUT**:
 
 1. Read bounded metadata and check the original destination guard.
-2. Iterate every head pointer **and retained receipt intent**, including
+2. Iterate every head/tag pointer **and retained receipt intent**, including
    historical manifests no longer named by a head. Obtain each manifest from
    verified local bytes or a full digest-checked GET, and independently check its
    remote full-object SHA-256 and size with checksum HEAD.
@@ -475,7 +496,7 @@ staging PUT**:
 5. Before publication, reconstruct and natively validate the destination's old
    and candidate complete closures in scratch LMDB, recheck their remote objects,
    then publish ref and receipt together with **one** original metadata ETag CAS.
-   A metadata change after the captured snapshot, including another head, makes
+   A metadata change after the captured snapshot, including another head/tag, makes
    this attempt lose its CAS; no hidden resubmission.
 
 For a valid fast-forward, the candidate's captured all-parent closure already
@@ -491,8 +512,8 @@ and their rows, and HEAD-checks distinct published records before staging.
 Final destination/candidate checks add further HEADs. Retained receipts grow
 this control scope and the bounded metadata object. Explicit
 [guarded receipt pruning](cli.md#push-receipt-inspection-and-guarded-pruning)
-releases selected receipt-only pointers and metadata capacity. All live heads and
-remaining receipts still receive complete preflight checks, with no missing-piece
+releases selected receipt-only pointers and metadata capacity. All live heads/tags
+and remaining receipts still receive complete preflight checks, with no missing-piece
 repair. Prune itself reads metadata only and never deletes immutable content;
 [explicit CAS GC](#explicit-cas-garbage-collection) is separate.
 
@@ -526,9 +547,9 @@ cleanup or implicit sync maintenance. Routine push/fetch/tip/ls-remote/lookup,
 receipt administration and remote head deletion never list or delete immutable
 keys. Missing optional collection capabilities fail without downgrade.
 
-The live set is the union of **every current head and every retained receipt's
-complete manifest and piece closure**. Historical receipts therefore retain CAS
-objects even after head advancement/deletion; native receipt retention is a
+The live set is the union of **every current head, every current tag and every
+retained receipt's complete manifest and piece closure**. Historical receipts
+therefore retain CAS objects even after head advancement/deletion; native receipt retention is a
 different contract. Exact head deletion releases only that head's pin. Guarded
 receipt pruning releases only that receipt's pin. Shared pieces remain live if
 any remaining manifest references them. Unpublished uploads and pruned,
@@ -541,8 +562,8 @@ missing/damaged live content MUST refuse collection, never initialize an empty
 store or silently skip a root. Foreign, malformed or unrecognized **key names**
 block collection even if every live object is intact. Only exact
 `pieces/<64 lowercase hex>` and `manifests/<64 lowercase hex>` keys outside the
-live set are eligible. `metadata.json` is never deleted, even with zero heads and
-receipts. Unreachable bytes need not be valid records; their recognized immutable
+live set are eligible. `metadata.json` is never deleted, even with zero heads,
+tags and receipts. Unreachable bytes need not be valid records; their recognized immutable
 names establish scope, not liveness.
 
 Before collection the caller MUST stop **all** namespace users: publishers,

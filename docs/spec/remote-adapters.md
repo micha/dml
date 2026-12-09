@@ -44,7 +44,8 @@ truncation and unexpected process exits reject. All request headers and replies
 are at most 4096 bytes (excluding newline), with only these exceptions:
 `has_batch`/`head_batch` requests and replies, `prune_receipt` requests and
 `inspect_receipt` replies are at most 64 KiB; `list_page` replies are at most
-1 MiB; `list_heads`/`list_receipts` replies are at most 10 MiB. A `list_heads` request retains the 4096-byte bound.
+1 MiB; `list_heads`/`list_refs`/`list_receipts` replies are at most 10 MiB.
+Listing requests retain the 4096-byte bound.
 An overlong wire reply is a transport failure, not a framed rejection.
 Payloads are **exactly** the declared raw binary length,
 without delimiters; embedded newline/JSON/NUL bytes have no framing meaning.
@@ -80,19 +81,31 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?, push_receipts?, head_delete?]}
+ features: [has_batch?, list_heads?, push_receipts?, head_delete?],
+ ref_kinds?: [head, tag]}
 ```
 
-The repository/server owns native closure, all-parent fast-forward validation,
-atomic guarded publication and exact historical receipts. The adapter MUST
+The optional `ref_kinds` field MUST be exactly `["head","tag"]`. Its presence
+explicitly authorizes typed tag publication/lookup and `tip_tag`, `select_tag`
+and `list_refs`; absence authorizes heads only. Unknown/mixed capabilities reject.
+A tag intent MUST retain the explicit tag profile/kind and absent-only guard;
+head intents and RPCs remain head-only. Equal names never alias. The server MUST
+implement the native create-only tag and guarded tracking boundaries, not route
+tags through head publication. An adapter without this contract MUST omit the field.
+
+The repository/server owns native all-parent closure validation, head
+fast-forward/create-only tag publication, atomic guards and exact historical receipts. The adapter MUST
 implement these requests (field names are normative; braces below omit `op`):
 
 | Operation | Request fields | `ok` value |
 | --- | --- | --- |
-| `tip` | `ref` | lowercase commit ID |
+| `tip` | `ref` | lowercase head commit ID |
+| `tip_tag` (typed refs) | `ref` | lowercase tag commit ID |
 | `list_heads` (optional) | none | object mapping head names to commit IDs |
+| `list_refs` (typed refs) | none | exactly `{heads: HEADS, tags: TAGS}`, separate name-to-ID maps |
 | `delete_head` (optional) | `ref, expected` | `null` after guarded native commit |
-| `select` | `ref, root` | `{root, manifest_sha256, stream_sha256}` |
+| `select` | `ref, root` | head `{root, manifest_sha256, stream_sha256}` |
+| `select_tag` (typed refs) | `ref, root` | tag `{root, manifest_sha256, stream_sha256}` |
 | `inventory` | `manifest_sha256` | `null` after read snapshot closes |
 | `has` | `kind, digest, size` | boolean |
 | `has_batch` (optional) | `kind, items:[{digest,size}]` | ordered boolean list |
@@ -109,7 +122,8 @@ Digest/ID checks and complete downloaded SHA-256 verification remain independent
 in the driver. `has_batch` uses at most `min(batch_max,256)` items, with exact
 reply count/type/order. Missing optional batching falls back to scalar `has`;
 missing `list_heads` reports `unsupported_profile`, never inferred heads.
-The complete encoded `{"ok":HEADS}` envelope MUST fit the 10-MiB reply bound.
+The complete encoded `list_heads` or `list_refs` reply envelope MUST fit the
+10-MiB reply bound.
 This is separate from CAS-store `metadata.json`'s unchanged 1-MiB bound.
 If it cannot, the adapter MUST reply `{"error":"invalid_bounds"}` and support
 clean close; only after clean close is this rejection authoritative.
@@ -139,7 +153,7 @@ CAS stores need no new capability or low-level verb. Shared `ObjectStoreEndpoint
 reads one validated metadata body/ETag, requires exact
 `heads[ref].root == expected`, removes only that head entry and attempts exactly
 one `cas_metadata` with the observed ETag. It preserves `heads:{}` after deleting
-the last head, all profile fields, other heads and every receipt. Deletion is
+the last head, all profile fields, other heads, every tag and every receipt. Deletion is
 metadata-only; unavailable payload does not block removing an exact head.
 A definite lost CAS permits one metadata reread: absent selected head is
 `not_found`, changed root is `invalid_state`, unchanged matching root is
@@ -216,8 +230,23 @@ not an atomic sweep. Missing replies, malformed responses and failed close remai
 ### Shared repository authority
 
 `_object_store.ObjectStoreEndpoint` owns the incremental metadata profile, strict
-JSON/ETag validation, target-bound exact receipts and head enumeration. Before
-any staging PUT it checks **all** published heads and retained historical receipts, using
+JSON/ETag validation, target-bound exact typed receipts and separate head/tag
+selection. Its only accepted metadata layout has profile
+`dml-cas-typed-refs-v1`, integer version **2**, inventory scope `typed-sha256`,
+and exactly `profile, inventory_scope, version, heads, tags, receipts`. Both ref
+maps contain exact `{ref_kind,root,manifest_sha256,stream_sha256}` pointers;
+`ref_kind` MUST match the containing map (`head` or `tag`) and manifest kind.
+A missing metadata object is initialized only by a successful publication.
+Previous CAS version-1 layouts, unknown fields/profiles and mixed kinds reject
+before staging without migration, upgrade or metadata mutation. Malformed retained
+receipt fields or foreign-target identity are `integrity_error`; invalid caller
+intents remain `invalid_argument`. Head saved
+intents/DMLM 2 remain head-only within this new layout; tag intents/DMLM 3 retain
+the explicit typed identity from the incremental contract. Older clients cannot
+interpret or overwrite this layout through a conforming shared engine.
+
+Before any staging PUT it checks **all** published heads, tags and every retained
+historical receipt, using
 verified manifests and a disposable SQLite dedup index with a 1-MiB page cache.
 Distinct piece HEADs are issued in groups of at most `min(batch_max,256)`.
 The explicit manifest cache is rehashed locally and independently checked remotely.
@@ -229,22 +258,33 @@ candidate and old-manifest piece, even for locally reused records. These final
 piece rechecks use `head_batch` in groups of at most `min(batch_max,256)`, with
 scalar HEAD fallback when batching is unavailable; manifest probes remain scalar.
 Missing or invalid published pieces MUST NOT be repaired by staging or publication.
-Scratch native LMDB validates closure, byte agreement and all-parent fast-forward.
-No native write transaction spans network I/O. One lost CAS permits
-one metadata reread for an exact historical receipt or stale-guard detection,
+Scratch native LMDB validates complete all-parent closure and byte agreement;
+heads additionally require all-parent fast-forward. Tag publication uses the
+native create-only tag/receipt import in a disposable repository and requires
+remote absence even for a fresh same-tip operation. The metadata CAS publishes
+only the selected typed pointer plus its complete kind-bound receipt atomically,
+preserving every unrelated head, tag and receipt from the observed snapshot.
+The successfully preflighted metadata body/ETag is retained for this publication;
+a writer between preflight, staging and publication MUST NOT be silently adopted.
+The final CAS uses that original ETag once. A direct publication without a prior
+preflight first establishes the same validated snapshot. No native write
+transaction spans network I/O. One lost CAS permits one metadata reread for an exact historical receipt or stale-guard detection,
 never a hidden CAS retry. Lookup is metadata-only and requires the **entire** saved
-intent, even after head advancement or payload removal. These rules are shared by
+intent including kind, even after ref removal/advancement or payload removal.
+Neither a same-ID head nor a different-kind operation-ID collision authorizes tag
+recovery. Typed fetch selects an exact remote tag pointer and imports only guarded
+local tracking tags; it never adopts or mutates a local tag/head. These rules are shared by
 all CAS adapters, not reimplemented in cloud SDK packages.
 
 CAS receipt inspection/listing reads bounded metadata only. A prune token is the
 complete canonical stored intent bytes (hex encoded), including target and ID.
 Pruning reads one body/ETag, validates exact selected intent bytes, removes only
 that row, and attempts one original-ETag CAS. Success reclaims metadata capacity
-and that receipt's historical preflight pin; it never changes live heads or
+and that receipt's historical preflight pin; it never changes live heads/tags or
 immutable files. A definite lost CAS permits one reread: absence is `not_found`,
 a different value `invalid_state`, an unchanged matching row `conflict`.
 There is no stale-snapshot overwrite or hidden CAS retry. Ambiguous CAS/close
-remains `outcome_unknown`. Removing a receipt does not authorize live-head repair
+remains `outcome_unknown`. Removing a receipt does not authorize live-head/tag repair
 or itself collect remote objects. Inspection success is historical acknowledgement
 only; pruning relinquishes it, not proof of original failure or permission to reuse IDs.
 
@@ -253,7 +293,10 @@ Explicit collection is a separate shared-engine operation under the
 It MUST refuse absent or invalid `metadata.json`, never treat absence as an empty
 initialized store. A disposable SQLite index (1-MiB page cache, file-backed
 temporary storage) indexes the complete ordered namespace, continuation tokens,
-distinct live manifests and typed pieces. Every live manifest is downloaded and
+distinct live manifests and typed pieces. **Every** head, tag and retained receipt
+is a full all-parent closure root, including receipt-only history after live ref
+removal. Pruning a receipt cannot release a surviving head/tag pin. Inspection
+reports separate `heads`, `tags` and `receipts` counts. Every live manifest is downloaded and
 hashed, matched to its pointer, and parsed completely; conflicting typed identities
 reject. Every distinct live piece is downloaded in bounded blocks, SHA-256/size
 checked, disk-spooled and matched to its typed frame header. No durable manifest
