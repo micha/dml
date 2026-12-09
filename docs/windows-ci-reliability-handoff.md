@@ -123,14 +123,39 @@ termination, and all eight rejected mutation controls. Exit, reaping, reference
 release and delayed accounting are distinct states. Thirteen portable native-JSON
 boundary controls reject missing, malformed, false or unverified cleanup proof.
 Initial development test import/setup errors were corrected and rechecked, not
-counted as passing evidence. Actual real macOS/Windows corrected-head checks are
-required separately in PR #103's delivery record.
+counted as passing evidence.
+
+The next candidate, `19b30b69368594040eb65150769a30484e2afd23`,
+[run 48188917106](https://github.com/micha/dml/actions/runs/48188917106), completed
+**eight successful / two failed jobs**. All three Unix cores passed **81/81**,
+all Packaging jobs passed, and Windows shard 1 passed **40/40**, including all
+18 original controls. Windows shard 2 was **39/40**: the POSIX-permission unit
+mock used Windows' real `signal` module, which has no `SIGKILL`. This was another
+attributable **test fixture** defect, not a real supervisor failure or passing
+result. The one-line correction supplies `SIGKILL` to the already-mocked POSIX
+branch; the same two empty/live permission assertions remain. Both reviewers
+reproduced old failure and corrected success with a Windows-like signal module,
+then reran full gates. No implementation/model/deadline/assertion changed for that
+fixture correction. Final review additionally strengthened explicit verified-cleanup
+assertions for late, stalled-tree and normal-orphan regression results.
+
+That attempt supplied real Windows evidence for the substantive native fix:
+`duplicate` and `runtime-identity` observed **ActiveBefore=1, live=0, root exit=1,
+ActiveAfter=0**, with verified clean teardown; the old count-only orphan decision
+would reject those observations. Its slow lost-reply control reached the original
+exact diagnostic in **65.528s**, with 100 checkpoints, 27 Wire children / 49 workers,
+maximum Wire **0.3714s**, worker **1.0546s**, and cleanup **0.00873s**. All 18
+controls retained zero expired Wire sessions and released handles/staging.
+Actual macOS zombie checks passed. These partial successes do not replace the
+still-required complete corrected-head Windows lifecycle suite or all-green CI.
+The added total-case timing metric excludes synthetic post-case delay, separating
+actual checker work from artificial regression scheduling.
 
 ## Fresh validation and delivery
 
 The final gate-input manifest covers 406 files, excluding only this informative
 handoff. Its path-sorted JSON SHA-256 is
-`78d59a34847b9dd86fbeca8c2bfe82c69de5c665fe0f8b8caf2ac324f643a798`.
+`a0d011dcf88aec629759748be8b85e5afca8b86c573c71c1241f0805140a8414`.
 Both reviewers checked every file and the complete set. Fresh final gates ran
 **serially**, first invocation each on those frozen inputs:
 
@@ -142,32 +167,39 @@ Both reviewers checked every file and the complete set. Fresh final gates ran
   and four inventory/aggregate unit tests.
 - Pip-enabled CPython 3.13 under `nix develop .#quint` ran
   `python -B tests/check_packaging.py --build-dir
-  build/windows-ci-reliability-platform-packaging-check --log-dir
-  build/windows-ci-reliability-platform-packaging-logs`: both wheel audits and isolated
+  build/windows-ci-reliability-verified-packaging-check --log-dir
+  build/windows-ci-reliability-verified-packaging-logs`: both wheel audits and isolated
   installed checks passed, including **94 porcelain cases, six smokes, 27 binding
   histories, 36 named-remote modes**, CLI/maintenance/native/CAS workflows and
   real-SDK S3 loopback **28/28 each** target arrangement. Core runtime dependencies
   remain empty and no watchdog/launcher helper is installed. Existing explicit
   opaque-fixture ancestry skips are not new passing evidence; no external
   AWS/IAM/TLS result is claimed.
-- The actual slow late-fault control completed in **37.757s**, with **100/256**
+- The actual slow late-fault control completed in **37.875s**, with **100/256**
   checkpoints, **27 Wire children / 49 workers**, no Wire/worker expiration, and
-  its exact original `outcome_unknown` rejection. Maximum Wire/session elapsed
-  was **0.0585s**, worker elapsed **0.1494s**, Wire cleanup **0.00227s**; supervisor
-  cleanup was **0.01131s**, verified clean. Captures were **20,009 stdout bytes /
+  its exact original `outcome_unknown` rejection. Actual case work excluding the
+  synthetic post-case sleeps totaled **6.0143s**. Maximum Wire/session elapsed
+  was **0.0556s**, worker elapsed **0.1744s**, Wire cleanup **0.00232s**; supervisor
+  cleanup was **0.01215s**, verified clean. Captures were **20,014 stdout bytes /
   zero stderr**; the final mutation worker exited zero after observing its reaped
   adapter's intentional exit 7. These Linux timings are not Windows timings.
 - Independent review covered runtime boundaries, every substantive fix, CI and
   protected status contexts. Both independently ran pinned TLC and adversarial
   process/inventory checks. All **694 local inline links / 42 documents**, shell
-  syntax and `git diff --check` passed. After packaging, six owned generated
-  adapter egg-info files were removed and the full frozen set matched again.
+  syntax and `git diff --check` passed. The final manifest generator initially
+  counted six owned egg-info outputs from the prior packaging run: all 412 entries
+  remained byte-identical throughout the final gates. Removing those six outputs
+  and correcting the source-only manifest left the same frozen 406-file source
+  subset and exact set; no gate input/source byte was changed. Current-source
+  native-branch API-stub Valgrind passed **28 allocations/frees, zero exit blocks
+  and zero errors**; this is Linux stub memory evidence, not a Windows OS proof.
 - A disposable detached worktree at preserved M3 head plus only this reliability
   patch configured **84 Unix suites**, audited both **42/42** slices, and passed
   seven focused suites: native tag replay, all **32 filesystem + 36 restricted-SSH**
   tag workflow cases, tag smoke, watchdog, native Windows API-stub controls,
   inventory and all 18 controls. The platform fixes were included in this fresh
-  assessment; Windows itself was not locally emulated. This
+  assessment. Its expected Windows registration is 83 suites (the existing
+  Unix-only wrapper is absent), but Windows itself was not locally emulated. This
   is integration assessment, not a full M3 gate or M3 delivery.
 
 Earlier pre-final 80-suite gates also passed; later review strengthened normal
@@ -176,8 +208,8 @@ aggregate, isolated hosted-attempt artifacts and corrected the new platform
 supervisor defects above, so the complete frozen gate above was rerun fresh. Development model
 syntax/setup failures and unpinned checks are disclosed above; none counts as
 passing final evidence. Temporary logs include
-`/tmp/dml-reliability-platform-final-quint.log`,
-`/tmp/dml-reliability-platform-final-packaging.log`,
+`/tmp/dml-reliability-verified-final-quint.log`,
+`/tmp/dml-reliability-verified-final-packaging.log`,
 `/tmp/dml-reliability-liaison-platform-model/` and
 `/tmp/dml-ci-reliability-platform-m3-focused.log`; build/temp paths are disposable.
 

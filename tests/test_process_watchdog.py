@@ -141,6 +141,7 @@ def permission_boundaries():
             kill=lambda: events.append("kill-root"))
         fake_os = SimpleNamespace(name="posix", killpg=Mock(side_effect=PermissionError("denied")))
         with patch.object(process_watchdog, "os", fake_os), \
+                patch.object(process_watchdog, "signal", SimpleNamespace(SIGKILL=9)), \
                 patch.object(process_watchdog, "_tree_running", side_effect=probe):
             clean, detail = process_watchdog._cleanup_tree(process, None, None)
         assert clean is not living, (living, clean, detail, events)
@@ -265,7 +266,7 @@ def main():
     try:
         run("late", timeout=2)
     except subprocess.TimeoutExpired as error:
-        assert error.audit["progress_count"] == 0, error.audit
+        assert error.audit["progress_count"] == 0 and error.audit["tree_cleaned"], error.audit
     else:
         raise AssertionError("accepted late child completion")
     print("late real child completion remains rejected: passed")
@@ -299,8 +300,10 @@ def main():
                 result = run(mode, pidfile, timeout=3)
             except subprocess.TimeoutExpired as error:
                 assert mode == "tree-stall" and error.output == b"worker ready\n", error
+                assert error.audit["tree_cleaned"], error.audit
             else:
                 assert mode == "orphan" and result.returncode == 125, result
+                assert result.audit["tree_cleaned"], result.audit
                 assert b"leaked a descendant" in result.stderr, result.stderr
             assert pidfile.exists(), (mode, "worker never started")
             stopped(int(pidfile.read_text(encoding="ascii")))
