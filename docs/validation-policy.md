@@ -9,7 +9,12 @@ branch. [Build and validation](../README.md#build-and-validation) owns commands;
 ## Current gate
 
 Run `scripts/check.sh --quint` on the final relevant sources. CI runs this gate
-on Linux, macOS, and Windows and retains Meson logs. A separate, parallel
+on Linux, macOS, and Windows and retains Meson logs. Windows C-core uses two
+required, disjoint Meson slices under the unchanged 20-minute per-job budget;
+both must pass. The [inventory audit](../tests/README.md#ci-orchestration-and-process-watchdog)
+checks every configured test exactly once across the slices, including future
+additions, and rejects incomplete, duplicate, skipped or failed results. The
+unsliced local command remains the complete final gate. A separate, parallel
 Packaging job on the same four runners builds and checks installed wheels; see
 [installed wheel packaging](../tests/README.md#installed-wheel-packaging). The Quint
 gate covers head and create-only local tag refs, tag-only full-closure retention,

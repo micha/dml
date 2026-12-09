@@ -22,6 +22,8 @@ from threading import Timer
 import time
 import traceback
 
+from process_watchdog import checkpoint
+
 PROTOCOL = "dml-remote-adapter-v1"
 JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
@@ -79,6 +81,7 @@ class Wire:
     """Independent bounded framing, deadline and child lifecycle checker."""
     def __init__(self, runner, target, handshake=True):
         self.runner, self.target, self.closed = runner, target, False
+        self.started = time.monotonic()
         self.process = subprocess.Popen([runner.executable], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, env=runner.child_env)
         runner.children.append(self.process)
@@ -171,6 +174,7 @@ class Wire:
     def cleanup(self):
         if self.closed:
             return
+        cleanup_started = time.monotonic()
         self.timer.cancel()
         if self.process.poll() is None:
             self.process.kill()
@@ -191,7 +195,10 @@ class Wire:
         self.runner.report["wire_children"].append({
             "pid": self.process.pid, "returncode": self.process.returncode,
             "timed_out": self.timed_out,
-            "handle_released": os.name != "nt" or self.process._handle.closed})
+            "handle_released": os.name != "nt" or self.process._handle.closed,
+            "elapsed_seconds": time.monotonic() - self.started,
+            "cleanup_seconds": time.monotonic() - cleanup_started})
+        checkpoint("wire.cleaned")
 
     def __enter__(self):
         return self
@@ -236,18 +243,22 @@ class Runner:
         self.target = object_json(args.target_json)
         self.wire_target = object_json(args.wire_target_json) if args.wire_target_json else self.target
         self.children = []
-        self.report = {"ok": False, "mode": None, "checks": [], "limits": {}, "wire_children": [],
+        self.report = {"ok": False, "mode": None, "checks": [], "limits": {}, "wire_children": [], "workers": [],
                        "destructive": True, "wire_target_separate": args.wire_target_json is not None}
 
     def case(self, name, function):
         row = {"name": name, "status": "failed"}
         self.report["checks"].append(row)
+        started = time.monotonic()
         try:
             function()
             row["status"] = "passed"
+            checkpoint("case.completed")
         except BaseException as error:
             row["detail"] = str(error)
             raise
+        finally:
+            row["elapsed_seconds"] = time.monotonic() - started
 
     def wire(self):
         return Wire(self, self.wire_target)
@@ -479,10 +490,21 @@ class Runner:
     def worker(self, operation, expected_status="ok", **fields):
         request = {"operation": operation, "backend": self.args.backend, "target": self.target,
                    "runtime_options": self.alt_options or self.options, "timeout": self.args.timeout, **fields}
-        child = subprocess.run([sys.executable, "-B", str(Path(__file__).absolute()), "--_worker", encode(request).decode()],
-                               env=self.child_env, capture_output=True, timeout=self.args.timeout + 20)
+        started = time.monotonic()
+        audit = {"operation": operation, "deadline_seconds": self.args.timeout + 20, "timed_out": False}
+        self.report["workers"].append(audit)
+        try:
+            child = subprocess.run([sys.executable, "-B", str(Path(__file__).absolute()), "--_worker", encode(request).decode()],
+                                   env=self.child_env, capture_output=True, timeout=self.args.timeout + 20)
+        except subprocess.TimeoutExpired as error:
+            audit.update(timed_out=True, stdout_bytes=len(error.output or b""), stderr_bytes=len(error.stderr or b""))
+            raise
+        finally:
+            audit["elapsed_seconds"] = time.monotonic() - started
+        audit.update(returncode=child.returncode, stdout_bytes=len(child.stdout), stderr_bytes=len(child.stderr))
         check(child.returncode == 0, "client worker failed: " + child.stderr.decode(errors="replace"))
         result = decode(child.stdout)
+        audit.update(reaped=result["reaped"], adapter_children=result["adapter_children"])
         check(result["reaped"], "client adapter children not reaped")
         if self.report["scalar_fallback"]:
             check(not ({"has_batch", "head_batch"} & set(result["operations"])),
@@ -504,6 +526,7 @@ class Runner:
         if fields.get("no_mutation"):
             check(not ({"delete_head", "delete_object", "cas_metadata", "put", "put_immutable", "publish"} & set(result["operations"])),
                   "unsupported/invalid deletion attempted mutation")
+        checkpoint("worker.completed")
         return result.get("value")
 
     def layer_b(self):
@@ -862,6 +885,7 @@ def worker(request):
         remote_adapter.subprocess.Popen = original
         remote_adapter.AdapterSession._write = original_write
     print(encode({"status": status, "value": value, "operations": operations,
+                  "adapter_children": [{"pid": child.pid, "returncode": child.poll()} for child in children],
                   "reaped": all(child.poll() is not None for child in children)}).decode())
     return 0
 

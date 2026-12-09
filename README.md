@@ -65,6 +65,11 @@ DML_QUINT_SCRIPT=build/quint-tool/node_modules/@informalsystems/quint/dist/src/c
 ```
 
 Pass `DML_QUINT_SCRIPT=` to switch an existing build back to `quint` on `PATH`.
+Windows CI distributes the complete inventory over two jobs using
+`./scripts/check.sh --quint --slice 1/2` and `--slice 2/2` (Meson 1.8+).
+Both are required; neither slice alone is a full gate. The
+[inventory audit](tests/README.md#ci-orchestration-and-process-watchdog) verifies
+selection and actual completion. Local final validation uses the unsliced command.
 
 This builds the test executables in `build/core-check-quint/` and runs
 `quint-refs`, `quint-transfer`, `quint-gc`, `quint-staged-import`,
