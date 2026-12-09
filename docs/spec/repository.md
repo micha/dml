@@ -234,8 +234,9 @@ cancellation, proof of failure, a tombstone, or permission to reuse the operatio
 ID. Callers MUST keep operation IDs permanently unique and quiesce/recover any
 ambiguous in-flight push before pruning. A missing receipt describes only the
 read snapshot: an in-flight push can still create one, and a post-prune retry
-again faces the original publication guards. Same-tip publication can create a
-new receipt. Guards compare byte values, not receipt generations; identical
+again faces the original publication guards. Same-tip head publication can create
+a new receipt; a fresh tag publication still requires absence. Guards compare byte
+values, not receipt generations; identical
 value deletion/recreation is indistinguishable. No timestamps, expiry or new
 storage schema are introduced.
 

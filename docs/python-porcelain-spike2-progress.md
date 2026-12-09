@@ -499,7 +499,12 @@ preserved in the delivery record and `/tmp/m3-temp-alias-before/after.*`,
 `/tmp/dml-m3-peer-symlink-before/after.*`. The corrected-source fresh 81-suite gate
 and complete isolated packaging were then rerun as reported above.
 
-### Delivery and M4 continuation
+### Original M3 delivery attempt and M4 boundary
+
+The following records the original M3 attempt, not a merged delivery. Its Windows
+failure and canceled retry remained unresolved until the separate reliability
+work described in the continuation below. All original local and hosted evidence
+is historical and does not substitute for the continuation's fresh gates.
 
 Started from clean verified M2 PR [#101](https://github.com/micha/dml/pull/101),
 merged master `d426852e5c97b59aec67037745800c32edbee0dc`, with all eight hosted
@@ -507,9 +512,11 @@ checks verified green. Created new `feat/python-porcelain-spike2-m3` from
 `origin/master`; the preceding M2 branch had the identical merged tree. Local
 master `e2d401ed0cf4614f7c9856557307b479d751688a`, previous branches/drafts,
 M1/M2 evidence, original full Spike 1 smokes and user work are preserved.
-Delivery PR [#102](https://github.com/micha/dml/pull/102) retains actual hosted
-attempts, the supported rebase merge and final verified merge SHA/tree; those
-outcomes are recorded there after checking, not inferred from local gates.
+Delivery PR [#102](https://github.com/micha/dml/pull/102) retains the original
+hosted attempts. At preserved head `57c7e5006f3f8ed376ff34e119ffc0f64c651327`,
+it remained **OPEN / NOT MERGED**; no merge identity or all-green delivery follows
+from the original local gates. The continuation below and PR delivery record own
+any subsequently verified hosted outcomes and supported merge identity.
 
 **Stop after M3.** M4 must use a fresh team from verified merged interfaces and
 add executable/CAS typed tags, metadata, receipts and retention under their own
@@ -519,3 +526,144 @@ and M6 synchronization porcelain/operation lifecycle/full acceptance remain
 deferred. Preserve head-only APIs, schema-2 fail-closed opens, value-based/ABA
 limitations, local-only tag origin, all-parent closure/integrity, explicit capacity,
 non-pinning snapshots and native handle/thread/transaction restrictions.
+
+## Fresh M3 continuation after Windows reliability
+
+### Integration and preservation
+
+A fresh pair independently reviewed the complete M3 implementation and integrated
+verified merged reliability [PR #103](https://github.com/micha/dml/pull/103),
+`12ad223a51e279a57d98553387f8b57b6bca82c4` (tree
+`af3d70e25ed8aa19a8ffd70a149953a4c9ef03b5`), by a clean ordinary merge into the
+**same** M3 branch and [PR #102](https://github.com/micha/dml/pull/102). No history
+was rewritten or force-pushed. Before integration, the exact original M3 head
+`57c7e5006f3f8ed376ff34e119ffc0f64c651327` (tree
+`cbd800dad0818cc5a7a7690679896ff6d01e9131`) was preserved at local archive ref
+`archive/python-porcelain-spike2-m3-pre-reliability-57c7e50`. The integration commit
+is `c1953b282c5a13f884b8c02800b95fa2000fe736`, tree
+`ee9e23f438ebcf027a02b9d7d40911a3ad6d7512`. Local master remains
+`e2d401ed0cf4614f7c9856557307b479d751688a`; every prior branch/draft and the
+original reliability checkout are preserved. Worktrees are outside `build/`.
+
+The [reliability handoff](windows-ci-reliability-handoff.md) preserves the complete
+investigation. Original M3 [run 48163262130](https://github.com/micha/dml/actions/runs/48163262130)
+and its one authorized unchanged retry repeated the outer checker timeout and
+20-minute Windows cancellation (78/80 and 75/80 reported); the other seven jobs
+passed. Neither attempt was an all-green delivery. The earlier macOS failed
+attempt, owned temporary-path correction and corrected local evidence above remain
+intact. No historical failed/canceled attempt was deleted or relabeled passing.
+
+Integration retains the bounded **30-second semantic-inactivity** watchdog,
+maximum 256 finite validated completed-work checkpoints, private captures,
+verified contained process-tree cleanup, all 18 original negative configurations
+and exact diagnostics, 10-second Wire/session and 30-second worker limits, and
+unchanged suite/job budgets. Windows has two strict disjoint inventory-audited
+slices and the original protected aggregate status, with attempt-scoped artifacts.
+The complete hosted matrix now has **10 checks**, not the original eight.
+Native Windows signaled-handle/membership/PID-reuse/root-reference handling and
+Darwin zombie-only handling are unchanged. No installed runtime helper or
+fault-injection state was added.
+
+### Independent review and fresh frozen-source gates
+
+Both reviewers independently checked native APIs/status/output/lifetime, binding,
+Python/SSH/CLI, profiles/manifests/receipts, staging, core replay, separate workflow
+oracles, tests, contracts, installation and the reliability integration. No runtime
+or model change was needed. Review clarified the owning receipt-pruning contract:
+only **head** same-tip publication can create a fresh receipt; a fresh tag still
+requires absence. Both checked this correction. Both independently reran pinned
+Quint **0.33.1** TLC: **31,105 generated / 78 distinct states, depth 2, empty
+queue**, and all six genuine invariant-violation controls. These finite design
+results have the same bounds/exclusions above; they are not implementation proof.
+
+Final gates ran **fresh and serially**, first invocation each, against a
+path-sorted per-file SHA-256 manifest of **415 source files**, excluding only this
+cumulative evidence document. Manifest digest:
+`9aadf97b7898c3a7121184568da8018ba1259238ce2ef5245ebdae457dac0294`.
+Both reviewers independently verified all bytes and the exact set. Packaging's
+six newly generated adapter `.egg-info` files were removed; no gate input changed.
+
+- `nix develop .#quint -c ./scripts/check.sh --quint`: **84/84 suites OK**, zero
+  failures, with the full unsliced exact configured-inventory audit. This includes
+  native/binding tag histories, real map exhaustion/rollback/damaged source and
+  target boundaries, all **32 filesystem + 36 deterministic restricted-SSH** tag
+  cases, every earlier porcelain and full Spike 1 check, 18 original negative
+  controls, 16 portable watchdog configurations/Unix lifecycle controls, 13 native
+  JSON controls, 14 actual-Windows-C-branch API-stub controls and inventory/aggregate
+  controls. Stub execution on Linux is not Windows OS evidence.
+- Fresh pip-enabled CPython **3.13** ran `python -B tests/check_packaging.py` under
+  `nix develop .#quint`, using `build/m3-continuation-packaging-check` and
+  `build/m3-continuation-packaging-logs`. Both wheel audits and isolated core-only /
+  adapter-only installations passed: **94 porcelain cases, six preserved smokes
+  plus the M3-only smoke, 28 public binding histories, 36 named-remote modes and
+  all 68 tag workflow cases**, installed CLI/native/CAS/maintenance/staging/receipt
+  workflows, and real-SDK S3 HTTP loopback **28/28 each** single/two-target. The
+  daggerml wheel has **zero runtime dependencies**, only top-level installed
+  modules and no test supervisor. Existing explicit opaque-fixture ancestry skips
+  are not new passing evidence. No external AWS/IAM/TLS result is claimed.
+- Both independently installed public headers and `libdml.a`, compiled and ran
+  the strengthened C consumer using **only those installed inputs**, and compiled
+  installed provenance consumers: all three new APIs, kind isolation, retention,
+  historical recovery and **nine process histories plus synthetic controls**
+  passed. Current-source transfer-fault Valgrind passed **8,672 allocations/frees,
+  zero exit bytes and zero errors**; scratch-map warnings are not memory faults.
+- Each independently installed the newly built actual wheel outside the checkout
+  and passed **nine real local restricted OpenSSH checks**, using the external
+  test-only byte relay and no patched installed methods. First tag push sent
+  **1,052 record-body bytes**, native-dedup push **zero**, fetch **712**, and exact
+  historical lookup/resume **zero** after source/payload deletion. Lost reply
+  remained `outcome_unknown`, never duplicate publication. This is a **local
+  server**, not an external-host/authentication-deployment conformance claim.
+- The peer independently passed **21/21 focused suites** and rechecked all **94**
+  installed porcelain cases plus seven smokes; both reran all **68**
+  cases under fixture-owned symlink `TMPDIR` paths. The macOS `/var` fixture fix remains
+  `Path(tmp).resolve()`; no containment guard was weakened. Offline Chromium
+  checked nine cards/twelve families, typed refs/v4 receipts/schema/remote layout,
+  keyboard selection/reset and zero runtime errors; its screenshot was visually
+  reviewed. Markdown and whitespace checks passed.
+- The actual local late-fault negative control took **38.036s**, with **100/256**
+  checkpoints, **27 Wire children / 49 workers**, exact original rejection and
+  verified cleanup (**0.00956s**). Case work excluding synthetic post-case delay
+  was **6.037s**; maximum Wire/worker elapsed was **0.0514s / 0.1791s**. The mutation
+  worker returned zero after reaping its adapter's intentional exit 7. This is
+  fresh Linux timing, not a hosted Windows timing claim.
+
+Continuation setup failures are disclosed, not counted passing: the peer's first
+TLC attempt lacked Java on PATH and stopped before model checking; its first
+symlink workflow command used `cli_ssh` instead of `cli-ssh` and stopped before
+its SSH half. Corrected invocations passed. No source fix, retry of a failed final
+gate, deadline change, skipped safeguard or acceptance exception was needed.
+Temporary evidence includes `/tmp/dml-m3-continuation-final-quint.log`,
+`/tmp/dml-m3-continuation-final-packaging.log`,
+`/tmp/dml-m3-continuation-installed-c.log`,
+`/tmp/dml-m3-continuation-openssh.log`/`.json`,
+`/tmp/dml-m3-continuation-model.log`, `/tmp/dml-m3-continuation-symlink.log`,
+`/tmp/dml-m3-peer-focused.log`,
+`/tmp/dml-m3-peer-extra-focused.log`, `/tmp/dml-m3-peer-installed-porcelain.log`,
+`/tmp/dml-m3-peer-valgrind.log` and
+`/tmp/dml-m3-peer-continuation-openssh.log`/`.json`. These and `build/` are
+disposable; this handoff and the PR record preserve the results, not temp files.
+
+### Hosted delivery and explicit next task
+
+The [PR #102 delivery record](https://github.com/micha/dml/pull/102) owns exact
+final-head **10-check** outcomes, both Windows artifacts' complete inventory,
+disjoint exact union/negative controls, and the supported guarded **rebase merge**
+SHA/tree after verification. No local, old M3, reliability-only or disposable
+integration assessment substitutes for those checks. This record avoids a
+self-referential source commit after hosted green. All historical attempts remain
+available there; an incomplete, failed or canceled check is not passing evidence.
+
+**STOP after separately verified M3 delivery.** The next fresh team must start
+**M4 only** from the actual merged interfaces, first designing executable/CAS
+head/tag identity, create-only tag publication, compatibility and atomic metadata /
+receipt / retention / GC behavior before implementation. Unsupported adapters
+must continue to reject tags until their explicit capability and contracts exist;
+never route tags through a head API. Revalidate native M1–M3, prior full Spike 1,
+installed consumers and complete hosted checks on M4's own sources. M5 descriptor
+CRUD/external runtime options/lazy handles and M6 guarded push/fetch/pull,
+`SyncOperation` lifecycle/recovery/full acceptance audit remain deferred. There is
+no full-Spike-2 claim or future API stub. Schema 2, complete all-parent validation,
+no repair of damaged old roots, no automatic unknown-outcome resubmission, local-only tag
+origin/tracking-origin separation, value-based ABA limits, explicit capacity,
+non-pinning snapshots and native handle/thread/transaction restrictions remain.
