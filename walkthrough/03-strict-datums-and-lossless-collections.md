@@ -129,6 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
 ## Details worth knowing
 
 - **No recursion limit surprises**: deep encoding, decoding, and duplicate checking are iterative (nesting > 1,000 levels works cleanly), and cyclic Python containers (`x = []; x.append(x)`) raise `dml.InvalidArgumentError`.
+- **Error data is not a dict or a failed DAG**: `dml.Error("example.Failure", "bad input")` is a frozen standalone value encoded as `ERROR`, distinct from its MAP payload. Committing it succeeds with `.error is None`; its canonical equality, exception capture, nested collections and raw-payload fallback are covered in [Lesson 13](13-errors-and-error-dags.md).
 - **Node duplicates use datum identity**: two distinct `Node`s holding `"é"` and `"e\u0301"` still reject as duplicate `SET` members or `MAP` keys—even though `Node` objects themselves compare by Python identity.
 - **Unordered traversal order**: persisted `SET`/`MAP` iteration follows native canonical ID order, including immediately after `put`.
 

@@ -2,7 +2,7 @@
 
 > Status: Informative walkthrough. The [Offline tracking snapshots](../docs/spec/python.md#offline-tracking-snapshots) and [Guarded synchronization porcelain](../docs/spec/python.md#guarded-synchronization-porcelain) sections are authoritative for implemented behavior.
 
-Porcelain synchronization keeps **remote observations** (`repo.refs.remotes[remote].heads/.tags`) strictly separate from **local refs** (`repo.refs.heads`, `repo.refs.tags`). Fetching never mutates local branches or tags; pushing never overrides guards or advances tracking before confirmed remote acknowledgment.
+Porcelain synchronization keeps **remote observations** (`repo.refs.remotes[remote].heads/.tags`) strictly separate from **local heads and tags** (`repo.refs.heads`, `repo.refs.tags`). Fetching never mutates local branches or tags; pushing never overrides guards or advances tracking before confirmed remote acknowledgment. Local `repo.refs.index` staging pointers are excluded from sync inventories, fetch, push and pull; they are not remote publication targets.
 
 ## Synchronization rules at a glance
 
@@ -142,10 +142,14 @@ with tempfile.TemporaryDirectory() as tmp:
         # 2. Divergent pull fails closed with MergeConflictError, preserving fetched tracking
         with head_a.dag("from_a") as dag:
             dag.commit(1)
+        with head_a.dag("shared") as dag:
+            dag.commit("theirs")
         origin_a.push(head_a)
 
         with head_b.dag("from_b") as dag:
             dag.commit(2)
+        with head_b.dag("shared") as dag:
+            dag.commit("ours")
         local_before = head_b.commit
 
         try:
@@ -157,8 +161,20 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError("expected MergeConflictError on divergent pull")
 
-        merged = head_b.merge(repo_b.refs.remotes["origin"].heads["main"])
-        assert len(merged.parents) == 2
+        # Opt-in strict merging rejects the conflicting "shared" edits too.
+        try:
+            origin_b.pull(head_b, ff_only=False, strict=True)
+        except dml.MergeConflictError:
+            assert head_b.commit == local_before
+            assert repo_b.refs.remotes["origin"].heads["main"].id == head_a.id
+        else:
+            raise AssertionError("strict pull must reject same-name conflict")
+
+        # Default -X ours keeps our conflicting DAG, applies clean incoming DAGs.
+        merged = origin_b.pull(head_b, ff_only=False)  # strict=False by default
+        assert merged.parents == (local_before, repo_b.refs.remotes["origin"].heads["main"])
+        assert head_b["shared"].value == "ours"
+        assert head_b["from_a"].value == 1 and head_b["from_b"].value == 2
         origin_b.push(head_b)
 
         # 3. Guarded remote head deletion: uses local tracking head as expected guard
@@ -185,6 +201,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 - **Live handle borrowing**: synchronization borrows your open `Repository` handle without closing or reopening it. A weak live-repository registry prevents opening the same physical LMDB environment twice in one process—including through symlinks, hardlinks, or syncing a repository to itself (`InvalidArgumentError` / `InvalidStateError`).
 - **Sequential bulk fetch diagnostics**: `origin.fetch()` and `repo.remotes.fetch()` are sequential, not an atomic multi-ref network transaction. If a later ref fails, earlier fetched tracking updates remain and the raised `DmlError` exposes `err.remote_ref` (and `err.remote_name` for `repo.remotes.fetch()`).
+- **Merge flags**: `ff_only` and `strict` accept exact `bool`s and are validated before fetching. `ff_only=True` is still the pull default; `ff_only=False` enables the [Lesson 6 merge policies](06-guarded-local-merge.md), with `strict=True` opting into conflict rejection.
+- **Local WIP is not synchronized**: index refs retain local unfinished work but do not appear in remote inventories or named-remote orphan-tracking guards. [Lesson 12](12-write-through-durability-and-index.md) exercises this with live builders.
 - **Schema 2**: native typed head/tag tracking uses repository schema 2. Opening older schema-1 storage fails closed with `dml.IntegrityError` (`unsupported_schema`) without modifying bytes.
 - **No `del origin.refs.heads[name]` without tracking**: deleting a remote head requires an existing local tracking head for that name (`InvalidStateError` if absent)—there is no unguarded delete.
 

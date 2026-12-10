@@ -6,7 +6,7 @@ A DAG isn't just a single result—it has a **root result** plus zero or more **
 
 ## Core objects in this lesson
 
-- **`Node`**: a read-only handle to a value in the graph. Exposes `.value` (decodes to Python) and `.dag` (returns its `Dag` for a user sub-DAG, or `None` for a literal).
+- **`Node`**: a read-only graph handle. Exposes `.value` (decodes a successful result), `.error` (the recorded `dml.Error` for a failed result, otherwise `None`), and `.dag` (returns its `Dag` for a user sub-DAG, or `None` for a literal). Failed results reject value access; see [Lesson 13](13-errors-and-error-dags.md).
 - **`Dag`**: a read-only `Mapping[str, Node]` over a DAG's named bindings. Deliberately has **no `.value`**.
 
 ## Example
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
 - **Write-through retention**: each `put` or assignment persists immediately. The WIP envelope pins anonymous and overwritten nodes until `commit`, `fail`, or `abort`; only the result and final named bindings enter the published DAG.
 - **Fresh values on every read**: mutating `v = node.value; v["loss"] = 99` never affects stored data—every `.value` read returns fresh Python containers.
 - **Node identity equality and hashing**: `Node` compares and hashes by Python object identity, never by raw value (`node != {"loss": 0.42}`). That lets you place `Node`s directly in Python `set`s and `dict`s.
-- **Direct reuse**: passing an already-committed `Node` to `dag["x"] = committed_node` or `dag.put(committed_node)` returns that exact `Node` wrapper and reuses its native object ID instead of re-encoding its value.
+- **Direct reuse**: assigning or putting an already-persisted same-Repository `Node` preserves that exact wrapper and literal ID, or writes a `NODE_SUBDAG` edge to its complete selected DAG boundary. This also works across active builders while the source remains retained. Merely holding a Node wrapper does not retain it against GC.
 
 ---
 
