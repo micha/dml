@@ -2,7 +2,7 @@
 
 > Status: Informative walkthrough. The [Typed remote definitions and lazy selectors](../docs/spec/python.md#typed-remote-definitions-and-lazy-selectors) section is authoritative for implemented behavior.
 
-Saved remote definitions live under **`repo.remotes`** (mirroring LMDB's `meta/remotes/<name>`), separate from local tracking snapshots (`repo.refs.remotes`, covered in Lesson 10). Creating, inspecting, configuring, and selecting from `repo.remotes` is **100% offline**—zero filesystem checks, adapter launches, or network IO happen until you explicitly call a sync method.
+Saved remote definitions live under **`repo.remotes`** (mirroring LMDB's `meta/remotes/<name>`), separate from local tracking snapshots (`repo.refs.remotes`, covered in Lesson 10). Creating, inspecting, configuring, and selecting from `repo.remotes` is **offline**—no endpoint existence checks, adapter launches, or network IO happen until you explicitly call a sync method.
 
 ## The four immutable target descriptors
 
@@ -13,7 +13,7 @@ Saved remote definitions live under **`repo.remotes`** (mirroring LMDB's `meta/r
 | `dml.S3Remote(bucket=..., prefix=..., region=...)` | bucket, prefix (≤ 877 chars), AWS region | Uses `dml-remote-s3` on `PATH` when syncing |
 | `dml.PluginRemote(backend, target)` | non-built-in backend name + canonical JSON `dict` | Launches `dml-remote-<backend>` on `PATH`; cannot alias `filesystem`/`ssh`/`s3` |
 
-All four reject reserved credential and runtime-option keys recursively (`credentials`, `password`, `token`, `timeout`, `ssh_config`, `endpoint_url`, `aws_profile`, `runtime_options`, `backend`, etc.) with `dml.InvalidArgumentError`.
+Descriptors reject the [reserved credential and runtime-option keys](../docs/spec/python.md#named-remote-helpers) recursively (`credentials`, `password`, `timeout`, `ssh_config`, `endpoint_url`, `aws_profile`, `runtime_options`, `backend`, etc.) with `dml.InvalidArgumentError`. Unknown plugin-specific secret names cannot be inferred: a key such as `token` still belongs in external `runtime_options`, never in a saved target.
 
 ## Example 1: Defining remotes, in-memory options, and lazy `RemoteRef` selectors
 
@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory() as tmp:
 - **Allowed `with_options` keys**: only `timeout` (exact finite int/float in `(0, 86400]`), `piece_budget` (nonnegative exact `int`), `ssh_config` (nonempty NUL-free `str`/`PathLike`), `manifest_cache` (nonempty NUL-free `str`/`PathLike`, CAS backends only), and `runtime_options` (strict JSON `dict` ≤ 4096 bytes).
 - **Obtain handles via lookup**: `Remote` and `RemoteRef` are returned handle types obtained through `repo.remotes[name]` and `remote.refs.heads[name]` / `.tags[name]`, not standalone constructors.
 - **No blind pruning**: `del repo.remotes[name]` and `repo.remotes.pop(name)` prune nothing—they succeed only when the remote has zero tracking heads and zero tracking tags.
-- **Orphan tracking blocks `repo.remotes[name] = ...`**: if tracking rows already exist under a remote label with no saved definition, creating a remote with that label rejects until those rows are explicitly pruned.
+- **Orphan tracking blocks `repo.remotes[name] = ...`**: if tracking rows already exist under a remote label with no saved definition, creating a remote with that label rejects until those rows are explicitly pruned. Local `repo.refs.index` entries are not tracking rows and do not block these guards; [Lesson 12](12-write-through-durability-and-index.md) demonstrates that separation.
 
 ---
 

@@ -2,7 +2,7 @@
 
 > Status: Informative walkthrough. The [Collection and projection provenance](../docs/spec/python.md#collection-and-projection-provenance) section is authoritative for implemented behavior.
 
-When you combine or slice `Node`s in Python, you don't want to drop down to `.value` and lose lineage. Porcelain lets you build nested collections, index, and unpack `Node`s directly while recording real native graph edges underneath.
+When you combine or select from `Node`s in Python, you don't want to drop down to `.value` and lose lineage. Porcelain lets you build nested collections, index, and unpack `Node`s directly while recording real native graph edges underneath.
 
 ## Example 1: Mixed-Node collections, unpacking, and `Node` selectors
 
@@ -94,6 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
 - **Pure literals stay compact**: `[1, 2, 3]` with no `Node`s inside is stored as a single `NODE_LITERAL`. Only collections containing a `Node` (at any nesting depth) and collection projections emit `NODE_SUBDAG` operation profiles (`dml-porcelain-*-v1`), with **no 16-member cap**.
 - **Strict LIST indexing**: `list_node[i]` accepts exact `int` or same-repository `I64` `Node`. `bool` (`True`/`False`), `float`, `str`, and slices (`node[0:2]`) raise `TypeError` or `InvalidArgumentError`; out-of-range raises `IndexError`.
 - **No GC pinning on read**: a lazy view like `outside = main["source"][0][0]` revalidates its source on every `.value` read rather than caching or pinning it. If the source becomes unreachable and native GC removes it, reading `outside.value` raises `dml.NotFoundError`.
+- **Failed members keep their control-flow meaning**: a collection containing a failed Node decodes that member to a `dml.Error` value, but projecting it returns a failed Node whose `.value` raises `dml.DagExecutionError`. The native member edge retains the failed DAG and its bindings; see [Lesson 13](13-errors-and-error-dags.md).
 - **Tree boundary rule**: `head["name"]` *always* keeps its `Dag` (`node.dag` is a `Dag`), even if someone constructs a DAG with the same field names as an internal collection profile.
 
 ---

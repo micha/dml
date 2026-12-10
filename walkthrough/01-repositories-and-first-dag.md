@@ -8,7 +8,7 @@
 - **`repo.refs.heads`**: mapping of local branch names (`str`) to **`Head`** handles.
 - **`Head`**: a handle to a local branch, pinned to the commit it observed.
 - **`DagBuilder`** (`head.dag(name)`): an immediately active, single-use builder, standalone or in a context manager.
-- **`repo.refs.index`**: live local WIP snapshots, retained until publication or explicit deletion.
+- **`repo.refs.index`**: live local work-in-progress (WIP) snapshots, retained until publication or explicit deletion. [Lesson 12](12-write-through-durability-and-index.md) covers durability and sidecar inspection.
 
 ## Example
 

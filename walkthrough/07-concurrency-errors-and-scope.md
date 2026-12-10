@@ -150,7 +150,7 @@ DmlError (RuntimeError)
 
 ## Scope
 
-Lessons 1–7 cover local authoring, values, and merge. Lessons 8–11 cover tags, descriptors, tracking, synchronization, and operation recovery. Native maintenance remains explicit through `daggerml.core`; porcelain `func`, closures, reuse, and maintenance helpers are not introduced here.
+Lessons 1–7 cover local authoring, values, and merge. Lessons 8–11 cover tags, descriptors, tracking, synchronization, and operation recovery. [Lesson 12](12-write-through-durability-and-index.md) explores durable WIP snapshots and GC; [Lesson 13](13-errors-and-error-dags.md) distinguishes successful `Error` data from failed DAG control flow. Native maintenance remains explicit through `daggerml.core`; porcelain `func`, closures, reuse, and maintenance helpers remain deferred.
 
 ---
 

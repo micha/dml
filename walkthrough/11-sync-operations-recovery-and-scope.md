@@ -152,9 +152,10 @@ Every exported error inherits from `dml.DmlError(RuntimeError)` and carries `.st
 DmlError (RuntimeError)
 ├── NotFoundError          (also KeyError — missing ref/DAG/binding/key/remote/receipt/object)
 ├── InvalidArgumentError   (also ValueError — bad names/types/bounds/UTF-8/URI/cycles/dupes/targets/options)
-├── InvalidStateError      (closed repo, sealed builder, create collision, unpruned tracking, unbound resume)
-│   └── ConflictError      (stale/deleted Head or pinned Remote definition; tracking/remote CAS conflict)
+├── InvalidStateError      (closed repo, sealed builder, WIP root, create collision, unpruned tracking, unbound resume)
+│   └── ConflictError      (stale/deleted Head/index or pinned Remote definition; tracking/remote CAS conflict)
 │       └── MergeConflictError (ff_only divergence; strict=True Tree conflict or 0/>1 LCAs)
+├── DagExecutionError      (failed DAG value access or commit(failed_node); carries .error)
 ├── IntegrityError         (corrupt records/schema, merge cycles/limits, tampered SyncOperation state)
 ├── MapFullError           (LMDB map_size exhausted — pass larger map_size= to dml.open())
 ├── StorageError           (I/O or storage failures)
@@ -166,11 +167,13 @@ DmlError (RuntimeError)
 
 | Layer | Where it lives | What it covers |
 | --- | --- | --- |
-| **Python porcelain** | `import daggerml as dml` (Lessons 1–11) | `open`, `Repository`, `Head`, `Commit`, `Dag`, `DagBuilder`, `Node`, `Uri`, `Map`, `Set`, `repo.refs.heads`, `repo.refs.tags` (`Commit.tag_name`), `repo.refs.remotes`, `repo.remotes`, `FilesystemRemote`, `SshRemote`, `S3Remote`, `PluginRemote`, `Remote`, `RemoteRef`, `SyncOperation`, and all 11 typed error classes |
-| **Native plumbing** | `from daggerml import core` | Explicit transactions, GC (`txn_collect_garbage`), integrity scans (`txn_check_integrity`), 24-field stats (`txn_stats`), compaction (`repo_compact`), read-only open, raw record encode/decode |
+| **Python porcelain** | `import daggerml as dml` (Lessons 1–13) | `open`, `Repository`, `Head`, `Commit`, `Dag`, `DagBuilder` (`dag.commit`, `dag.fail`, `dag.abort`), `Node`, `Uri`, `Map`, `Set`, `Error`, `repo.refs.heads`, `repo.refs.tags` (`Commit.tag_name`), `repo.refs.index`, `repo.refs.remotes`, `repo.remotes`, `FilesystemRemote`, `SshRemote`, `S3Remote`, `PluginRemote`, `Remote`, `RemoteRef`, `SyncOperation`, and all 12 typed error classes (including `DmlError` and `DagExecutionError`) |
+| **Native plumbing** | `from daggerml import core` | Explicit transactions, GC (`txn_collect_garbage`), integrity scans (`txn_check_integrity`), 25-field stats including `index` (`txn_stats`), compaction (`repo_compact`), read-only open, raw record encode/decode |
 | **CLI & adapters** | `dml` CLI / `dml-remote-<backend>` | Local/remote administration, incremental sync CLI (`--ref-kind head|tag|all`), receipt inspection/pruning, CAS GC, staging cleanup, and standalone executable adapters (such as `dml-remote-s3`) |
 | **Recorded calls** | `from daggerml import calls, builtin` | Recorded function and built-in call workflows *(porcelain `func` authoring, closures/reuse, and maintenance/history helpers remain deferred)* |
 
+`Error` is a frozen data value, not a thirteenth exception class. Successful literal Error values have `.error is None`; failed graph control flow raises `DagExecutionError` with the recorded Error in `.error`. [Lesson 12](12-write-through-durability-and-index.md) covers durable write-through builders and index cleanup; [Lesson 13](13-errors-and-error-dags.md) covers error data, failed DAGs and recovery inspection. No lesson adds the deferred Spike 3 porcelain APIs.
+
 ---
 
-Previous: [Lesson 10: Guarded push, tracking-first fetch, pull, and remote head deletion](10-sync-push-fetch-pull-and-tracking.md)
+Previous: [Lesson 10: Guarded push, tracking-first fetch, pull, and remote head deletion](10-sync-push-fetch-pull-and-tracking.md) | Next: [Lesson 12: Write-through durability and local index refs](12-write-through-durability-and-index.md)
