@@ -1,4 +1,4 @@
-"""M4 merge decisions over real native histories; synthetic graph faults are explicit."""
+"""Merge decisions over real native histories; synthetic graph faults are explicit."""
 
 from itertools import product
 from pathlib import Path
@@ -66,10 +66,10 @@ class MergeTests(unittest.TestCase):
         root = self.head.commit
         put(self.head, "x", 1)
         current = self.head.commit
-        for target in (current, self.head, root):
+        for target, strict in product((current, self.head, root), (False, True)):
             before = stats(self.repo)
             with patch.object(core, "txn_ref_update", wraps=core.txn_ref_update) as update:
-                self.assertIs(self.head.merge(target), current)
+                self.assertIs(self.head.merge(target, strict=strict), current)
                 update.assert_not_called()
             after = stats(self.repo)
             # A successful empty write transaction need not preserve physical txn IDs.
@@ -84,7 +84,7 @@ class MergeTests(unittest.TestCase):
         other = self.fork()
         tip = put(other, "x", [1, 2])
         before = stats(self.repo)
-        result = self.head.merge(other, ff_only=True)
+        result = self.head.merge(other, ff_only=True, strict=True)
         self.assertEqual(result, tip)
         self.assertEqual(self.head.id, tip.id)
         self.assertNotEqual(stale_destination.id, tip.id)
@@ -141,8 +141,8 @@ class MergeTests(unittest.TestCase):
                 put(right, "right", index)
                 old_left, old_right = left.commit, right.commit
                 expected = theirs if ours == base else ours
-                forward = left.merge(old_right)
-                backward = right.merge(old_left)
+                forward = left.merge(old_right, strict=True)
+                backward = right.merge(old_left, strict=True)
                 self.assertEqual(tree_ids(self.repo, forward), tree_ids(self.repo, backward))
                 if expected is None:
                     self.assertNotIn("x", forward)
@@ -169,9 +169,96 @@ class MergeTests(unittest.TestCase):
                 for destination, source in ((left, right), (right, left)):
                     old, before = destination.commit, stats(self.repo)
                     with self.assertRaises(dml.MergeConflictError):
-                        destination.merge(source)
+                        destination.merge(source, strict=True)
                     self.assertEqual(destination.commit, old)
                     self.assertEqual(stats(self.repo), before)
+        self.assert_clean()
+
+    def test_default_unique_base_all_64_identity_cases_over_real_native_trees(self):
+        ids = [None]
+        for value in (1, 2, 3):
+            ids.append(tree_ids(self.repo, put(self.head, "seed", value))["seed"])
+        entries = [{}, {}, {}]
+        cases = list(product(ids, repeat=3))
+        for index, case in enumerate(cases):
+            for tree, value in zip(entries, case):
+                if value is not None:
+                    tree[f"case{index}"] = value
+        self.fork()
+        base = native_commit(self.repo, entries[0], (self.head.commit,))
+        ours = native_commit(self.repo, entries[1], (base,), "main")
+        theirs = native_commit(self.repo, entries[2], (base,), "other")
+        for destination, source, reverse in (("main", theirs, False), ("other", ours, True)):
+            with self.subTest(destination=destination):
+                head = self.repo.refs.heads[destination]
+                previous = head.commit
+                expected = {}
+                for index, (base_id, left, right) in enumerate(cases):
+                    if reverse:
+                        left, right = right, left
+                    selected = right if left == base_id else left
+                    if selected is not None:
+                        expected[f"case{index}"] = selected
+                merged = head.merge(source)
+                self.assertEqual(tree_ids(self.repo, merged), expected)
+                self.assertEqual(merged.parents, (previous, source))
+                self.assertEqual(self.repo.refs.heads[destination].commit, merged)
+        self.assert_clean()
+
+    def test_unrelated_overlay_preserves_theirs_only_names_and_ours_wins_collisions(self):
+        a = tree_ids(self.repo, put(self.head, "seed", 1))["seed"]
+        b = tree_ids(self.repo, put(self.head, "seed", 2))["seed"]
+        ours_tree = {"same": a, "ours": a}
+        theirs_tree = {"same": b, "theirs": b}
+        self.fork()
+        ours = native_commit(self.repo, ours_tree, branch="main")
+        theirs = native_commit(self.repo, theirs_tree, branch="other")
+        for destination, source, expected in (
+                ("main", theirs, {"same": a, "ours": a, "theirs": b}),
+                ("other", ours, {"same": b, "ours": a, "theirs": b})):
+            head = self.repo.refs.heads[destination]
+            previous = head.commit
+            merged = head.merge(source)
+            self.assertEqual(tree_ids(self.repo, merged), expected)
+            self.assertEqual(merged.parents, (previous, source))
+        self.assert_clean()
+
+    def test_crisscross_all_256_identity_cases_use_every_lca_in_both_directions(self):
+        ids = [None]
+        for value in (1, 2, 3):
+            ids.append(tree_ids(self.repo, put(self.head, "seed", value))["seed"])
+        entries = [{}, {}, {}, {}]
+        cases = list(product(ids, repeat=4))
+        for index, case in enumerate(cases):
+            for tree, value in zip(entries, case):
+                if value is not None:
+                    tree[f"case{index}"] = value
+        self.fork()
+        root = self.head.commit
+        a = native_commit(self.repo, entries[0], (root,))
+        b = native_commit(self.repo, entries[1], (root,))
+        ours = native_commit(self.repo, entries[2], (a, b), "main")
+        theirs = native_commit(self.repo, entries[3], (b, a), "other")
+        for destination, source, reverse in (("main", theirs, False), ("other", ours, True)):
+            with self.subTest(destination=destination):
+                head = self.repo.refs.heads[destination]
+                previous, before = head.commit, stats(self.repo)
+                with self.assertRaises(dml.MergeConflictError):
+                    head.merge(source, strict=True)
+                self.assertEqual(stats(self.repo), before)
+                self.assertEqual(head.commit, previous)
+                expected = {}
+                for index, (base_a, base_b, left, right) in enumerate(cases):
+                    if reverse:
+                        left, right = right, left
+                    selected = right if left == base_a == base_b else left
+                    if selected is not None:
+                        expected[f"case{index}"] = selected
+                merged = head.merge(source)
+                # Includes agreed-base updates/deletes, base disagreements,
+                # conflicting additions and absent names, using exact DAG IDs.
+                self.assertEqual(tree_ids(self.repo, merged), expected)
+                self.assertEqual(merged.parents, (previous, source))
         self.assert_clean()
 
     def test_divergent_ff_only_is_typed_conflict_and_atomic(self):
@@ -179,21 +266,23 @@ class MergeTests(unittest.TestCase):
         put(self.head, "ours", 1)
         put(other, "theirs", 2)
         before = stats(self.repo)
-        with self.assertRaises(dml.MergeConflictError) as raised:
-            self.head.merge(other, ff_only=True)
-        self.assertIsInstance(raised.exception, dml.ConflictError)
-        self.assertIsInstance(raised.exception, dml.InvalidStateError)
-        self.assertEqual(raised.exception.status, "invalid_state")
-        self.assertEqual(stats(self.repo), before)
+        for strict in (False, True):
+            with self.assertRaises(dml.MergeConflictError) as raised:
+                self.head.merge(other, ff_only=True, strict=strict)
+            self.assertIsInstance(raised.exception, dml.ConflictError)
+            self.assertIsInstance(raised.exception, dml.InvalidStateError)
+            self.assertEqual(raised.exception.status, "invalid_state")
+            self.assertEqual(stats(self.repo), before)
 
     def test_stale_and_deleted_destination_conflicts_even_for_noop_and_ff(self):
         root = self.head.commit
         stale = self.repo.refs.heads["main"]
         winner = put(self.head, "x", 1)
-        for target in (root, winner):
+        for target, strict in product((root, winner), (False, True)):
             before = stats(self.repo)
-            with self.assertRaises(dml.ConflictError):
-                stale.merge(target)
+            with self.assertRaises(dml.ConflictError) as raised:
+                stale.merge(target, strict=strict)
+            self.assertNotIsInstance(raised.exception, dml.MergeConflictError)
             self.assertEqual(stats(self.repo), before)
             self.assertEqual(stale.commit, root)
         stale = self.repo.refs.heads["main"]
@@ -202,10 +291,11 @@ class MergeTests(unittest.TestCase):
         divergent_branch = self.fork("divergent", root)
         divergent = put(divergent_branch, "other", 3)
         del self.repo.refs.heads["main"]
-        for target in (stale, root, descendant, divergent):
+        for target, strict in product((stale, root, descendant, divergent), (False, True)):
             before = stats(self.repo)
-            with self.assertRaises(dml.ConflictError):
-                stale.merge(target)
+            with self.assertRaises(dml.ConflictError) as raised:
+                stale.merge(target, strict=strict)
+            self.assertNotIsInstance(raised.exception, dml.MergeConflictError)
             self.assertEqual(stats(self.repo), before)
         self.assertNotIn("main", self.repo.refs.heads)
 
@@ -216,18 +306,45 @@ class MergeTests(unittest.TestCase):
         stale = self.repo.refs.heads["main"]
         winner = put(self.head, "winner", 3)
         before = stats(self.repo)
-        with self.assertRaises(dml.ConflictError):
-            stale.merge(other)
-        self.assertEqual(stats(self.repo), before)
-        self.assertEqual(self.repo.refs.heads["main"].commit, winner)
+        for strict, ff_only in product((False, True), repeat=2):
+            with self.assertRaises(dml.ConflictError) as raised:
+                stale.merge(other, strict=strict, ff_only=ff_only)
+            self.assertNotIsInstance(raised.exception, dml.MergeConflictError)
+            self.assertEqual(stats(self.repo), before)
+            self.assertEqual(self.repo.refs.heads["main"].commit, winner)
 
-    def test_unrelated_and_crisscross_histories_fail_closed(self):
+    def test_stale_unrelated_and_crisscross_destinations_fail_before_inspection(self):
+        a = tree_ids(self.repo, put(self.head, "seed", 1))["seed"]
+        b = tree_ids(self.repo, put(self.head, "seed", 2))["seed"]
+        root = self.head.commit
+        base_a = native_commit(self.repo, {"x": a}, (root,))
+        base_b = native_commit(self.repo, {"x": b}, (root,))
+        for label, left_parents, right_parents in (
+                ("unrelated", (), ()), ("crossed", (base_a, base_b), (base_b, base_a))):
+            with self.subTest(topology=label):
+                native_commit(self.repo, {"x": a}, left_parents, "main")
+                target = native_commit(self.repo, {"x": b}, right_parents)
+                stale = self.repo.refs.heads["main"]
+                current = self.repo.refs.heads["main"]
+                winner = put(current, "winner", 3)
+                before = stats(self.repo)
+                for strict, ff_only in product((False, True), repeat=2):
+                    with patch.object(porcelain, "_commit_graph", side_effect=AssertionError("stale graph inspected")), \
+                         self.assertRaises(dml.ConflictError) as raised:
+                        stale.merge(target, strict=strict, ff_only=ff_only)
+                    self.assertNotIsInstance(raised.exception, dml.MergeConflictError)
+                    self.assertEqual(stats(self.repo), before)
+                    self.assertEqual(self.repo.refs.heads["main"].commit, winner)
+        self.assert_clean()
+
+    def test_strict_unrelated_and_crisscross_histories_fail_closed(self):
         root = self.head.commit
         put(self.head, "x", 1)
         unrelated = native_commit(self.repo, tree_ids(self.repo, self.head.commit))
         before = stats(self.repo)
-        with self.assertRaises(dml.MergeConflictError):
-            self.head.merge(unrelated)
+        with patch.object(porcelain, "_tree", side_effect=AssertionError("rejected topology read Trees")), \
+             self.assertRaises(dml.MergeConflictError):
+            self.head.merge(unrelated, strict=True)
         self.assertEqual(stats(self.repo), before)
         a = self.head.commit
         other = self.fork(source=root)
@@ -237,8 +354,9 @@ class MergeTests(unittest.TestCase):
         native_commit(self.repo, entries, (b, a), "other")
         left, right = self.repo.refs.heads["main"], self.repo.refs.heads["other"]
         before = stats(self.repo)
-        with self.assertRaises(dml.MergeConflictError):
-            left.merge(right)
+        with patch.object(porcelain, "_tree", side_effect=AssertionError("rejected topology read Trees")), \
+             self.assertRaises(dml.MergeConflictError):
+            left.merge(right, strict=True)
         self.assertEqual(stats(self.repo), before)
         self.assert_clean()
 
@@ -418,14 +536,44 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(len(self.head.merge(other).parents), 2)  # No retry state leaked.
         self.assert_clean()
 
+    def test_default_conflict_unrelated_and_crisscross_publication_faults_are_atomic(self):
+        a = tree_ids(self.repo, put(self.head, "seed", 1))["seed"]
+        b = tree_ids(self.repo, put(self.head, "seed", 2))["seed"]
+        root = self.head.commit
+        base_a = native_commit(self.repo, {"x": a}, (root,))
+        base_b = native_commit(self.repo, {"x": b}, (root,))
+        update = core.txn_ref_update
+        def fail_after_update(tx, name, target):
+            update(tx, name, target)
+            raise core.Error("storage_error", 74, "default merge post-update fault")
+        for label, left_parents, right_parents in (
+                ("conflict", (root,), (root,)), ("unrelated", (), ()),
+                ("crossed", (base_a, base_b), (base_b, base_a))):
+            with self.subTest(topology=label):
+                ours = native_commit(self.repo, {"x": a}, left_parents, "main")
+                theirs = native_commit(self.repo, {"x": b}, right_parents)
+                head = self.repo.refs.heads["main"]
+                before = stats(self.repo)
+                with patch.object(core, "txn_ref_update", fail_after_update), \
+                     self.assertRaises(dml.StorageError):
+                    head.merge(theirs)
+                self.assertEqual(head.commit, ours)
+                self.assertEqual(self.repo.refs.heads["main"].commit, ours)
+                self.assertEqual(stats(self.repo), before)
+                merged = head.merge(theirs)
+                self.assertEqual(merged.parents, (ours, theirs))
+                self.assertEqual(tree_ids(self.repo, merged), {"x": a})
+        self.assert_clean()
+
     def test_input_guards_foreign_repository_and_closed_lifetime(self):
         before = stats(self.repo)
         for target in (None, self.head.id, 1, object()):
             with self.assertRaises(dml.InvalidArgumentError):
                 self.head.merge(target)
-        for ff_only in (None, 0, 1, "yes", object()):
-            with self.assertRaises(dml.InvalidArgumentError):
-                self.head.merge(self.head, ff_only=ff_only)
+        for option in ("ff_only", "strict"):
+            for value in (None, 0, 1, "yes", object()):
+                with self.assertRaises(dml.InvalidArgumentError):
+                    self.head.merge(self.head, **{option: value})
         with dml.open(Path(self.directory.name) / "foreign", create=True) as repo:
             for target in (repo.refs.heads["main"], repo.refs.heads["main"].commit):
                 with self.assertRaises(dml.InvalidArgumentError):
@@ -483,17 +631,21 @@ class SyntheticGraphTests(unittest.TestCase):
                 self.assertEqual(porcelain._lowest_common_ancestors(graph, ours, theirs), expected,
                                  (graph, ours, theirs))
 
-    def test_three_way_tree_helper_complete_identity_truth_table(self):
+    def test_tree_helper_complete_strict_and_default_identity_truth_tables(self):
         ids = (None, b"a" * 16, b"b" * 16, b"c" * 16)
         for base, ours, theirs in product(ids, repeat=3):
             inputs = [{"x": value} if value is not None else {} for value in (base, ours, theirs)]
+            expected = theirs if ours == base else ours
+            result = {} if expected is None else {"x": expected}
+            self.assertEqual(porcelain._merge_trees([inputs[0]], *inputs[1:], strict=False), result)
             if ours != theirs and ours != base and theirs != base:
                 with self.assertRaises(dml.MergeConflictError):
-                    porcelain._merge_trees(*inputs)
+                    porcelain._merge_trees([inputs[0]], *inputs[1:], strict=True)
             else:
-                expected = theirs if ours == base else ours
-                self.assertEqual(porcelain._merge_trees(*inputs),
-                                 {} if expected is None else {"x": expected})
+                self.assertEqual(porcelain._merge_trees([inputs[0]], *inputs[1:], strict=True), result)
+        for bases in ([], [{}, {}]):
+            with self.assertRaises(dml.MergeConflictError):
+                porcelain._merge_trees(bases, {}, {}, strict=True)
 
     def test_graph_native_damage_normalizes_but_resource_errors_keep_types(self):
         for status in ("not_found", "invalid_header", "invalid_bounds", "invalid_kind",

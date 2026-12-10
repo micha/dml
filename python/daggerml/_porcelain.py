@@ -126,16 +126,27 @@ def _lowest_common_ancestors(graph, ours, theirs):
     return common - {parent for identifier in common for parent in graph[identifier]}
 
 
-def _merge_trees(base, ours, theirs):
+def _merge_trees(bases, ours, theirs, *, strict):
+    if strict and len(bases) != 1:
+        raise MergeConflictError("merge requires exactly one lowest common ancestor")
+    if not bases:
+        return {**theirs, **ours}
+    names = ours.keys() | theirs.keys()
+    for base in bases:
+        names.update(base)
     merged = {}
-    for name in sorted(base.keys() | ours.keys() | theirs.keys()):
-        before, left, right = base.get(name), ours.get(name), theirs.get(name)
-        if left == right or right == before:
-            selected = left
-        elif left == before:
-            selected = right
+    for name in sorted(names):
+        left, right = ours.get(name), theirs.get(name)
+        if strict:
+            before = bases[0].get(name)
+            if left == right or right == before:
+                selected = left
+            elif left == before:
+                selected = right
+            else:
+                raise MergeConflictError(f"conflicting edits to DAG {name!r}")
         else:
-            raise MergeConflictError(f"conflicting edits to DAG {name!r}")
+            selected = right if all(base.get(name) == left for base in bases) else left
         if selected is not None:
             merged[name] = selected
     return merged
@@ -461,11 +472,13 @@ class Head(Mapping):
             core.txn_ref_update(tx, _name(self.name), new_id)
         self._commit = Commit(self._repo, new_id)
 
-    def merge(self, other, *, ff_only=False):
-        """Merge a pinned same-Repository snapshot, failing closed on ambiguity."""
+    def merge(self, other, *, ff_only=False, strict=False):
+        """Merge a pinned snapshot with -X ours, or reject ambiguity when strict."""
         theirs = _same_commit(self._repo, other)
         if type(ff_only) is not bool:
             raise InvalidArgumentError("ff_only must be bool")
+        if type(strict) is not bool:
+            raise InvalidArgumentError("strict must be bool")
         ours = self.commit
         result = ours
         with self._repo._transaction(write=True) as tx:
@@ -482,11 +495,12 @@ class Head(Mapping):
                 elif ff_only:
                     raise MergeConflictError("diverged history cannot fast-forward")
                 else:
-                    bases = _lowest_common_ancestors(graph, ours.id, theirs.id)
-                    if len(bases) != 1:
+                    base_ids = _lowest_common_ancestors(graph, ours.id, theirs.id)
+                    if strict and len(base_ids) != 1:
                         raise MergeConflictError("merge requires exactly one lowest common ancestor")
-                    entries = _merge_trees(_tree(tx, next(iter(bases))),
-                                           ours._tree(tx), theirs._tree(tx))
+                    bases = [_tree(tx, identifier) for identifier in sorted(base_ids)]
+                    entries = _merge_trees(bases, ours._tree(tx), theirs._tree(tx),
+                                           strict=strict)
                     new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries),
                                   ours.id, theirs.id)
                     core.txn_ref_update(tx, _name(self.name), new_id)

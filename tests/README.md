@@ -45,14 +45,21 @@ public native module. Spike 1 suites cover M1 repository/ref foundations and rea
 short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
 identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
 lossless traversal, exact native profile recognition and deleted-source retention
-through GC. M4 covers no-op/fast-forward/unique-LCA merge, every one-sided and
-identical Tree edit, conflicts, unsupported topologies, pinned sources,
-stale/deleted destinations, deep/bounded traversal and ordered publication.
+through GC. Merge checks cover no-op/fast-forward, default `-X ours` and opt-in
+`strict=True`, every one-sided and identical Tree edit, strict conflicts/topology
+rejections, unrelated-history overlay and all-LCAs criss-cross consensus, pinned
+sources, stale/deleted destinations on every path, deep/bounded traversal and
+ordered publication.
 Actual missing-target and map-full failures check authoring rollback; test-only
 post-update and pre-commit faults check merge rollback of real native writes.
 Synthetic retrieval fixtures cover cycles and malformed ancestry, which valid
 content-addressed writes cannot construct. All four-commit acyclic graphs/tip
 pairs and all 64 absent/three-ID Tree triples independently check private helpers.
+Real native histories also check the 64-case unique-base table and 256 two-base
+criss-cross name combinations in both merge directions. Filesystem pull checks
+keep fast-forward-only as the default, exercise `ff_only=False` with both merge
+policies, and reject invalid `strict` before fetch. The installed Spike 2 smoke
+repeats these pull policies.
 These application-level checks are separate from one-call core replay; finite
 interleavings do not establish exhaustive concurrency coverage.
 [`porcelain_foundations_smoke.py`](porcelain_foundations_smoke.py),
@@ -73,12 +80,15 @@ including composition, ordered two-parent merge, branch deletion and reopen.
 
 The preimplementation [finite merge design](../spec/porcelain_merge_design.qnt)
 checks all 64 acyclic graphs on four topologically ordered commits and all 16
-ordered tip pairs, plus fast-forward-only, stale-head and publication-fault bits.
-A separate branch checks all 27 one-name Tree triples (absence/two exact DAG IDs)
-on a divergent unique-base graph. TLC checked **8,297 distinct states, depth 2**
-with no safety violation. The LCA oracle uses path reachability, not shortest
-ancestry distance. Four deliberate controls found violations: missing guard,
-Tree overwrite, partial publication and treating every common ancestor as lowest.
+ordered tip pairs, plus fast-forward-only, strict, stale-head and publication-fault
+bits. Separate branches check all 64 unique-base, 16 unrelated and 256 two-base
+criss-cross one-name Tree cases (absence/three exact DAG IDs), with strict,
+stale-head and publication-fault bits. Quint 0.33.1 with TLC checked **18,289
+distinct states, depth 2** with no safety violation. The LCA oracle uses path
+reachability, not shortest ancestry distance. Four deliberate transition controls
+found genuine invariant violations: missing CAS guard, wrong conflict winner,
+dropped untouched theirs change on criss-cross, and partial publication. The
+separate all-common-ancestors control asserts an intentionally false LCA invariant.
 This is a finite design check, not implementation replay or a proof of native
 codecs, cycle rejection, resource limits, ABA, crashes, liveness or concurrency.
 With Java and Quint on `PATH`, run from a disposable working directory:
@@ -87,7 +97,8 @@ With Java and Quint on `PATH`, run from a disposable working directory:
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety
 # Each control must report an invariant violation (nonzero exit):
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badLostGuard
-quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badTreeOverwrite
+quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badConflictWinner
+quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badDroppedUntouchedTheirs
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=badAllCommonAreLowest
 ```

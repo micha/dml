@@ -60,7 +60,7 @@ They compose the native API without changing native records, CLI initialization,
   method. Commit equality and hashing compare repository identity and commit ID,
   not the optional tag origin described below.
 - `Head` delegates snapshot reads and exposes `name`, `id`, `parents`, `commit`,
-  `dag(name)`, DAG-entry deletion, `merge(other, *, ff_only=False)` and `delete()`.
+  `dag(name)`, DAG-entry deletion, `merge(other, *, ff_only=False, strict=False)` and `delete()`.
   A lookup does not refresh existing handles. Successful authoring, DAG-entry
   deletion or merge advances that handle in place; other handles remain pinned.
   `head.delete()` compares the stored ref with the handle's observed ID in the
@@ -191,10 +191,13 @@ negotiation failure has no selected ref. All-remotes errors expose `remote_name`
 `operation` is available only after a resumable checkpoint exists. Missing
 remote refs do not prune tracking and no fetched ref is adopted locally.
 
-`Remote.pull(head, *, ff_only=True, state=None, operation_id=None, **options)`
-requires a same-Repository local `Head`, fetches its same-name remote head to
-tracking, then merges that exact snapshot through `Head.merge`. Fast-forward-only
-is the default; divergence, stale local head or merge failure leaves fetched
+`Remote.pull(head, *, ff_only=True, strict=False, state=None, operation_id=None, **options)`
+requires a same-Repository local `Head`; `ff_only` and `strict` require exact
+`bool`s, validated before fetching. It fetches the same-name remote head to
+tracking, then forwards both flags to [Head.merge](#guarded-local-merge) with
+that exact snapshot. Fast-forward-only remains the default. With
+`ff_only=False`, divergence uses the default `-X ours` policy unless
+`strict=True` is supplied. A stale local head or merge rejection leaves fetched
 tracking intact and the local Head unchanged. `del remote.refs.heads[name]`
 requires an existing local tracking head as the sole remote expected-ID guard.
 Deletion preserves all local refs/tracking, remote tags, objects and receipts.
@@ -334,9 +337,10 @@ Collections containing Nodes preserve their exact native member edges as
 
 ### Guarded local merge
 
-`head.merge(other, *, ff_only=False)` accepts only a `Head` or `Commit` from the
-identical `Repository` wrapper; `ff_only` requires an exact `bool`. Both inputs
-are pinned snapshots. Moving or deleting the source Head's ref does not refresh
+`head.merge(other, *, ff_only=False, strict=False)` accepts only a `Head` or
+`Commit` from the identical `Repository` wrapper; `ff_only` and `strict` require
+exact `bool`s. The destination `head` is **ours** (parent 0), and `other` is
+**theirs** (parent 1). Both inputs are pinned snapshots. Moving or deleting the source Head's ref does not refresh
 its selected Commit or prevent its use while the objects still exist.
 
 Every path, including a no-op, uses one native write transaction. It first
@@ -355,13 +359,23 @@ these are total-graph limits, not depth limits.
   without publishing objects or changing the ref.
 - Ours an ancestor of `other`: update the ref to `other` and return that Commit.
 - Divergence with `ff_only=True`: raise `MergeConflictError`.
-- Other divergence: compute genuine lowest common ancestors by ancestry, not
-  shortest-path distance. No common ancestor or multiple lowest common ancestors
-  (including criss-cross histories) raises `MergeConflictError`.
-- A unique base permits a three-way Tree merge by DAG name and exact DAG ID.
-  Unchanged entries survive; one-sided addition/update/deletion applies; identical
-  changes on both sides, including deletion, apply. Differing changes to one
-  name raise `MergeConflictError`. DAG contents are never merged internally.
+- Other divergence: compute all genuine lowest common ancestors (LCAs) by
+  ancestry, not shortest-path distance, then merge Trees by DAG name and exact
+  DAG ID. DAG contents are never merged internally.
+- With `ff_only=False` and `strict=False` (defaults), divergence never raises
+  `MergeConflictError`:
+  - No LCAs (unrelated histories): overlay `{**theirs, **ours}`; ours wins shared
+    names, and names only in theirs survive.
+  - One or more LCAs: for each name across both tips and all LCA Trees, select
+    theirs if ours equals that name's entry in **every** LCA; otherwise select
+    ours. Absence is compared like an entry; selecting absence deletes the name.
+    With a unique LCA this is three-way `-X ours`: one-sided changes apply and
+    differing changes keep ours. With multiple LCAs (criss-cross), untouched
+    theirs updates/deletions still apply, but any LCA disagreement keeps ours.
+- With `strict=True`, require exactly one LCA, rejecting unrelated or criss-cross
+  histories with `MergeConflictError`. One-sided changes and identical changes
+  on both sides (including deletion) apply; differing edits to one name raise
+  `MergeConflictError`.
 
 A successful divergent merge writes the merged Tree and a Commit with ordered
 parents `(ours, theirs)`, then updates the destination ref in that same guarded
@@ -493,8 +507,9 @@ failures retain those diagnostics. Focused subclasses are `NotFoundError`,
 `MapFullError` and `StorageError`; other native statuses use `DmlError`.
 `ConflictError(InvalidStateError)` marks a stale head publication/deletion or
 missing/changed pinned remote definition.
-`MergeConflictError(ConflictError)` marks divergent fast-forward-only merge,
-conflicting Tree edits, unrelated history or multiple lowest common ancestors.
+`MergeConflictError(ConflictError)` marks divergent fast-forward-only merge or,
+with `strict=True`, conflicting Tree edits, unrelated history or multiple lowest
+common ancestors.
 `OutcomeUnknownError(DmlError)` and `PausedError(DmlError)` have statuses
 `outcome_unknown` and `paused`; they expose the preserved `operation`. Other sync
 failures use the existing hierarchy and retain native status/code/detail when
