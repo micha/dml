@@ -85,7 +85,9 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(list(self.repo.refs.index), [dag.index_name])
         first = self.repo.refs.index[dag.index_name]
         self.assertEqual(first.parents, (base,))
-        self.assertEqual(list(first), ["work"])
+        self.assertEqual(list(first), ["existing", "work"])
+        self.assertEqual(first["existing"].value, "preserved")
+        self.assertEqual(first["existing"].dag._id, base["existing"].dag._id)
         self.assertEqual(list(first["work"].dag), [])
         self.assertIsNone(first.tag_name)
         with self.assertRaises((TypeError, AttributeError)):
@@ -100,7 +102,9 @@ class AuthoringTests(unittest.TestCase):
         second = self.repo.refs.index[dag.index_name]
         self.assertNotEqual(second.id, first_id)
         self.assertEqual(second.parents, (base,))
-        self.assertEqual(list(second), ["work"])
+        self.assertEqual(list(second), ["existing", "work"])
+        self.assertEqual(second["existing"].value, "preserved")
+        self.assertEqual(second["existing"].dag._id, base["existing"].dag._id)
         self.assertEqual(second["work"].dag["a"].value, "completed")
         result = dag.commit(dag["a"])
         self.assertEqual(result.parents, (base,))
@@ -108,6 +112,68 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(result["existing"].value, "preserved")
         self.assertNotIn(dag.index_name, self.repo.refs.index)
         self.assert_sealed(dag)
+
+    def test_replacement_wip_reads_siblings_from_captured_base_tree(self):
+        for name, value in (("config", {"rate": 1}), ("labels", ["a", "b"]),
+                            ("work", "old result")):
+            self.head.dag(name).commit(value)
+        base = self.head.commit
+        dag = self.head.dag("work")
+        # A rival changes a sibling and adds a DAG after base capture. Neither
+        # change belongs in this builder's flat WIP snapshots.
+        rival = self.repo.refs.heads["main"]
+        rival.dag("config").commit({"rate": 2})
+        rival.dag("later").commit("head-only")
+        snapshots = []
+        for update in (lambda: None, lambda: dag.put("anonymous"),
+                       lambda: dag.__setitem__("step", "first"),
+                       lambda: dag.__setitem__("step", "latest")):
+            update()
+            wip = self.repo.refs.index[dag.index_name]
+            snapshots.append(wip.id)
+            self.assertEqual(wip.parents, (base,))
+            self.assertEqual(list(wip), ["config", "labels", "work"])
+            for name in ("config", "labels"):
+                self.assertEqual(wip[name].value, base[name].value)
+                self.assertEqual(wip[name].dag._id, base[name].dag._id)
+            self.assertNotEqual(wip["work"].dag._id, base["work"].dag._id)
+            with self.assertRaisesRegex(dml.InvalidStateError, "in progress"):
+                _ = wip["work"].value
+        self.assertEqual(len(set(snapshots)), len(snapshots))
+        self.assertEqual(wip["work"].dag["step"].value, "latest")
+        dag.abort()
+
+    def test_merge_wip_into_diverged_sibling_branch_has_no_phantom_deletions(self):
+        self.head.dag("config").commit("original")
+        self.head.dag("untouched").commit("keep")
+        base = self.head.commit
+        self.repo.refs.heads["side"] = base
+        side = self.repo.refs.heads["side"]
+        dag = self.head.dag("work")
+        dag["step"] = "completed"
+        wip = self.repo.refs.index[dag.index_name]
+        side.dag("config").commit("updated")
+        side.dag("side-only").commit("added")
+        side_before = side.commit
+        for strict in (False, True):
+            self.repo.refs.heads[f"merge-{strict}"] = side_before
+            destination = self.repo.refs.heads[f"merge-{strict}"]
+            merged = destination.merge(wip, strict=strict)
+            self.assertEqual(merged.parents, (side_before, wip))
+            self.assertEqual(list(merged), ["config", "side-only", "untouched", "work"])
+            self.assertEqual(merged["config"].value, "updated")
+            self.assertEqual(merged["side-only"].value, "added")
+            self.assertEqual(merged["untouched"].value, "keep")
+            self.assertEqual(merged["untouched"].dag._id, base["untouched"].dag._id)
+            self.assertEqual(merged["work"].dag._id, wip["work"].dag._id)
+            self.assertEqual(merged["work"].dag["step"].value, "completed")
+            with self.assertRaisesRegex(dml.InvalidStateError, "in progress"):
+                _ = merged["work"].value
+        self.assertEqual(self.head.commit, base)
+        dag.abort()
+        collect(self.repo)
+        self.assertEqual(merged["untouched"].value, "keep")
+        self.assertEqual(merged["work"].dag["step"].value, "completed")
 
     def test_bindings_anonymous_overwrites_native_ids_and_gc_pins(self):
         base = self.head.commit
@@ -336,12 +402,16 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         self.assertEqual(list(self.repo.refs.heads["main"]), ["winner"])
 
     def test_stale_exit_preserves_error_wip_pins_and_exception_context(self):
+        self.head.dag("config").commit("captured")
+        self.head.dag("untouched").commit("preserved")
+        base = self.head.commit
         dag = self.head.dag("outer")
         original = KeyboardInterrupt("original")
         with self.assertRaises(dml.ConflictError) as raised:
             with dag:
                 node = dag.put("anonymous")
                 dag["a"] = 1
+                self.head.dag("config").commit("rival replacement")
                 with self.head.dag("inner") as inner:
                     inner.commit(2)
                 winner = self.head.commit
@@ -349,8 +419,12 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         self.assertIs(raised.exception.__context__, original)
         self.assertEqual(self.head.commit, winner)
         wip = self.repo.refs.index[dag.index_name]
-        self.assertEqual(wip.parents, winner.parents)
-        self.assertEqual(list(wip), ["outer"])
+        self.assertEqual(wip.parents, (base,))
+        self.assertEqual(list(wip), ["config", "outer", "untouched"])
+        for name in ("config", "untouched"):
+            self.assertEqual(wip[name].value, base[name].value)
+            self.assertEqual(wip[name].dag._id, base[name].dag._id)
+        self.assertEqual(winner["config"].value, "rival replacement")
         bindings, fields = envelope(self.repo, wip["outer"])
         self.assertEqual(set(bindings), {"a"})
         self.assertEqual(dml.Node(self.repo, fields["value"]).error.type, "builtins.KeyboardInterrupt")

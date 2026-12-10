@@ -324,9 +324,12 @@ Names use the native name profile.
   it atomically with the objects. A deleted/moved index raises `ConflictError`
   without changing the builder's bindings or durable snapshot. Reassignment
   replaces only the current binding; iteration yields sorted binding names.
-- Every WIP Commit has exactly one parent, `base.id`, never an earlier WIP
-  Commit. Its Tree contains only `{name: wip_dag}`, not the full base Tree.
-  `wip_dag` exposes exactly the current user bindings; no user name is reserved.
+- Every WIP Commit, including the initial snapshot and a retained stale-exit
+  error snapshot, has exactly one parent, `base.id`, never an earlier WIP Commit.
+  Its Tree is the full captured base Tree with only `name` added or replaced by
+  `wip_dag`; every other entry keeps its exact DAG ID. Later head changes do not
+  enter these snapshots. `wip_dag` exposes exactly the current user bindings,
+  without copying bindings from a replaced DAG; no user name is reserved.
   Its root is a `NODE_SUBDAG` edge to an ordinary porcelain envelope DAG with
   `role = "dml-porcelain-wip-v1"`, `value` equal to that envelope's root (a NULL literal
   normally, `NODE_ERROR` after a retained stale exit), and contiguous `pin.i`
@@ -334,9 +337,11 @@ Names use the native name profile.
   including anonymous values and overwritten bindings. The envelope is an
   application convention, not a new native record type.
 - `wip = repo.refs.index[dag.index_name]` is a live lookup, returning a pinned
-  snapshot. `wip[name].dag` exposes completed bindings normally. On its unfinished
-  root, `.value`, `.error`, indexing, iteration, length, `keys()`, `items()` and
-  builder adoption raise `InvalidStateError` ("DAG is still in progress"). A
+  snapshot. `wip[other_name]` exposes unchanged sibling entries through the
+  ordinary Node API, with its usual unfinished/failed-root guards.
+  `wip[name].dag` exposes completed bindings normally. On its unfinished root,
+  `.value`, `.error`, indexing, iteration, length, `keys()`, `items()` and builder
+  adoption raise `InvalidStateError` ("DAG is still in progress"). A
   completed binding can be read or reused independently. Native plumbing can
   inspect the private envelope, including an error retained after a stale exit.
 - GC retains the latest indexed snapshot, all pins and base history, both during

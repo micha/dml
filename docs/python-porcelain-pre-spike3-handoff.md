@@ -80,8 +80,9 @@ direct, and minimal.
     WIP `Commit`**:
     - `parents = (base.id,)` (no chained WIP commits; superseded WIP wrappers
       become immediately GC-able and `wip.parents[0]` is always `base`).
-    - Tree = `{dag_name: wip_dag}` (single entry identifying the DAG being
-      built without copying the full `base` Tree on every step).
+    - Tree = the full captured `base` Tree with only `dag_name` added or
+      replaced by `wip_dag`; every other entry retains its exact DAG ID.
+      Later head changes do not enter these WIP snapshots.
     - `wip_dag`'s bindings are strictly the user's current named bindings
       (`self._bindings`)—no synthetic or reserved user binding names.
     - `wip_dag`'s `root` is a porcelain WIP envelope `NODE_SUBDAG`
@@ -464,7 +465,8 @@ automatic error-DAG commits.
    - `python/daggerml/_porcelain_builder.py`:
      - **Active on `__init__`:** validate `name`, capture `self._base = head.commit`,
        generate unique chronological/random ASCII `run_id` (expose read-only
-       `dag.index_name`), write initial WIP `REC_DAG` + `REC_TREE` (`{name: wip_dag}`)
+       `dag.index_name`), write initial WIP `REC_DAG` + `REC_TREE` (the captured
+       base Tree with only `name` added or replaced by `wip_dag`)
        + WIP `REC_COMMIT` (`parents = (base.id,)`) and create
        `refs/index/<run_id>` via `core.txn_index_create`.
      - **Write-through `put(value)` and `__setitem__(name, value)`:**

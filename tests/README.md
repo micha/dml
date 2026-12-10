@@ -60,7 +60,11 @@ rejection, anonymous/overwritten-node retention during GC, collectible supersede
 wrappers, standalone usage, all exception exits (including `KeyboardInterrupt`
 and `SystemExit`), missing-commit errors, post-terminal no-write exits, stale-head
 error-WIP preservation, externally deleted/moved indices, real map-full rollback
-and failed-publication exception chaining. Collection tests count real native
+and failed-publication exception chaining. Initial, updated and retained-error WIP
+snapshots preserve the captured base Tree, including direct sibling reads and
+exact sibling DAG IDs for both insertion and replacement. Default and strict merges
+into a diverged sibling branch check that WIP snapshots introduce no phantom deletions;
+rival head-only changes never enter the builder's WIP Tree. Collection tests count real native
 write transactions to check lazy unpacking/items batching on bind/put/commit.
 Remote checks keep index refs out of fetch/push/pull and orphan-tracking guards.
 These checks also run against the isolated installed wheel.
@@ -131,11 +135,14 @@ depth 10, empty queue**. Bounds are one builder with one user binding, three
 anonymous/named writes (including overwrite), one base Tree with another DAG,
 one rival head update and one external index deletion/move. GC interleaves with
 active and crashed snapshots, context entry, terminal operations and failed exit.
-The model checks flat base-parent WIP snapshots, durable envelope pins, exact
-wrapper release, guarded full-Tree publication, successful/error roots and
-retained indices on failed automatic publication. Four isolated broken transitions
-produce actual invariant counterexamples: missing pin swept by GC, lost stale-exit
-index, accepting an error root through `commit`, and a final WIP-envelope leak.
+The model checks full captured-base Trees in flat base-parent WIP snapshots,
+durable envelope pins, exact wrapper release, guarded full-Tree publication,
+successful/error roots and retained indices on failed automatic publication.
+The full-Tree fix was checked again before runtime edits with the same complete
+state counts. Five isolated broken transitions produce actual invariant
+counterexamples: a singleton WIP Tree dropping the base sibling (`badDropBaseTree`),
+missing pin swept by GC, lost stale-exit index, accepting an error root through
+`commit`, and a final WIP-envelope leak.
 Native codecs, reader snapshot lifetimes, exception chaining, capacity details,
 ABA, thread safety and liveness remain outside this finite check. Runtime tests,
 not the model, supply the implementation evidence described above. With Java and
@@ -143,7 +150,7 @@ Quint on `PATH`, run from a disposable directory:
 
 ```sh
 quint verify /path/to/spec/porcelain_dag_lifecycle_design.qnt --backend=tlc --invariant=safety
-for control in badMissingWipPin badLostStaleExitIndex badCommitErrorRoot badFinalEnvelope; do
+for control in badDropBaseTree badMissingWipPin badLostStaleExitIndex badCommitErrorRoot badFinalEnvelope; do
   # Each must report an invariant violation, not merely a tool/setup error.
   quint verify /path/to/spec/porcelain_dag_lifecycle_design.qnt \
     --backend=tlc --invariant=safety --step="$control"

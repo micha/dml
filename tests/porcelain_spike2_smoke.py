@@ -64,7 +64,12 @@ def main():
             local_work = head.dag("local-only-wip")
             local_work["secret"] = "not synchronized"
             check(len(local_work["secret"]._id) == 16)
-            check(list(source.refs.index[local_work.index_name]) == ["local-only-wip"])
+            local_wip = source.refs.index[local_work.index_name]
+            check(list(local_wip) == ["left", "local-only-wip", "right"])
+            check(local_wip.parents == (merged,))
+            for name in ("left", "right"):
+                check(local_wip[name].value == merged[name].value)
+                check(local_wip[name].dag._id == merged[name].dag._id)
             operation = origin.prepare(head, state=base / "push", operation_id="acceptance-push", piece_budget=0)
             try:
                 operation.resume()
