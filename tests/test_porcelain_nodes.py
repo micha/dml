@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import daggerml as dml
 from daggerml import core
@@ -116,6 +117,72 @@ class PorcelainNodesTest(unittest.TestCase):
         self.assertNotEqual(dag["uri"].value, "http://example.com/resource")
         with self.repo._transaction() as tx:
             self.assertEqual(before, core.txn_stats(tx))
+
+    def test_native_error_nodes_and_nested_boundaries(self):
+        with self.repo._transaction(write=True) as tx:
+            payload = put_datum(tx, core.DATUM_MAP, tuple(
+                (put_datum(tx, core.DATUM_STRING, key.encode()),
+                 put_datum(tx, core.DATUM_STRING, value.encode()))
+                for key, value in (("type", "builtins.ValueError"), ("message", "bad input"),
+                                   ("traceback", "recorded traceback"))))
+            error_id = put_datum(tx, core.DATUM_ERROR, payload)
+            failed = put_object(tx, core.REC_NODE, core.NODE_ERROR, error_id)
+            successful = put_object(tx, core.REC_NODE, core.NODE_LITERAL, error_id)
+            hidden = literal(tx, core.DATUM_STRING, b"completed")
+            inner = put_object(tx, core.REC_DAG, failed, b"step", hidden, b"error", failed)
+            nested = put_object(tx, core.REC_NODE, core.NODE_SUBDAG, inner)
+            outer = put_object(tx, core.REC_DAG, nested, b"nested", nested, b"literal", successful)
+            self.publish(tx, outer)
+        node = self.repo.refs.heads["main"]["existing"]
+        expected = dml.Error("builtins.ValueError", "bad input", "recorded traceback")
+        self.assertEqual(node.error, expected)
+        self.assertEqual(node.dag["nested"].dag["step"].value, "completed")
+        self.assertIsNone(dml.Node(self.repo, failed).dag)
+        self.assertEqual(node.dag["literal"].value, expected)
+        self.assertIsNone(node.dag["literal"].error)
+        before = None
+        with self.repo._transaction() as tx:
+            before = core.txn_stats(tx)
+        for failed_node in (node, node.dag["nested"], dml.Node(self.repo, failed)):
+            for operation in (lambda: failed_node.value, lambda: failed_node[0],
+                              lambda: len(failed_node), lambda: iter(failed_node),
+                              failed_node.keys, failed_node.items):
+                with self.subTest(operation=operation), self.assertRaises(dml.DagExecutionError) as raised:
+                    operation()
+                self.assertEqual(raised.exception.error, expected)
+                self.assertIsInstance(raised.exception, dml.DmlError)
+        with self.repo._transaction() as tx:
+            self.assertEqual(core.txn_stats(tx), before)
+        self.repo.close()
+        with self.assertRaises(dml.InvalidStateError):
+            _ = node.error
+
+    def test_subdag_root_cycle_detection(self):
+        from daggerml._porcelain_profiles import _resolve_node
+        # Valid content-addressed writes cannot construct root cycles.
+        identifier = b"n" * 16
+        with patch("daggerml._porcelain_profiles._node", return_value=(core.NODE_SUBDAG, b"d" * 16)), \
+                patch.object(core, "txn_get_object", return_value=b""), \
+                patch.object(core, "object_decode", return_value=(None, identifier, 0)):
+            with self.assertRaises(dml.IntegrityError):
+                _resolve_node(None, identifier)
+            with self.assertRaises(dml.IntegrityError):
+                _resolve_node(None, None, b"d" * 16)
+
+    def test_deep_native_error_root_chain(self):
+        with self.repo._transaction(write=True) as tx:
+            payload = put_datum(tx, core.DATUM_LIST, ())
+            error_id = put_datum(tx, core.DATUM_ERROR, payload)
+            root = put_object(tx, core.REC_NODE, core.NODE_ERROR, error_id)
+            for _ in range(1300):
+                root = put_object(tx, core.REC_NODE, core.NODE_SUBDAG,
+                                  put_object(tx, core.REC_DAG, root))
+        node = dml.Node(self.repo, root)
+        self.assertEqual(node.error.payload, [])
+        with self.assertRaises(dml.DagExecutionError) as raised:
+            _ = node.value
+        self.assertEqual(raised.exception.error.payload, [])
+        self.assertIsInstance(node.dag, dml.Dag)
 
     def test_unrepresentable_native_set_and_map_fail_loudly(self):
         with self.repo._transaction(write=True) as tx:

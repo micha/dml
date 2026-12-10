@@ -1,8 +1,9 @@
 """Strict, dependency-free datum input and decoding for the local porcelain."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import zip_longest
 import struct
+import traceback as _traceback
 
 from . import core
 from ._porcelain_errors import IntegrityError, InvalidArgumentError, translate
@@ -56,6 +57,92 @@ class Set:
             object.__setattr__(self, "items", tuple(items))
         except TypeError as error:
             raise InvalidArgumentError("Set requires an iterable") from error
+
+
+@dataclass(frozen=True, eq=False)
+class Error:
+    """A standalone error value, not abnormal DAG termination or a Python dict.
+
+    ``payload`` returns a fresh canonical field map. Native errors with a
+    noncanonical payload preserve it instead, with unavailable ``type`` and
+    ``message`` fields set to ``None``. Lossy raw maps/sets use Map/Set wrappers.
+    """
+
+    type: str
+    message: str
+    traceback: str = ""
+    cause: "Error | None" = None
+    context: "Error | None" = None
+    _raw: object = field(default=None, init=False, repr=False)
+
+    def __post_init__(self):
+        if any(type(value) is not str for value in (self.type, self.message, self.traceback)):
+            raise InvalidArgumentError("Error type, message and traceback require strings")
+        if any(value is not None and type(value) is not Error for value in (self.cause, self.context)):
+            raise InvalidArgumentError("Error cause and context require Error values or None")
+
+    @property
+    def payload(self):
+        if self._raw is not None:
+            return _decode(self._raw, lossless=True)
+        payload = {"type": self.type, "message": self.message, "traceback": self.traceback}
+        if self.cause is not None:
+            payload["cause"] = self.cause
+        if self.context is not None:
+            payload["context"] = self.context
+        return payload
+
+    @classmethod
+    def from_exception(cls, exc):
+        """Copy exception diagnostics and explicit/unsuppressed implicit chains."""
+        if not isinstance(exc, BaseException):
+            raise InvalidArgumentError("Error.from_exception requires a BaseException")
+        pending, active, copied = [(exc, False)], set(), {}
+        while pending:
+            current, leaving = pending.pop()
+            identity = id(current)
+            if identity in copied:
+                continue
+            if not leaving:
+                active.add(identity)
+                cause = current.__cause__
+                context = current.__context__
+                if current.__suppress_context__ or context is cause:
+                    context = None
+                # Back edges are omitted, but shared acyclic chains survive.
+                edges = tuple(value if value is not None and id(value) not in active else None
+                              for value in (cause, context))
+                pending.append((current, edges))
+                pending.extend((value, False) for value in reversed(edges) if value is not None)
+                continue
+            cause, context = leaving
+            kind = type(current)
+            copied[identity] = cls(f"{kind.__module__}.{kind.__qualname__}", str(current),
+                                   "".join(_traceback.format_exception(kind, current,
+                                                                        current.__traceback__, chain=False)),
+                                   copied[id(cause)] if cause is not None else None,
+                                   copied[id(context)] if context is not None else None)
+            active.remove(identity)
+        return copied[id(exc)]
+
+    def __eq__(self, other):
+        return type(other) is Error and _encode(self).key == _encode(other).key
+
+    def __hash__(self):
+        pending, seen = [self], set()
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            if current._raw is not None:
+                if current._raw.kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP):
+                    raise TypeError("unhashable Error payload")
+                if current._raw.kind == core.DATUM_ERROR:
+                    pending.append(current.payload)
+            else:
+                pending.extend(value for value in (current.cause, current.context) if value is not None)
+        return hash(_encode(self).key)
 
 
 @dataclass(frozen=True, eq=False)
@@ -182,6 +269,7 @@ def _freeze(value, scalar, collection):
         list: core.DATUM_LIST, tuple: core.DATUM_LIST,
         set: core.DATUM_SET, frozenset: core.DATUM_SET, Set: core.DATUM_SET,
         dict: core.DATUM_MAP, Map: core.DATUM_MAP,
+        Error: core.DATUM_ERROR,
     }
     pending, values, cache, active = [(value, None)], [], {}, set()
     while pending:
@@ -194,7 +282,9 @@ def _freeze(value, scalar, collection):
                 del values[-count:]
             members = tuple(zip(children[::2], children[1::2])) if kind == core.DATUM_MAP else children
             datum = collection(kind, members)
-            cache[identity] = datum
+            # Retain generated Error payload maps as well as caller containers:
+            # their identities must not be reused during this traversal.
+            cache[identity] = current, datum
             active.remove(identity)
             values.append(datum)
             continue
@@ -203,11 +293,13 @@ def _freeze(value, scalar, collection):
             values.append(scalar(current))
             continue
         if identity in cache:
-            values.append(cache[identity])
+            values.append(cache[identity][1])
             continue
         if identity in active:
             raise InvalidArgumentError("cycle in Python datum collection")
-        if type(current) is Map:
+        if type(current) is Error:
+            children = (current.payload,)
+        elif type(current) is Map:
             children = tuple(part for pair in current.pairs for part in pair)
         elif type(current) is dict:
             children = tuple(part for pair in current.items() for part in pair)
@@ -234,6 +326,8 @@ def _write_datum(tx, datum, cache):
             pending.append((current, True))
             pending.extend((item, False) for item in reversed(_children(current)))
             continue
+        elif current.kind == core.DATUM_ERROR:
+            packed = core.datum_encode(current.kind, cache[current.members[0].key])
         elif current.kind == core.DATUM_MAP:
             packed = core.datum_encode(current.kind, tuple((cache[key.key], cache[value.key])
                                                           for key, value in current.members))
@@ -268,7 +362,7 @@ def _read_datum(tx, identifier):
             raise IntegrityError("cycle in datum collection graph")
         packed = core.txn_get_datum(tx, current)
         _, kind = core.datum_decode(packed)
-        if kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP):
+        if kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP, core.DATUM_ERROR):
             ids = core.datum_members(packed)
             active[current] = (kind, ids)
             children = tuple(part for pair in ids for part in pair) if kind == core.DATUM_MAP else ids
@@ -299,37 +393,62 @@ def _decode_scalar(datum):
     raise IntegrityError("unknown datum kind")
 
 
-def _decode(datum):
-    """Return fresh Python containers, refusing lossy SET/MAP projections."""
-    pending, values = [(datum, False)], []
+def _decode(datum, *, lossless=False):
+    """Return fresh containers; raw error payloads use lossless Map/Set wrappers."""
+    pending, values = [(datum, False, lossless)], []
     while pending:
-        current, leaving = pending.pop()
+        current, leaving, raw = pending.pop()
         if current.packed is not None:
             values.append(_decode_scalar(current))
             continue
         if not leaving:
-            pending.append((current, True))
-            pending.extend((item, False) for item in reversed(_children(current)))
+            pending.append((current, True, raw))
+            pending.extend((item, False, raw or current.kind == core.DATUM_ERROR)
+                           for item in reversed(_children(current)))
             continue
         count = len(current.members) * (2 if current.kind == core.DATUM_MAP else 1)
         children = values[-count:] if count else []
         if count:
             del values[-count:]
-        if current.kind == core.DATUM_LIST:
+        if current.kind == core.DATUM_ERROR:
+            payload = children[0]
+            required = {"type", "message", "traceback"}
+            optional = {"cause", "context"}
+            if (type(payload) is dict and required <= payload.keys() <= required | optional
+                    and all(type(payload[name]) is str for name in required)
+                    and all(type(payload[name]) is Error for name in optional & payload.keys())):
+                value = Error(**payload)
+            else:
+                value = Error.__new__(Error)
+                for name, item in (("type", None), ("message", None), ("traceback", ""),
+                                   ("cause", None), ("context", None), ("_raw", current.members[0])):
+                    object.__setattr__(value, name, item)
+        elif current.kind == core.DATUM_LIST:
             value = children
         elif current.kind == core.DATUM_SET:
             try:
                 value = set(children)
             except TypeError as error:
-                raise ValueError("DML SET contains an unhashable member") from error
-            if len(value) != len(current.members):
-                raise ValueError("DML SET members collapse under Python equality")
+                if not raw:
+                    raise ValueError("DML SET contains an unhashable member") from error
+                value = Set(children)
+            else:
+                if len(value) != len(current.members):
+                    if not raw:
+                        raise ValueError("DML SET members collapse under Python equality")
+                    value = Set(children)
         else:
+            pairs = tuple(zip(children[::2], children[1::2]))
             try:
-                value = dict(zip(children[::2], children[1::2]))
+                value = dict(pairs)
             except TypeError as error:
-                raise ValueError("DML MAP contains an unhashable key") from error
-            if len(value) != len(current.members):
-                raise ValueError("DML MAP keys collapse under Python equality")
+                if not raw:
+                    raise ValueError("DML MAP contains an unhashable key") from error
+                value = Map(pairs)
+            else:
+                if len(value) != len(current.members):
+                    if not raw:
+                        raise ValueError("DML MAP keys collapse under Python equality")
+                    value = Map(pairs)
         values.append(value)
     return values[0]

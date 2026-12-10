@@ -254,6 +254,227 @@ class PorcelainDatumsTests(unittest.TestCase):
         shared = ["same"]
         self.assertEqual(self.put([shared, shared]).value, [["same"], ["same"]])
 
+    def test_error_values_are_frozen_canonical_and_distinct_from_maps(self):
+        cause = dml.Error("builtins.ValueError", "bad input")
+        context = dml.Error("builtins.KeyError", "missing")
+        value = dml.Error("example.Failure", "e\u0301", "trace", cause, context)
+        node = self.put(value)
+        decoded = node.value
+        self.assertIs(type(decoded), dml.Error)
+        self.assertEqual(decoded, value)
+        self.assertEqual(decoded.message, "é")
+        self.assertEqual(decoded.cause, cause)
+        self.assertEqual(decoded.context, context)
+        self.assertEqual(decoded.traceback, "trace")
+        self.assertIsNone(node.error)
+        self.assertNotEqual(decoded, decoded.payload)
+        self.assertEqual(hash(decoded), hash(value))
+        with self.assertRaises(FrozenInstanceError):
+            decoded.message = "changed"
+        payload = decoded.payload
+        payload["type"] = "changed"
+        self.assertEqual(decoded.type, "example.Failure")
+        self.assertEqual(decoded.payload["type"], "example.Failure")
+        packed = self.packed(node)
+        with self.repo._transaction() as tx:
+            target, kind = core.datum_decode(packed)
+            self.assertEqual(kind, core.DATUM_ERROR)
+            self.assertEqual(core.datum_members(packed), (target,))
+            fields = core.datum_members(core.txn_get_datum(tx, target))
+            native = {core.datum_decode(core.txn_get_datum(tx, key))[0].decode():
+                      core.datum_decode(core.txn_get_datum(tx, item))[1] for key, item in fields}
+        self.assertEqual(native, {"type": core.DATUM_STRING, "message": core.DATUM_STRING,
+                                  "traceback": core.DATUM_STRING, "cause": core.DATUM_ERROR,
+                                  "context": core.DATUM_ERROR})
+        plain = self.put(dml.Error("example.Simple", "message")).value
+        self.assertEqual(plain.payload, {"type": "example.Simple", "message": "message", "traceback": ""})
+
+    def test_error_constructor_rejects_invalid_fields_and_subclasses(self):
+        for arguments in ((1, "message"), ("type", 1), ("type", "message", None),
+                          ("type", "message", "", ValueError("cause")),
+                          ("type", "message", "", None, "context")):
+            with self.subTest(arguments=arguments), self.assertRaises(dml.InvalidArgumentError):
+                dml.Error(*arguments)
+        before = self.stats()
+        with self.head.dag("invalid-errors") as dag:
+            for value in (dml.Error("type", "\ud800"),
+                          type("Subclass", (dml.Error,), {})("type", "message")):
+                with self.assertRaises(dml.InvalidArgumentError):
+                    dag.put(value)
+        self.assertEqual(self.stats(), before)
+        for value in (None, "failure", object()):
+            with self.assertRaises(dml.InvalidArgumentError):
+                dml.Error.from_exception(value)
+
+    def test_error_hash_handles_shared_chains_and_rejects_forced_cycles(self):
+        shared = dml.Error("root", "message")
+        for _ in range(30):
+            shared = dml.Error("outer", "message", cause=shared, context=shared)
+        self.assertIsInstance(hash(shared), int)
+        cyclic = dml.Error("type", "message")
+        object.__setattr__(cyclic, "cause", cyclic)
+        with self.assertRaises(dml.InvalidArgumentError):
+            hash(cyclic)
+        before = self.stats()
+        with self.head.dag("cyclic-error") as dag:
+            with self.assertRaises(dml.InvalidArgumentError):
+                dag.put(cyclic)
+        self.assertEqual(self.stats(), before)
+
+    def test_error_exception_capture_chains_tracebacks_and_cycles(self):
+        class LocalFailure(Exception):
+            pass
+
+        try:
+            try:
+                raise ValueError("root cause")
+            except ValueError as cause:
+                raise LocalFailure("outer") from cause
+        except LocalFailure as exc:
+            value = dml.Error.from_exception(exc)
+        self.assertEqual(value.type, f"{LocalFailure.__module__}.{LocalFailure.__qualname__}")
+        self.assertEqual(value.message, "outer")
+        self.assertIn("raise LocalFailure", value.traceback)
+        self.assertNotIn("direct cause", value.traceback)
+        self.assertEqual(value.cause.type, "builtins.ValueError")
+        self.assertEqual(value.cause.message, "root cause")
+        self.assertIn("raise ValueError", value.cause.traceback)
+        self.assertIsNone(value.context)
+        self.assertEqual(self.put(value).value, value)
+        try:
+            try:
+                raise KeyError("implicit")
+            except KeyError:
+                raise RuntimeError("outer")
+        except RuntimeError as exc:
+            implicit = dml.Error.from_exception(exc)
+            exc.__suppress_context__ = True
+            suppressed = dml.Error.from_exception(exc)
+        self.assertEqual(implicit.context.type, "builtins.KeyError")
+        self.assertIsNone(suppressed.context)
+        cause, context = ValueError("cause"), KeyError("context")
+        outer = RuntimeError("both")
+        outer.__cause__, outer.__context__, outer.__suppress_context__ = cause, context, False
+        both = dml.Error.from_exception(outer)
+        self.assertEqual(both.cause.message, "cause")
+        self.assertEqual(both.context.message, "'context'")
+        cause.__cause__ = outer
+        cyclic = dml.Error.from_exception(outer)
+        self.assertIsNone(cyclic.cause.cause)
+        self.assertEqual(self.put(cyclic).value, cyclic)
+        shared = ValueError("shared")
+        left, right = RuntimeError("left"), LookupError("right")
+        left.__cause__ = right.__cause__ = shared
+        outer.__cause__, outer.__context__, outer.__suppress_context__ = left, right, False
+        acyclic = dml.Error.from_exception(outer)
+        self.assertIs(acyclic.cause.cause, acyclic.context.cause)
+        self.assertEqual(acyclic.cause.cause.message, "shared")
+        self.assertEqual(self.put(acyclic).value, acyclic)
+        for exc in (KeyboardInterrupt("stop"), SystemExit(7)):
+            self.assertEqual(dml.Error.from_exception(exc).message, str(exc))
+
+    def test_error_values_in_collections_and_canonical_duplicate_detection(self):
+        first = dml.Error("example.Type", "e\u0301")
+        equivalent = dml.Error("example.Type", "é")
+        other = dml.Error("example.Other", "é")
+        values = ([first, other], {first, other}, {first: other},
+                  dml.Map([(first, [other])]), {"nested": [dml.Set([first, other])]})
+        for value in values:
+            with self.subTest(value=value):
+                node = self.put(value)
+                self.assertIsNone(node.error)
+                self.assertEqual(self.put(node.value).value, node.value)
+        before = self.stats()
+        with self.head.dag("duplicate-errors") as dag:
+            for value in (dml.Set([first, equivalent]), dml.Map([(first, 1), (equivalent, 2)]),
+                          dml.Set([dml.Error("type", "outer", cause=first),
+                                   dml.Error("type", "outer", cause=equivalent)])):
+                with self.assertRaises(dml.InvalidArgumentError):
+                    dag.put(value)
+        self.assertEqual(self.stats(), before)
+        self.assertNotEqual(self.packed(self.put(first)), self.packed(self.put(first.payload)))
+        many = [dml.Error("example.Type", str(index)) for index in range(100)]
+        self.assertEqual([error.message for error in self.put(many).value],
+                         [str(index) for index in range(100)])
+
+    def raw_error(self, payload):
+        """Wrap an independently stored native payload in DATUM_ERROR."""
+        source = self.put(payload)
+        payload_packed = self.packed(source)
+        with self.repo._transaction(write=True) as tx:
+            payload_id = core.txn_put_datum(tx, payload_packed)
+            packed = core.datum_encode(core.DATUM_ERROR, payload_id)
+            target = core.txn_put_datum(tx, packed)
+            node_id = core.txn_put_object(tx, core.REC_NODE, core.object_encode(core.REC_NODE, target))
+        return dml.Node(self.repo, node_id), packed
+
+    def test_native_noncanonical_error_payloads_preserve_shape_and_republish(self):
+        payloads = (None, "raw failure", 7, [1, {"nested": [2]}],
+                    {"type": "missing fields"},
+                    {"type": "type", "message": "message", "traceback": "", "extra": 1},
+                    {"type": "type", "message": "message", "traceback": "", "cause": None},
+                    {"type": 1, "message": "message", "traceback": ""},
+                    dml.Set([[1], [2]]), dml.Set([True, 1, 1.0]),
+                    dml.Map([([1], "unhashable")]), dml.Map([(True, "bool"), (1, "int")]))
+        for index, payload in enumerate(payloads):
+            with self.subTest(index=index):
+                source, target = self.raw_error(payload)
+                value = source.value
+                self.assertIs(type(value), dml.Error)
+                self.assertIsNone(source.error)
+                self.assertIsNone(value.type)
+                self.assertIsNone(value.message)
+                self.assertEqual(value.traceback, "")
+                self.assertIsNone(value.cause)
+                self.assertIsNone(value.context)
+                self.assertEqual(self.packed(self.put(value)), target)
+                if type(value.payload) is list:
+                    value.payload.append("changed")
+                    self.assertEqual(value.payload, payload)
+                if type(value.payload) is dict:
+                    value.payload["changed"] = True
+                    self.assertNotIn("changed", value.payload)
+                if type(payload) in (dml.Set, dml.Map):
+                    self.assertIs(type(value.payload), type(payload))
+                else:
+                    self.assertEqual(value.payload, payload)
+        wrapped, _ = self.raw_error(dml.Error("type", "inner"))
+        self.assertEqual(wrapped.value.payload, dml.Error("type", "inner"))
+        self.assertIsNone(wrapped.value.type)
+
+    def test_noncanonical_unhashable_error_payloads_reject_lossy_set_map_values(self):
+        for payload in ([1], {"raw": 1}, dml.Set([1, 2]), dml.Map([([1], 2)])):
+            raw, _ = self.raw_error(payload)
+            error = raw.value
+            with self.assertRaises(TypeError):
+                hash(error)
+            for collection in (dml.Set([error]), dml.Map([(error, "value")])):
+                result = self.put(collection)
+                with self.assertRaises(ValueError):
+                    _ = result.value
+            self.assertEqual(self.put([error]).value, [error])
+        raw, _ = self.raw_error("hashable")
+        error = raw.value
+        self.assertEqual(self.put(dml.Set([error])).value, {error})
+        self.assertEqual(self.put(dml.Map([(error, "value")])).value, {error: "value"})
+
+    def test_deep_error_chains_use_iterative_datum_traversal(self):
+        value = dml.Error("root", "leaf")
+        exc = ValueError("leaf")
+        for _ in range(1100):
+            value = dml.Error("outer", "message", cause=value)
+            parent = RuntimeError("message")
+            parent.__cause__ = exc
+            exc = parent
+        decoded = self.put(value).value
+        self.assertEqual(decoded, value)
+        self.assertEqual(hash(decoded), hash(value))
+        captured = dml.Error.from_exception(exc)
+        for _ in range(1100):
+            decoded, captured = decoded.cause, captured.cause
+        self.assertEqual(decoded.type, "root")
+        self.assertEqual(captured.type, "builtins.ValueError")
+
     def test_mixed_node_collections_stage_without_flattening_or_writing(self):
         committed = self.put("committed")
         before = self.stats()

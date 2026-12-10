@@ -20,7 +20,7 @@ that records fixed calls through this binding.
 ## Local Python porcelain
 
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
-`DagBuilder`, `Node`, `Uri`, `Map`, `Set`, the remote descriptors/handles below,
+`DagBuilder`, `Node`, `Uri`, `Map`, `Set`, `Error`, the remote descriptors/handles below,
 `SyncOperation` and the error classes below. These
 stdlib-only helpers provide repository/ref administration, DAG authoring,
 provenance-preserving collections, immutable local tags, offline typed tracking snapshots,
@@ -315,8 +315,10 @@ while user Python runs. Names use the native name profile.
   transaction. It compares the stored head to the entry-time parent, verifies
   committed Node/DAG targets still exist, writes only the result and current
   bindings' reachable datums/nodes, writes the DAG and updated Tree, writes a
-  single-parent Commit, and updates the head atomically. Other Tree entries are
-  preserved; the selected DAG name is replaced. A moved/deleted ref raises
+  single-parent Commit, and updates the head atomically. A result resolving to
+  `NODE_ERROR` raises `DagExecutionError` before publication; a literal `Error`
+  datum is a successful result. Other Tree entries are preserved; the selected
+  DAG name is replaced. A moved/deleted ref raises
   `ConflictError`, including another authoring operation on the same Head.
 - Only after native transaction success are the Head advanced and written staged
   Nodes promoted to committed views. A failed publication rolls back all writes
@@ -400,6 +402,7 @@ Input uses exact Python types, with no subclass or numeric coercion:
 | `bytes` | BYTES | `bytes` |
 | `str` | STRING | NFC-normalized `str` |
 | frozen standalone `Uri(text)` | URI | `Uri` |
+| frozen standalone `Error(type, message, traceback="", cause=None, context=None)` | ERROR | `Error` |
 | `list`, `tuple` | LIST | fresh `list` |
 | `set`, `frozenset`, `Set(items)` | SET | fresh `set` |
 | `dict`, `Map(pairs)` | MAP | fresh `dict` |
@@ -422,13 +425,38 @@ keys/members; their nested input values are frozen when put/assigned, not at
 wrapper construction. They do not change native ordering or IDs. Such data can
 be authored even when its `.value` projection refuses a lossy Python container.
 
+`Error` is distinct from a dict and has exact string `type`, `message` and
+`traceback` fields; `cause` and `context` accept only exact `Error` or `None`.
+There is no coercion. Its canonical payload is a MAP containing STRING keys
+`type`, `message`, `traceback` and STRING values, with `cause`/`context` included
+only when present as nested ERROR datums. Equality and hashing use canonical
+native datum structure, including NFC normalization; Error values participate in
+canonical SET/MAP duplicate checks. `.payload` returns a fresh decoded payload.
+
+`Error.from_exception(exc)` accepts a `BaseException`, records its qualified
+`module.qualname`, `str(exc)` and formatted traceback, and copies explicit causes
+and unsuppressed contexts distinct from the cause. Tracebacks describe each
+exception separately; nested Error fields carry chaining. Cycle back edges are
+omitted, and deep chains are traversed iteratively.
+
+An ERROR authored through native plumbing can wrap any datum. If its payload is
+not exactly the canonical field map, decoding preserves the raw payload and
+exposes `type=None`, `message=None`, `traceback=""`, `cause=None`, `context=None`.
+Unrepresentable raw SET/MAP payloads use lossless `Set`/`Map` wrappers; republishing
+preserves their datum identity. Errors with unhashable raw payloads, including
+nested ones, cannot project to Python SET members or MAP keys: the containing
+`.value` raises `ValueError`, while Node traversal remains lossless.
+
 ### Read-only graph values
 
 `head[name]` and `commit[name]` return a value-bearing `Node` representing the
 complete native DAG selected by that Tree entry. `node.value` follows nested
-sub-DAG roots to their literal datum and returns decoded Python values.
-`node.dag` is the selected native `Dag` for a user sub-DAG node, or `None` for a
-literal or recognized porcelain collection/projection node. A Tree-selected Node
+sub-DAG roots to their literal or error datum. `node.error` returns the decoded
+`Error` for a resolved `NODE_ERROR`, otherwise `None`, including a literal ERROR
+datum. On `NODE_ERROR`, `.value`, indexing, length, iteration, `keys()` and
+`items()` raise `DagExecutionError` carrying that Error. `node.dag` is the selected
+native `Dag` for a user sub-DAG node, or `None` for a
+literal, direct error or recognized porcelain collection/projection node. A Tree-selected Node
 always retains its whole selected DAG boundary, even if its shape matches an
 operation profile. `Dag` is a read-only `Mapping[str, Node]` over canonical named
 bindings; `Dag.value` does not exist. Nodes compare and hash by Python object identity,
@@ -437,7 +465,8 @@ never by raw value. Reading does not write objects or pin them against native GC
 Native NULL, BOOL, I64, F64, BYTES and STRING decode to `None`, `bool`, `int`,
 `float`, `bytes` and `str`. URI decodes to frozen standalone `Uri(text)`, not a
 `str` subclass; constructing this value type canonicalizes via
-`core.uri_canonicalize`. LIST, SET and MAP decode to fresh `list`, `set` and
+`core.uri_canonicalize`. ERROR decodes to standalone `Error`, not a dict.
+LIST, SET and MAP decode to fresh `list`, `set` and
 `dict` containers. A SET/MAP projection raises `ValueError` for unhashable
 members/keys or cardinality loss from Python equality (for example native
 `True`, `1` and `1.0`). Datum and nested root reads are iterative and detect
@@ -472,8 +501,10 @@ Pure literal inputs, including literal-only collections, use `NODE_LITERAL`.
 Every collection containing a Node at any depth uses ordinary `NODE_SUBDAG`
 records where needed to retain each immediate member Node (including nested
 collection operations). There is no sixteen-member cap. The operation DAG root
-is a literal Node for the exact result datum; named binding `value` is that same
-root and `role` is a literal STRING Node. Additional bindings are:
+is a literal Node for the exact result datum. A projection selecting a failed
+member instead has a `NODE_ERROR` root; projecting a literal Error remains a
+successful literal. Named binding `value` is that same root and `role` is a
+literal STRING Node. Additional bindings are:
 
 | Role STRING | Additional bindings |
 | --- | --- |
@@ -490,8 +521,17 @@ all original bindings. Thus a destination can retain a source DAG after the sour
 branch is deleted, without adding that source commit as a history parent.
 Native GC/integrity need no porcelain-specific storage behavior.
 
+Failed Nodes may be assigned or put directly without value access. In a mixed
+collection, their ERROR datum is embedded as data, while the exact member edge
+retains the failed sub-DAG and its bindings. Thus `[ok_node, failed_node]` decodes
+to `[ok_value, Error(...)]`, but projecting the failed member returns a Node whose
+value access raises `DagExecutionError`. This also applies to SET members and MAP
+keys/items, including nested and later-persisted projections. `node.dag` still
+exposes failed user sub-DAGs for inspection.
+
 Recognition hides `.dag` only for complete, value-consistent profiles: literal
-root and role, `value == root`, the exact expected binding set with contiguous
+collection root or literal/error projection root, literal role, `value == root`,
+the exact expected binding set with contiguous
 indices, matching datum kind/cardinality, and native datum-ID agreement for every
 member or selected result. LIST member order is exact; SET/MAP bindings may be
 permuted but must match membership/pairs without duplicates. Near matches,
@@ -500,6 +540,10 @@ native read failures still propagate. These are application conventions over
 unchanged records, not new native types, evaluation or schema formats.
 
 ### Typed errors
+
+`DagExecutionError(DmlError)` has status `dag_execution_error` and carries the
+recorded `Error` in `.error`; it distinguishes failed graph control flow from a
+successful literal Error datum. It is not a native storage failure.
 
 `DmlError(RuntimeError)` exposes `status`, `native_code` and `detail`. Native
 failures retain those diagnostics. Focused subclasses are `NotFoundError`,

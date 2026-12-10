@@ -146,6 +146,87 @@ class CollectionTests(unittest.TestCase):
         self.assertIs(mapping[1].value, True)
         self.assertEqual(stats(self.repo), before)
 
+    def test_failed_members_preserve_control_flow_edges_and_gc_retention(self):
+        self.repo.refs.heads["source"] = self.head
+        with self.repo._transaction(write=True) as tx:
+            payload = datum(tx, core.DATUM_MAP, tuple(
+                (datum(tx, core.DATUM_STRING, key.encode()),
+                 datum(tx, core.DATUM_STRING, value.encode()))
+                for key, value in (("type", "builtins.ValueError"), ("message", "failed"),
+                                   ("traceback", ""))))
+            error_id = datum(tx, core.DATUM_ERROR, payload)
+            error_node = put(tx, core.REC_NODE, core.NODE_ERROR, error_id)
+            hidden = literal(tx, core.DATUM_STRING, b"before failure")
+            failed_dag = put(tx, core.REC_DAG, error_node, b"hidden", hidden)
+            tree = put(tx, core.REC_TREE, b"failed", failed_dag)
+            commit = put(tx, core.REC_COMMIT, tree, self.head.id)
+            core.txn_ref_update(tx, b"source", commit)
+        failed = self.repo.refs.heads["source"]["failed"]
+        expected = dml.Error("builtins.ValueError", "failed")
+        with self.head.dag("batch") as dag:
+            ok = dag.put("ok")
+            sequence = dag.put([ok, failed])
+            mapping = dag.put(dml.Map([("failed", failed), (failed, "key")]))
+            members = dag.put(dml.Set([ok, failed]))
+            literal_error = dag.put([expected])
+            nested = dag.put([[failed]])
+            self.assertEqual(sequence.value, ["ok", expected])
+            self.assertEqual(sequence[0].value, "ok")
+            self.assertEqual(literal_error[0].value, expected)
+            self.assertIsNone(literal_error[0].error)
+            projections = [sequence[1], mapping["failed"], nested[0][0],
+                           next(node for node in members if node.error is not None),
+                           next(node for node in mapping.keys() if node.error is not None)]
+            for node in projections:
+                self.assertEqual(node.error, expected)
+                with self.assertRaises(dml.DagExecutionError):
+                    _ = node.value
+            dag["map"], dag["set"], dag["nested"] = mapping, members, nested
+            dag["projected"] = projections[0]
+            dag["prev"] = failed
+            self.assertIs(dag.put(failed), failed)
+            for duplicate in (dml.Set([failed, expected]),
+                              dml.Map([(failed, 1), (expected, 2)])):
+                with self.assertRaises(dml.InvalidArgumentError):
+                    dag.put(duplicate)
+            with self.assertRaises(dml.DagExecutionError):
+                dag.commit(failed)
+            with self.assertRaises(dml.DagExecutionError):
+                dag.commit(projections[0])
+            dag.commit(sequence)
+        self.assertEqual(self.head["batch"].value, ["ok", expected])
+        for node in (sequence[1], self.head["batch"][1], self.head["batch"].dag["projected"],
+                     mapping["failed"], nested[0][0]):
+            self.assertEqual(node.error, expected)
+            self.assertIsNone(node.dag)
+            with self.assertRaises(dml.DagExecutionError):
+                _ = node.value
+        self.assertEqual(mapping.value, {"failed": expected, expected: "key"})
+        self.assertEqual(members.value, {"ok", expected})
+        batch_dag_id = self.head["batch"].dag._id
+        with self.repo._transaction() as tx:
+            _, edges = operation(tx, sequence)
+            view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, edges["member.1"]))
+            self.assertEqual(core.object_view_info(view)[1], core.NODE_SUBDAG)
+            self.assertEqual(target, failed_dag)
+            _, literal_id, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, fields(tx, target)[0]))
+            self.assertEqual(literal_id, error_id)
+            _, batch_fields = fields(tx, batch_dag_id)
+            self.assertEqual(batch_fields["prev"], edges["member.1"])
+        del self.repo.refs.heads["source"]
+        with self.repo._transaction(write=True) as tx:
+            core.txn_collect_garbage(tx)
+        self.assertEqual(failed.dag["hidden"].value, "before failure")
+        self.assertEqual(self.head["batch"].value, ["ok", expected])
+        self.check_integrity()
+        # Recovered provenance also survives nested ownerless projections.
+        outside = self.head["batch"].dag["nested"][0][0]
+        self.assertEqual(outside.error, expected)
+        with self.head.dag("again") as dag:
+            dag.commit([outside])
+        with self.assertRaises(dml.DagExecutionError):
+            _ = self.head["again"][0].value
+
     def test_canonical_duplicate_nodes_reject_immediately(self):
         with self.head.dag("source") as dag:
             dag.commit("é")

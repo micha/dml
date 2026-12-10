@@ -13,6 +13,20 @@ class DmlError(RuntimeError):
         super().__init__(self.detail)
 
 
+class DagExecutionError(DmlError):
+    """Value access reached a failed DAG; the recorded Error remains inspectable."""
+
+    status = "dag_execution_error"
+
+    def __init__(self, error):
+        from ._porcelain_datums import Error
+        if type(error) is not Error:
+            raise InvalidArgumentError("DagExecutionError requires an Error")
+        self.error = error
+        super().__init__(f"{error.type}: {error.message}" if error.type is not None
+                         else "DAG execution failed")
+
+
 class NotFoundError(DmlError, KeyError):
     status = "not_found"
 

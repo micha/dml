@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from . import core
 from ._porcelain import _name, _put
 from ._porcelain_datums import _collection, _freeze, _scalar, _write_datum
-from ._porcelain_errors import (IntegrityError, InvalidArgumentError,
+from ._porcelain_errors import (DagExecutionError, IntegrityError, InvalidArgumentError,
                                 InvalidStateError, NotFoundError)
 from ._porcelain_nodes import Node, _ACTIVE_BUILDER
 from ._porcelain_profiles import COLLECTION_ROLES
@@ -62,7 +62,7 @@ class DagBuilder(Mapping):
                 if current._owner is None:
                     # Refresh outside the write transaction. The writer validates
                     # each native source again and uses only this immutable copy.
-                    current._datum = current._data()
+                    current._datum = current._data(allow_error=True)
         return node
 
     def put(self, value):
@@ -73,7 +73,7 @@ class DagBuilder(Mapping):
         def scalar(current):
             if isinstance(current, Node):
                 node = self._adopt(current)
-                return node._data(), node, True
+                return node._data(allow_error=True), node, True
             datum = _scalar(current)
             return datum, Node._staged(self, datum), False
 
@@ -84,6 +84,8 @@ class DagBuilder(Mapping):
                        if kind == core.DATUM_MAP else tuple(child[0] for child in children))
             datum = _collection(kind, members)
             mixed = any(child[2] for child in flat)
+            if kind == core.DATUM_ERROR:
+                return datum, Node._staged(self, datum), False
             op = None
             if mixed:
                 if kind == core.DATUM_MAP:
@@ -121,6 +123,9 @@ class DagBuilder(Mapping):
     def commit(self, result):
         self._check()
         root = self.put(result)
+        error = root.error
+        if error is not None:
+            raise DagExecutionError(error)
         for node in self._bindings.values():
             self._adopt(node)
         written, datums = {}, {}
@@ -149,7 +154,7 @@ class DagBuilder(Mapping):
                         pending.append((current, True))
                         pending.extend((child, False) for _, child in reversed(current._op[1]))
                         continue
-                literal = _put(tx, core.REC_NODE, core.NODE_LITERAL,
+                literal = _put(tx, core.REC_NODE, current._kind,
                                _write_datum(tx, current._datum, datums))
                 if current._op is None:
                     written[current] = literal
