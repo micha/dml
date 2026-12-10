@@ -105,7 +105,9 @@ def main():
                 check(set(all_remotes) == {"origin", "mirror"})
                 check(set(all_remotes["mirror"]["tags"]) == {"v0", "same", "main"})
 
+                author(local, "conflict", "ours")
                 local_before = author(local, "local", 3)
+                author(head, "conflict", "theirs")
                 remote_after = author(head, "remote", 4)
                 origin.push(head)
                 try:
@@ -114,8 +116,15 @@ def main():
                 except dml.MergeConflictError:
                     check(local.id == local_before.id)
                     check(receiver.refs.remotes["origin"].heads["main"].id == remote_after.id)
-                final = local.merge(receiver.refs.remotes["origin"].heads["main"])
+                try:
+                    incoming.pull(local, ff_only=False, strict=True)
+                    raise AssertionError("strict pull silently resolved a conflicting DAG name")
+                except dml.MergeConflictError:
+                    check(local.id == local_before.id)
+                    check(receiver.refs.remotes["origin"].heads["main"].id == remote_after.id)
+                final = incoming.pull(local, ff_only=False)
                 check(tuple(parent.id for parent in final.parents) == (local_before.id, remote_after.id))
+                check(local["conflict"].value == ["ours", "accepted"])
                 check(incoming.push(local).id == final.id)
                 check(local["left"].value == [{"value": 1}, "accepted"])
                 check(local["right"].value == [{"value": 2}, "accepted"])

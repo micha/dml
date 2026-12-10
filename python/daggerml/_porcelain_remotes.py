@@ -298,18 +298,20 @@ class Remote:
         from ._porcelain_sync import fetch_all
         return fetch_all(self, **options)
 
-    def pull(self, head, *, ff_only=True, state=None, operation_id=None, **options):
+    def pull(self, head, *, ff_only=True, strict=False, state=None, operation_id=None, **options):
         from ._porcelain import Head
         if not isinstance(head, Head):
             raise InvalidArgumentError("pull requires a local Head")
         _same_commit(self._repo, head)
         if type(ff_only) is not bool:
             raise InvalidArgumentError("ff_only must be bool")
+        if type(strict) is not bool:
+            raise InvalidArgumentError("strict must be bool")
         pinned_id = head.id
         fetched = self.refs.heads[head.name].fetch(state=state, operation_id=operation_id, **options)
         if head.id != pinned_id:
             raise ConflictError("pull destination handle moved during fetch")
-        return head.merge(fetched, ff_only=ff_only)
+        return head.merge(fetched, ff_only=ff_only, strict=strict)
 
     def __repr__(self):
         return f"Remote(name={self.name!r}, backend={self.target.backend!r})"

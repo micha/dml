@@ -13,7 +13,7 @@ Porcelain synchronization keeps **remote observations** (`repo.refs.remotes[remo
 | `origin.refs.heads[n].fetch(commit=None)` | Current remote tip (or exact `commit`) + local tracking head CAS | Updates **only** `repo.refs.remotes[origin].heads[n]` |
 | `origin.refs.tags[n].fetch(commit=None)` | Current remote tip (or exact `commit`) + local tracking tag CAS | Updates **only** `repo.refs.remotes[origin].tags[n]` |
 | `origin.fetch()` / `repo.remotes.fetch()` | Lists all remote heads & tags once, fetches sequentially | Updates tracking refs only; never prunes missing refs or adopts locally |
-| `origin.pull(head, *, ff_only=True)` | Fetches `origin.refs.heads[head.name]`, then calls `head.merge(...)` | Updates tracking head, then merges into `head` (if FF / clean) |
+| `origin.pull(head, *, ff_only=True, strict=False)` | Fetches `origin.refs.heads[head.name]`, then forwards both flags to `head.merge(...)` | Updates tracking head, then merges into `head` (fast-forward only by default) |
 | `del origin.refs.heads[n]` | Existing local `repo.refs.remotes[origin].heads[n]` | Deletes **only** remote head; preserves all local refs & tracking |
 
 ## Example 1: Push, tracking-first fetch, offline inspection, and explicit adoption

@@ -88,7 +88,7 @@ meta/remotes/<name>               -> repo.remotes[name]                    # Rem
     `head.id`).
   - Supports advancing via `with head.dag(name) as dag:`, `del head[name]`
     (creates a child commit omitting that DAG from the Tree), and
-    `head.merge(other, *, ff_only=False)`.
+    `head.merge(other, *, ff_only=False, strict=False)`.
   - If another handle or process advances `refs/heads/<name>` externally,
     committing on a stale `Head` raises a conflict error rather than clobbering.
 
@@ -103,9 +103,10 @@ meta/remotes/<name>               -> repo.remotes[name]                    # Rem
   - `del repo.refs.heads["exp"]` / `repo.refs.heads.pop("exp")` (and
     `head.delete()` for CAS against the checked-out `head.commit`).
   - `del repo.refs.tags["v0"]` / `repo.refs.tags.pop("v0")`.
-- Local `head.merge(other, *, ff_only=False)` is implemented with pinned-head
-  CAS, bounded iterative genuine-LCA traversal and three-way Tree merging. It
-  fails closed on conflicting edits, unrelated histories and multiple LCAs;
+- Local `head.merge(other, *, ff_only=False, strict=False)` is implemented with
+  pinned-head CAS and bounded iterative genuine-LCA traversal. The default
+  `-X ours` Tree merge keeps ours on conflicts and uses all-LCAs consensus for
+  criss-cross histories; `strict=True` opts into fail-closed three-way merging;
   the [owning merge contract](spec/python.md#guarded-local-merge) defines details
   and limits. Local tag creation/deletion and explicit guarded remote synchronization are
   implemented. Returned tag snapshots retain an explicit
@@ -262,9 +263,11 @@ with dml.open("./repo") as repo:
   `repo.refs.remotes[remote].heads[name]` or
   `repo.refs.remotes[remote].tags[name]`—never local `repo.refs.heads` or
   `repo.refs.tags`. Local adoption happens offline afterward.
-- **Pull:** `origin.pull(head, *, ff_only=True)` fetches the remote head into
-  tracking and applies it to `head` (fast-forward only by default; on
+- **Pull:** `origin.pull(head, *, ff_only=True, strict=False)` fetches the remote
+  head into tracking and applies it to `head` (fast-forward only by default; on
   divergence, leaves tracking updated so the caller explicitly merges).
+  `ff_only=False` allows the default `-X ours` merge; `strict=True` forwards the
+  opt-in fail-closed policy to [Head.merge](spec/python.md#guarded-local-merge).
 - **Resumable state & `outcome_unknown`:** By default, `push`/`fetch` uses an
   auto-generated `operation_id` and a temporary state directory that is removed
   on definite success or definite pre-mutation failure. On `OutcomeUnknownError`

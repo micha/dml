@@ -450,8 +450,49 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
                 repo.remotes["origin"].pull(head)
             self.assertEqual(head.id, local)
             self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, upstream.id)
-            merged = head.merge(repo.refs.remotes["origin"].heads["main"])
+            merged = repo.remotes["origin"].pull(head, ff_only=False, strict=True)
             self.assertEqual(tuple(parent.id for parent in merged.parents), (local, upstream.id))
+            self.assertEqual(head["local"].value, 2)
+            self.assertEqual(head["another"].value, 3)
+
+    def test_pull_default_ours_merge_and_strict_conflict_preserve_fetched_tracking(self):
+        base = self.author("same", 0)
+        self.origin.push(self.head)
+        with dml.open(self.base / "receiver", create=True) as repo:
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            origin = repo.remotes["origin"]
+            head = repo.refs.heads["main"]
+            self.assertEqual(origin.pull(head).id, base.id)
+            with head.dag("same") as dag:
+                dag.commit(1)
+            with head.dag("local") as dag:
+                local = dag.commit(2)
+            self.author("same", 3)
+            upstream = self.author("remote", 4)
+            self.origin.push(self.head)
+            for options in ({}, {"ff_only": False, "strict": True}):
+                with self.subTest(options=options), self.assertRaises(dml.MergeConflictError):
+                    origin.pull(head, **options)
+                self.assertEqual(head.commit, local)
+                self.assertEqual(repo.refs.heads["main"].commit, local)
+                self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, upstream.id)
+            merged = origin.pull(head, ff_only=False)
+            self.assertEqual(tuple(parent.id for parent in merged.parents), (local.id, upstream.id))
+            self.assertEqual(head["same"].value, 1)
+            self.assertEqual(head["local"].value, 2)
+            self.assertEqual(head["remote"].value, 4)
+            self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, upstream.id)
+            self.assertEqual(self.remote_tip(), upstream.id)
+
+    def test_pull_strict_and_ff_only_require_exact_bools_before_fetch_or_state(self):
+        state = self.base / "invalid-pull"
+        with patch.object(wire, "endpoint", side_effect=AssertionError("invalid pull performed IO")):
+            for option in ("strict", "ff_only"):
+                for value in (None, 0, 1, "yes", object()):
+                    with self.subTest(option=option, value=value), self.assertRaises(dml.InvalidArgumentError):
+                        self.origin.pull(self.head, state=state, **{option: value})
+                    self.assertFalse(state.exists())
+        self.assertEqual(list(self.repo.refs.remotes), [])
 
     def test_pull_rejects_same_handle_changed_during_fetch_and_keeps_tracking(self):
         from daggerml import _porcelain_sync as porcelain
@@ -469,7 +510,7 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
                     advanced.append(dag.commit(2).id)
                 return result
             with patch.object(porcelain, "fetch", mutate_after_fetch), self.assertRaises(dml.ConflictError):
-                repo.remotes["origin"].pull(head, ff_only=False)
+                repo.remotes["origin"].pull(head, ff_only=False, strict=False)
             self.assertEqual(head.id, advanced[0])
             self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, selected.id)
 
