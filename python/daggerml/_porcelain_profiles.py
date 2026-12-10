@@ -22,8 +22,8 @@ def _node(tx, identifier):
     return core.object_view_info(view)[1], target
 
 
-def _resolved_id(tx, identifier, dag_id=None):
-    """Resolve a native value to its datum ID, detecting sub-DAG root cycles."""
+def _resolve_node(tx, identifier, dag_id=None):
+    """Resolve kind and datum ID, detecting cycles across sub-DAG roots."""
     seen = set()
     if dag_id is not None:
         _, identifier, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, dag_id))
@@ -32,8 +32,8 @@ def _resolved_id(tx, identifier, dag_id=None):
             raise IntegrityError("cycle in nested node/DAG roots")
         seen.add(identifier)
         kind, target = _node(tx, identifier)
-        if kind == core.NODE_LITERAL:
-            return target
+        if kind in (core.NODE_LITERAL, core.NODE_ERROR):
+            return kind, target
         if kind != core.NODE_SUBDAG:
             raise IntegrityError("unsupported native node kind")
         _, identifier, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, target))
@@ -53,7 +53,7 @@ def _profile(tx, identifier):
         return False
     root_kind, datum_id = _node(tx, root)
     role_kind, role_id = _node(tx, fields["role"])
-    if root_kind != core.NODE_LITERAL or role_kind != core.NODE_LITERAL:
+    if root_kind not in (core.NODE_LITERAL, core.NODE_ERROR) or role_kind != core.NODE_LITERAL:
         return False
     role, kind = core.datum_decode(core.txn_get_datum(tx, role_id))
     if kind != core.DATUM_STRING:
@@ -62,7 +62,7 @@ def _profile(tx, identifier):
     packed = core.txn_get_datum(tx, datum_id)
     _, kind = core.datum_decode(packed)
     if role in COLLECTION_ROLES.values():
-        if COLLECTION_ROLES.get(kind) != role:
+        if root_kind != core.NODE_LITERAL or COLLECTION_ROLES.get(kind) != role:
             return False
         members = core.datum_members(packed)
         if kind == core.DATUM_MAP:
@@ -70,13 +70,13 @@ def _profile(tx, identifier):
                                                   for part in ("key", "item")}
             if set(fields) != expected:
                 return False
-            actual = tuple((_resolved_id(tx, fields[f"key.{i}"]),
-                            _resolved_id(tx, fields[f"item.{i}"])) for i in range(len(members)))
+            actual = tuple((_resolve_node(tx, fields[f"key.{i}"])[1],
+                            _resolve_node(tx, fields[f"item.{i}"])[1]) for i in range(len(members)))
             return dict(actual) == dict(members) and len(dict(actual)) == len(members)
         expected = {"role", "value"} | {f"member.{i}" for i in range(len(members))}
         if set(fields) != expected:
             return False
-        actual = tuple(_resolved_id(tx, fields[f"member.{i}"]) for i in range(len(members)))
+        actual = tuple(_resolve_node(tx, fields[f"member.{i}"])[1] for i in range(len(members)))
         return actual == members if kind == core.DATUM_LIST else (
             len(set(actual)) == len(members) and set(actual) == set(members))
     source_kind = next((source for source, name in PROJECTION_ROLES.items() if name == role), None)
@@ -87,12 +87,12 @@ def _profile(tx, identifier):
     selector = "index" if source_kind == core.DATUM_LIST else "key"
     if set(fields) != {"role", "value", "container", selector}:
         return False
-    container_id = _resolved_id(tx, fields["container"])
+    container_id = _resolve_node(tx, fields["container"])[1]
     container = core.txn_get_datum(tx, container_id)
     if core.datum_decode(container)[1] != source_kind:
         return False
     members = core.datum_members(container)
-    key_id = _resolved_id(tx, fields[selector])
+    key_id = _resolve_node(tx, fields[selector])[1]
     if source_kind == core.DATUM_LIST:
         payload, key_kind = core.datum_decode(core.txn_get_datum(tx, key_id))
         if key_kind != core.DATUM_I64:

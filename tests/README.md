@@ -45,7 +45,16 @@ public native module. Spike 1 suites cover M1 repository/ref foundations and rea
 short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
 identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
 lossless traversal, exact native profile recognition and deleted-source retention
-through GC. Merge checks cover no-op/fast-forward, default `-X ours` and opt-in
+through GC. Pre-Spike 3 M3 adds strict frozen Error values, exception chains and
+cycles, deep traversal, canonical duplicate checks and lossless noncanonical
+native ERROR payloads. Native-authored failed DAG tests check `.error`, unchanged
+`.dag` inspection, all failing value operations and nested sub-DAG propagation.
+Collection/authoring tests check failed member data versus projected control flow,
+real SUBDAG edges and deleted-source GC retention, successful literal Error
+results, and failed-root commit rejection without publication or builder sealing.
+They explicitly retain the in-memory lifecycle, without porcelain index refs or
+`fail`/`abort` methods. These checks also run against the isolated installed wheel.
+Merge checks cover no-op/fast-forward, default `-X ours` and opt-in
 `strict=True`, every one-sided and identical Tree edit, strict conflicts/topology
 rejections, unrelated-history overlay and all-LCAs criss-cross consensus, pinned
 sources, stale/deleted destinations on every path, deep/bounded traversal and
@@ -231,8 +240,9 @@ GC, inventory/named-remote isolation, and two error edge kinds against four targ
 classes at seven boundaries. All eight `bad*` controls produced invariant
 counterexamples. These finite checks exclude crashes, byte encodings, arbitrary
 concurrency, ABA and liveness; replay and native checks are implementation evidence,
-not an exhaustive proof. M3 porcelain error values/nodes and M4 builders/index
-mappings are not implemented by this milestone. Reproduce with Java 21 available:
+not an exhaustive proof. M2 does not implement porcelain error values/nodes;
+current M3 coverage is described [above](#local-python-porcelain). M4 builders/index
+mappings remain unimplemented. Reproduce with Java 21 available:
 
 ```sh
 nix develop .#quint -c quint verify spec/native_index_error_design.qnt --backend=tlc --invariant=safety

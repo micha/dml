@@ -175,6 +175,36 @@ class AuthoringTests(unittest.TestCase):
             report = core.txn_check_integrity(tx)
             self.assertEqual(report["broken_reachable_edges"], 0)
 
+    def test_failed_root_rejects_atomically_but_binding_and_error_data_succeed(self):
+        with self.repo._transaction(write=True) as tx:
+            payload = core.txn_put_datum(tx, core.datum_encode(core.DATUM_STRING, b"native failure"))
+            error_id = core.txn_put_datum(tx, core.datum_encode(core.DATUM_ERROR, payload))
+            failed_id = core.txn_put_object(tx, core.REC_NODE,
+                                           core.object_encode(core.REC_NODE, core.NODE_ERROR, error_id))
+        failed = dml.Node(self.repo, failed_id)
+        old = self.head.commit
+        before = stats(self.repo)
+        with self.head.dag("recovery") as dag:
+            dag["failed"] = failed
+            self.assertIs(dag.put(failed), failed)
+            dag["completed"] = "staged"
+            with self.assertRaises(dml.DagExecutionError) as raised:
+                dag.commit(failed)
+            self.assertEqual(raised.exception.error.payload, "native failure")
+            self.assertEqual(self.head.commit, old)
+            self.assertEqual(stats(self.repo), before)
+            self.assertEqual(dag["completed"].value, "staged")
+            result = dag.commit(dml.Error("example.Result", "failure as data"))
+        self.assertEqual(result["recovery"].value, dml.Error("example.Result", "failure as data"))
+        self.assertIsNone(result["recovery"].error)
+        self.assertEqual(result["recovery"].dag["failed"].error.payload, "native failure")
+        # M3 does not add staging refs or terminal/lifecycle behavior from M4.
+        self.assertFalse(hasattr(self.repo.refs, "index"))
+        self.assertFalse(hasattr(dag, "fail"))
+        self.assertFalse(hasattr(dag, "abort"))
+        with self.repo._transaction() as tx:
+            self.assertEqual(core.txn_index_list(tx), [])
+
     def test_foreign_inactive_and_other_active_builder_nodes_rejected(self):
         with self.head.dag("aborted") as abandoned:
             inactive = abandoned.put(1)

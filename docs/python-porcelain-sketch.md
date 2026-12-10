@@ -14,7 +14,12 @@ and typed-CAS tag synchronization/retention. M5 adds typed remote definitions an
 offline lazy selectors. M6 implements guarded sync, sealed operation recovery and
 full Spike 2 acceptance; the owning
 [Python contract](spec/python.md#guarded-synchronization-porcelain) specifies exact
-interfaces and limits. Execution and maintenance porcelain remain Spike 3 targets.
+interfaces and limits. Pre-Spike 3 M3 adds first-class `Error` values and reads of
+native error-terminated DAGs; the [owning contract](spec/python.md#exact-literal-datum-input)
+defines canonical payloads, fallback decoding and failed-member provenance.
+Authoring still stages in memory and silently aborts on uncommitted context exit;
+write-through staging refs and automatic error publication are not implemented.
+Execution and maintenance porcelain remain Spike 3 targets.
 
 ## Authority boundary
 
@@ -160,7 +165,10 @@ with dml.open("./repo", create=True) as repo:
 ### `Node` vs. `Dag` and cross-branch composition
 
 - **`Node`** represents a value-bearing graph element:
-  - `.value` decodes to a fresh Python value.
+  - `.value` decodes to a fresh Python value on success; a resolved native
+    `NODE_ERROR` raises `DagExecutionError` carrying `.error`.
+  - `.error` returns the recorded `Error` for a failed Node, otherwise `None`
+    (including a successful literal `Error` value).
   - Indexing (`node[i]`, `node[key]`) and iteration (`*node`, comprehensions)
     operate on the value and yield child `Node`s with provenance.
   - `.dag` returns the underlying `Dag` for sub-DAG nodes (`None` for plain
@@ -189,6 +197,7 @@ Exact types with no silent scalar coercion:
 | `bytes` | `BYTES` | `bytes` | |
 | `str` | `STRING` | `str` | NFC-canonicalized UTF-8 |
 | `dml.Uri(...)` | `URI` | `dml.Uri` | Standalone type (not a `str` subclass); auto-canonicalizes on construction |
+| `dml.Error(...)` | `ERROR` | `dml.Error` | Frozen standalone value; not a dict or failed Node |
 | `list`, `tuple` | `LIST` | `list` | Fresh copy per `.value` read |
 | `set`, `frozenset` | `SET` | `set` | Fresh copy per `.value` read |
 | `dict` | `MAP` | `dict` | Fresh copy per `.value` read |
@@ -210,6 +219,18 @@ Exact types with no silent scalar coercion:
 - **`Node` equality and hashing:** `Node` never equals a raw Python value
   (`node.value == ...`). `Node` is hashable so set and dict literals containing
   nodes (`{dag["a"], b}`, `{dag["a"]: 1}`) work directly.
+
+### Error values and failed Nodes
+
+`Error(type, message, traceback="", cause=None, context=None)` and
+`Error.from_exception(exc)` create first-class data, not a failed DAG. Native
+`NODE_ERROR` DAGs can be inspected through `.error` and `.dag`; their value-level
+operations raise `DagExecutionError`. Binding/putting failed Nodes preserves their
+provenance, and collections decode their ERROR datums as data. Projecting a failed
+member preserves its failure, while `dag.commit(failed_node)` rejects without
+publication. See the [implemented read contract](spec/python.md#read-only-graph-values)
+and [collection contract](spec/python.md#collection-and-projection-provenance).
+There is no porcelain `fail()` or `abort()` method in this milestone.
 
 ## Remotes and sync
 

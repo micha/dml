@@ -3,18 +3,18 @@
 from ._porcelain import open, Repository, Head, Commit
 from ._porcelain_nodes import Dag, Node
 from ._porcelain_builder import DagBuilder
-from ._porcelain_datums import Uri, Map, Set
+from ._porcelain_datums import Uri, Map, Set, Error
 from ._porcelain_remotes import FilesystemRemote, SshRemote, S3Remote, PluginRemote, Remote, RemoteRef
 from ._porcelain_sync import SyncOperation
 from ._porcelain_errors import (
-    DmlError, NotFoundError, InvalidArgumentError, InvalidStateError,
+    DmlError, DagExecutionError, NotFoundError, InvalidArgumentError, InvalidStateError,
     IntegrityError, MapFullError, StorageError, ConflictError, MergeConflictError,
     OutcomeUnknownError, PausedError,
 )
 
 __all__ = [
     "open", "Repository", "Head", "Commit", "Dag", "DagBuilder", "Node",
-    "Uri", "Map", "Set", "DmlError", "NotFoundError", "InvalidArgumentError",
+    "Uri", "Map", "Set", "Error", "DmlError", "DagExecutionError", "NotFoundError", "InvalidArgumentError",
     "InvalidStateError", "IntegrityError", "MapFullError", "StorageError",
     "ConflictError", "MergeConflictError", "FilesystemRemote", "SshRemote",
     "S3Remote", "PluginRemote", "Remote", "RemoteRef", "SyncOperation",

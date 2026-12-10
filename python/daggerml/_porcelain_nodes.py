@@ -7,10 +7,10 @@ import re
 from . import core
 from ._porcelain_datums import _decode, _decode_scalar, _encode, _read_datum
 from ._porcelain_errors import (
-    IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError,
+    DagExecutionError, IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError,
 )
 from ._porcelain_profiles import (
-    MAP_KEY_ROLE, PROJECTION_ROLES, _profile, _resolved_id,
+    COLLECTION_ROLES, MAP_KEY_ROLE, PROJECTION_ROLES, _profile, _resolve_node,
 )
 
 
@@ -37,7 +37,8 @@ def _bindings(tx, identifier):
 
 
 def _resolve(tx, identifier, dag_id=None):
-    return _read_datum(tx, _resolved_id(tx, identifier, dag_id))
+    kind, datum_id = _resolve_node(tx, identifier, dag_id)
+    return kind, _read_datum(tx, datum_id)
 
 
 def _select(datum, key, *, map_key=False):
@@ -64,12 +65,13 @@ def _select(datum, key, *, map_key=False):
 class Node:
     """A read-only value association, with identity equality and hashing."""
 
-    __slots__ = ("_repo", "_id", "_dag_id", "_owner", "_datum", "_op")
+    __slots__ = ("_repo", "_id", "_dag_id", "_owner", "_datum", "_op", "_kind", "_source")
 
     def __init__(self, repo, node_id):
         self._repo = repo
         self._id = _id(node_id)
-        self._dag_id = self._owner = self._datum = self._op = None
+        self._dag_id = self._owner = self._datum = self._op = self._source = None
+        self._kind = core.NODE_LITERAL
 
     @classmethod
     def _staged(cls, builder, datum, op=None):
@@ -83,7 +85,8 @@ class Node:
         # subsequently consumed by a builder. Plain views are selector literals.
         result = cls.__new__(cls)
         result._repo, result._datum, result._op = repo, datum, op
-        result._id = result._dag_id = result._owner = None
+        result._id = result._dag_id = result._owner = result._source = None
+        result._kind = core.NODE_LITERAL
         return result
 
     @classmethod
@@ -93,7 +96,8 @@ class Node:
         result._repo = repo
         result._id = None
         result._dag_id = _id(dag_id)
-        result._owner = result._datum = result._op = None
+        result._owner = result._datum = result._op = result._source = None
+        result._kind = core.NODE_LITERAL
         return result
 
     def _check(self):
@@ -101,7 +105,7 @@ class Node:
         if self._owner is not None:
             self._owner._check()
 
-    def _data(self):
+    def _data(self, *, allow_error=False):
         # Refresh ownerless projection dependencies iteratively. A read never
         # pins native sources, and long projection chains use no Python stack.
         pending, active, values = [(self, False)], set(), {}
@@ -115,7 +119,7 @@ class Node:
                     values[current] = current._datum
                 else:
                     with current._repo._transaction() as tx:
-                        values[current] = _resolve(tx, current._id, current._dag_id)
+                        current._kind, values[current] = _resolve(tx, current._id, current._dag_id)
                 continue
             role, edges = current._op
             fields = dict(edges)
@@ -131,7 +135,72 @@ class Node:
             current._datum = _select(datum, key, map_key=role == MAP_KEY_ROLE)
             values[current] = current._datum
             active.remove(current)
+        if not allow_error and self._kind == core.NODE_ERROR:
+            raise DagExecutionError(_decode(values[self]))
         return values[self]
+
+    def _operation(self):
+        """Read an exact profile without losing the user's containing boundary."""
+        if self._op is not None:
+            return self._op
+        if self._datum is not None:
+            return None
+        with self._repo._transaction() as tx:
+            identifier, dag_id, seen = self._id, self._dag_id, set()
+            while True:
+                if dag_id is None:
+                    view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, identifier))
+                    if core.object_view_info(view)[1] != core.NODE_SUBDAG:
+                        return None
+                    dag_id = target
+                if dag_id in seen:
+                    raise IntegrityError("cycle in nested node/DAG roots")
+                seen.add(dag_id)
+                view, root, count = core.object_decode(core.txn_get_object(tx, core.REC_DAG, dag_id))
+                if _profile(tx, dag_id):
+                    fields = {name.decode("ascii"): node for node, name in
+                              (core.object_view_binding(view, i) for i in range(count))}
+                    _, role_id = _resolve_node(tx, fields["role"])
+                    role = core.datum_decode(core.txn_get_datum(tx, role_id))[0].decode("utf-8")
+                    return role, tuple((name, Node(self._repo, node)) for name, node in fields.items()
+                                       if name not in ("role", "value"))
+                identifier, dag_id = root, None
+
+    def _member_source(self, key, *, map_key=False):
+        """Find a selected provenance member, iteratively through projections."""
+        current, selectors = self, [(key, map_key)]
+        while current is not None:
+            if current._source is not None:
+                current = current._source
+                continue
+            operation = current._operation()
+            if operation is None:
+                return None
+            role, edges = operation
+            fields = dict(edges)
+            if role not in COLLECTION_ROLES.values():
+                selector = fields.get("index", fields.get("key"))
+                selectors.append((selector._data(), role == MAP_KEY_ROLE))
+                current = fields["container"]
+                continue
+            if not selectors:
+                return current
+            selected, select_key = selectors.pop()
+            datum = current._data()
+            if datum.kind == core.DATUM_LIST:
+                name = f"member.{_decode_scalar(selected) % len(datum.members)}"
+            elif datum.kind == core.DATUM_SET:
+                # Native SET/MAP order need not match the profile's field order.
+                name = next(name for name, node in edges if node._data(allow_error=True).key == selected.key)
+            else:
+                name = next(name for name, node in edges if name.startswith("key.") and
+                            node._data(allow_error=True).key == selected.key)
+                if not select_key:
+                    name = "item." + name.split(".")[1]
+            current = fields[name]
+            if not selectors:
+                return current
+        return None
 
     def _projection_builder(self, *nodes):
         """The top entered context owns projections, never a suspended outer."""
@@ -160,9 +229,18 @@ class Node:
         role = MAP_KEY_ROLE if map_key else PROJECTION_ROLES[kind]
         selector = "index" if role == PROJECTION_ROLES[core.DATUM_LIST] else "key"
         op = (role, (("container", self), (selector, key)))
-        if builder is not None:
-            return Node._staged(builder, datum, op)
-        return Node._view(self._repo, datum, op)
+        result = (Node._staged(builder, datum, op) if builder is not None
+                  else Node._view(self._repo, datum, op))
+        result._source = self._member_source(key._data(), map_key=map_key)
+        if result._source is not None:
+            result._source._data(allow_error=True)
+            result._kind = result._source._kind
+        return result
+
+    @property
+    def error(self):
+        datum = self._data(allow_error=True)
+        return _decode(datum) if self._kind == core.NODE_ERROR else None
 
     @property
     def value(self):
@@ -174,13 +252,13 @@ class Node:
         if self._owner is not None or self._datum is not None:
             # Refresh ownerless projections too: an earlier read is not a pin.
             if self._owner is None and self._op is not None:
-                self._data()
+                self._data(allow_error=True)
             return None
         if self._dag_id is not None:
             return Dag(self._repo, self._dag_id)
         with self._repo._transaction() as tx:
             view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, self._id))
-            if core.object_view_info(view)[1] == core.NODE_LITERAL or _profile(tx, target):
+            if core.object_view_info(view)[1] in (core.NODE_LITERAL, core.NODE_ERROR) or _profile(tx, target):
                 return None
         return Dag(self._repo, target)
 
