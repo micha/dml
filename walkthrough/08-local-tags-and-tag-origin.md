@@ -68,7 +68,10 @@ with tempfile.TemporaryDirectory() as tmp:
         merged = dest.merge(v0, ff_only=True)
         assert merged.tag_name is None and dest.commit.tag_name is None
 
-        # 5. Tags are full GC roots even if every local branch is deleted
+        # 5. Discard obsolete WIP wrappers, then isolate tag-only retention.
+        with repo._transaction(write=True) as tx:
+            core.txn_collect_garbage(tx)
+        # Tags are full GC roots even if every local branch is deleted.
         del repo.refs.heads["main"]
         del repo.refs.heads["from-tag"]
         del repo.refs.heads["dest"]

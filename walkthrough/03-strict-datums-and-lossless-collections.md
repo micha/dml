@@ -2,9 +2,9 @@
 
 > Status: Informative walkthrough. The [Exact literal datum input](../docs/spec/python.md#exact-literal-datum-input) and [Read-only graph values](../docs/spec/python.md#read-only-graph-values) sections are authoritative for implemented behavior.
 
-DML's data model has **10 canonical datum kinds**. Porcelain accepts **exact Python types**—no silent numeric coercions (`bool` is never `int`), no subclasses (`IntEnum`, `str` subclasses, `bytearray`, etc. all reject), and immediate freezing before LMDB is touched.
+DML's data model has **11 canonical datum kinds**. Porcelain accepts **exact Python types**—no silent numeric coercions (`bool` is never `int`), no subclasses (`IntEnum`, `str` subclasses, `bytearray`, etc. all reject), and immediate input validation/freezing before each write transaction.
 
-## The 10 datum kinds
+## The 11 datum kinds
 
 | Python input (exact type) | DML kind | `.value` output | Canonicalization / notes |
 | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ DML's data model has **10 canonical datum kinds**. Porcelain accepts **exact Pyt
 | `list`, `tuple` | `LIST` | fresh `list` | Order and duplicates preserved |
 | `set`, `frozenset`, `dml.Set(items)` | `SET` | fresh `set` | Unordered, canonical-unique members |
 | `dict`, `dml.Map(pairs)` | `MAP` | fresh `dict` | Unordered, canonical-unique keys |
+| `dml.Error(...)` | `ERROR` | `dml.Error` | Frozen error data; distinct from an error-terminated DAG |
 
 ## Example 1: Canonicalization, freezing, and duplicate rejection
 
@@ -129,7 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 - **No recursion limit surprises**: deep encoding, decoding, and duplicate checking are iterative (nesting > 1,000 levels works cleanly), and cyclic Python containers (`x = []; x.append(x)`) raise `dml.InvalidArgumentError`.
 - **Node duplicates use datum identity**: two distinct `Node`s holding `"é"` and `"e\u0301"` still reject as duplicate `SET` members or `MAP` keys—even though `Node` objects themselves compare by Python identity.
-- **Unordered traversal order**: committed `SET`/`MAP` iteration follows native canonical ID order; staged (uncommitted) unordered traversal may follow input order.
+- **Unordered traversal order**: persisted `SET`/`MAP` iteration follows native canonical ID order, including immediately after `put`.
 
 ---
 

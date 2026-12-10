@@ -1,7 +1,7 @@
 """Exact application-level collection profiles over unchanged native records."""
 
 from . import core
-from ._porcelain_errors import IntegrityError
+from ._porcelain_errors import IntegrityError, InvalidStateError
 
 
 COLLECTION_ROLES = {
@@ -15,6 +15,7 @@ PROJECTION_ROLES = {
     core.DATUM_MAP: "dml-porcelain-map-get-v1",
 }
 MAP_KEY_ROLE = "dml-porcelain-map-key-v1"
+WIP_ROLE = "dml-porcelain-wip-v1"
 
 
 def _node(tx, identifier):
@@ -22,10 +23,55 @@ def _node(tx, identifier):
     return core.object_view_info(view)[1], target
 
 
+def _wip_envelope(tx, identifier):
+    view, root, count = core.object_decode(core.txn_get_object(tx, core.REC_DAG, identifier))
+    fields = {name.decode("ascii"): node for node, name in
+              (core.object_view_binding(view, index) for index in range(count))}
+    if fields.get("value") != root or "role" not in fields:
+        return False
+    if set(fields) != {"role", "value"} | {f"pin.{i}" for i in range(count - 2)}:
+        return False
+    kind, role_id = _node(tx, fields["role"])
+    if kind != core.NODE_LITERAL:
+        return False
+    role, kind = core.datum_decode(core.txn_get_datum(tx, role_id))
+    if kind != core.DATUM_STRING or role != WIP_ROLE.encode("ascii"):
+        return False
+    kind, target = _node(tx, root)
+    return kind == core.NODE_ERROR or (kind == core.NODE_LITERAL and
+        core.datum_decode(core.txn_get_datum(tx, target))[1] == core.DATUM_NULL)
+
+
+def _is_wip_dag(tx, identifier):
+    """A user DAG whose root points to the exact private retention envelope."""
+    _, root, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, identifier))
+    kind, target = _node(tx, root)
+    return kind == core.NODE_SUBDAG and _wip_envelope(tx, target)
+
+
+def _is_wip_root(tx, identifier, dag_id=None):
+    """Recognize in-progress roots even through ordinary sub-DAG aliases."""
+    seen = set()
+    while True:
+        if dag_id is not None:
+            if _wip_envelope(tx, dag_id) or _is_wip_dag(tx, dag_id):
+                return True
+            _, identifier, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, dag_id))
+        if identifier in seen:
+            raise IntegrityError("cycle in nested node/DAG roots")
+        seen.add(identifier)
+        kind, target = _node(tx, identifier)
+        if kind != core.NODE_SUBDAG:
+            return False
+        dag_id = target
+
+
 def _resolve_node(tx, identifier, dag_id=None):
-    """Resolve kind and datum ID, detecting cycles across sub-DAG roots."""
+    """Resolve kind and datum ID, detecting cycles and unfinished WIP roots."""
     seen = set()
     if dag_id is not None:
+        if _wip_envelope(tx, dag_id) or _is_wip_dag(tx, dag_id):
+            raise InvalidStateError("DAG is still in progress")
         _, identifier, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, dag_id))
     while True:
         if identifier in seen:
@@ -36,6 +82,8 @@ def _resolve_node(tx, identifier, dag_id=None):
             return kind, target
         if kind != core.NODE_SUBDAG:
             raise IntegrityError("unsupported native node kind")
+        if _wip_envelope(tx, target) or _is_wip_dag(tx, target):
+            raise InvalidStateError("DAG is still in progress")
         _, identifier, _ = core.object_decode(core.txn_get_object(tx, core.REC_DAG, target))
 
 

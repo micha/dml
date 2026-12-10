@@ -61,6 +61,10 @@ def main():
             lazy = origin.refs.tags["v0"]
             check(lazy.kind == "tag" and lazy.name == "v0" and lazy.remote == origin)
 
+            local_work = head.dag("local-only-wip")
+            local_work["secret"] = "not synchronized"
+            check(len(local_work["secret"]._id) == 16)
+            check(list(source.refs.index[local_work.index_name]) == ["local-only-wip"])
             operation = origin.prepare(head, state=base / "push", operation_id="acceptance-push", piece_budget=0)
             try:
                 operation.resume()
@@ -92,6 +96,7 @@ def main():
                 tracked_tag = incoming.refs.tags["v0"].fetch()
                 check(tracked_tag.id == merged.id and tracked_tag.tag_name is None)
                 check(local.id == root.id and not receiver.refs.tags)
+                check(not receiver.refs.index)
                 receiver.refs.tags["adopted"] = tracked_tag
                 receiver.refs.heads["adopted"] = tracked_tag
                 check(receiver.refs.tags["adopted"].tag_name == "adopted")
@@ -142,8 +147,12 @@ def main():
                 check("old" not in remote.refs.heads)
                 check(remote.refs.tags["v0"].id == merged.id)
                 check(len(remote.refs.heads["main"].parents) == 2)
+                check(not remote.refs.index)
             check(dml.SyncOperation.load(operation.state_path).lookup() == merged.id)
             check(source.refs.tags.pop("same").tag_name == "same" and alias.tag_name == "same")
+            check(local_work.index_name in source.refs.index)
+            local_work.abort()
+            check(not source.refs.index)
     print(f"Full Spike 2 M1-M6 acceptance: {checks} checks passed")
 
 

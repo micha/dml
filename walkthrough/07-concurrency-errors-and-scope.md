@@ -1,10 +1,10 @@
 # Lesson 7: Optimistic concurrency (CAS), short transactions, typed errors, and scope
 
-> Status: Informative walkthrough. The [Local Python porcelain](../docs/spec/python.md#local-python-porcelain) and [Typed errors](../docs/spec/python.md#typed-errors) sections are authoritative for implemented behavior.
+> Status: Informative walkthrough. The [Literal DAG authoring](../docs/spec/python.md#literal-dag-authoring) and [Typed errors](../docs/spec/python.md#typed-errors) sections are authoritative for implemented behavior.
 
-Porcelain never holds open LMDB write transactions while user Python runs and never silently overwrites concurrent updates. Instead, it uses **pinned handles + compare-and-swap (CAS) guards** with **explicit typed errors**.
+Each builder operation uses a short transaction; no write transaction stays open while user Python runs. Completed writes are durable through a local `refs.index` pointer. Publishing checks both the original branch tip and the expected index pointer.
 
-## Example: Pinned handles, CAS conflicts, and retryable rollback
+## Example 1: Pinned handles, CAS conflicts, and rollback
 
 ```python
 from pathlib import Path
@@ -14,96 +14,143 @@ import daggerml as dml
 
 with tempfile.TemporaryDirectory() as tmp:
     with dml.open(Path(tmp) / "repo", create=True) as repo:
-        # 1. Two independent handles pinned to the same initial tip
         h1 = repo.refs.heads["main"]
         h2 = repo.refs.heads["main"]
-
         with h1.dag("work") as dag:
-            dag.commit("from h1")           # advances h1 in place; h2 stays pinned!
+            dag.commit("from h1")
+        assert h1.id != h2.id                 # h2 remains pinned
 
-        assert h1.id != h2.id
-
-        # 2. Publishing, deleting, or merging on a stale Head raises ConflictError
+        stale = h2.dag("work")                # standalone, immediately active
+        persisted = stale.put("from stale h2")
         try:
-            with h2.dag("work") as dag:
-                staged = dag.put("from stale h2")
-                dag.commit(staged)
+            stale.commit(persisted)
         except dml.ConflictError as err:
-            # Stable diagnostics are always attached:
             assert err.status == "invalid_state"
             assert isinstance(err.native_code, int)
             assert err.detail
-            # All writes rolled back; h2 did NOT advance and `staged` was NOT promoted.
+            assert persisted.value == "from stale h2"
+            assert stale.index_name in repo.refs.index
+            stale.abort()                     # release WIP without moving h2
         else:
-            raise AssertionError("expected ConflictError on stale Head")
+            raise AssertionError("expected ConflictError")
 
-        # Explicit recovery: re-read a fresh Head and retry
-        h2 = repo.refs.heads["main"]
-        with h2.dag("work") as dag:
-            dag.commit("from refreshed h2")
-
-        # 3. Same-Head interleaving is also caught:
-        #    `outer` pins h2.commit at __enter__, so `inner` advancing h2 invalidates `outer`.
+        h2 = repo.refs.heads["main"]           # explicit fresh observation
         with h2.dag("outer") as outer:
             outer["a"] = 1
             with h2.dag("inner") as inner:
                 inner.commit(2)
             try:
-                outer.commit(3)             # fails with ConflictError; h2 keeps inner's commit
+                outer.commit(3)                # base captured at construction
             except dml.ConflictError:
-                pass
+                outer.abort()
             else:
-                raise AssertionError("expected ConflictError on interleaved same-Head commit")
+                raise AssertionError("expected interleaving conflict")
 
-        # 4. Failed commit leaves the builder active (so you can fix & retry before exiting):
-        missing = dml.Node(repo, b"x" * 16) # nonexistent native node ID
+        # Invalid aliases reject on assignment, without changing the WIP snapshot.
+        missing = dml.Node(repo, b"x" * 16)
         with h2.dag("recoverable") as dag:
-            dag["bad"] = missing
+            before = repo.refs.index[dag.index_name]
             try:
-                dag.commit("attempt 1")     # rolls back cleanly with NotFoundError
+                dag["bad"] = missing
             except dml.NotFoundError:
-                dag["bad"] = "fixed"        # replace the broken binding...
-                dag.commit("attempt 2")     # ...and commit succeeds!
+                assert repo.refs.index[dag.index_name] == before
+                dag["bad"] = "fixed"
+                dag.commit("recovered")
             else:
-                raise AssertionError("expected NotFoundError on missing alias")
-
-        assert h2["recoverable"].value == "attempt 2"
+                raise AssertionError("expected NotFoundError")
+        assert h2["recoverable"].value == "recovered"
 ```
 
-## Short-transaction and rollback guarantees
+## Example 2: Live WIP inspection and automatic error DAGs
 
-- **No transaction while authoring**: `dag["k"] = ...` and `dag.put(...)` run purely in memory (freezing and validating immediately). Only `dag.commit(...)` opens a short LMDB write transaction.
-- **All-or-nothing promotion**: `head` advances and written staged `Node`s promote to committed views **only after** native `txn_commit` succeeds. On `ConflictError`, `NotFoundError`, `MapFullError`, or `StorageError`, nothing is written and no handle state mutates.
-- **Value-based CAS, no hidden retries**: guards compare the stored commit ID against the handle's observed `id` (value-based, not generation/ABA). Porcelain never retries behind your back.
+```python
+from pathlib import Path
+import tempfile
+
+import daggerml as dml
+
+with tempfile.TemporaryDirectory() as tmp:
+    with dml.open(Path(tmp) / "repo", create=True) as repo:
+        main = repo.refs.heads["main"]
+        dag = main.dag("train")
+        dag["dataset"] = [1, 2, 3]
+        wip = repo.refs.index[dag.index_name]
+        assert wip.parents == (main.commit,)
+        assert wip["train"].dag["dataset"].value == [1, 2, 3]
+        try:
+            _ = wip["train"].value
+        except dml.InvalidStateError:
+            pass                              # no final result yet
+        else:
+            raise AssertionError("WIP root must not expose a value")
+        dag.commit([*dag["dataset"], 4])       # lazy projections flush in one txn
+        assert dag.index_name not in repo.refs.index
+
+        try:
+            with main.dag("failed") as dag:
+                dag["step"] = "completed"
+                raise ValueError("bad learning rate")
+        except ValueError:
+            pass                              # original exception propagates
+        failed = main["failed"]
+        assert failed.dag["step"].value == "completed"
+        assert failed.error.type == "builtins.ValueError"
+        try:
+            _ = failed.value
+        except dml.DagExecutionError as err:
+            assert err.error == failed.error
+        else:
+            raise AssertionError("failed DAG must reject value access")
+
+        # Error data is reusable; commit(failed) itself would reject.
+        with main.dag("batch") as dag:
+            dag["previous"] = failed
+            dag.commit([main["train"], failed])
+        assert isinstance(main["batch"].value[1], dml.Error)
+
+        try:
+            with main.dag("missing_terminal"):
+                pass
+        except dml.InvalidStateError:
+            assert main["missing_terminal"].error is not None
+        else:
+            raise AssertionError("clean exit must call commit, fail or abort")
+```
+
+## Transaction and lifetime details
+
+- `put` and assignment freeze input first, then persist the value and update the WIP snapshot atomically. Anonymous and overwritten Nodes stay pinned until a terminal method releases the index.
+- `commit` and `fail` atomically publish a full Tree, advance the branch, and delete the expected index ref. A failed transaction leaves the previous durable snapshot unchanged; it does not undo earlier successful `put` calls.
+- `abort` only deletes the expected index ref. Already-written Nodes remain readable until unreachable native objects are collected.
+- An unhandled `BaseException`, including `KeyboardInterrupt` or `SystemExit`, calls `fail` on context exit. A post-terminal exception causes no extra write.
+- If automatic error publication fails, the builder seals and preserves its index when still present. A writable stale-head failure updates the WIP envelope with the error. The publication failure propagates with the original exception as `__context__`.
+- Hard crashes leave the index durable. Inspect completed bindings, then explicitly release abandoned work with `del repo.refs.index[name]` or `.pop(name)`; index refs are never synchronized remotely.
+- CAS guards are value-based, not generation/ABA guards. Porcelain does not silently retry branch publication.
 
 ## Typed error hierarchy
 
-Every porcelain and translated native error inherits from `dml.DmlError(RuntimeError)` and carries `.status` (`str`), `.native_code` (`int`), and `.detail` (`str`):
+Every porcelain and translated native error inherits from `dml.DmlError(RuntimeError)` and carries `.status`, `.native_code`, and `.detail`:
 
 ```text
 DmlError (RuntimeError)
-├── NotFoundError          (also KeyError — Mapping.get() and `in` work naturally)
-├── InvalidArgumentError   (also ValueError — bad names/types/bounds/UTF-8/URI/cycles/dupes)
-├── InvalidStateError      (closed repo, sealed/inactive builder, existing branch/tag/remote on create)
-│   └── ConflictError      (stale/deleted Head or pinned Remote definition; tracking CAS conflict)
-│       └── MergeConflictError (ff_only divergence; strict=True Tree conflict or 0/>1 LCAs)
-├── IntegrityError         (corrupt/missing merge-graph records, cycles, 100k/1M limits, tampered state)
-├── MapFullError           (LMDB map_size exhausted — pass larger map_size= to dml.open())
-├── StorageError           (I/O / storage failures)
-├── OutcomeUnknownError    (sync publication may have occurred; inspect err.operation — Lesson 11)
-└── PausedError            (sync piece_budget reached; resume err.operation — Lesson 11)
+├── NotFoundError          (also KeyError)
+├── InvalidArgumentError   (also ValueError)
+├── InvalidStateError      (closed repo, sealed builder, WIP root access)
+│   └── ConflictError      (stale/deleted Head/index/Remote; tracking CAS)
+│       └── MergeConflictError (ff_only divergence; strict merge ambiguity)
+├── DagExecutionError      (failed DAG value access; carries .error)
+├── IntegrityError
+├── MapFullError
+├── StorageError
+├── OutcomeUnknownError    (inspect err.operation — Lesson 11)
+└── PausedError            (resume err.operation — Lesson 11)
 ```
 
-## Where Lessons 1–7 fit in the full porcelain API
+`dml.Error` is a frozen value, not a Python exception. `dag.fail` accepts an `Error`, a `BaseException`, or a string; a string records a `builtins.RuntimeError` error value.
 
-Lessons 1–7 cover **local graph authoring and merging**. Lessons 8–11 continue with local tags, typed remote descriptors, offline tracking snapshots, guarded synchronization, and sealed operation recovery:
+## Scope
 
-| Layer | Where it lives | What it covers |
-| --- | --- | --- |
-| **Local authoring & merge** | `import daggerml as dml` (Lessons 1–7) | `open`, `Repository`, `Head`, `Commit`, `Dag`, `DagBuilder`, `Node`, `Uri`, `Map`, `Set`, guarded `Head.merge`, typed errors |
-| **Tags, remotes & sync** | `import daggerml as dml` (Lessons 8–11) | `repo.refs.tags` (`Commit.tag_name`), `repo.refs.remotes`, `repo.remotes`, `FilesystemRemote` / `SshRemote` / `S3Remote` / `PluginRemote`, `Remote`, `RemoteRef`, `SyncOperation`, `OutcomeUnknownError`, `PausedError` |
-| **Native plumbing** | `from daggerml import core` | Explicit transactions, GC (`txn_collect_garbage`), integrity scans (`txn_check_integrity`), stats (`txn_stats`), compaction (`repo_compact`), read-only open, raw record encode/decode |
-| **CLI & recorded calls** | `dml` CLI / `daggerml.calls`, `daggerml.builtin` | Local/remote administration CLI and recorded function/built-in workflows *(porcelain `func` authoring and maintenance helpers remain deferred)* |
+Lessons 1–7 cover local authoring, values, and merge. Lessons 8–11 cover tags, descriptors, tracking, synchronization, and operation recovery. Native maintenance remains explicit through `daggerml.core`; porcelain `func`, closures, reuse, and maintenance helpers are not introduced here.
 
 ---
 

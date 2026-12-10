@@ -3,6 +3,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import daggerml as dml
 from daggerml import core
@@ -105,7 +106,7 @@ class CollectionTests(unittest.TestCase):
             for node in (mapping, members):
                 with self.assertRaises(ValueError):
                     _ = node.value
-            self.assertEqual([value.value for key, value in mapping.items()], ["bool", "int", "float", "list"])
+            self.assertCountEqual([value.value for key, value in mapping.items()], ["bool", "int", "float", "list"])
             self.assertEqual(mapping[[1]].value, "list")
             dag.commit(mapping)
         for node in (mapping, members):
@@ -231,7 +232,6 @@ class CollectionTests(unittest.TestCase):
         with self.head.dag("source") as dag:
             dag.commit("é")
         whole = self.head["source"]
-        before = stats(self.repo)
         with self.head.dag("duplicates") as dag:
             decomposed = dag.put("e\u0301")
             for value in (dml.Set([decomposed, whole]), dml.Set([decomposed, "é"]),
@@ -243,7 +243,8 @@ class CollectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _ = colliding.value
             self.assertEqual(len(list(colliding)), 3)
-        self.assertEqual(stats(self.repo), before)
+            dag.abort()
+        self.assertEqual(len(self.repo.refs.index), 0)
 
     def test_canonical_duplicate_node_collection_datums_ignore_unordered_input_order(self):
         with self.head.dag("set-source") as dag:
@@ -252,15 +253,16 @@ class CollectionTests(unittest.TestCase):
         with self.head.dag("map-source") as dag:
             dag.commit(dml.Map([(1, "one"), ([2], "two")]))
         map_node = self.head["map-source"]
-        before = stats(self.repo)
         with self.head.dag("duplicates") as dag:
+            before = stats(self.repo)
             pairs = ((set_node, dml.Set([[2], 1])),
                      (map_node, dml.Map([([2], "two"), (1, "one")])))
             for node, raw in pairs:
                 for value in (dml.Set([node, raw]), dml.Map([(node, 1), (raw, 2)])):
                     with self.assertRaises(dml.InvalidArgumentError):
                         dag.put(value)
-        self.assertEqual(stats(self.repo), before)
+            self.assertEqual(stats(self.repo), before)
+            dag.abort()
 
     def test_active_list_map_set_projections_record_source_selector_edges(self):
         with self.head.dag("source") as dag:
@@ -364,49 +366,89 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaises(dml.InvalidStateError):
             _ = projected.value
 
-    def test_projection_owner_abort_seal_nested_context_restoration(self):
+    def test_lazy_projections_survive_abort_and_restore_nested_context(self):
+        from daggerml._porcelain_nodes import _ACTIVE_BUILDER
         with self.head.dag("literal") as dag:
             dag.commit([1, 2])
         source = self.head["literal"]
         with self.head.dag("outer") as outer:
-            staged = outer.put([3, 4])
+            persisted = outer.put([3, 4])
             with self.head.dag("inner") as inner:
-                with self.assertRaises(dml.InvalidStateError):
-                    staged[0]
+                self.assertEqual(persisted[0].value, 3)
                 projected = source[0]
-                self.assertIs(projected._owner, inner)
-            with self.assertRaises(dml.InvalidStateError):
-                _ = projected.value
+                self.assertIsNone(projected._owner)
+                self.assertIsNone(projected._id)
+                self.assertIs(_ACTIVE_BUILDER.get(), inner)
+                inner.abort()
+            self.assertEqual(projected.value, 1)
+            self.assertIs(_ACTIVE_BUILDER.get(), outer)
             restored = source[1]
-            self.assertIs(restored._owner, outer)
-        with self.assertRaises(dml.InvalidStateError):
-            _ = restored.value
-        # A sealed nested context shadows, rather than reactivating, its outer.
+            outer.abort()
+        self.assertEqual(restored.value, 2)
+        self.assertIsNone(_ACTIVE_BUILDER.get())
+        # A sealed nested context still shadows its outer until __exit__.
         self.repo.refs.heads["other"] = self.head
         with self.head.dag("suspended") as outer:
             with self.repo.refs.heads["other"].dag("inner") as inner:
                 inner.commit(0)
-                read_only = source[0]
-                self.assertIsNone(read_only._owner)
-            self.assertIs(source[0]._owner, outer)
+                self.assertIsNone(source[0]._id)
+                self.assertIs(_ACTIVE_BUILDER.get(), inner)
+            self.assertIs(_ACTIVE_BUILDER.get(), outer)
+            outer.abort()
 
-    def test_nested_foreign_and_inactive_nodes_reject(self):
+    def test_nested_foreign_nodes_reject_but_aborted_persisted_nodes_work(self):
         with self.head.dag("aborted") as dag:
-            inactive = dag.put(1)
+            persisted = dag.put(1)
+            dag.abort()
         with dml.open(Path(self.directory.name) / "foreign", create=True) as repo:
             with repo.refs.heads["main"].dag("x") as dag:
                 dag.commit([1])
             foreign = repo.refs.heads["main"]["x"]
             with self.head.dag("local") as dag:
-                for value, error in (([foreign], dml.InvalidArgumentError),
-                                     ({"nested": [inactive]}, dml.InvalidStateError)):
-                    with self.assertRaises(error):
-                        dag.put(value)
+                with self.assertRaises(dml.InvalidArgumentError):
+                    dag.put([foreign])
                 local = dag.put({1: 2})
                 with self.assertRaises(dml.InvalidArgumentError):
                     local[foreign]
-                with self.assertRaises(dml.InvalidStateError):
-                    local[inactive]
+                self.assertEqual(local[persisted].value, 2)
+                dag.commit({"nested": [persisted]})
+
+    def test_lazy_unpacking_flushes_in_one_real_write_transaction(self):
+        with self.head.dag("source") as dag:
+            dag["map"] = {str(index): index for index in range(32)}
+            dag.commit(list(range(128)))
+        source = self.head["source"]
+        real_begin = core.txn_begin
+        writes = []
+
+        def counted(handle, flags):
+            if flags == core.TXN_WRITE:
+                writes.append(flags)
+            return real_begin(handle, flags)
+
+        for method in ("bind", "put", "commit"):
+            with self.subTest(method=method):
+                builder = self.head.dag(method)
+                with patch.object(core, "txn_begin", counted):
+                    before = len(writes)
+                    projections = [*source]
+                    pairs = list(source.dag["map"].items())
+                    self.assertEqual(len(writes), before)
+                    self.assertTrue(all(node._id is None for node in projections))
+                    value = [projections, dml.Map(pairs)]
+                    if method == "bind":
+                        builder["expanded"] = value
+                    elif method == "put":
+                        result = builder.put(value)
+                        self.assertEqual(len(result._id), 16)
+                    else:
+                        builder.commit(value)
+                    self.assertEqual(len(writes), before + 1)
+                    self.assertTrue(all(len(node._id) == 16 for node in projections))
+                if method != "commit":
+                    builder.abort()
+        self.assertEqual(self.head["commit"].value,
+                         [list(range(128)), {str(i): i for i in range(32)}])
 
     def test_wide_collection_and_projection_profiles_have_no_sixteen_item_cap(self):
         with self.head.dag("wide") as dag:

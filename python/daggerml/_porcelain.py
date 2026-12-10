@@ -240,6 +240,7 @@ class Refs:
         from ._porcelain_tracking import TrackingRemotes
         self.heads = Heads(repo)
         self.tags = Tags(repo)
+        self.index = IndexRefs(repo)
         self.remotes = TrackingRemotes(repo)
 
 
@@ -329,6 +330,45 @@ class Tags(MutableMapping):
                 raise
             core.txn_tag_delete_expected(tx, encoded, tip)
         return Commit._from_tag(self._repo, tip, name)
+
+
+class IndexRefs(Mapping):
+    """Live local WIP snapshots: read/inspect or explicitly release, never assign."""
+
+    def __init__(self, repo):
+        self._repo = repo
+
+    def __getitem__(self, name):
+        encoded = _name(name)
+        with self._repo._transaction() as tx:
+            identifier = core.txn_index_get(tx, encoded)
+        return Commit(self._repo, identifier)
+
+    def __iter__(self):
+        with self._repo._transaction() as tx:
+            names = [name.decode("ascii") for name, _ in core.txn_index_list(tx)]
+        return iter(names)
+
+    def __len__(self):
+        with self._repo._transaction() as tx:
+            return len(core.txn_index_list(tx))
+
+    def __delitem__(self, name):
+        self.pop(name)
+
+    def pop(self, name, *default):
+        if len(default) > 1:
+            raise TypeError(f"pop expected at most 2 arguments, got {len(default) + 1}")
+        encoded = _name(name)
+        with self._repo._transaction(write=True) as tx:
+            try:
+                identifier = core.txn_index_get(tx, encoded)
+            except core.Error as error:
+                if error.args[0] == "not_found" and default:
+                    return default[0]
+                raise
+            core.txn_index_delete_expected(tx, encoded, identifier)
+        return Commit(self._repo, identifier)
 
 
 class Commit(Mapping):

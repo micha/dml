@@ -164,6 +164,9 @@ class PorcelainTagsTests(unittest.TestCase):
         tip = self.publish("second", [1, 2, 3])
         self.repo.refs.tags["only"] = self.main
         tagged = self.repo.refs.tags["only"]
+        # Discard superseded write-through WIP wrappers before isolating the tag.
+        with self.repo._transaction(write=True) as tx:
+            core.txn_collect_garbage(tx)
         del self.repo.refs.heads["main"]
         with self.repo._transaction(write=True) as tx:
             self.assertEqual(core.txn_collect_garbage(tx), 0)

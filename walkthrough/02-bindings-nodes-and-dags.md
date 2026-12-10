@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory() as tmp:
             dag["config"] = {"lr": 0.01}        # exported under binding name "config"
             original = dag["config"]            # Node handle (immutable)
             result = dag.put({"loss": 0.42})    # anonymous Node (not exported by name)
-            scratch = dag.put("throwaway")      # never referenced by result or any binding
+            scratch = dag.put("throwaway")      # pinned while active, not in final DAG
+            assert len(scratch._id) == 16       # native Node ID exists immediately
 
             # 2. Reassignment changes the export, NOT earlier Nodes
             dag["config"] = {"lr": 0.001}
@@ -40,17 +41,13 @@ with tempfile.TemporaryDirectory() as tmp:
             # 4. Publish with `result` as the DAG's root
             dag.commit(result)
 
-        # 5. Written staged Nodes are promoted and keep working after commit
+        # 5. Already-persisted Nodes keep working after commit
         assert result.value == {"loss": 0.42}
         assert original.value == {"lr": 0.01}
 
-        # Unreachable staged Nodes were never written to LMDB:
-        try:
-            _ = scratch.value
-        except dml.InvalidStateError:
-            pass
-        else:
-            raise AssertionError("unreachable staged Node should be invalid after commit")
+        # The final DAG does not retain unused scratch; a later GC can remove it.
+        assert scratch.value == "throwaway"
+        assert dag.index_name not in repo.refs.index
 
         # 6. Reading back: Node (value) vs. Dag (named bindings)
         node = main["pipeline"]                 # Node for the whole DAG
@@ -69,8 +66,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 ## Details worth knowing
 
-- **Reachability-only writes**: `dag.commit(result)` writes only nodes reachable from `result` and the *final* `dag[...]` bindings. Reassigned-away or unused anonymous nodes are never persisted.
-- **Fresh values on every read**: mutating `v = node.value; v["loss"] = 99` never affects stored or staged data—every `.value` read returns fresh Python containers.
+- **Write-through retention**: each `put` or assignment persists immediately. The WIP envelope pins anonymous and overwritten nodes until `commit`, `fail`, or `abort`; only the result and final named bindings enter the published DAG.
+- **Fresh values on every read**: mutating `v = node.value; v["loss"] = 99` never affects stored data—every `.value` read returns fresh Python containers.
 - **Node identity equality and hashing**: `Node` compares and hashes by Python object identity, never by raw value (`node != {"loss": 0.42}`). That lets you place `Node`s directly in Python `set`s and `dict`s.
 - **Direct reuse**: passing an already-committed `Node` to `dag["x"] = committed_node` or `dag.put(committed_node)` returns that exact `Node` wrapper and reuses its native object ID instead of re-encoding its value.
 

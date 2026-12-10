@@ -17,9 +17,11 @@ full Spike 2 acceptance; the owning
 interfaces and limits. Pre-Spike 3 M3 adds first-class `Error` values and reads of
 native error-terminated DAGs; the [owning contract](spec/python.md#exact-literal-datum-input)
 defines canonical payloads, fallback decoding and failed-member provenance.
-Authoring still stages in memory and silently aborts on uncommitted context exit;
-write-through staging refs and automatic error publication are not implemented.
-Execution and maintenance porcelain remain Spike 3 targets.
+Pre-Spike 3 M4 adds write-through builders, local `repo.refs.index` inspection,
+explicit `commit`/`fail`/`abort` and automatic error-DAG publication on unsealed
+context exit; the [authoring contract](spec/python.md#literal-dag-authoring) owns
+snapshot shape, retention and failure handling. Execution and maintenance
+porcelain remain Spike 3 targets.
 
 ## Authority boundary
 
@@ -59,6 +61,7 @@ name collisions across heads, tags, tracking refs, and remote definitions:
 ```text
 refs/heads/<name>                 -> repo.refs.heads[name]                 # Head (mutable)
 refs/tags/<name>                  -> repo.refs.tags[name]                  # Commit (immutable)
+refs/index/<run_id>               -> repo.refs.index[run_id]               # Commit (WIP snapshot)
 refs/remotes/<remote>/heads/<n>   -> repo.refs.remotes[remote].heads[n]    # Commit (tracking)
 refs/remotes/<remote>/tags/<n>    -> repo.refs.remotes[remote].tags[n]     # Commit (tracking)
 meta/remotes/<name>               -> repo.remotes[name]                    # Remote definition
@@ -77,7 +80,7 @@ meta/remotes/<name>               -> repo.remotes[name]                    # Rem
 
 ### `Head` vs. `Commit`
 
-- **`Commit`** (immutable snapshot): returned by `repo.refs.tags[name]`,
+- **`Commit`** (immutable snapshot): returned by `repo.refs.index[run_id]`, `repo.refs.tags[name]`,
   `repo.refs.remotes[remote].heads[name]`, `repo.refs.remotes[remote].tags[name]`,
   and `head.parents[i]`.
   - Implements `Mapping[str, Node]` over the commit's Tree: `commit["greeting"]`
@@ -91,7 +94,7 @@ meta/remotes/<name>               -> repo.remotes[name]                    # Rem
   - Pins the `Commit` observed at checkout and delegates read-only snapshot
     access (`head["greeting"]`, `list(head)`, `head.parents`, `head.commit`,
     `head.id`).
-  - Supports advancing via `with head.dag(name) as dag:`, `del head[name]`
+  - Supports standalone `dag = head.dag(name)` or `with head.dag(name) as dag:`, `del head[name]`
     (creates a child commit omitting that DAG from the Tree), and
     `head.merge(other, *, ff_only=False, strict=False)`.
   - If another handle or process advances `refs/heads/<name>` externally,
@@ -152,12 +155,21 @@ with dml.open("./repo", create=True) as repo:
   duplicating it) under binding name `"a"`. Reassigning `dag["a"] = other`
   updates the final exported binding `"a"` while earlier immutable nodes remain
   intact and keep full provenance.
-- `dag.put(value)` creates an anonymous `Node`.
+- `head.dag(name)` is immediately active. `dag.put(value)` and assignment persist
+  nodes immediately and advance a flat WIP snapshot under `dag.index_name`.
+  `repo.refs.index[dag.index_name][name].dag` exposes completed bindings to sidecars;
+  its unfinished root rejects value access. Anonymous and overwritten nodes remain
+  GC-protected by a private envelope until publication or explicit index release.
 - `dag.commit(result)` seals the DAG with `result` as its root, builds a
   1-parent child commit whose Tree preserves all other DAG entries on `branch`,
   and advances `branch` atomically under a stale-head check.
-- Exiting `with branch.dag(...)` without calling `dag.commit(...)` is a silent
-  abort (no repository mutation).
+- `dag.fail(error)` publishes an error-terminated DAG; `dag.abort()` explicitly
+  discards its index without moving the head. Terminal success seals the builder
+  and removes its index. An uncaught `BaseException` publishes an error DAG then
+  propagates; clean exit without a terminal call publishes an `InvalidStateError`
+  DAG and raises. Failed automatic publication seals and retains the durable WIP
+  index, including the error on writable stale-head exits. See the
+  [owning lifecycle contract](spec/python.md#context-exit) for exact failure rules.
 - Collections containing `Node`s (e.g. `[dag["a"], "dml", b]`) and element
   access / unpacking (`dag["c"][i]`, `*dag["c"]`, comprehensions) preserve
   per-member provenance via synchronous built-in operations.
@@ -230,7 +242,8 @@ provenance, and collections decode their ERROR datums as data. Projecting a fail
 member preserves its failure, while `dag.commit(failed_node)` rejects without
 publication. See the [implemented read contract](spec/python.md#read-only-graph-values)
 and [collection contract](spec/python.md#collection-and-projection-provenance).
-There is no porcelain `fail()` or `abort()` method in this milestone.
+Use `dag.fail(error)` for control-flow failure or `dag.abort()` for explicit discard;
+these are separate from committing a literal `Error` value.
 
 ## Remotes and sync
 

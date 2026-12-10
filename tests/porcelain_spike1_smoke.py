@@ -38,6 +38,25 @@ with tempfile.TemporaryDirectory() as directory:
         del repo.refs.heads["exp"]
 
         # Extra boundary checks do not replace or abbreviate the exact flow above.
+        assert not repo.refs.index
+        repo.refs.heads["lifecycle"] = main
+        lifecycle = repo.refs.heads["lifecycle"]
+        active = lifecycle.dag("standalone")
+        node = active.put("durable immediately")
+        assert len(node._id) == 16
+        assert repo.refs.index[active.index_name].parents == (main.commit,)
+        active.abort()
+        try:
+            with lifecycle.dag("unfinished") as unfinished:
+                unfinished["step"] = "completed"
+        except dml.InvalidStateError:
+            pass
+        else:
+            raise AssertionError("unsealed clean exit silently aborted")
+        assert lifecycle["unfinished"].error.type.endswith(".InvalidStateError")
+        assert lifecycle["unfinished"].dag["step"].value == "completed"
+        assert not repo.refs.index
+        del repo.refs.heads["lifecycle"]
         try:
             h.value
         except AttributeError:
