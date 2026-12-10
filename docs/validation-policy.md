@@ -9,13 +9,14 @@ branch. [Build and validation](../README.md#build-and-validation) owns commands;
 ## Current gate
 
 Run `scripts/check.sh --quint` on the final relevant sources. CI runs this gate
-on Linux, macOS, and Windows and retains Meson logs. Windows C-core uses two
-required, disjoint Meson slices under the unchanged 20-minute per-job budget;
-both must pass. The [inventory audit](../tests/README.md#ci-orchestration-and-process-watchdog)
-checks every configured test exactly once across the slices, including future
+on Linux and macOS and retains Meson logs (`windows-2022` C-core shards, the
+`windows-core` aggregate, and Windows packaging are temporarily dropped from the
+CI matrix; the sharding/inventory tooling remains in the repository for
+re-enabling Windows later). The [inventory audit](../tests/README.md#ci-orchestration-and-process-watchdog)
+checks every configured test exactly once across sharded slices, including future
 additions, and rejects incomplete, duplicate, skipped or failed results. The
 unsliced local command remains the complete final gate. A separate, parallel
-Packaging job on the same four runners builds and checks installed wheels; see
+Packaging job on the active CI runners builds and checks installed wheels; see
 [installed wheel packaging](../tests/README.md#installed-wheel-packaging). The Quint
 gate covers head and create-only local tag refs, tag-only full-closure retention,
 guarded release and damaged-root rejection, atomic snapshot publication and rollback, caller-side conditional publication,
