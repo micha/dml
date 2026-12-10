@@ -37,7 +37,8 @@ with tempfile.TemporaryDirectory() as directory:
         standalone["a"] = "visible"
         assert len(standalone["a"]._id) == 16
         wip = repo.refs.index[standalone.index_name]
-        assert wip.parents == (base,) and list(wip) == ["durable"]
+        assert wip.parents == (base,) and list(wip) == ["copy", "durable", "greeting"]
+        assert wip["greeting"].value == ["hello", "world", dml.Uri("HTTP://EXAMPLE.COM/a")]
         assert wip["durable"].dag["a"].value == "visible"
         try:
             wip["durable"].value

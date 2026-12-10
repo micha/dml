@@ -325,8 +325,10 @@ Names use the native name profile.
   without changing the builder's bindings or durable snapshot. Reassignment
   replaces only the current binding; iteration yields sorted binding names.
 - Every WIP Commit has exactly one parent, `base.id`, never an earlier WIP
-  Commit. Its Tree contains only `{name: wip_dag}`, not the full base Tree.
-  `wip_dag` exposes exactly the current user bindings; no user name is reserved.
+  Commit. Its Tree preserves all other entries from `base` and sets `name` to
+  `wip_dag`, so `wip[other_name]` remains readable and the WIP Commit never
+  looks like a deletion of sibling DAGs. `wip_dag` exposes exactly the current
+  user bindings; no user name is reserved.
   Its root is a `NODE_SUBDAG` edge to an ordinary porcelain envelope DAG with
   `role = "dml-porcelain-wip-v1"`, `value` equal to that envelope's root (a NULL literal
   normally, `NODE_ERROR` after a retained stale exit), and contiguous `pin.i`

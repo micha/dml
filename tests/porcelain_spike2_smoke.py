@@ -64,7 +64,9 @@ def main():
             local_work = head.dag("local-only-wip")
             local_work["secret"] = "not synchronized"
             check(len(local_work["secret"]._id) == 16)
-            check(list(source.refs.index[local_work.index_name]) == ["local-only-wip"])
+            wip_snapshot = source.refs.index[local_work.index_name]
+            check(list(wip_snapshot) == ["left", "local-only-wip", "right"])
+            check(wip_snapshot["left"].value == [{"value": 1}, "accepted"])
             operation = origin.prepare(head, state=base / "push", operation_id="acceptance-push", piece_budget=0)
             try:
                 operation.resume()

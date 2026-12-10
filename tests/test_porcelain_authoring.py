@@ -85,7 +85,8 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(list(self.repo.refs.index), [dag.index_name])
         first = self.repo.refs.index[dag.index_name]
         self.assertEqual(first.parents, (base,))
-        self.assertEqual(list(first), ["work"])
+        self.assertEqual(list(first), ["existing", "work"])
+        self.assertEqual(first["existing"].value, "preserved")
         self.assertEqual(list(first["work"].dag), [])
         self.assertIsNone(first.tag_name)
         with self.assertRaises((TypeError, AttributeError)):
@@ -100,7 +101,8 @@ class AuthoringTests(unittest.TestCase):
         second = self.repo.refs.index[dag.index_name]
         self.assertNotEqual(second.id, first_id)
         self.assertEqual(second.parents, (base,))
-        self.assertEqual(list(second), ["work"])
+        self.assertEqual(list(second), ["existing", "work"])
+        self.assertEqual(second["existing"].value, "preserved")
         self.assertEqual(second["work"].dag["a"].value, "completed")
         result = dag.commit(dag["a"])
         self.assertEqual(result.parents, (base,))
@@ -108,6 +110,33 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(result["existing"].value, "preserved")
         self.assertNotIn(dag.index_name, self.repo.refs.index)
         self.assert_sealed(dag)
+
+    def test_wip_preserves_base_tree_without_phantom_deletions(self):
+        with self.head.dag("keep") as keep:
+            keep.commit("sibling-ok")
+        with self.head.dag("replace") as original:
+            original.commit("old-version")
+        base = self.head.commit
+        self.repo.refs.heads["other"] = base
+        other = self.repo.refs.heads["other"]
+        with other.dag("other_work") as other_dag:
+            other_dag.commit("parallel")
+
+        # Replacing an existing DAG keeps untouched siblings readable in the WIP Commit.
+        dag = self.head.dag("replace")
+        dag["step"] = "new-progress"
+        wip = self.repo.refs.index[dag.index_name]
+        self.assertEqual(wip.parents, (base,))
+        self.assertEqual(list(wip), ["keep", "replace"])
+        self.assertEqual(wip["keep"].value, "sibling-ok")
+        self.assertEqual(wip["replace"].dag["step"].value, "new-progress")
+        # Merging a WIP Commit against a diverged sibling branch must not phantom-delete "keep".
+        merged = other.merge(wip)
+        self.assertEqual(list(merged), ["keep", "other_work", "replace"])
+        self.assertEqual(merged["keep"].value, "sibling-ok")
+        self.assertEqual(merged["other_work"].value, "parallel")
+        self.assertEqual(merged["replace"].dag["step"].value, "new-progress")
+        dag.abort()
 
     def test_bindings_anonymous_overwrites_native_ids_and_gc_pins(self):
         base = self.head.commit
@@ -336,6 +365,8 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         self.assertEqual(list(self.repo.refs.heads["main"]), ["winner"])
 
     def test_stale_exit_preserves_error_wip_pins_and_exception_context(self):
+        with self.head.dag("sibling") as sibling:
+            sibling.commit("still-here")
         dag = self.head.dag("outer")
         original = KeyboardInterrupt("original")
         with self.assertRaises(dml.ConflictError) as raised:
@@ -350,7 +381,8 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         self.assertEqual(self.head.commit, winner)
         wip = self.repo.refs.index[dag.index_name]
         self.assertEqual(wip.parents, winner.parents)
-        self.assertEqual(list(wip), ["outer"])
+        self.assertEqual(list(wip), ["outer", "sibling"])
+        self.assertEqual(wip["sibling"].value, "still-here")
         bindings, fields = envelope(self.repo, wip["outer"])
         self.assertEqual(set(bindings), {"a"})
         self.assertEqual(dml.Node(self.repo, fields["value"]).error.type, "builtins.KeyboardInterrupt")

@@ -143,7 +143,7 @@ Quint on `PATH`, run from a disposable directory:
 
 ```sh
 quint verify /path/to/spec/porcelain_dag_lifecycle_design.qnt --backend=tlc --invariant=safety
-for control in badMissingWipPin badLostStaleExitIndex badCommitErrorRoot badFinalEnvelope; do
+for control in badMissingWipPin badLostStaleExitIndex badCommitErrorRoot badFinalEnvelope badDropBaseTree; do
   # Each must report an invariant violation, not merely a tool/setup error.
   quint verify /path/to/spec/porcelain_dag_lifecycle_design.qnt \
     --backend=tlc --invariant=safety --step="$control"

@@ -37,6 +37,8 @@ with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "repo"
     with dml.open(path, create=True) as repo:
         main = repo.refs.heads["main"]
+        with main.dag("baseline") as baseline:
+            baseline.commit({"ok": True})
         base = main.commit
         dag = main.dag("train")                  # no with / __enter__ needed
         run_id = dag.index_name                  # read-only ASCII name
@@ -46,7 +48,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert isinstance(completed._id, bytes) and len(completed._id) == 16
         assert main.commit == base               # WIP does not advance the head
         wip = repo.refs.index[run_id]
-        assert wip.parents == (base,) and list(wip) == ["train"]
+        assert wip.parents == (base,) and list(wip) == ["baseline", "train"]
+        assert wip["baseline"].value == {"ok": True}  # full base Tree is preserved
         assert len(repo.refs.index) == 1 and repo.refs.index.get(run_id) == wip
         unfinished = wip["train"]
         for access in (lambda: unfinished.value, lambda: unfinished.error,
@@ -66,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 [sys.executable, "-B", "-c", sidecar, str(path), run_id], text=True,
             ))
             assert observed == {"parent": base.id.hex(), "value": expected,
-                                "names": ["train"]}
+                                "names": ["baseline", "train"]}
         assert completed.value == [1, 2, 3]       # completed binding is independent
 
         other = main.dag("inspect")
@@ -113,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 ## Example 2: GC during a run and after a simulated crash
 
-The latest WIP Commit always has the original base as its only parent, not the preceding WIP Commit. Its Tree contains only the DAG being built. The private `dml-porcelain-wip-v1` envelope pins anonymous and overwritten Nodes without adding synthetic names to the user's bindings. Older WIP wrappers can therefore be collected immediately.
+The latest WIP Commit always has the original base as its only parent, not the preceding WIP Commit. Its Tree preserves all other entries from the base commit alongside the DAG being built (no phantom deletions, and sibling DAGs stay readable via `wip[other_name]`). The private `dml-porcelain-wip-v1` envelope pins anonymous and overwritten Nodes without adding synthetic names to the user's bindings. Older WIP wrappers can therefore be collected immediately.
 
 The following native inspection uses `repo._transaction`, `Node._id`, and `Dag._id` only as private inspection aids, as in Lesson 8; these are not additional public porcelain APIs. `core.txn_collect_garbage` runs in an explicitly committed write transaction.
 

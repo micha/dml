@@ -43,9 +43,10 @@ module porcelain_dag_lifecycle_design {
     exitReason: "none", exitFailed: false, exitHadIndex: false,
     exitWritable: false, exitStale: false, gcDone: false
   }
-  action start = all { s.life == "new",
+  action start(dropBaseTree: bool): bool = all { s.life == "new",
     s' = s.with("life", "active").with("index", 10).with("expected", 10)
-      .with("wrappers", Set(10)).with("wipTree", Set(1)).with("gcDone", false) }
+      .with("wrappers", Set(10)).with("wipTree", if (dropBaseTree) Set(1) else Set(1, 2))
+      .with("gcDone", false) }
   action enter = all { s.life == "active", not(s.entered),
     s' = s.with("entered", true) }
   action write(missingPin: bool): bool = {
@@ -121,7 +122,7 @@ module porcelain_dag_lifecycle_design {
   // Post-terminal exceptions do not write, even after the branch has moved.
   action sealedExit = all { s.life == "sealed", s.entered, not(s.exited),
     s' = s.with("exited", true) }
-  action step = any { start, enter, write(false), rivalHead, externalIndex,
+  action step = any { start(false), enter, write(false), rivalHead, externalIndex,
     crash, gc, finish("commit", false, false, false),
     finish("commit", true, false, false), finish("fail", true, false, false),
     finish("abort", false, false, false), exit(false), sealedExit }
@@ -131,7 +132,7 @@ module porcelain_dag_lifecycle_design {
   val durablePins = s.index != s.expected or s.index == 0 or
     issued(s.writes).subseteq(s.nodes)
   val errorPinned = not(s.wipError) or s.index != s.expected or s.nodes.contains(4)
-  val flatWip = s.expected == 0 or (s.wipParent == 100 and s.wipTree == Set(1))
+  val flatWip = s.expected == 0 or (s.wipParent == 100 and s.wipTree == Set(1, 2))
   val exactWrapperRelease = not(s.gcDone) or s.wrappers == wrapperRoots(s)
   val terminalPublication = not(s.published) or (s.life == "sealed" and
     s.head == 102 and s.index == 0 and s.finalParent == 100 and
@@ -153,4 +154,5 @@ module porcelain_dag_lifecycle_design {
   action badCommitErrorRoot = any { step, finish("commit", true, true, false) }
   action badFinalEnvelope = any { step, finish("commit", false, false, true),
     finish("fail", true, false, true) }
+  action badDropBaseTree = any { step, start(true) }
 }
