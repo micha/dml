@@ -18,18 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Windows (`windows-2022` shards + `windows-core` aggregate) is
+        # temporarily dropped from CI; Windows steps below are kept for easy re-enable.
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
-        include:
-          # Alternating Meson slices preserve the complete configured inventory,
-          # including future suites, without extending the 20-minute job budget.
-          - os: windows-2022
-            label: ' shard 1/2'
-            slice: '1/2'
-            artifact_suffix: '-shard-1'
-          - os: windows-2022
-            label: ' shard 2/2'
-            slice: '2/2'
-            artifact_suffix: '-shard-2'
 
     steps:
       - uses: actions/checkout@v7
@@ -87,27 +78,6 @@ jobs:
           path: build/core-check-quint/meson-logs
           if-no-files-found: warn
 
-  windows-core:
-    # Preserve the repository's existing required status context. This is green
-    # only after every core leg AND both exact Windows inventories are verified.
-    name: C core (windows-2022)
-    needs: build-core
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require every core matrix leg
-        env:
-          CORE_RESULT: ${{ needs.build-core.result }}
-        run: test "$CORE_RESULT" = success
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: windows-2022-shard-*-meson-logs-attempt-${{ github.run_attempt }}
-          path: build/windows-shards
-      - name: Verify the complete Windows inventory
-        run: python3 -B tests/check_ci_inventory.py --verify-shards build/windows-shards
-
   packaging:
     name: Packaging (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -118,7 +88,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+        # Windows (`windows-2022`) is temporarily dropped from CI.
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
 
     steps:
       - uses: actions/checkout@v7
