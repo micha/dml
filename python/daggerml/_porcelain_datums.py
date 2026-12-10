@@ -129,12 +129,14 @@ class Error:
         return type(other) is Error and _encode(self).key == _encode(other).key
 
     def __hash__(self):
-        pending, seen = [self], set()
+        pending, seen = [self], {}
         while pending:
             current = pending.pop()
             if id(current) in seen:
                 continue
-            seen.add(id(current))
+            # Raw ERROR payloads decode to temporary Error objects. Retain them
+            # so an identity cannot be reused before hashability is checked.
+            seen[id(current)] = current
             if current._raw is not None:
                 if current._raw.kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP):
                     raise TypeError("unhashable Error payload")

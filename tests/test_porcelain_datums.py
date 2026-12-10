@@ -458,6 +458,25 @@ class PorcelainDatumsTests(unittest.TestCase):
         self.assertEqual(self.put(dml.Set([error])).value, {error})
         self.assertEqual(self.put(dml.Map([(error, "value")])).value, {error: "value"})
 
+    def test_nested_raw_error_hash_checks_retain_temporary_payloads(self):
+        raw, _ = self.raw_error([1])
+        for _ in range(20):
+            raw, _ = self.raw_error(raw.value)
+        value = raw.value
+        for error in (value, dml.Error("outer", "message", cause=value)):
+            with self.assertRaises(TypeError):
+                hash(error)
+            for collection in (dml.Set([error]), dml.Map([(error, "value")])):
+                node = self.put(collection)
+                with self.assertRaises(ValueError):
+                    _ = node.value
+            self.assertEqual(self.put([error]).value, [error])
+        raw, _ = self.raw_error(dml.Error("inner", "hashable"))
+        for _ in range(20):
+            raw, _ = self.raw_error(raw.value)
+        self.assertIsInstance(hash(raw.value), int)
+        self.assertEqual(self.put(dml.Set([raw.value])).value, {raw.value})
+
     def test_deep_error_chains_use_iterative_datum_traversal(self):
         value = dml.Error("root", "leaf")
         exc = ValueError("leaf")
