@@ -281,7 +281,7 @@ static PyObject *txn_stats(PyObject *self, PyObject *owner) {
   ADD_STAT(snapshot_txn_id); ADD_STAT(last_page_number); ADD_STAT(last_txn_id);
   ADD_STAT(max_readers); ADD_STAT(num_readers); ADD_STAT(schema);
   ADD_STAT(datums); ADD_STAT(nodes); ADD_STAT(dags); ADD_STAT(trees); ADD_STAT(commits);
-  ADD_STAT(heads); ADD_STAT(tags); ADD_STAT(tracking); ADD_STAT(named_remotes); ADD_STAT(push_receipts);
+  ADD_STAT(heads); ADD_STAT(tags); ADD_STAT(index); ADD_STAT(tracking); ADD_STAT(named_remotes); ADD_STAT(push_receipts);
   ADD_STAT(unknown_malformed);
 #undef ADD_STAT
   return result;
@@ -428,6 +428,8 @@ static PyObject *datum_encode(PyObject *self, PyObject *args) {
       PyMem_Free(allocated);
       return NULL;
     }
+  } else if (kind == DML_DATUM_ERROR) {
+    if (!read_id(value, &input.value.target)) return NULL;
   } else if (kind == DML_DATUM_MAP) {
     if (!read_map_input(value, &input.value.map, &allocated)) {
       PyMem_Free(allocated);
@@ -507,7 +509,7 @@ static int read_object_input(PyObject *args, long type, dml_object_input *input,
       if (count == 1 || count == 2) {
         long kind = count == 1 ? DML_NODE_LITERAL : PyLong_AsLong(PyTuple_GET_ITEM(args, 1));
         if (kind == -1 && PyErr_Occurred()) return 0;
-        if (kind != DML_NODE_LITERAL && kind != DML_NODE_SUBDAG) break;
+        if (kind != DML_NODE_LITERAL && kind != DML_NODE_SUBDAG && kind != DML_NODE_ERROR) break;
         input->value.node.kind = (uint32_t)kind;
         return read_id(PyTuple_GET_ITEM(args, count), &input->value.node.target);
       }
@@ -625,6 +627,30 @@ static PyObject *txn_ref_update(PyObject *self, PyObject *args) {
 
 static PyObject *txn_ref_delete_expected(PyObject *self, PyObject *args) {
   return ref_write(self, args, dml_txn_ref_delete_expected);
+}
+
+static PyObject *txn_index_create(PyObject *self, PyObject *args) {
+  return ref_write(self, args, dml_txn_index_create);
+}
+
+static PyObject *txn_index_update(PyObject *self, PyObject *args) {
+  return ref_write(self, args, dml_txn_index_update);
+}
+
+static PyObject *txn_index_delete_expected(PyObject *self, PyObject *args) {
+  return ref_write(self, args, dml_txn_index_delete_expected);
+}
+
+static PyObject *txn_index_get(PyObject *self, PyObject *args) {
+  PyObject *capsule, *name_obj;
+  if (!PyArg_ParseTuple(args, "OO:txn_index_get", &capsule, &name_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes name;
+  if (handle == NULL || !read_bytes(name_obj, &name)) return NULL;
+  dml_object_id id;
+  dml_error error = {0};
+  dml_status status = dml_txn_index_get(handle->txn, name, &id, &error);
+  return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
 }
 
 static PyObject *txn_tag_create(PyObject *self, PyObject *args) {
@@ -759,6 +785,18 @@ static PyObject *txn_ref_list(PyObject *self, PyObject *capsule) {
   if (rows == NULL) return NULL;
   dml_error error = {0};
   dml_status status = dml_txn_ref_list(handle->txn, append_ref, rows, &error);
+  if (status == DML_OK) return rows;
+  Py_DECREF(rows);
+  return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
+}
+
+static PyObject *txn_index_list(PyObject *self, PyObject *capsule) {
+  txn_handle *handle = get_txn(capsule);
+  if (handle == NULL) return NULL;
+  PyObject *rows = PyList_New(0);
+  if (rows == NULL) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_index_list(handle->txn, append_ref, rows, &error);
   if (status == DML_OK) return rows;
   Py_DECREF(rows);
   return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
@@ -1149,7 +1187,7 @@ static PyObject *datum_decode(PyObject *self, PyObject *record) {
 
 static PyObject *datum_member(PyObject *self, const dml_datum_view *view, size_t index) {
   dml_error error = {0};
-  if (view->kind == DML_DATUM_LIST || view->kind == DML_DATUM_SET) {
+  if (view->kind == DML_DATUM_LIST || view->kind == DML_DATUM_SET || view->kind == DML_DATUM_ERROR) {
     dml_object_id id;
     dml_status status = dml_datum_view_id(view, index, &id, &error);
     return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
@@ -1168,8 +1206,8 @@ static PyObject *datum_members(PyObject *self, PyObject *record) {
   dml_error error = {0};
   dml_status status = dml_datum_decode(packed.data, packed.len, &view, &error);
   if (status != DML_OK) return raise_status(self, status, &error);
-  if (view.kind != DML_DATUM_LIST && view.kind != DML_DATUM_SET && view.kind != DML_DATUM_MAP) {
-    PyErr_SetString(PyExc_ValueError, "datum members require a LIST, SET or MAP");
+  if (view.kind != DML_DATUM_LIST && view.kind != DML_DATUM_SET && view.kind != DML_DATUM_MAP && view.kind != DML_DATUM_ERROR) {
+    PyErr_SetString(PyExc_ValueError, "datum members require a LIST, SET, MAP or ERROR");
     return NULL;
   }
   /* Each validated member occupies bytes in the original Python bytes object. */
@@ -1323,6 +1361,11 @@ static PyMethodDef methods[] = {
   {"txn_put_datum", txn_put_datum, METH_VARARGS, NULL},
   {"txn_put_object", txn_put_object, METH_VARARGS, NULL},
   {"txn_get_object", txn_get_object, METH_VARARGS, NULL},
+  {"txn_index_create", txn_index_create, METH_VARARGS, NULL},
+  {"txn_index_update", txn_index_update, METH_VARARGS, NULL},
+  {"txn_index_get", txn_index_get, METH_VARARGS, NULL},
+  {"txn_index_list", txn_index_list, METH_O, NULL},
+  {"txn_index_delete_expected", txn_index_delete_expected, METH_VARARGS, NULL},
   {"txn_tag_create", txn_tag_create, METH_VARARGS, NULL},
   {"txn_tag_get", txn_tag_get, METH_VARARGS, NULL},
   {"txn_tag_list", txn_tag_list, METH_O, NULL},
@@ -1427,13 +1470,15 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       PyModule_AddIntConstant(self, "DATUM_LIST", DML_DATUM_LIST) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_SET", DML_DATUM_SET) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_MAP", DML_DATUM_MAP) < 0 ||
+      PyModule_AddIntConstant(self, "DATUM_ERROR", DML_DATUM_ERROR) < 0 ||
       PyModule_AddIntConstant(self, "REC_DATUM", DML_REC_DATUM) < 0 ||
       PyModule_AddIntConstant(self, "REC_NODE", DML_REC_NODE) < 0 ||
       PyModule_AddIntConstant(self, "REC_DAG", DML_REC_DAG) < 0 ||
       PyModule_AddIntConstant(self, "REC_TREE", DML_REC_TREE) < 0 ||
       PyModule_AddIntConstant(self, "REC_COMMIT", DML_REC_COMMIT) < 0 ||
       PyModule_AddIntConstant(self, "NODE_LITERAL", DML_NODE_LITERAL) < 0 ||
-      PyModule_AddIntConstant(self, "NODE_SUBDAG", DML_NODE_SUBDAG) < 0) {
+      PyModule_AddIntConstant(self, "NODE_SUBDAG", DML_NODE_SUBDAG) < 0 ||
+      PyModule_AddIntConstant(self, "NODE_ERROR", DML_NODE_ERROR) < 0) {
     Py_DECREF(self);
     return NULL;
   }

@@ -116,7 +116,7 @@ and inspection never implicitly apply; no force, merge or automatic retry exists
 
 ## Repository statistics and compact copies
 
-`stats` uses one read transaction and emits the 24 numeric
+`stats` uses one read transaction and emits the 25 numeric
 [repository statistics fields](repository.md#repository-statistics). Tree and
 key-family counters describe that transaction; environment capacity, high-water
 and reader-slot observations have the separately documented scope. Counts are
@@ -500,7 +500,7 @@ strings):
 | version | `{"library":<string>,"package":<string>}` |
 | init | `{"path":<absolute string>,"schema":<integer>}` |
 | schema | `{"schema":<integer>}` |
-| stats | object of the 24 [native statistics fields](repository.md#repository-statistics), each an integer |
+| stats | object of the 25 [native statistics fields](repository.md#repository-statistics), each an integer |
 | compact | `{"path":<absolute destination string>}` |
 | check | `{"report":<nine-counter object>}`; with flag also `"unreachable":[{"type":<type>,"id":<ID>},...]` |
 | gc (local) | `{"removed":<integer>}` |
@@ -536,14 +536,15 @@ Inspection objects always have `id` and `type` (`commit`, `tree`, `dag`, `node`,
 | commit | `tree`: ID; `parents`: ordered ID array |
 | tree | `entries`: array of `{"name":<name>,"dag":<ID>}` |
 | dag | `root`: node ID; `bindings`: array of `{"name":<name>,"node":<ID>}` |
-| node | `kind`: `literal` with `datum`: ID, or `subdag` with `dag`: ID |
+| node | `kind`: `literal` or `error` with `datum`: ID, or `subdag` with `dag`: ID |
 | datum | `kind`, `payload_hex` (canonical payload bytes), `value` as below |
 
 Head inspection adds `name`; tracking inspection adds `remote` and `name`.
 Datum kinds are lowercase `null`, `bool`, `i64`, `f64`, `bytes`, `string`, `uri`,
-`list`, `set`, `map`. Values are JSON null/Boolean/integer/finite number/string as
+`list`, `set`, `map`, `error`. Values are JSON null/Boolean/integer/finite number/string as
 applicable; nonfinite F64 values are strings `nan`, `infinity`, `-infinity`.
 BYTES uses `{"hex":<lowercase hex>}`. LIST/SET use ID arrays in native order;
-MAP uses arrays of `[key_ID,value_ID]` pairs in native key order. Arbitrary binary
+MAP uses arrays of `[key_ID,value_ID]` pairs in native key order; ERROR uses its
+single target datum ID as a lowercase hex string. Arbitrary binary
 bytes never depend on terminal encoding. Text mode is readable line-based output,
 not a stable machine-parsing schema; use `--json` for automation.

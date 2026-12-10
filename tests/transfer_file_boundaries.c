@@ -124,7 +124,7 @@ int main(int argc, char **argv) {
     CHECK(rows(small, 0) == 0);
     dml_txn *txn = NULL; dml_repo_stats stats;
     OK(dml_txn_begin(small, DML_TXN_READ, &txn, NULL)); OK(dml_txn_stats(txn, &stats, NULL));
-    CHECK(stats.tags == 0 && stats.tracking == 0 && stats.push_receipts == 0);
+    CHECK(stats.tags == 0 && stats.index == 0 && stats.tracking == 0 && stats.push_receipts == 0);
     dml_txn_abort(&txn);
   }
   OK(dml_repo_close(&small, NULL));

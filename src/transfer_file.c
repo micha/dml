@@ -42,6 +42,7 @@ typedef struct {
   uint64_t order, offset;
   uint32_t length;
   uint8_t reachable, must_exist;
+  uint8_t is_error_datum : 1;
 } object_meta;
 typedef struct {
   disk_index index;
@@ -230,13 +231,17 @@ static dml_status parse_file(file_input *in, const char *path, const char *scrat
     while (s == DML_OK && dml_object_refs_next(&refs, &target, &dependency)) {
       s = meta_get(&in->index, target, &dependency, &meta, &found, e);
       if (s == DML_OK && !found) s = fail(e, DML_INVALID_PAYLOAD, "transfer dependency is not earlier");
+      if (s == DML_OK && type == DML_REC_NODE &&
+          dml_read_u32_le(in->buffer + 20) == DML_NODE_ERROR && !meta.is_error_datum)
+        s = fail(e, DML_INVALID_KIND, "error node target is not an error datum");
     }
     if (s != DML_OK) break;
     if (i + 1 == in->count && (type != DML_REC_COMMIT || !equal_id(&id, &in->root))) {
       s = fail(e, type == DML_REC_COMMIT ? DML_INTEGRITY_ERROR : DML_INVALID_PAYLOAD, "final frame is not the selected commit"); break;
     }
     meta = (object_meta){.order = i, .offset = in->total - FILE_HEADER - i * FRAME_HEADER,
-      .length = length, .reachable = i + 1 == in->count};
+      .length = length, .reachable = i + 1 == in->count,
+      .is_error_datum = type == DML_REC_DATUM && dml_read_u32_le(in->buffer + 20) == DML_DATUM_ERROR};
     s = write_bytes(in->spool, in->buffer, length, e);
     if (s == DML_OK) s = meta_put(&in->index, type, &id, &meta, e);
     uint8_t key[9], object[19]; sequence_key(key, 'i', i); object_key(object, type, &id);

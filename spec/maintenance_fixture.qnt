@@ -10,7 +10,7 @@ module maintenance_fixture {
   pure def beginMaintenance(mode: str): Check = call("txn_begin", List("source", mode, "txn"))
   pure val abortMaintenance = call("txn_abort", List("txn"))
   pure def statsMaintenance(datums: int): Check = { ...call("txn_stats", List("txn")), stats: true,
-    items: List("1", if (datums == 1) "1" else "0", "0", "0", "0", "0", "0", "0", "0", "0", "0") }
+    items: List("1", if (datums == 1) "1" else "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0") }
   pure val seedMaintenance: List[Check] = List(
     beginMaintenance("write"),
     { ...call("datum_encode", List("i64", "42", "packed")), value: literal.packed },

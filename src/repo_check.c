@@ -153,7 +153,10 @@ static void walk_objects(integrity_scan *scan, walk_frame *stack, checked_object
     dml_object_id id;
     if (dml_object_refs_next(&frame->refs, &type, &id)) {
       checked_object *target = find_object(scan, type, &id);
-      if (target == NULL || target->state == OBJECT_INVALID || target->state == OBJECT_ACTIVE) {
+      if (target == NULL || target->state == OBJECT_INVALID || target->state == OBJECT_ACTIVE ||
+          (frame->object->type == DML_REC_NODE &&
+           dml_read_u32_le(frame->object->record.data + 20) == DML_NODE_ERROR &&
+           dml_read_u32_le(target->record.data + 20) != DML_DATUM_ERROR)) {
         (*broken_edges)++;
         frame->broken = true;
       } else if (target->state == OBJECT_BROKEN) {

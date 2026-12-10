@@ -37,7 +37,7 @@ static inline dml_status stream_visit(stream_writer *w, dml_record_type type,
   if (s == DML_OK && type == DML_REC_DATUM) {
     dml_datum_view view;
     s = dml_datum_decode(packed.data, packed.len, &view, w->error);
-    if (s == DML_OK && (view.kind == DML_DATUM_LIST || view.kind == DML_DATUM_SET || view.kind == DML_DATUM_MAP)) {
+    if (s == DML_OK && (view.kind == DML_DATUM_LIST || view.kind == DML_DATUM_SET || view.kind == DML_DATUM_MAP || view.kind == DML_DATUM_ERROR)) {
       for (size_t i = 0; s == DML_OK && i < view.count; ++i) {
         if (view.kind == DML_DATUM_MAP) {
           dml_datum_map_entry entry;
@@ -56,7 +56,7 @@ static inline dml_status stream_visit(stream_writer *w, dml_record_type type,
     s = dml_object_decode(packed.data, packed.len, &view, w->error);
     if (s == DML_OK && type != DML_REC_TREE) {
       dml_record_type target = type == DML_REC_NODE
-        ? (view.node_kind == DML_NODE_LITERAL ? DML_REC_DATUM : DML_REC_DAG)
+        ? (view.node_kind == DML_NODE_SUBDAG ? DML_REC_DAG : DML_REC_DATUM)
         : (type == DML_REC_DAG ? DML_REC_NODE : DML_REC_TREE);
       s = stream_visit(w, target, &view.reference, depth + 1);
     }

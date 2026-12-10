@@ -1,6 +1,6 @@
 # Snapshot and history objects
 
-Status: implemented literal and sub-DAG-reference nodes, named DAGs, trees and commits; record format 1.
+Status: implemented literal, sub-DAG-reference and error nodes, named DAGs, trees and commits; record format 1.
 
 ## Authority boundary
 
@@ -14,7 +14,9 @@ Normative sections describe the current implementation.
 
 ## Typed object structure
 
-A literal node MUST reference a datum. A sub-DAG-reference node MUST reference a
+A literal node MUST reference a datum. An error node (`DML_NODE_ERROR = 3`)
+MUST reference an ERROR datum; it records abnormal termination without executing
+anything or imposing an application-specific error payload. A sub-DAG-reference node MUST reference a
 DAG by immutable content ID; it records nested structure without executing it.
 A DAG MUST designate a node as its root and MAY bind names to nodes. A tree entry
 MUST associate a name with a DAG. A commit MUST reference a tree and
@@ -24,7 +26,7 @@ as described in [repository reference validation](repository.md#writes-and-refer
 
 A tree-entry name is not a named binding within a DAG. DAG-to-root, DAG-to-binding
 and sub-DAG-node-to-DAG edges define structural reachability; there is no separate
-node-membership array. Literal references and composite datum children are value
+node-membership array. Literal/error references and composite datum children are value
 structure, not computational input edges. Bindings/nesting do not establish
 causal dependencies or prove how a value was calculated. Parent lists record history;
 constructing a commit with multiple parents is not a merge operation.
@@ -37,7 +39,7 @@ truncation, trailing bytes and unsupported node kinds MUST be rejected.
 
 | Type / envelope tag | Body after byte 20 | Total size |
 | --- | --- | --- |
-| Node / 3 | u32 kind = 1 (`DML_NODE_LITERAL`) or 2 (`DML_NODE_SUBDAG`), target ID | 40 bytes |
+| Node / 3 | u32 kind = 1 (`DML_NODE_LITERAL`), 2 (`DML_NODE_SUBDAG`) or 3 (`DML_NODE_ERROR`), target ID | 40 bytes |
 | DAG / 4 | Root node ID, u32 binding count; bindings below | 40 bytes + bindings |
 | Tree / 5 | u32 entry count; entries below | 24 bytes + entries |
 | Commit / 6 | Tree ID, u32 parent count, parent IDs in order | 40 bytes + 16 × parent count |

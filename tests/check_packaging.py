@@ -240,6 +240,14 @@ def installed_checks(checks, args, wheels):
                ROOT / "spec/python_binding_histories.qnt", ROOT / "spec/python_binding_rules.qnt",
                "--python-boundary", "--quint-module", ROOT / "spec/python_binding_fixture.qnt",
                "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
+    checks.run("installed-native-index-error", [core_python, "-EB", ROOT / "tests/run_histories.py",
+               *quint, "daggerml.core", helper["lmdb_inventory"],
+               ROOT / "spec/native_index_error_histories.qnt", ROOT / "spec/native_index_error_rules.qnt", "--index-error-fixture",
+               "--quint-module", ROOT / "spec/python_binding_fixture.qnt",
+               "--quint-module", ROOT / "spec/native_index_error_histories.qnt",
+               "--quint-module", ROOT / "spec/native_index_error_fixture.qnt", *extra])
+    checks.run("installed-native-index-error-workflow", [core_python, "-EB", ROOT / "tests/run_native_index_error_workflow.py",
+               *quint, ROOT / "spec/native_index_error_workflow_rules.qnt", *extra])
     checks.run("installed-typed-remote-pruning", [core_python, "-EB", ROOT / "tests/run_named_remotes.py",
                *quint, ROOT / "spec/named_remotes_workflow_rules.qnt", *extra])
     checks.run("installed-remote-descriptors-workflow", [core_python, "-EB", ROOT / "tests/run_remote_descriptors.py",

@@ -16,7 +16,7 @@ or current validation gates.
 | --- | --- |
 | Datum kinds, canonical records, content identity, buffers, errors | [Records and datums](records.md) |
 | Nodes, DAGs, trees, commits, names, borrowed views | [Snapshot and history objects](objects.md) |
-| Initialization, storage keys, transactions, heads/local tags/tracking refs, named remotes, receipt administration, retention, integrity, GC, statistics, compact copies | [Local repository and transactions](repository.md) |
+| Initialization, storage keys, transactions, heads/local tags/index/tracking refs, named remotes, receipt administration, retention, integrity, GC, statistics, compact copies | [Local repository and transactions](repository.md) |
 | Native record export, DMLL streams, atomic import, guarded receipts, local apply | [Commit transfer](transfer.md) |
 | Incremental inventory, manifests, staging/resume, local external-staging inspection/cleanup, guarded remote head deletion, explicit CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validation/GC and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
@@ -31,10 +31,10 @@ or current validation gates.
 
 ## What exists today
 
-The [C core](../../src/) implements ten datum kinds, deterministic record encoding
-and content IDs, literal/sub-DAG nodes, rooted DAGs with named bindings, named
+The [C core](../../src/) implements eleven datum kinds, deterministic record encoding
+and content IDs, literal/sub-DAG/error nodes, rooted DAGs with named bindings, named
 trees and ordered-parent commits. LMDB stores objects and refs under local transactions, with mutable local heads,
-create-only local tags and separate head/tag tracking refs. Read-only integrity/reachability checks, key/page accounting,
+create-only local tags, local staging index refs and separate head/tag tracking refs. Read-only integrity/reachability checks, key/page accounting,
 explicit GC and validated compact copies are separate operations; compaction
 never replaces a live source repository. Native transfer exports individual validated record frames;
 callers assemble dependency-first DMLL streams. Complete native imports are

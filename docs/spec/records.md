@@ -30,6 +30,7 @@ A datum MUST be one of these kinds:
 | LIST | Ordered datum-ID sequence; duplicates allowed |
 | SET | Sorted unique datum IDs |
 | MAP | Sorted unique key-datum-ID / value-datum-ID pairs |
+| ERROR | One target datum ID; error as first-class data |
 
 Composite values reference datum IDs, not arbitrary node or object IDs. Codec
 validation checks structure; repository validation checks that those references
@@ -58,7 +59,7 @@ The datum prefix extends the envelope to 40 bytes:
 
 | Offset | Field | Width |
 | --- | --- | --- |
-| 20 | Datum kind, 1 through 10 in table order above | u32 |
+| 20 | Datum kind, 1 through 11 in table order above | u32 |
 | 24 | Payload length | u64 |
 | 32 | Payload offset, exactly 40 | u64 |
 
@@ -69,6 +70,12 @@ MUST be rejected.
 Collections begin with a u32 count followed by 16-byte IDs (LIST/SET) or 32-byte
 key/value ID pairs (MAP). SET ordering and MAP-key ordering use lexicographic ID
 bytes. IDs in stored SETs and MAP keys MUST be strictly increasing.
+
+ERROR (`DML_DATUM_ERROR = 11`) has exactly one raw 16-byte datum ID at offset 40,
+without a collection-count prefix: 56 bytes total, payload length 16 and decoded
+`count = 1`. `dml_datum_input.value.target` supplies that ID;
+`dml_datum_view_id(view, 0, ...)` copies it. The target may be any datum kind;
+the native core does not require an application-specific error payload.
 
 `dml_record_validate()` supports metadata, datums and the four
 [snapshot/history object types](objects.md#packed-bodies). Other record-type

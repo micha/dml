@@ -20,7 +20,7 @@ _UNSET = object()
 _TYPES = {getattr(core, 'REC_' + name.upper()): name
           for name in ('datum', 'node', 'dag', 'tree', 'commit')}
 _KINDS = {getattr(core, 'DATUM_' + name.upper()): name
-          for name in ('null', 'bool', 'i64', 'f64', 'bytes', 'string', 'uri', 'list', 'set', 'map')}
+          for name in ('null', 'bool', 'i64', 'f64', 'bytes', 'string', 'uri', 'list', 'set', 'map', 'error')}
 _DAMAGE = ('broken_refs', 'invalid_entries', 'invalid_objects', 'broken_reachable_edges',
            'broken_unreachable_edges', 'broken_unreachable_objects')
 
@@ -164,6 +164,8 @@ def _inspect(txn, kind, identifier):
             value = {'hex': payload.hex()}
         elif name in ('string', 'uri'):
             value = payload.decode('utf-8')
+        elif name == 'error':
+            value = payload.hex()
         elif name == 'map':
             value = [[key.hex(), item.hex()] for key, item in core.datum_members(packed)]
         else:
@@ -184,9 +186,9 @@ def _inspect(txn, kind, identifier):
         result.update(root=reference.hex(), bindings=[{'name': name.decode('ascii'), 'node': node.hex()}
                       for node, name in (core.object_view_binding(view, i) for i in range(count))])
     else:
-        literal = node_kind == core.NODE_LITERAL
-        result.update(kind='literal' if literal else 'subdag')
-        result['datum' if literal else 'dag'] = reference.hex()
+        datum = node_kind in (core.NODE_LITERAL, core.NODE_ERROR)
+        result.update(kind={core.NODE_LITERAL: 'literal', core.NODE_SUBDAG: 'subdag', core.NODE_ERROR: 'error'}[node_kind])
+        result['datum' if datum else 'dag'] = reference.hex()
     return result
 
 

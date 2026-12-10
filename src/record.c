@@ -130,7 +130,7 @@ static dml_status validate_datum(const uint8_t *data, size_t len,
     return dml_set_error(error, DML_INVALID_BOUNDS, 0,
                          "record_type=datum;detail=payload_bounds");
   }
-  if (kind < DML_DATUM_NULL || kind > DML_DATUM_MAP) {
+  if (kind < DML_DATUM_NULL || kind > DML_DATUM_ERROR) {
     return dml_set_error(error, DML_INVALID_KIND, 0,
                          "record_type=datum;detail=kind");
   }
@@ -178,7 +178,13 @@ static dml_status validate_datum(const uint8_t *data, size_t len,
     }
     dml_buffer_free(&canonical);
   }
-  if (kind >= DML_DATUM_LIST) {
+  if (kind == DML_DATUM_ERROR) {
+    if (payload_len != DML_OBJECT_ID_SIZE) {
+      return dml_set_error(error, DML_INVALID_PAYLOAD, 0,
+                           "record_type=datum;detail=error_target_size");
+    }
+    count = 1;
+  } else if (kind >= DML_DATUM_LIST) {
     status = validate_composite(kind, payload, (size_t)payload_len, &count, error);
     if (status != DML_OK) {
       return status;
@@ -265,13 +271,14 @@ dml_status dml_datum_encode(const dml_datum_input *input, dml_buffer *out,
   out->data = NULL;
   out->len = 0;
   dml_error_clear(error);
-  if (input->kind < DML_DATUM_NULL || input->kind > DML_DATUM_MAP) {
+  if (input->kind < DML_DATUM_NULL || input->kind > DML_DATUM_ERROR) {
     return dml_set_error(error, DML_INVALID_KIND, 0,
                          "record_type=datum;detail=kind");
   }
-  switch (input->kind) { /* LCOV_EXCL_BR_LINE: valid kinds already checked; all ten tested. */
+  switch (input->kind) { /* LCOV_EXCL_BR_LINE: valid kinds already checked. */
     case DML_DATUM_NULL: payload_len = 0; break;
     case DML_DATUM_BOOL: payload_len = 1; break;
+    case DML_DATUM_ERROR: payload_len = DML_OBJECT_ID_SIZE; break;
     case DML_DATUM_I64:
     case DML_DATUM_F64: payload_len = 8; break;
     case DML_DATUM_BYTES:
@@ -344,9 +351,10 @@ dml_status dml_datum_encode(const dml_datum_input *input, dml_buffer *out,
   dml_write_u64_le(record + 24, payload_len);
   dml_write_u64_le(record + 32, DML_DATUM_PREFIX_SIZE);
   uint8_t *payload = record + DML_DATUM_PREFIX_SIZE;
-  switch (input->kind) { /* LCOV_EXCL_BR_LINE: exhaustive after kind validation; all ten tested. */
+  switch (input->kind) { /* LCOV_EXCL_BR_LINE: exhaustive after kind validation. */
     case DML_DATUM_NULL: break;
     case DML_DATUM_BOOL: payload[0] = input->value.boolean ? 1 : 0; break;
+    case DML_DATUM_ERROR: memcpy(payload, input->value.target.bytes, DML_OBJECT_ID_SIZE); break;
     case DML_DATUM_I64: dml_write_u64_le(payload, (uint64_t)input->value.i64); break;
     case DML_DATUM_F64: {
       uint64_t bits;
@@ -395,11 +403,11 @@ dml_status dml_datum_encode(const dml_datum_input *input, dml_buffer *out,
 dml_status dml_datum_view_id(const dml_datum_view *view, size_t index,
                              dml_object_id *out, dml_error *error) {
   if (view == NULL || out == NULL ||
-      (view->kind != DML_DATUM_LIST && view->kind != DML_DATUM_SET) ||
+      (view->kind != DML_DATUM_LIST && view->kind != DML_DATUM_SET && view->kind != DML_DATUM_ERROR) ||
       index >= view->count) {
     return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid datum id access");
   }
-  memcpy(out->bytes, view->payload + 4 + index * 16, 16);
+  memcpy(out->bytes, view->payload + (view->kind == DML_DATUM_ERROR ? 0 : 4 + index * 16), 16);
   return DML_OK;
 }
 

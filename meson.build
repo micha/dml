@@ -147,6 +147,25 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'quint-native-index-error', python,
+    args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
+           files('spec/native_index_error_histories.qnt', 'spec/native_index_error_rules.qnt'), '--index-error-fixture',
+           '--quint-module', files('spec/native_index_error_fixture.qnt'),
+           '--quint-module', files('spec/native_index_error_histories.qnt'),
+           '--quint-module', files('spec/python_binding_fixture.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'native-index-error-workflow', python,
+    args: ['-B', files('tests/run_native_index_error_workflow.py'), quint.full_path(),
+           files('spec/native_index_error_workflow_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'quint-tag-transport', python,
     args: ['-B', trace_interpreter, quint.full_path(), private_python_core, lmdb_inventory,
            files('spec/tag_transport_histories.qnt', 'spec/tag_transport_rules.qnt'),
@@ -484,6 +503,23 @@ import tempfile
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.argv[1], Path(tmp)], check=True)
 ''', local_tags],
+  )
+
+  native_index_error = executable(
+    'native_index_error', 'tests/native_index_error.c',
+    objects: local_tags_fault_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+  )
+  test(
+    'native-index-error', python,
+    args: ['-c', '''
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run([sys.argv[1], Path(tmp)], check=True)
+''', native_index_error],
   )
 
   typed_tracking = executable(

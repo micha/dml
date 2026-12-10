@@ -86,6 +86,58 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   dml_buffer_free(&receipt); OK(dml_repo_close(&receiver, NULL));
 }
 
+static dml_object_id installed_object(dml_txn *tx, dml_object_input input) {
+  dml_buffer packed = {0}; dml_object_id id;
+  OK(dml_object_encode(&input, &packed, NULL));
+  OK(dml_txn_put_object(tx, input.type, packed.data, packed.len, &id, NULL));
+  dml_buffer_free(&packed); return id;
+}
+static void index_error_consumer(const char *directory) {
+  char source[4096], clone[4096];
+  CHECK(snprintf(source, sizeof(source), "%s/index-error", directory) > 0);
+  CHECK(snprintf(clone, sizeof(clone), "%s/index-error-clone", directory) > 0);
+  dml_repo *repo = NULL; dml_txn *tx = NULL; dml_buffer packed = {0}; dml_object_id plain, err, out;
+  dml_bytes name = {(const uint8_t *)"v0", 2};
+  OK(dml_repo_open(source, &(dml_repo_options){.create = true}, &repo, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  dml_object_id empty = installed_object(tx, (dml_object_input){.type = DML_REC_TREE});
+  dml_object_id base = installed_object(tx, (dml_object_input){.type = DML_REC_COMMIT, .value.commit.tree = empty});
+  OK(dml_txn_index_create(tx, name, &base, NULL));
+  dml_datum_input input = {.kind = DML_DATUM_STRING, .value.bytes = {(const uint8_t *)"error", 5}};
+  OK(dml_datum_encode(&input, &packed, NULL)); OK(dml_txn_put_datum(tx, packed.data, packed.len, &plain, NULL));
+  dml_buffer_free(&packed); input = (dml_datum_input){.kind = DML_DATUM_ERROR, .value.target = plain};
+  OK(dml_datum_encode(&input, &packed, NULL)); CHECK(packed.len == 56);
+  dml_datum_view view; OK(dml_datum_decode(packed.data, packed.len, &view, NULL));
+  CHECK(view.kind == DML_DATUM_ERROR && view.count == 1 && view.payload_len == 16);
+  OK(dml_datum_view_id(&view, 0, &out, NULL)); CHECK(memcmp(out.bytes, plain.bytes, 16) == 0);
+  OK(dml_txn_put_datum(tx, packed.data, packed.len, &err, NULL)); dml_buffer_free(&packed);
+  dml_object_id node = installed_object(tx, (dml_object_input){.type = DML_REC_NODE, .value.node = {DML_NODE_ERROR, err}});
+  dml_object_id dag = installed_object(tx, (dml_object_input){.type = DML_REC_DAG, .value.dag.root = node});
+  dml_tree_entry entry = {name, dag};
+  dml_object_id tree = installed_object(tx, (dml_object_input){.type = DML_REC_TREE, .value.tree = {&entry, 1}});
+  dml_object_id tip = installed_object(tx, (dml_object_input){.type = DML_REC_COMMIT, .value.commit = {tree, {&base, 1}}});
+  OK(dml_txn_index_update(tx, name, &tip, NULL)); OK(dml_txn_index_get(tx, name, &out, NULL));
+  CHECK(memcmp(out.bytes, tip.bytes, 16) == 0); tag_visits visits = {.target = tip};
+  OK(dml_txn_index_list(tx, visit_tag, &visits, NULL)); CHECK(visits.count == 1);
+  dml_repo_stats stats; OK(dml_txn_stats(tx, &stats, NULL));
+  CHECK(stats.index == 1 && stats.heads == 0 && stats.tags == 0 && stats.datums == 2);
+  size_t removed; OK(dml_txn_collect_garbage(tx, &removed, NULL)); CHECK(removed == 0);
+  OK(dml_txn_commit(&tx, NULL)); OK(dml_repo_compact(repo, clone, NULL)); OK(dml_repo_close(&repo, NULL));
+  OK(dml_repo_open_readonly(clone, &repo, NULL)); OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+  OK(dml_txn_index_get(tx, name, &out, NULL)); CHECK(memcmp(out.bytes, tip.bytes, 16) == 0);
+  OK(dml_txn_get_object(tx, DML_REC_NODE, &node, &packed, NULL)); dml_object_view node_view;
+  OK(dml_object_decode(packed.data, packed.len, &node_view, NULL));
+  CHECK(node_view.node_kind == DML_NODE_ERROR && memcmp(node_view.reference.bytes, err.bytes, 16) == 0);
+  dml_buffer_free(&packed); dml_repo_integrity report;
+  OK(dml_txn_check_integrity(tx, &report, NULL, NULL, NULL));
+  CHECK(report.refs == 1 && report.reachable_objects == 8 && report.broken_reachable_edges == 0);
+  dml_txn_abort(&tx); OK(dml_repo_close(&repo, NULL));
+  OK(dml_repo_open(source, NULL, &repo, NULL)); OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  OK(dml_txn_index_delete_expected(tx, name, &tip, NULL));
+  OK(dml_txn_collect_garbage(tx, &removed, NULL)); CHECK(removed == 8);
+  OK(dml_txn_commit(&tx, NULL)); OK(dml_repo_close(&repo, NULL));
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   char source[4096], destination[4096];
@@ -153,5 +205,6 @@ int main(int argc, char **argv) {
   OK(dml_txn_tag_get(txn, tag, &selected, NULL)); CHECK(memcmp(&selected, &commit, sizeof(commit)) == 0);
   OK(dml_txn_tracking_tag_get(txn, remote, tag, &selected, NULL)); CHECK(memcmp(&selected, &commit, sizeof(commit)) == 0);
   dml_txn_abort(&txn); tag_transport(argv[1], repo, &tree, &commit); OK(dml_repo_close(&repo, NULL));
-  puts("installed maintenance and typed tag transport consumer: passed"); return 0;
+  index_error_consumer(argv[1]);
+  puts("installed maintenance, index/error and typed tag transport consumer: passed"); return 0;
 }

@@ -483,6 +483,12 @@ static const char *const object_prefixes[] = {
 };
 static const char head_prefix[] = "refs/heads/";
 static const char tag_prefix[] = "refs/tags/";
+static const char index_prefix[] = "refs/index/";
+/* Values 0/1 preserve the existing head/tag choice for typed tracking refs. */
+typedef enum { LOCAL_HEAD, LOCAL_TAG, LOCAL_INDEX } local_ref_kind;
+static const char *local_ref_prefix(local_ref_kind kind) {
+  return kind == LOCAL_INDEX ? index_prefix : kind == LOCAL_TAG ? tag_prefix : head_prefix;
+}
 static const char tracking_prefix[] = "refs/remotes/";
 static const char remote_prefix[] = "meta/remotes/";
 #define REMOTE_KEY_MAX (sizeof(remote_prefix) - 1 + DML_NAME_MAX_SIZE)
@@ -896,6 +902,9 @@ static size_t *stats_family(dml_repo_stats *stats, dml_bytes key) {
   if (strip_prefix(&suffix, tag_prefix, sizeof(tag_prefix) - 1))
     return dml_name_validate(suffix, NULL) == DML_OK ? &stats->tags : &stats->unknown_malformed;
   suffix = key;
+  if (strip_prefix(&suffix, index_prefix, sizeof(index_prefix) - 1))
+    return dml_name_validate(suffix, NULL) == DML_OK ? &stats->index : &stats->unknown_malformed;
+  suffix = key;
   if (strip_prefix(&suffix, tracking_prefix, sizeof(tracking_prefix) - 1))
     return valid_tracking_suffix(suffix) ? &stats->tracking : &stats->unknown_malformed;
   suffix = key;
@@ -957,6 +966,10 @@ static dml_record_type classify_entry_key(dml_bytes *key, bool *valid_ref_name) 
     return DML_REC_REF;
   }
   if (strip_prefix(key, tag_prefix, sizeof(tag_prefix) - 1)) {
+    *valid_ref_name = dml_name_validate(*key, NULL) == DML_OK;
+    return DML_REC_REF;
+  }
+  if (strip_prefix(key, index_prefix, sizeof(index_prefix) - 1)) {
     *valid_ref_name = dml_name_validate(*key, NULL) == DML_OK;
     return DML_REC_REF;
   }
@@ -1132,6 +1145,11 @@ static dml_status validate_object_references(dml_txn *txn, dml_record_type type,
                            "record_type=datum;detail=composite_ref_not_datum");
     }
     if (status != DML_OK) return status;
+    if (type == DML_REC_NODE && dml_read_u32_le(data + 20) == DML_NODE_ERROR &&
+        dml_read_u32_le((const uint8_t *)ignored.mv_data + 20) != DML_DATUM_ERROR) {
+      return dml_set_error(error, DML_INVALID_KIND, 0,
+                           "record_type=node;detail=error_target_not_error_datum");
+    }
   }
   return DML_OK;
 }
@@ -1279,14 +1297,15 @@ dml_status dml_txn_lookup_node(dml_txn *txn, const dml_object_id *dag,
   return DML_OK;
 }
 
-static dml_status ref_key(const dml_bytes *remote, bool tag, dml_bytes name, char bytes[REF_KEY_MAX],
+static dml_status ref_key(const dml_bytes *remote, local_ref_kind tag, dml_bytes name, char bytes[REF_KEY_MAX],
                           MDB_val *key, dml_error *error) {
   dml_status status = dml_name_validate(name, error);
   if (status != DML_OK) return status;
   size_t offset;
   if (remote == NULL) {
-    offset = tag ? sizeof(tag_prefix) - 1 : sizeof(head_prefix) - 1;
-    memcpy(bytes, tag ? tag_prefix : head_prefix, offset);
+    const char *prefix = local_ref_prefix(tag);
+    offset = strlen(prefix);
+    memcpy(bytes, prefix, offset);
   } else {
     status = dml_name_validate(*remote, error);
     if (status != DML_OK) return status;
@@ -1374,7 +1393,7 @@ dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes 
   return dml_txn_read_typed_ref_id(txn, remote, false, name, out, error);
 }
 
-static dml_status get_ref(dml_txn *txn, const dml_bytes *remote, bool tag, dml_bytes name,
+static dml_status get_ref(dml_txn *txn, const dml_bytes *remote, local_ref_kind tag, dml_bytes name,
                           dml_object_id *out, dml_error *error) {
   dml_object_id target;
   if (txn == NULL || out == NULL) {
@@ -1405,16 +1424,16 @@ dml_status dml_txn_tracking_tag_get(dml_txn *txn, dml_bytes remote, dml_bytes na
   return get_ref(txn, &remote, true, name, out, error);
 }
 
-static dml_status list_refs(dml_txn *txn, bool tracking, bool tag, const dml_bytes *remote_filter,
+static dml_status list_refs(dml_txn *txn, bool tracking, local_ref_kind tag, const dml_bytes *remote_filter,
                               dml_ref_visitor head_visitor, dml_tracking_ref_visitor tracking_visitor,
                               void *context, dml_error *error) {
   if (txn == NULL || (tracking ? tracking_visitor == NULL : head_visitor == NULL)) {
     return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid ref list arguments");
   }
   char prefix[REF_KEY_MAX];
-  size_t prefix_len = tracking ? sizeof(tracking_prefix) - 1
-                              : tag ? sizeof(tag_prefix) - 1 : sizeof(head_prefix) - 1;
-  memcpy(prefix, tracking ? tracking_prefix : tag ? tag_prefix : head_prefix, prefix_len);
+  const char *family = tracking ? tracking_prefix : local_ref_prefix(tag);
+  size_t prefix_len = strlen(family);
+  memcpy(prefix, family, prefix_len);
   if (remote_filter != NULL) {
     dml_status status = dml_name_validate(*remote_filter, error);
     if (status != DML_OK) return status;
@@ -1522,7 +1541,7 @@ dml_status dml_txn_tracking_tag_advance_expected(dml_txn *txn, dml_bytes remote,
   return advance_tracking_expected(txn, remote, true, name, target, expected, error);
 }
 
-static dml_status write_ref(dml_txn *txn, const dml_bytes *remote, bool tag, dml_bytes name,
+static dml_status write_ref(dml_txn *txn, const dml_bytes *remote, local_ref_kind tag, dml_bytes name,
                               const dml_object_id *target, bool create, dml_error *error) {
   if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
     return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
@@ -1580,7 +1599,7 @@ dml_status dml_txn_ref_update(dml_txn *txn, dml_bytes name, const dml_object_id 
   return dml_txn_write_ref(txn, NULL, name, target, false, error);
 }
 
-static dml_status delete_ref_expected(dml_txn *txn, const dml_bytes *remote, bool tag, dml_bytes name,
+static dml_status delete_ref_expected(dml_txn *txn, const dml_bytes *remote, local_ref_kind tag, dml_bytes name,
                                         const dml_object_id *expected, dml_error *error) {
   if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned) {
     return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
@@ -1603,6 +1622,29 @@ static dml_status delete_ref_expected(dml_txn *txn, const dml_bytes *remote, boo
   }
   if (status != DML_OK) txn->poisoned = 1;
   return status;
+}
+
+dml_status dml_txn_index_create(dml_txn *txn, dml_bytes name, const dml_object_id *target,
+                                 dml_error *error) {
+  return write_ref(txn, NULL, LOCAL_INDEX, name, target, true, error);
+}
+
+dml_status dml_txn_index_update(dml_txn *txn, dml_bytes name, const dml_object_id *target,
+                                 dml_error *error) {
+  return write_ref(txn, NULL, LOCAL_INDEX, name, target, false, error);
+}
+
+dml_status dml_txn_index_get(dml_txn *txn, dml_bytes name, dml_object_id *out, dml_error *error) {
+  return get_ref(txn, NULL, LOCAL_INDEX, name, out, error);
+}
+
+dml_status dml_txn_index_list(dml_txn *txn, dml_ref_visitor visitor, void *context, dml_error *error) {
+  return list_refs(txn, false, LOCAL_INDEX, NULL, visitor, NULL, context, error);
+}
+
+dml_status dml_txn_index_delete_expected(dml_txn *txn, dml_bytes name,
+                                          const dml_object_id *expected, dml_error *error) {
+  return delete_ref_expected(txn, NULL, LOCAL_INDEX, name, expected, error);
 }
 
 dml_status dml_txn_ref_delete_expected(dml_txn *txn, dml_bytes name, const dml_object_id *expected,
