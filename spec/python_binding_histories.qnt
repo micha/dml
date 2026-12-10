@@ -76,7 +76,7 @@ module python_binding_histories {
       check("datum_members", List("py:short_packed:map"), nativeError("invalid_header", "record_type=unknown;detail=total_len")),
       check("datum_members", List("py:mutable_packed:map"), typeError),
       check("datum_encode", List("null", "none", "null"), bytesResult),
-      check("datum_members", List("null"), pythonError("ValueError", "datum members require a LIST, SET or MAP"))))
+      check("datum_members", List("null"), pythonError("ValueError", "datum members require a LIST, SET, MAP or ERROR"))))
 
   pure val badListShapes = List(List("iter:0"), List("set:1", lowBytes), List(lowBytes), List("tuple:1", mutableId))
     .mapList(operands => listEncode(operands, "bad", typeError)).append(
@@ -556,7 +556,28 @@ module python_binding_histories {
       check(op, List("source", simpleStream, "scratch", "origin", "main", "root", "filesystem", "A", "bad"), nativeError("invalid_argument", "")), release("repo", "source")))
   }
 
-  pure val cases = List(repository, workingWriter, canonicalMap, badMapShapes, nullUri,
+  pure val errorBoundary = List(
+    typedEncode("error", List(lowBytes), "error", bytesResult), decode("error", 11, low),
+    members("error", List("tuple:1", "bytes"), 1, List(Exact(low))),
+    typedEncode("error", List(mutableId), "bad", typeError),
+    typedEncode("error", List("str:616263"), "bad", typeError),
+    typedEncode("error", List("bytes:00"), "bad", idLength),
+    typedEncode("error", List(longId), "bad", idLength),
+    check("object_encode", List("node", "error", low, "node"), bytesResult),
+    check("object_decode", List("node", "view"), { ...handle, shape: List("tuple:3", "PyCapsule", "bytes", "int"), value: Exact(low) }),
+    check("object_view_info", List("view"), { ...ok, shape: List("tuple:2", "int", "int"), value: Exact("3"), count: 3 }))
+  pure val indexBoundary = writer("source").concat(putObject("tree", List(), "tree"))
+    .concat(putObject("commit", List("tree"), "root")).concat(List(
+      check("txn_index_create", List("txn", "same", "py:short_id:root"), idLength),
+      check("txn_index_create", List("txn", "py:str:73616d65", "root"), typeError),
+      check("txn_index_create", List("txn", "same", "root"), ok),
+      check("txn_index_update", List("txn", "same", "root"), ok),
+      check("txn_index_get", List("txn", "same", "got"), { ...bytesResult, value: Saved("root") }),
+      check("txn_index_list", List("txn"), { ...ok, shape: List("list:1", "tuple:2", "bytes", "bytes"), count: 1, items: List(Exact("73616d65"), Saved("root")) }),
+      check("retain_result", List("index-list"), ok),
+      check("txn_index_delete_expected", List("txn", "same", "root"), ok), commit, close("source"),
+      check("retained_refs", List("index-list"), { ...ok, shape: List("list:1", "tuple:2", "bytes", "bytes"), count: 1, items: List(Exact("73616d65"), Saved("root")) })))
+  pure val cases = List(errorBoundary, indexBoundary, repository, workingWriter, canonicalMap, badMapShapes, nullUri,
     listAndMapMembers, badListShapes, poisonedMap, nestedTransfer, bundleBoundary, applyBoundary,
     consumption, viewOwnership, viewSubclass, repositoryOwnership, ownerDrop, workerDrop,
     remainingKinds, uriNormalization, inspection, bindingViews, remoteBoundary, remotePoison, receiptBoundary, tagBoundary,

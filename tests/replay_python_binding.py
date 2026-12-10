@@ -184,7 +184,7 @@ class BindingHistory(CoreHistory):
             if not re.fullmatch(r"[\x20-\x21\x23-\x5b\x5d-\x7e]*", detail):
                 detail = "hex:" + detail.encode("utf-8").hex()
             return status, detail, NO_RESULT, facts
-        if op in ("txn_ref_list", "txn_tag_list", "txn_tracking_ref_list", "txn_tracking_tag_list", "txn_check_integrity", "txn_remote_get", "txn_remote_list", "txn_push_receipt_list"):
+        if op in ("txn_ref_list", "txn_tag_list", "txn_index_list", "txn_tracking_ref_list", "txn_tracking_tag_list", "txn_check_integrity", "txn_remote_get", "txn_remote_list", "txn_push_receipt_list"):
             self.last_result = result
         facts["resultTypes"] = result_types(result)
         return "ok", "", result, facts

@@ -8,7 +8,7 @@ module maintenance_rules {
     actual.op == expected.op, actual.args == expected.args, actual.status == expected.status,
     actual.value == expected.value, actual.count == expected.count,
     actual.changes == expected.changes, actual.otherChanges == List(),
-    if (expected.stats) actual.items.length() == 23 and actual.items.slice(12, 23) == expected.items
+    if (expected.stats) actual.items.length() == 25 and actual.items.slice(12, 25) == expected.items
       else actual.items == expected.items,
   }
   pure def historyVerdicts(row: Observation): List[str] = {

@@ -92,7 +92,7 @@ dml_status dml_validate_object(const uint8_t *data, size_t len, uint16_t type,
   if (type == DML_REC_NODE) {
     if (len != 40) return invalid(error, DML_INVALID_BOUNDS, "record_type=node;detail=size");
     uint32_t kind = dml_read_u32_le(data + 20);
-    if (kind != DML_NODE_LITERAL && kind != DML_NODE_SUBDAG) {
+    if (kind != DML_NODE_LITERAL && kind != DML_NODE_SUBDAG && kind != DML_NODE_ERROR) {
       return invalid(error, DML_INVALID_KIND, "record_type=node;detail=unsupported_kind");
     }
     return DML_OK;
@@ -141,7 +141,11 @@ void dml_object_refs_init(dml_object_refs *refs, const uint8_t *data, dml_record
   switch (type) {
     case DML_REC_DATUM: {
       uint32_t kind = dml_read_u32_le(data + 20);
-      if (kind >= DML_DATUM_LIST) {
+      if (kind == DML_DATUM_ERROR) {
+        refs->type = DML_REC_DATUM;
+        refs->remaining = 1;
+        refs->next = data + DML_DATUM_PREFIX_SIZE;
+      } else if (kind >= DML_DATUM_LIST) {
         refs->type = DML_REC_DATUM;
         refs->remaining = (size_t)dml_read_u32_le(data + DML_DATUM_PREFIX_SIZE) *
                           (kind == DML_DATUM_MAP ? 2 : 1);
@@ -150,7 +154,7 @@ void dml_object_refs_init(dml_object_refs *refs, const uint8_t *data, dml_record
       break;
     }
     case DML_REC_NODE:
-      refs->type = dml_read_u32_le(data + 20) == DML_NODE_LITERAL ? DML_REC_DATUM : DML_REC_DAG;
+      refs->type = dml_read_u32_le(data + 20) == DML_NODE_SUBDAG ? DML_REC_DAG : DML_REC_DATUM;
       refs->next = data + 24;
       refs->remaining = 1;
       break;
@@ -251,7 +255,8 @@ dml_status dml_object_encode(const dml_object_input *input, dml_buffer *out,
   dml_tree_entry *sorted = NULL;
   switch (input->type) {
     case DML_REC_NODE:
-      if (input->value.node.kind != DML_NODE_LITERAL && input->value.node.kind != DML_NODE_SUBDAG) {
+      if (input->value.node.kind != DML_NODE_LITERAL && input->value.node.kind != DML_NODE_SUBDAG &&
+          input->value.node.kind != DML_NODE_ERROR) {
         return invalid(error, DML_INVALID_KIND, "record_type=node;detail=unsupported_kind");
       }
       len = 40;

@@ -197,6 +197,53 @@ quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safet
 quint verify /path/to/spec/local_tags_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 ```
 
+### Pre-Spike 3 M2 native index refs and errors
+
+`quint-native-index-error` replays [one-C-API-call histories](../spec/native_index_error_histories.qnt)
+against the public binding. [Independent rules](../spec/native_index_error_rules.qnt)
+check unary ERROR data, ERROR nodes, rejected target kinds, all five index-ref
+operations, namespace isolation, poisoned-batch rollback, index-only retention,
+aborted release, retargeting and committed GC release. Native-free golden DMLL
+fixtures cover complete error-closure import and bounded frame export, plus a
+correctly hashed ERROR node targeting a non-ERROR datum that must reject.
+A test-only raw-LMDB seed installs that damaged graph before a separate history;
+each subsequent replay step makes one C API call for get/check/GC/compact/apply
+rejection and verifies retained refs and rollback. The public binding replay adds copied ERROR members, strict 16-byte operands,
+index CRUD/list results and retained-list lifetime. Packaging repeats both replays.
+
+The separate [CLI/stream observer](run_native_index_error_workflow.py) is checked
+by [workflow rules](../spec/native_index_error_workflow_rules.qnt): real CLI error
+inspection, 25 statistics fields including `index`, dependency-first Python
+stream assembly/native round trip, and remote inventories excluding local index
+names. Packaging repeats this workflow against the isolated installed wheel.
+[Native boundaries/faults](native_index_error.c) cover invalid reachable/detached
+error targets on read/check/GC/compact/apply/import, malformed and dangling index
+refs, injected write/cursor errors, actual map exhaustion, full parent/error
+closure retention, compact copies and guarded release. Fault state lives only in
+a test copy, not the installed archive. The installed C consumer exercises both
+error kinds and all five index operations using installed headers/archive only.
+
+Before runtime edits, the [finite design](../spec/native_index_error_design.qnt)
+passed Quint 0.33.1/TLC/Java 21: **5,889 generated, 177 distinct states, depth 2,
+empty queue**. It explores all 81 combinations of four namespace tips, two fixed
+commit closures, serialized create/update/expected-delete with commit/abort/fault,
+GC, inventory/named-remote isolation, and two error edge kinds against four target
+classes at seven boundaries. All eight `bad*` controls produced invariant
+counterexamples. These finite checks exclude crashes, byte encodings, arbitrary
+concurrency, ABA and liveness; replay and native checks are implementation evidence,
+not an exhaustive proof. M3 porcelain error values/nodes and M4 builders/index
+mappings are not implemented by this milestone. Reproduce with Java 21 available:
+
+```sh
+nix develop .#quint -c quint verify spec/native_index_error_design.qnt --backend=tlc --invariant=safety
+# Each control must report an invariant violation, not a tool/setup error:
+for control in badIgnoredIndexRoot badRetainedDeletedIndex badNamespaceAlias \
+  badLostExpectedGuard badPartialPublish badIndexInventory badIndexRemoteGuard badErrorTargetKind; do
+  nix develop .#quint -c quint verify spec/native_index_error_design.qnt \
+    --backend=tlc --invariant=safety --step="$control"
+done
+```
+
 ### Spike 2 M2 typed tracking
 
 `test_porcelain_tracking` checks offline separate head/tag tracking mappings,
@@ -371,8 +418,9 @@ check committed versus aborted detached rows, transaction-local counts, active
 transaction rejection, exact cloned inventories and read-only handle behavior.
 The [native maintenance check](repo_maintenance.c) covers engine/fault boundaries.
 The separate [installed C consumer](installed_maintenance.c) uses only public
-installed headers and the archive, including local tags, typed tracking
-advancement/get/list, aggregate root accounting, schema 2, validated-copy/read-only
+installed headers and the archive, including local tags, typed tracking,
+index create/update/get/list/expected-delete, ERROR datum/ERROR node round trips,
+aggregate root accounting, schema 2, validated-copy/read-only
 retention and successful guarded release.
 After [installing the C library](../README.md#install-and-link-the-c-library),
 a Unix compiler driver accepting `-pthread` can run it as follows:

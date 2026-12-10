@@ -45,7 +45,7 @@ typedef struct {
   size_t max_readers, num_readers;
   size_t schema, datums, nodes, dags, trees, commits;
   size_t heads, tracking, named_remotes, push_receipts, unknown_malformed;
-  size_t tags;
+  size_t tags, index;
 } dml_repo_stats;
 
 typedef void (*dml_unreachable_visitor)(void *context, dml_record_type type,
@@ -180,6 +180,22 @@ dml_status dml_txn_tag_list(dml_txn *txn, dml_ref_visitor visitor, void *context
                              dml_error *error);
 dml_status dml_txn_tag_delete_expected(dml_txn *txn, dml_bytes name,
                                         const dml_object_id *expected, dml_error *error);
+/* Local staging refs use refs/index/<name>, independently of heads/tags/tracking.
+ * Names, commit targets, list callbacks and write-poisoning/output rules match
+ * head operations. Create never overwrites; update requires an existing row.
+ * Expected-delete compares raw IDs, permitting release of a dangling ref.
+ * Index refs retain complete commit/parent/object closures for integrity and GC,
+ * but are excluded from remote inventories and named-remote tracking guards. */
+dml_status dml_txn_index_create(dml_txn *txn, dml_bytes name, const dml_object_id *target,
+                                 dml_error *error);
+dml_status dml_txn_index_update(dml_txn *txn, dml_bytes name, const dml_object_id *target,
+                                 dml_error *error);
+dml_status dml_txn_index_get(dml_txn *txn, dml_bytes name, dml_object_id *out,
+                              dml_error *error);
+dml_status dml_txn_index_list(dml_txn *txn, dml_ref_visitor visitor, void *context,
+                               dml_error *error);
+dml_status dml_txn_index_delete_expected(dml_txn *txn, dml_bytes name,
+                                          const dml_object_id *expected, dml_error *error);
 /* Repository-local metadata, never object references or transfer payloads.
  * Names and backends use dml_name_validate(); targets are nonempty, NUL-free
  * UTF-8 of at most DML_REMOTE_TARGET_MAX_SIZE bytes, preserved without normalization.

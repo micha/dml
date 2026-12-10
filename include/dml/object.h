@@ -5,6 +5,7 @@
 
 #define DML_NODE_LITERAL 1
 #define DML_NODE_SUBDAG 2
+#define DML_NODE_ERROR 3
 #define DML_NAME_MAX_SIZE 128
 
 typedef struct {

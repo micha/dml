@@ -579,9 +579,12 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
 | `txn_collect_garbage(txn)` | Number of objects removed by [collection](repository.md#explicit-garbage-collection) in the caller's write transaction. The caller still needs to commit. |
-| `txn_stats(txn)` | Owned `dict[str, int]` containing exactly the 24 [repository statistics fields](repository.md#repository-statistics). Accepts a live read or write transaction, including uncommitted writes; does not end, mutate, or poison it. Key counts do not validate values or graph integrity. |
+| `txn_stats(txn)` | Owned `dict[str, int]` containing exactly the 25 [repository statistics fields](repository.md#repository-statistics). Accepts a live read or write transaction, including uncommitted writes; does not end, mutate, or poison it. Key counts do not validate values or graph integrity. |
 | `txn_check_integrity(txn[, include_unreachable])` | [Integrity findings](#integrity-results) in a live read transaction; omitted `include_unreachable` defaults to `False` and otherwise MUST be a `bool`. |
 | `txn_ref_create(txn, name, target)`, `txn_ref_update(txn, name, target)`, `txn_ref_delete_expected(txn, name, expected)` | Mutate a ref under the [C ref contract](repository.md#refs). |
+| `txn_index_create(txn, name, target)`, `txn_index_update(txn, name, target)`, `txn_index_delete_expected(txn, name, expected)` | Local staging refs under the [index-ref contract](repository.md#index-refs), independent of heads/tags/tracking; no porcelain index mapping is exposed. |
+| `txn_index_get(txn, name)` | Validated local index commit ID. |
+| `txn_index_list(txn)` | Owned list of `(name, target_id)` tuples for local index refs only, in key order. |
 | `txn_tag_create(txn, name, target)`, `txn_tag_delete_expected(txn, name, expected)` | Create-only local tag or guarded raw-ID deletion under the [local tag contract](repository.md#local-tags). |
 | `txn_tag_get(txn, name)` | Local tag commit ID, with target validation. |
 | `txn_tag_list(txn)` | Owned list of `(name, target_id)` tuples for local tags only, in repository key order. |
@@ -603,10 +606,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
-| `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), or `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples). |
+| `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
 | `uri_canonicalize(value)` | Canonical absolute URI `bytes` from URI input `bytes`; no repository required. |
 | `datum_decode(packed)` | `(payload_bytes, kind)`; payload is canonical [packed bytes](records.md#packed-representation), not a converted Python value. |
-| `datum_members(packed)` | Tuple of copied member IDs in LIST order or native SET ID order, or `(key_id, value_id)` pairs in native MAP key order. Other datum kinds raise `ValueError`; malformed packed bytes raise `core.Error`. |
+| `datum_members(packed)` | Tuple of copied member IDs in LIST order or native SET ID order, `(key_id, value_id)` pairs in native MAP key order, or `(target_id,)` for ERROR. Other datum kinds raise `ValueError`; malformed packed bytes raise `core.Error`. |
 | `object_encode(type, ...)` | Packed object; see operand shapes below. |
 | `object_decode(packed)` | `(view, reference_id, count)`; reference and count follow [`dml_object_view`](../../include/dml/object.h). |
 | `object_view_entry(view, index)` | `(dag_id, name)` for a tree; index is zero-based. |
@@ -652,7 +655,9 @@ Never reuse operation IDs. See the owning
 BOOL accepts only `True` or `False`, not integers or general truthy objects.
 F64 accepts Python floats, not integer or general numeric coercions; native
 canonicalization maps negative zero to positive zero and all NaNs to one encoding.
-LIST/SET members and both MAP IDs in each pair MUST be 16-byte `bytes`. The
+LIST/SET members, both MAP IDs in each pair and the ERROR target MUST be
+16-byte `bytes`. `DATUM_ERROR = 11` is a native unary composite; decoding returns
+`(target_id, DATUM_ERROR)`, not a porcelain error object. The
 [C encoder](records.md#datum-model) preserves LIST order, sorts SET IDs and MAP keys,
 and rejects duplicate SET members or MAP key IDs. `datum_encode`, `datum_decode`, and `datum_members`
 need no repository; `txn_put_datum` checks that each member ID resolves to a
@@ -661,7 +666,9 @@ datum. For URI canonical-form rules, see [records](records.md#text-numbers-and-u
 `object_encode` accepts these operands after the record type:
 
 - `REC_NODE`: `target` for a literal, or `kind, target` for explicit
-  `NODE_LITERAL` or `NODE_SUBDAG`.
+  `NODE_LITERAL`, `NODE_SUBDAG` or `NODE_ERROR` (`3`). ERROR nodes require an
+  ERROR datum target on repository reads/writes and complete closure validation;
+  the standalone codec does not resolve the target ID.
 - `REC_DAG`: `root`, followed by zero or more `name, node_id` pairs.
 - `REC_TREE`: zero or more `name, dag_id` pairs.
 - `REC_COMMIT`: `tree`, followed by zero or more parent commit IDs.

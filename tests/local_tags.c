@@ -241,7 +241,7 @@ int main(int argc, char **argv) {
   OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL)); dml_repo_stats stats; dml_object_id out;
   OK(dml_txn_stats(tx, &stats, NULL)); CHECK(stats.tags == 1 && stats.heads == 0 && stats.commits == 2 && !stats.unknown_malformed);
   CHECK(stats.entries == stats.schema + stats.datums + stats.nodes + stats.dags + stats.trees +
-    stats.commits + stats.heads + stats.tags + stats.tracking + stats.named_remotes + stats.push_receipts + stats.unknown_malformed);
+    stats.commits + stats.heads + stats.tags + stats.index + stats.tracking + stats.named_remotes + stats.push_receipts + stats.unknown_malformed);
   visits v = {.names = {"v1"}, .target = child}; OK(dml_txn_tag_list(tx, visit, &v, NULL)); CHECK(v.count == 1);
   OK(dml_txn_export_record_file(tx, DML_REC_COMMIT, &child, frame, NULL));
   CHECK(dml_repo_compact(repo, clone, NULL) == DML_INVALID_STATE); dml_txn_abort(&tx);

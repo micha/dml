@@ -53,6 +53,14 @@ static dml_status push(dml_txn *txn, closure *c, dml_record_type type,
   dml_bytes record;
   dml_status status = dml_txn_borrow_object(txn, type, id, SIZE_MAX, &record, error);
   if (status != DML_OK) return status;
+  if (type == DML_REC_NODE && dml_read_u32_le(record.data + 20) == DML_NODE_ERROR) {
+    dml_object_id target; memcpy(target.bytes, record.data + 24, DML_OBJECT_ID_SIZE);
+    dml_bytes datum;
+    status = dml_txn_borrow_object(txn, DML_REC_DATUM, &target, SIZE_MAX, &datum, error);
+    if (status != DML_OK) return status;
+    if (dml_read_u32_le(datum.data + 20) != DML_DATUM_ERROR)
+      return fail(error, DML_INVALID_KIND, "error node target is not an error datum");
+  }
   if (c->count == c->capacity) {
     entry *grown = grow(c->entries, &c->capacity, sizeof(*grown));
     if (grown == NULL) return fail(error, DML_OUT_OF_MEMORY, "growing closure entries");

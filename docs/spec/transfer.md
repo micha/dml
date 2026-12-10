@@ -206,7 +206,10 @@ wire limits. Scratch is removed on return; process death may leave it behind.
 The caller owns external temporary-state cleanup.
 
 Validation MUST check all framing, packed encodings, typed IDs, dependency order,
-uniqueness, exact root closure and EOF before receiving. Validated record bytes
+uniqueness, exact root closure and EOF before receiving. ERROR datums contribute
+one datum dependency; error nodes contribute one datum dependency whose kind MUST
+be ERROR. A well-formed, content-addressed error node targeting another datum kind
+returns `invalid_kind`, including during guarded local tracking apply. Validated record bytes
 are copied into a private temporary spool, so subsequent input mutation cannot
 change inserted bytes. One receiving write transaction applies the relevant
 staging/head/tracking guard, checks required old history before insertion, then
@@ -240,6 +243,9 @@ Successful close is not fsync durability or transfer completion. The application
 owns dependency traversal, strong-hash/size verification, durable staging and
 complete-stream assembly. Native storage has no inventory/progress table, thin
 importer or additional GC root. Tracking receive uses complete DMLL without receipts.
+Local `refs/index/*` names are excluded from sync inventories and transfer
+publication. Their explicitly selected commit/object closures use ordinary DMLL
+records, without transporting index names or creating receiver index refs.
 DMLP version 1 selects heads and version 4 selects absent-only tags. Unsupported
 versions, including 0, 2 and 3, are malformed metadata, not migrated
 acknowledgments. Lookup/import and collection reject them, while integrity checks

@@ -29,6 +29,7 @@ A repository is an LMDB environment using its main database, with:
   `objects/commits/<id>`: the corresponding immutable records.
 - `refs/heads/<name>`: mutable raw 16-byte commit target IDs for local heads.
 - `refs/tags/<name>`: create-only raw 16-byte commit target IDs for [local tags](#local-tags).
+- `refs/index/<name>`: mutable raw 16-byte commit target IDs for [local staging](#index-refs).
 - `refs/remotes/<remote>/heads/<name>` and
   `refs/remotes/<remote>/tags/<name>`: guarded mutable raw 16-byte commit target
   IDs for the two kinds of [tracking refs](#tracking-refs).
@@ -86,7 +87,7 @@ The fields have two deliberately separate observation scopes:
 | --- | --- |
 | `page_size`, `depth`, `branch_pages`, `leaf_pages`, `overflow_pages`, `entries` | Main-database page/tree statistics in the caller's transaction snapshot. Page counts exclude LMDB's free-list database and metadata pages. |
 | `snapshot_txn_id` | Caller transaction's LMDB ID. A writer's proposed ID is not evidence of a committed transaction and may be reused after abort. |
-| `schema`, `datums`, `nodes`, `dags`, `trees`, `commits`, `heads`, `tags`, `tracking`, `named_remotes`, `push_receipts`, `unknown_malformed` | Counts of the key shapes below, in that same transaction. They sum to `entries`. |
+| `schema`, `datums`, `nodes`, `dags`, `trees`, `commits`, `heads`, `tags`, `index`, `tracking`, `named_remotes`, `push_receipts`, `unknown_malformed` | Counts of the key shapes below, in that same transaction. They sum to `entries`. |
 | `map_size` | Live environment's configured mapping capacity in bytes, not file length or allocated filesystem blocks. |
 | `last_page_number`, `last_txn_id` | Live environment's latest committed page high-water and transaction ID, observed separately from the caller's snapshot. |
 | `max_readers`, `num_readers` | Environment reader-slot limit and LMDB reader-slot high-water count; `num_readers` is **not** the current number of active transactions. |
@@ -100,7 +101,7 @@ No OS-specific allocation or sparse-file estimate is reported.
 
 Family classification checks **keys only**: the exact `meta/schema` key;
 canonical object prefixes plus exactly 32 lowercase hexadecimal ID bytes;
-valid head, tag, tracking, named-remote and push-receipt names in their respective
+valid head, tag, index, tracking, named-remote and push-receipt names in their respective
 namespaces. Every other key belongs to `unknown_malformed`. A correctly shaped
 key with a corrupt value still counts in its family. Missing schema gives a zero
 schema-key count if the handle was opened before the damage. These observations
@@ -305,6 +306,8 @@ survive collection, do not retain history, and MUST NOT appear in DMLL streams
 or native sync streams. A malformed key or value increments integrity
 `invalid_entries` and blocks collection. The namespace guards cover both tracking
 kinds and every malformed or old-layout row beneath the exact remote prefix.
+Local `refs/index/<name>` rows never participate in these orphan-tracking guards,
+even when an index name equals the remote name.
 
 The existing low-level tracking import/apply operations still accept explicit
 remote labels without a definition. Defining a remote does not authenticate an
@@ -348,6 +351,7 @@ key/content IDs. Direct relationships are:
 | --- | --- |
 | Composite datum | Datum elements, keys and values |
 | Literal node | Datum |
+| Error node | ERROR datum |
 | Sub-DAG-reference node | DAG |
 | DAG | Root node and each binding node |
 | Tree | Entry DAGs |
@@ -357,7 +361,8 @@ Missing new-object references return `not_found`; the existing composite-datum
 API reports `invalid_kind` for missing children. An ID belonging to another type
 normally does not exist in the expected typed keyspace and returns the same
 missing-reference error. A record of the wrong type found under an expected key
-returns `invalid_kind`.
+returns `invalid_kind`. A `DML_NODE_ERROR` target that is a valid datum of any
+kind other than `DML_DATUM_ERROR` also returns `invalid_kind` on both put and get.
 
 These are **direct**, not transitive checks: referenced records' encoding and ID
 are checked, but their own references are not recursively resolved. Construction
@@ -462,6 +467,23 @@ history/object closure as heads. They are not additional immutable object record
 or transfer payloads. [Commit transfer](transfer.md#repository-behavior) can select
 the observed commit ID without transporting or publishing its tag name.
 
+### Index refs
+
+`dml_txn_index_create/update/get/list/delete_expected()` select only
+`refs/index/<name>`. Each takes one name using the shared ASCII name profile;
+equal head, tag, tracking and index names are independent. Create, update, get,
+expected-delete, output preservation and write poisoning follow the
+[head-ref contract](#refs); list follows [ref enumeration](#ref-enumeration).
+Expected-delete compares the raw ID, so a correctly sized dangling index ref can
+be released without loading its target.
+
+Index refs retain complete commit/parent/object closures, participate in integrity
+checks, GC, statistics (`index`) and validated compact copies. They are local
+staging/observation pointers, not remote refs: sync inventories, push and fetch
+MUST NOT enumerate or publish them. Transfer may select an explicit commit ID,
+but does not carry its index name. These native APIs do not define a builder
+lifecycle or expose Python porcelain `repo.refs.index`.
+
 ### Tracking refs
 
 A tracking ref records a local observation for `(remote, kind, name)`, where kind
@@ -504,7 +526,8 @@ Malformed or untyped old-layout rows are damage, not another tracking kind. Type
 operations fail closed on malformed selected tracking namespaces. Both kinds
 retain complete history/object closures and participate in integrity, GC,
 statistics and validated compaction. `tracking` remains the aggregate statistics
-count for both kinds; the statistics struct and its 24 Python keys are unchanged.
+count for both kinds; local index refs have their own `index` count among the
+25 Python statistics keys.
 The existing [guarded tracking receive](transfer.md#guarded-tracking-receive)
 and [local apply](transfer.md#guarded-local-apply) remain head-only; the latter can
 advance a local head without changing tracking. Explicit tracking-tag receive
@@ -513,7 +536,8 @@ no tag apply operation.
 
 ### Ref enumeration
 
-`dml_txn_ref_list()` visits local heads; `dml_txn_tag_list()` visits local tags.
+`dml_txn_ref_list()` visits local heads; `dml_txn_tag_list()` visits local tags;
+`dml_txn_index_list()` visits local index refs.
 `dml_txn_tracking_ref_list()` visits only tracking heads and
 `dml_txn_tracking_tag_list()` only tracking tags, across all remotes or one
 non-null, valid remote-name filter. The filter selects the exact namespace:
@@ -539,7 +563,7 @@ including visitor or filter failures, MUST NOT poison a write transaction.
 
 ### Retention roots
 
-Every ref is a retention root, including local heads, local tags, staging refs,
+Every ref is a retention root, including local heads, local tags, index refs, staging refs,
 provenance pins, and tracking refs. Each retains its target commit and the full transitive
 closure of its stored object references, including all parents. An object still
 reachable through another ref remains retained after release. An imported commit
@@ -566,7 +590,8 @@ then checks the remaining locally valid objects. The report distinguishes:
 - `reachable_objects`: locally valid objects reached from refs, counted once
   even when several refs share them.
 - `broken_reachable_edges` and `broken_unreachable_edges`: references to absent
-  or invalid targets and traversal back edges that detect cycles, grouped by
+  or invalid targets, error-node targets that are not ERROR datums, and traversal
+  back edges that detect cycles, grouped by
   whether the source object was reached from a ref. These do not count indirect
   ancestors of a broken edge.
 - `intact_unreachable_objects` and `broken_unreachable_objects`: locally valid

@@ -178,7 +178,9 @@ static void malformed_counts(const char *root) {
   OK(dml_repo_open_readonly(path, &repo, NULL)); OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
   OK(dml_txn_stats(txn, &stats, NULL));
   CHECK(stats.entries == 9 && stats.schema == 1 && stats.datums == 1 && stats.commits == 1);
-  CHECK(stats.tracking == 1 && stats.named_remotes == 1 && stats.push_receipts == 1 && stats.unknown_malformed == 3);
+  CHECK(stats.tracking == 1 && stats.index == 0 && stats.named_remotes == 1 && stats.push_receipts == 1 && stats.unknown_malformed == 3);
+  CHECK(stats.entries == stats.schema + stats.datums + stats.nodes + stats.dags + stats.trees + stats.commits +
+        stats.heads + stats.tags + stats.index + stats.tracking + stats.named_remotes + stats.push_receipts + stats.unknown_malformed);
   dml_txn_abort(&txn); join(destination, sizeof(destination), root, "damaged-clone");
   CHECK(dml_repo_compact(repo, destination, NULL) == DML_INTEGRITY_ERROR); check_no_data(destination);
   OK(dml_repo_close(&repo, NULL));

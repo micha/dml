@@ -16,8 +16,8 @@ from fixture_streams import retention_streams
 
 RECORD_TYPES = {"datum": 2, "node": 3, "dag": 4, "tree": 5, "commit": 6}
 DATUM_KINDS = {"null": 1, "bool": 2, "i64": 3, "f64": 4, "bytes": 5,
-               "string": 6, "uri": 7, "list": 8, "set": 9, "map": 10}
-NODE_KINDS = {"literal": 1, "subdag": 2}
+               "string": 6, "uri": 7, "list": 8, "set": 9, "map": 10, "error": 11}
+NODE_KINDS = {"literal": 1, "subdag": 2, "error": 3}
 TXN_MODES = {"read": 1, "write": 2}
 FRAME = struct.Struct("<HHI16s")
 NO_RESULT = object()
@@ -57,6 +57,11 @@ OPERATIONS = {
     "txn_ref_update": Operation(("txn", "name", "id")),
     "txn_ref_delete_expected": Operation(("txn", "name", "id")),
     "txn_ref_get": Operation(("txn", "name"), "id"),
+    "txn_index_create": Operation(("txn", "name", "id")),
+    "txn_index_update": Operation(("txn", "name", "id")),
+    "txn_index_delete_expected": Operation(("txn", "name", "id")),
+    "txn_index_get": Operation(("txn", "name"), "id"),
+    "txn_index_list": Operation(("txn",), "refs"),
     "txn_tag_create": Operation(("txn", "name", "id")),
     "txn_tag_delete_expected": Operation(("txn", "name", "id")),
     "txn_tag_get": Operation(("txn", "name"), "id"),
@@ -123,7 +128,7 @@ def operation_for(op, args):
         if args[0] in ("list", "set"):
             return Operation(("datum_kind",) + ("id",) * (len(args) - 2), "packed")
         scalar = {"null": "null", "bool": "bool", "i64": "int", "f64": "float",
-                  "bytes": "text", "string": "text", "uri": "text"}
+                  "bytes": "text", "string": "text", "uri": "text", "error": "id"}
         return Operation(("datum_kind", scalar[args[0]]), "packed")
     return OPERATIONS[op]
 
@@ -245,7 +250,7 @@ class CoreHistory:
             fields = ("map_size", "page_size", "depth", "branch_pages", "leaf_pages", "overflow_pages",
                       "entries", "snapshot_txn_id", "last_page_number", "last_txn_id", "max_readers",
                       "num_readers", "schema", "datums", "nodes", "dags", "trees", "commits", "heads",
-                      "tracking", "named_remotes", "push_receipts", "unknown_malformed")
+                      "tags", "index", "tracking", "named_remotes", "push_receipts", "unknown_malformed")
             items = [str(result[field]) for field in fields]
         elif output == "integrity":
             report, unreachable = result if isinstance(result, tuple) else (result, [])
