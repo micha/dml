@@ -190,6 +190,9 @@ class PorcelainTrackingTests(unittest.TestCase):
         self.advance("tags", "same", tip)
         origin = self.repo.refs.remotes["origin"]
         snapshot = origin.tags["same"]
+        # WIP snapshots are intentionally collectible after terminal publication.
+        with self.repo._transaction(write=True) as tx:
+            core.txn_collect_garbage(tx)
         del self.repo.refs.heads["main"]
         with self.repo._transaction(write=True) as tx:
             self.assertEqual(core.txn_collect_garbage(tx), 0)

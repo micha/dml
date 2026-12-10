@@ -40,10 +40,11 @@ and insufficient history coverage fail the suite.
 
 `test_porcelain`, `test_porcelain_nodes`, `test_porcelain_authoring`,
 `test_porcelain_datums`, `test_porcelain_collections`, `test_porcelain_merge`
-`test_porcelain_tags`, `test_porcelain_tracking` and `test_porcelain_remotes` run stdlib unittest suites through Meson against the
+`test_porcelain_tags`, `test_porcelain_tracking`, `test_porcelain_remotes` and
+`test_porcelain_sync` run stdlib unittest suites through Meson against the
 public native module. Spike 1 suites cover M1 repository/ref foundations and read-only native-authored snapshots, M2 literal authoring,
-short atomic publication, stale-head guards, abort/reuse lifetimes, direct Node
-identity and all ten datum kinds, and M3 mixed-Node collection/projection edges,
+short atomic publication, stale-head guards, direct Node identity and all original
+ten datum kinds, and M3 mixed-Node collection/projection edges,
 lossless traversal, exact native profile recognition and deleted-source retention
 through GC. Pre-Spike 3 M3 adds strict frozen Error values, exception chains and
 cycles, deep traversal, canonical duplicate checks and lossless noncanonical
@@ -52,8 +53,17 @@ native ERROR payloads. Native-authored failed DAG tests check `.error`, unchange
 Collection/authoring tests check failed member data versus projected control flow,
 real SUBDAG edges and deleted-source GC retention, successful literal Error
 results, and failed-root commit rejection without publication or builder sealing.
-They explicitly retain the in-memory lifecycle, without porcelain index refs or
-`fail`/`abort` methods. These checks also run against the isolated installed wheel.
+Pre-Spike 3 M4 replaces staging with immediately active write-through builders,
+flat indexed WIP snapshots and explicit `commit`/`fail`/`abort`. Authoring tests
+exercise real cross-process live inspection and crash retention, WIP value/adoption
+rejection, anonymous/overwritten-node retention during GC, collectible superseded
+wrappers, standalone usage, all exception exits (including `KeyboardInterrupt`
+and `SystemExit`), missing-commit errors, post-terminal no-write exits, stale-head
+error-WIP preservation, externally deleted/moved indices, real map-full rollback
+and failed-publication exception chaining. Collection tests count real native
+write transactions to check lazy unpacking/items batching on bind/put/commit.
+Remote checks keep index refs out of fetch/push/pull and orphan-tracking guards.
+These checks also run against the isolated installed wheel.
 Merge checks cover no-op/fast-forward, default `-X ours` and opt-in
 `strict=True`, every one-sided and identical Tree edit, strict conflicts/topology
 rejections, unrelated-history overlay and all-LCAs criss-cross consensus, pinned
@@ -76,12 +86,13 @@ interleavings do not establish exhaustive concurrency coverage.
 [`porcelain_collections_smoke.py`](porcelain_collections_smoke.py) and
 [`porcelain_spike1_smoke.py`](porcelain_spike1_smoke.py) exercise the
 [implemented contract](../docs/spec/python.md#local-python-porcelain).
-Packaging repeats all nine suites and nine smokes (including the
+Packaging repeats all ten suites and ten smokes (including the
 [M1 local tags smoke](porcelain_tags_smoke.py),
 [M2 offline tracking smoke](porcelain_tracking_smoke.py),
 [M3 native tag transport](tag_transport_smoke.py),
 [M4 executable/CAS tags](adapter_tags_smoke.py) and
-[M5 descriptors](porcelain_remotes_smoke.py)) in its isolated core-only
+[M5 descriptors](porcelain_remotes_smoke.py) and
+[full Spike 2 smoke](porcelain_spike2_smoke.py)) in its isolated core-only
 installed-wheel environment, plus the one-call public binding replay. The Spike 1
 smoke runs the complete original
 [handoff acceptance snippet](../docs/python-porcelain-spike1-handoff.md#target-acceptance-snippet-informative),
@@ -110,6 +121,33 @@ quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badDroppedUntouchedTheirs
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 quint verify /path/to/spec/porcelain_merge_design.qnt --backend=tlc --invariant=badAllCommonAreLowest
+```
+
+### Pre-Spike 3 M4 DAG lifecycle design
+
+Before runtime edits, [the finite lifecycle model](../spec/porcelain_dag_lifecycle_design.qnt)
+passed Quint 0.33.1/TLC/Java 21: **30,448 generated / 5,491 distinct states,
+depth 10, empty queue**. Bounds are one builder with one user binding, three
+anonymous/named writes (including overwrite), one base Tree with another DAG,
+one rival head update and one external index deletion/move. GC interleaves with
+active and crashed snapshots, context entry, terminal operations and failed exit.
+The model checks flat base-parent WIP snapshots, durable envelope pins, exact
+wrapper release, guarded full-Tree publication, successful/error roots and
+retained indices on failed automatic publication. Four isolated broken transitions
+produce actual invariant counterexamples: missing pin swept by GC, lost stale-exit
+index, accepting an error root through `commit`, and a final WIP-envelope leak.
+Native codecs, reader snapshot lifetimes, exception chaining, capacity details,
+ABA, thread safety and liveness remain outside this finite check. Runtime tests,
+not the model, supply the implementation evidence described above. With Java and
+Quint on `PATH`, run from a disposable directory:
+
+```sh
+quint verify /path/to/spec/porcelain_dag_lifecycle_design.qnt --backend=tlc --invariant=safety
+for control in badMissingWipPin badLostStaleExitIndex badCommitErrorRoot badFinalEnvelope; do
+  # Each must report an invariant violation, not merely a tool/setup error.
+  quint verify /path/to/spec/porcelain_dag_lifecycle_design.qnt \
+    --backend=tlc --invariant=safety --step="$control"
+done
 ```
 
 ### Spike 2 M5 typed remote descriptors
@@ -240,9 +278,9 @@ GC, inventory/named-remote isolation, and two error edge kinds against four targ
 classes at seven boundaries. All eight `bad*` controls produced invariant
 counterexamples. These finite checks exclude crashes, byte encodings, arbitrary
 concurrency, ABA and liveness; replay and native checks are implementation evidence,
-not an exhaustive proof. M2 does not implement porcelain error values/nodes;
-current M3 coverage is described [above](#local-python-porcelain). M4 builders/index
-mappings remain unimplemented. Reproduce with Java 21 available:
+not an exhaustive proof. Porcelain error values and write-through builders/index
+mappings are covered separately [above](#local-python-porcelain).
+Reproduce with Java 21 available:
 
 ```sh
 nix develop .#quint -c quint verify spec/native_index_error_design.qnt --backend=tlc --invariant=safety
@@ -339,7 +377,7 @@ the installed C consumer uses only installed headers/archive. Earlier native
 tag/tracking/retention/GC/schema and filesystem/SSH/executable/CAS suites remain.
 
 The new `porcelain-spike2-smoke` is **full M1–M6 acceptance**, not a relabelled
-milestone smoke. Its **41 checks** run the complete sketch flow with an owned
+milestone smoke. Its **50 checks** run the complete sketch flow with an owned
 filesystem endpoint, typed same-ID aliases, real multiparent graphs, pause/load/
 resume/lookup, all fetch forms, explicit adoption, pull/divergence/merge, push and
 guarded deletion/pruning. The final Quint gate and isolated core-only packaging

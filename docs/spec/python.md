@@ -55,6 +55,12 @@ They compose the native API without changing native records, CLI initialization,
   including a missing selected target, not merely raw-row absence. They are not
   integrity inspection or repair: `pop(name, default)` leaves such a dangling row
   untouched. Use native raw enumeration/expected-delete for explicit repair.
+- `repo.refs.index` reads local [index refs](repository.md#index-refs) as immutable
+  `Commit` snapshots. It supports lookup, iteration, length, membership, `get`
+  and atomic expected-ID `del`/`pop` (including a missing-key default), but no
+  assignment. Names and missing-target behavior follow the local ref mappings.
+  These refs retain work in progress across crashes; they are not remote sync
+  inventory or publication targets and do not block named-remote orphan guards.
 - `Commit` is an immutable `Mapping[str, Node]` over a Tree. Its `id` is exactly
   16-byte `bytes`; `parents` is an ordered tuple of `Commit`s. It has no `dag`
   method. Commit equality and hashing compare repository identity and commit ID,
@@ -298,40 +304,88 @@ origin.
 
 ### Literal DAG authoring
 
-`with head.dag(name) as dag:` enters a single-use `DagBuilder` mapping over named
-bindings. The builder saves `head.commit` on entry and holds no native transaction
-while user Python runs. Names use the native name profile.
+`dag = head.dag(name)` constructs an immediately active, single-use `DagBuilder`
+mapping over named bindings; `with head.dag(name) as dag:` is optional. Construction
+captures `base = head.commit`, creates a unique chronological/random ASCII
+`dag.index_name` (read-only), and atomically creates its initial
+`refs/index/<index_name>` WIP Commit. No native transaction spans user Python.
+Names use the native name profile.
 
-- `dag[name] = value` validates and freezes input immediately. Reassignment
-  replaces the exported binding, not the earlier Node. `dag.put(value)` creates
-  an anonymous Node; assigning or putting a direct Node returns that same Python
-  object rather than decoding its value. Iteration yields sorted binding names.
-- Nodes anywhere in the input must belong to the same `Repository` and either be
-  committed or belong to this active builder. Foreign repositories, inactive staged Nodes and
-  another builder's staged Nodes are rejected. A committed literal node ID is
-  reused verbatim. A Tree-selected DAG Node is wrapped as `NODE_SUBDAG` targeting
-  the complete original DAG, preserving its root and bindings, not flattened.
-- `dag.commit(result)` validates/stages the result, then opens one short write
-  transaction. It compares the stored head to the entry-time parent, verifies
-  committed Node/DAG targets still exist, writes only the result and current
-  bindings' reachable datums/nodes, writes the DAG and updated Tree, writes a
-  single-parent Commit, and updates the head atomically. A result resolving to
-  `NODE_ERROR` raises `DagExecutionError` before publication; a literal `Error`
-  datum is a successful result. Other Tree entries are preserved; the selected
-  DAG name is replaced. A moved/deleted ref raises
-  `ConflictError`, including another authoring operation on the same Head.
-- Only after native transaction success are the Head advanced and written staged
-  Nodes promoted to committed views. A failed publication rolls back all writes
-  and leaves the Head and staged lifetimes unchanged; the active context may
-  retry. Successful commit seals the builder. Unwritten anonymous/reassigned
-  staged Nodes are not promoted or persisted.
-- Exiting without successful commit silently aborts and seals the builder,
-  including exceptional exit. Reentry, mutation, mapping access or a second
-  commit after sealing raises `InvalidStateError`. Staged Node reads require an
-  active owner; promoted Nodes follow committed-view lifetime and GC rules.
-- `del head[name]` writes a single-parent child Commit omitting only that Tree
-  entry, with the same atomic head comparison. A missing entry raises
-  `NotFoundError` without publishing. The Head advances only after success.
+#### Write-through snapshots
+
+- `dag.put(value)` and `dag[name] = value` validate/freeze input, then persist
+  datums, nodes and lazy projection dependencies in one short write transaction.
+  Every returned Node immediately has a native 16-byte ID. Direct Node input
+  preserves the Python object and exact literal ID, or writes a `NODE_SUBDAG`
+  edge to its complete selected DAG boundary. Inputs must belong to the same
+  `Repository`; already-persisted nodes from other active or aborted builders
+  are reusable while still retained. WIP-root Nodes are rejected.
+- Each write compares the index ref with the builder's last WIP ID and updates
+  it atomically with the objects. A deleted/moved index raises `ConflictError`
+  without changing the builder's bindings or durable snapshot. Reassignment
+  replaces only the current binding; iteration yields sorted binding names.
+- Every WIP Commit has exactly one parent, `base.id`, never an earlier WIP
+  Commit. Its Tree contains only `{name: wip_dag}`, not the full base Tree.
+  `wip_dag` exposes exactly the current user bindings; no user name is reserved.
+  Its root is a `NODE_SUBDAG` edge to an ordinary porcelain envelope DAG with
+  `role = "dml-porcelain-wip-v1"`, `value` equal to that envelope's root (a NULL literal
+  normally, `NODE_ERROR` after a retained stale exit), and contiguous `pin.i`
+  bindings. Those internal pins retain all nodes written by this builder,
+  including anonymous values and overwritten bindings. The envelope is an
+  application convention, not a new native record type.
+- `wip = repo.refs.index[dag.index_name]` is a live lookup, returning a pinned
+  snapshot. `wip[name].dag` exposes completed bindings normally. On its unfinished
+  root, `.value`, `.error`, indexing, iteration, length, `keys()`, `items()` and
+  builder adoption raise `InvalidStateError` ("DAG is still in progress"). A
+  completed binding can be read or reused independently. Native plumbing can
+  inspect the private envelope, including an error retained after a stale exit.
+- GC retains the latest indexed snapshot, all pins and base history, both during
+  the run and after a hard crash. Superseded WIP wrappers are collectible because
+  snapshots are flat. A crash leaves the index ref durable until explicit
+  `del repo.refs.index[run_id]` or `pop`. Node wrappers alone are not GC roots.
+
+#### Terminal operations
+
+- `dag.commit(result)` rejects a root resolving to `NODE_ERROR` with
+  `DagExecutionError`; a literal `Error` datum remains a successful result.
+- `dag.fail(error)` accepts `BaseException`, exact `Error`, or exact `str`.
+  Exceptions use `Error.from_exception`; a string becomes
+  `Error("builtins.RuntimeError", message)`. It publishes a `NODE_ERROR` root.
+- Both operations atomically compare the head to `base.id` and the index to its
+  expected WIP ID, write the final DAG with only current bindings and the chosen
+  root (no WIP envelope), preserve other entries in the full base Tree, create a
+  one-parent child Commit on `base.id`, advance the head and delete the index.
+  Only successful storage commit advances the Head handle, promotes any lazy
+  result wrappers and seals the builder. Ordinary failures roll back all writes
+  and leave it active for retry or abort. A moved/deleted head raises
+  `ConflictError`, including another operation on the same Head handle.
+- `dag.abort()` expected-deletes only its index ref and seals the builder; it
+  neither requires a current head nor changes it. Stored nodes remain readable
+  until GC sweeps them. Sealing does not invalidate persisted Node views.
+
+#### Context exit
+
+- Entering a sealed or previously entered builder raises `InvalidStateError`.
+  Exit always restores the active-builder context.
+- An unsealed builder exits on any uncaught `BaseException`, including
+  `KeyboardInterrupt` and `SystemExit`, by calling `fail(exc)` and allowing the
+  original exception to propagate.
+- Clean unsealed exit calls `fail(InvalidStateError(...))`, then raises that
+  `InvalidStateError` instead of silently aborting. Use `abort()` for an explicit
+  discard.
+- If automatic error publication fails, exit seals the builder, retains the
+  durable index and propagates the publication failure with the original error
+  in its Python exception context. On stale-head `ConflictError`, it attempts a
+  separate expected-index update retaining the error in the WIP envelope if
+  storage remains writable. It never recreates an externally deleted index or
+  overwrites a moved one. Other storage failures leave the last completed WIP.
+- Once sealed by `commit`, `fail` or `abort`, later exceptions cause no exit
+  write. Reentry, mapping access and terminal/mutation calls after sealing raise
+  `InvalidStateError`.
+
+`del head[name]` writes a one-parent child Commit omitting only that Tree entry,
+with the same head comparison. A missing entry raises `NotFoundError` without
+publishing. The Head advances only after success.
 
 Collections containing Nodes preserve their exact native member edges as
 [ordinary sub-DAGs](#collection-and-projection-provenance), rather than flattening
@@ -483,19 +537,17 @@ Node traversal is lossless even when `.value` raises:
   datum identity, including unhashable or Python-equal distinct keys.
 - `iter(node)` yields element Nodes for LIST/SET and key Nodes for MAP;
   `node.keys()` yields MAP keys, and `node.items()` yields `(key Node, value Node)`
-  pairs. LIST order is preserved; committed SET/MAP traversal follows native
-  member/key ID order. Staged unordered traversal may follow input order.
-  `len(node)` counts native members, never a decoded Python projection.
-- The innermost entered, active, same-Repository `DagBuilder` owns new projection
-  Nodes. Their source and selector edges are retained. Another builder's staged
-  source/key rejects rather than escaping its owner. Nested contexts shadow outer
-  contexts; a sealed inner context produces read-only projections until its exit
-  restores the outer context. Explicit builder methods retain their explicit
-  owner; there is no implicit commit or cross-builder adoption.
-- Outside an eligible active builder, traversal creates read-only views and never
-  writes storage. These views retain source/selector descriptions if later put
-  into a builder. Reads revalidate their source, so inspection does not pin a
-  detached source against GC. Aborted staged sources remain invalid.
+  pairs. LIST order is preserved; persisted SET/MAP traversal follows native
+  member/key ID order. `len(node)` counts native members, never a decoded Python
+  projection.
+- Traversal always creates lazy read-only projections over persisted sources,
+  including inside an active builder. Unpacking (`[*node]`) and `items()` do not
+  perform write transactions. A consuming `put`, assignment or `commit` flushes
+  all derived source/selector edges in one write transaction, not one per member.
+- Lazy views retain their source/selector descriptions and revalidate sources on
+  reads; neither the views nor their cached values pin detached objects against
+  GC. Persisted same-Repository sources and selectors may be reused across active
+  builders. Foreign Repository Nodes reject.
 
 Pure literal inputs, including literal-only collections, use `NODE_LITERAL`.
 Every collection containing a Node at any depth uses ordinary `NODE_SUBDAG`
@@ -626,7 +678,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_stats(txn)` | Owned `dict[str, int]` containing exactly the 25 [repository statistics fields](repository.md#repository-statistics). Accepts a live read or write transaction, including uncommitted writes; does not end, mutate, or poison it. Key counts do not validate values or graph integrity. |
 | `txn_check_integrity(txn[, include_unreachable])` | [Integrity findings](#integrity-results) in a live read transaction; omitted `include_unreachable` defaults to `False` and otherwise MUST be a `bool`. |
 | `txn_ref_create(txn, name, target)`, `txn_ref_update(txn, name, target)`, `txn_ref_delete_expected(txn, name, expected)` | Mutate a ref under the [C ref contract](repository.md#refs). |
-| `txn_index_create(txn, name, target)`, `txn_index_update(txn, name, target)`, `txn_index_delete_expected(txn, name, expected)` | Local staging refs under the [index-ref contract](repository.md#index-refs), independent of heads/tags/tracking; no porcelain index mapping is exposed. |
+| `txn_index_create(txn, name, target)`, `txn_index_update(txn, name, target)`, `txn_index_delete_expected(txn, name, expected)` | Local staging refs under the [index-ref contract](repository.md#index-refs), independent of heads/tags/tracking; the porcelain [index mapping](#repository-and-snapshots) exposes inspection and guarded deletion. |
 | `txn_index_get(txn, name)` | Validated local index commit ID. |
 | `txn_index_list(txn)` | Owned list of `(name, target_id)` tuples for local index refs only, in key order. |
 | `txn_tag_create(txn, name, target)`, `txn_tag_delete_expected(txn, name, expected)` | Create-only local tag or guarded raw-ID deletion under the [local tag contract](repository.md#local-tags). |

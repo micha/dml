@@ -44,9 +44,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert main["lookup"].value == {"last": "!", "picked": "found"}
 ```
 
-## Example 2: Outside-builder read-only views and nested builder ownership
+## Example 2: Lazy views inside and outside builders
 
-Indexing and iterating a `Node` works both **inside** and **outside** a `DagBuilder`, with clear ownership semantics:
+Indexing and iterating a persisted `Node` is read-only both **inside** and **outside** a `DagBuilder`. A consuming `put`, assignment, or `commit` persists the lazy projection closure in one batch:
 
 ```python
 from pathlib import Path
@@ -75,28 +75,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
         assert main["consumer"].value == "chosen"
 
-        # 3. Nested builders: the innermost active builder owns new projections
+        # 3. Persisted Nodes can be shared across active builders.
         source = main["source"]
         with main.dag("outer") as outer:
-            outer_staged = outer.put([10, 20])
+            persisted = outer.put([10, 20])
             with main.dag("inner") as inner:
-                # Using `outer_staged` inside `inner` rejects (no cross-builder leaks):
-                try:
-                    _ = outer_staged[0]
-                except dml.InvalidStateError:
-                    pass
-                else:
-                    raise AssertionError("expected InvalidStateError for cross-builder indexing")
-                inner_proj = source[0]          # owned by `inner`
-            # `inner` exited without commit -> `inner_proj` is now invalid:
-            try:
-                _ = inner_proj.value
-            except dml.InvalidStateError:
-                pass
-            else:
-                raise AssertionError("expected InvalidStateError after inner builder aborted")
-            outer_proj = source[0]              # `outer` is restored as active owner
-            outer.commit(outer_proj)
+                assert persisted[0].value == 10
+                inner_proj = source[0]          # lazy, no write
+                inner.abort()                  # does not move main
+            assert inner_proj.value == ["chosen", "other"]
+            outer.commit(inner_proj)
 
         assert main["outer"].value == ["chosen", "other"]
 ```
@@ -105,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 - **Pure literals stay compact**: `[1, 2, 3]` with no `Node`s inside is stored as a single `NODE_LITERAL`. Only collections containing a `Node` (at any nesting depth) and collection projections emit `NODE_SUBDAG` operation profiles (`dml-porcelain-*-v1`), with **no 16-member cap**.
 - **Strict LIST indexing**: `list_node[i]` accepts exact `int` or same-repository `I64` `Node`. `bool` (`True`/`False`), `float`, `str`, and slices (`node[0:2]`) raise `TypeError` or `InvalidArgumentError`; out-of-range raises `IndexError`.
-- **No GC pinning on read**: an outside view like `outside = main["source"][0][0]` revalidates its source on every `.value` read rather than caching or pinning it. If the source becomes unreachable and native GC removes it, reading `outside.value` raises `dml.NotFoundError`.
+- **No GC pinning on read**: a lazy view like `outside = main["source"][0][0]` revalidates its source on every `.value` read rather than caching or pinning it. If the source becomes unreachable and native GC removes it, reading `outside.value` raises `dml.NotFoundError`.
 - **Tree boundary rule**: `head["name"]` *always* keeps its `Dag` (`node.dag` is a `Dag`), even if someone constructs a DAG with the same field names as an internal collection profile.
 
 ---

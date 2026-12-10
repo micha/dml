@@ -1,4 +1,4 @@
-"""M2 installed-wheel consumer; intentionally no deferred collection provenance."""
+"""Installed write-through authoring, index inspection and terminal lifecycle."""
 
 from pathlib import Path
 import tempfile
@@ -32,10 +32,42 @@ with tempfile.TemporaryDirectory() as directory:
                 pass
             else:
                 raise AssertionError("lossy native collection silently decoded")
+        base = head.commit
+        standalone = head.dag("durable")
+        standalone["a"] = "visible"
+        assert len(standalone["a"]._id) == 16
+        wip = repo.refs.index[standalone.index_name]
+        assert wip.parents == (base,) and list(wip) == ["durable"]
+        assert wip["durable"].dag["a"].value == "visible"
+        try:
+            wip["durable"].value
+        except dml.InvalidStateError:
+            pass
+        else:
+            raise AssertionError("unfinished DAG exposes a value")
+        standalone.commit(standalone["a"])
+        assert standalone.index_name not in repo.refs.index
+        discarded = head.dag("discarded")
+        discarded.put("persisted but discarded")
+        before_abort = head.id
+        discarded.abort()
+        assert head.id == before_abort and discarded.index_name not in repo.refs.index
+        try:
+            with head.dag("failed") as failed:
+                failed["step"] = "completed"
+                raise KeyboardInterrupt("installed failure")
+        except KeyboardInterrupt:
+            pass
+        assert head["failed"].error.type == "builtins.KeyboardInterrupt"
+        assert head["failed"].dag["step"].value == "completed"
+        assert not repo.refs.index
         old = head.commit
         del head["greeting"]
         assert head.parents == (old,)
-        assert list(head) == ["copy"]
+        assert list(head) == ["copy", "durable", "failed"]
     with dml.open(path) as repo:
-        assert repo.refs.heads["main"]["copy"].value[0:2] == ["hello", "world"]
-print("Installed porcelain M2 authoring smoke passed")
+        head = repo.refs.heads["main"]
+        assert head["copy"].value[0:2] == ["hello", "world"]
+        assert head["durable"].value == "visible" and head["failed"].error.message == "installed failure"
+        assert not repo.refs.index
+print("Installed porcelain write-through authoring smoke passed")

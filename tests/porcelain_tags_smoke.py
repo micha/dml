@@ -19,6 +19,8 @@ with tempfile.TemporaryDirectory() as directory:
         v0, alias = repo.refs.tags["v0"], repo.refs.tags["alias"]
         assert v0 == alias and (v0.tag_name, alias.tag_name) == ("v0", "alias")
         assert not hasattr(v0, "dag")
+        with repo._transaction(write=True) as tx:
+            core.txn_collect_garbage(tx)  # Drop superseded WIP wrappers first.
         del repo.refs.heads["main"]
         with repo._transaction(write=True) as tx:
             assert core.txn_collect_garbage(tx) == 0

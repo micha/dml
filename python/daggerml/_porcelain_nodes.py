@@ -221,16 +221,17 @@ class Node:
         if isinstance(value, Node):
             self._projection_builder(value)
             return value
-        builder = self._projection_builder()
-        return builder.put(value) if builder is not None else Node._view(self._repo, _encode(value))
+        self._projection_builder()
+        return Node._view(self._repo, _encode(value))
 
     def _project(self, datum, key, kind, *, map_key=False):
-        builder = self._projection_builder(key)
+        self._projection_builder(key)
         role = MAP_KEY_ROLE if map_key else PROJECTION_ROLES[kind]
         selector = "index" if role == PROJECTION_ROLES[core.DATUM_LIST] else "key"
         op = (role, (("container", self), (selector, key)))
-        result = (Node._staged(builder, datum, op) if builder is not None
-                  else Node._view(self._repo, datum, op))
+        # Projection construction is always read-only, including inside with.
+        # A consuming builder flushes the whole projection closure in one txn.
+        result = Node._view(self._repo, datum, op)
         result._source = self._member_source(key._data(), map_key=map_key)
         if result._source is not None:
             result._source._data(allow_error=True)

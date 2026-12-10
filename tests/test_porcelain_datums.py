@@ -111,8 +111,9 @@ class PorcelainDatumsTests(unittest.TestCase):
                                (dml.Uri, "http://example.com"),
                                (dml.Map, [("x", 1)]), (dml.Set, [1])):
             values.append(type("Subclass", (base,), {})(argument))
-        before, tip = self.stats(), self.head.id
+        tip = self.head.id
         with self.head.dag("invalid") as dag:
+            before = self.stats()
             for value in values:
                 with self.subTest(input_type=type(value).__name__):
                     with self.assertRaises(dml.InvalidArgumentError):
@@ -120,8 +121,9 @@ class PorcelainDatumsTests(unittest.TestCase):
                     with self.assertRaises(dml.InvalidArgumentError):
                         dag["bad"] = value
                     self.assertNotIn("bad", dag)
+            self.assertEqual(self.stats(), before)
+            dag.abort()
         self.assertEqual(self.head.id, tip)
-        self.assertEqual(self.stats(), before)
 
     def test_python_input_is_frozen_at_put_and_assignment(self):
         shared = ["before"]
@@ -173,12 +175,13 @@ class PorcelainDatumsTests(unittest.TestCase):
             dml.Map([(dml.Set([1, 2]), "a"), (frozenset([2, 1]), "b")]),
             [dml.Set([1, 1])], {"nested": dml.Map([(1, 2), (1, 3)])},
         )
-        before = self.stats()
         with self.head.dag("duplicates") as dag:
+            before = self.stats()
             for value in values:
                 with self.subTest(input_type=type(value).__name__), self.assertRaises(dml.InvalidArgumentError):
                     dag.put(value)
-        self.assertEqual(self.stats(), before)
+            self.assertEqual(self.stats(), before)
+            dag.abort()
         # LIST duplicates are valid; equality across datum kinds is not a duplicate.
         self.assertEqual(self.put([1, 1, "é", "e\u0301"]).value, [1, 1, "é", "é"])
 
@@ -236,11 +239,12 @@ class PorcelainDatumsTests(unittest.TestCase):
         equivalent = 7
         for _ in range(depth):
             equivalent = (equivalent,)
-        before = self.stats()
         with self.head.dag("deep-duplicate") as dag:
+            before = self.stats()
             with self.assertRaises(dml.InvalidArgumentError):
                 dag.put(dml.Set([value, equivalent]))
-        self.assertEqual(self.stats(), before)
+            self.assertEqual(self.stats(), before)
+            dag.abort()
         cycle = []
         cycle.append(cycle)
         mapping = {}
@@ -249,8 +253,10 @@ class PorcelainDatumsTests(unittest.TestCase):
         wrapped = dml.Map([("x", indirect)])
         indirect.append(wrapped)
         for cyclic in (cycle, mapping, wrapped):
-            with self.head.dag("cycle") as dag, self.assertRaises(dml.InvalidArgumentError):
-                dag.put(cyclic)
+            with self.head.dag("cycle") as dag:
+                with self.assertRaises(dml.InvalidArgumentError):
+                    dag.put(cyclic)
+                dag.abort()
         shared = ["same"]
         self.assertEqual(self.put([shared, shared]).value, [["same"], ["same"]])
 
@@ -295,13 +301,14 @@ class PorcelainDatumsTests(unittest.TestCase):
                           ("type", "message", "", None, "context")):
             with self.subTest(arguments=arguments), self.assertRaises(dml.InvalidArgumentError):
                 dml.Error(*arguments)
-        before = self.stats()
         with self.head.dag("invalid-errors") as dag:
+            before = self.stats()
             for value in (dml.Error("type", "\ud800"),
                           type("Subclass", (dml.Error,), {})("type", "message")):
                 with self.assertRaises(dml.InvalidArgumentError):
                     dag.put(value)
-        self.assertEqual(self.stats(), before)
+            self.assertEqual(self.stats(), before)
+            dag.abort()
         for value in (None, "failure", object()):
             with self.assertRaises(dml.InvalidArgumentError):
                 dml.Error.from_exception(value)
@@ -315,11 +322,12 @@ class PorcelainDatumsTests(unittest.TestCase):
         object.__setattr__(cyclic, "cause", cyclic)
         with self.assertRaises(dml.InvalidArgumentError):
             hash(cyclic)
-        before = self.stats()
         with self.head.dag("cyclic-error") as dag:
+            before = self.stats()
             with self.assertRaises(dml.InvalidArgumentError):
                 dag.put(cyclic)
-        self.assertEqual(self.stats(), before)
+            self.assertEqual(self.stats(), before)
+            dag.abort()
 
     def test_error_exception_capture_chains_tracebacks_and_cycles(self):
         class LocalFailure(Exception):
@@ -384,14 +392,15 @@ class PorcelainDatumsTests(unittest.TestCase):
                 node = self.put(value)
                 self.assertIsNone(node.error)
                 self.assertEqual(self.put(node.value).value, node.value)
-        before = self.stats()
         with self.head.dag("duplicate-errors") as dag:
+            before = self.stats()
             for value in (dml.Set([first, equivalent]), dml.Map([(first, 1), (equivalent, 2)]),
                           dml.Set([dml.Error("type", "outer", cause=first),
                                    dml.Error("type", "outer", cause=equivalent)])):
                 with self.assertRaises(dml.InvalidArgumentError):
                     dag.put(value)
-        self.assertEqual(self.stats(), before)
+            self.assertEqual(self.stats(), before)
+            dag.abort()
         self.assertNotEqual(self.packed(self.put(first)), self.packed(self.put(first.payload)))
         many = [dml.Error("example.Type", str(index)) for index in range(100)]
         self.assertEqual([error.message for error in self.put(many).value],
@@ -494,21 +503,24 @@ class PorcelainDatumsTests(unittest.TestCase):
         self.assertEqual(decoded.type, "root")
         self.assertEqual(captured.type, "builtins.ValueError")
 
-    def test_mixed_node_collections_stage_without_flattening_or_writing(self):
+    def test_mixed_node_collections_persist_native_provenance_immediately(self):
         committed = self.put("committed")
-        before = self.stats()
         with self.head.dag("mixed") as dag:
-            staged = dag.put("staged")
-            for node in (committed, staged):
+            persisted = dag.put("persisted")
+            for node in (committed, persisted):
                 for value in ([node], {node}, {"value": node}, {node: 1},
                               dml.Set([node]), dml.Map([(node, 1)]),
                               [dml.Map([("nested", [node])])]):
                     with self.subTest(input_type=type(value).__name__):
                         mixed = dag.put(value)
-                        self.assertIsNotNone(mixed._op)
+                        self.assertEqual(len(mixed._id), 16)
+                        self.assertIsNone(mixed._op)
                         self.assertIsNone(mixed.dag)
-            self.assertEqual(staged.value, "staged")
-        self.assertEqual(self.stats(), before)
+                        with self.repo._transaction() as tx:
+                            view, _, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, mixed._id))
+                            self.assertEqual(core.object_view_info(view)[1], core.NODE_SUBDAG)
+            self.assertEqual(persisted.value, "persisted")
+            dag.abort()
 
 
 if __name__ == "__main__":
