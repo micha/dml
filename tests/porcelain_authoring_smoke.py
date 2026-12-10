@@ -34,10 +34,17 @@ with tempfile.TemporaryDirectory() as directory:
                 raise AssertionError("lossy native collection silently decoded")
         base = head.commit
         standalone = head.dag("durable")
+        initial = repo.refs.index[standalone.index_name]
+        assert initial.parents == (base,) and list(initial) == ["copy", "durable", "greeting"]
+        assert initial["greeting"].value == original.value
+        assert initial["greeting"].dag._id == base["greeting"].dag._id
         standalone["a"] = "visible"
         assert len(standalone["a"]._id) == 16
         wip = repo.refs.index[standalone.index_name]
-        assert wip.parents == (base,) and list(wip) == ["durable"]
+        assert wip.parents == (base,) and list(wip) == ["copy", "durable", "greeting"]
+        for name in ("copy", "greeting"):
+            assert wip[name].value == base[name].value
+            assert wip[name].dag._id == base[name].dag._id
         assert wip["durable"].dag["a"].value == "visible"
         try:
             wip["durable"].value
@@ -47,6 +54,16 @@ with tempfile.TemporaryDirectory() as directory:
             raise AssertionError("unfinished DAG exposes a value")
         standalone.commit(standalone["a"])
         assert standalone.index_name not in repo.refs.index
+        replacement_base = head.commit
+        replacement = head.dag("durable")
+        replacement["step"] = "new value"
+        replaced = repo.refs.index[replacement.index_name]
+        assert replaced.parents == (replacement_base,)
+        assert list(replaced) == ["copy", "durable", "greeting"]
+        assert replaced["copy"].dag._id == replacement_base["copy"].dag._id
+        assert replaced["copy"].value == replacement_base["copy"].value
+        assert replaced["durable"].dag._id != replacement_base["durable"].dag._id
+        replacement.abort()
         discarded = head.dag("discarded")
         discarded.put("persisted but discarded")
         before_abort = head.id

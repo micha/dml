@@ -337,7 +337,7 @@ The same distinction applies to nested collections, SET members and MAP keys/ite
 
 ## Example 5: Stale-head exit preserves an error WIP and exception context
 
-A rival publication can prevent automatic error publication. Exit then seals the builder, propagates the publication failure and preserves the existing index. On a writable stale-head conflict, it attempts a separate expected-index update retaining the error in the private WIP envelope. It never recreates an externally deleted index or overwrites a moved one. Other storage failures leave the last completed WIP.
+A rival publication can prevent automatic error publication. Exit then seals the builder, propagates the publication failure and preserves the existing index. On a writable stale-head conflict, it attempts a separate expected-index update retaining the error in the private WIP envelope. That WIP Tree still uses the captured base: unchanged sibling DAGs retain their exact IDs, and the rival's later entries and edits do not enter it. It never recreates an externally deleted index or overwrites a moved one. Other storage failures leave the last completed WIP.
 
 ```python
 from pathlib import Path
@@ -349,13 +349,16 @@ from daggerml import core
 with tempfile.TemporaryDirectory() as tmp:
     with dml.open(Path(tmp) / "repo", create=True) as repo:
         main = repo.refs.heads["main"]
+        main.dag("config").commit({"batch_size": 32})
         base = main.commit
+        config_id = base["config"].dag._id
         dag = main.dag("outer")
         original = KeyboardInterrupt("stop the run")
         try:
             with dag:
                 dag["step"] = "completed"
                 anonymous = dag.put("also retained")
+                main.dag("config").commit({"batch_size": 64})
                 with main.dag("winner") as rival:
                     rival.commit("published first")
                 winner = main.commit
@@ -367,7 +370,10 @@ with tempfile.TemporaryDirectory() as tmp:
             raise AssertionError("stale automatic error publication should conflict")
 
         wip = repo.refs.index[dag.index_name]
-        assert wip.parents == (base,)
+        assert wip.parents == (base,) and list(wip) == ["config", "outer"]
+        assert wip["config"].dag._id == config_id
+        assert wip["config"].value == {"batch_size": 32}
+        assert main["config"].value == {"batch_size": 64} and "winner" in main
         assert wip["outer"].dag["step"].value == "completed"
         try:
             _ = wip["outer"].error
@@ -399,6 +405,8 @@ with tempfile.TemporaryDirectory() as tmp:
         with repo._transaction(write=True) as tx:
             core.txn_collect_garbage(tx)
         assert anonymous.value == "also retained"
+        assert wip["config"].dag._id == config_id
+        assert wip["config"].value == {"batch_size": 32}
         assert wip["outer"].dag["step"].value == "completed"
         try:
             dag.abort()

@@ -43,9 +43,12 @@ module porcelain_dag_lifecycle_design {
     exitReason: "none", exitFailed: false, exitHadIndex: false,
     exitWritable: false, exitStale: false, gcDone: false
   }
-  action start = all { s.life == "new",
+  // Tree entry 1 is the builder's DAG; entry 2 is the unchanged base sibling.
+  action start(dropBaseTree: bool): bool = all { s.life == "new",
     s' = s.with("life", "active").with("index", 10).with("expected", 10)
-      .with("wrappers", Set(10)).with("wipTree", Set(1)).with("gcDone", false) }
+      .with("wrappers", Set(10))
+      .with("wipTree", if (dropBaseTree) Set(1) else Set(1, 2))
+      .with("gcDone", false) }
   action enter = all { s.life == "active", not(s.entered),
     s' = s.with("entered", true) }
   action write(missingPin: bool): bool = {
@@ -58,7 +61,7 @@ module porcelain_dag_lifecycle_design {
           .with("pins", if (missingPin) s.pins else s.pins.union(Set(id)))
           .with("nodes", s.nodes.union(Set(id))).with("index", snapshotId)
           .with("expected", snapshotId).with("wrappers", s.wrappers.union(Set(snapshotId)))
-          .with("gcDone", false) }
+          .with("wipTree", Set(1, 2)).with("gcDone", false) }
   }
   action rivalHead = all { s.life != "new", s.head == 100, not(s.published),
     s' = s.with("head", 101) }
@@ -113,7 +116,7 @@ module porcelain_dag_lifecycle_design {
         .with("publicationHead", s.head).with("publicationIndex", s.index)
         .with("nodes", s.nodes.union(Set(4))).with("gcDone", false)
       else if (saveError) exitState.with("index", if (dropStaleIndex) 0 else 14)
-        .with("expected", 14).with("wipError", true)
+        .with("expected", 14).with("wipTree", Set(1, 2)).with("wipError", true)
         .with("pins", s.pins.union(Set(4))).with("nodes", s.nodes.union(Set(4)))
         .with("wrappers", s.wrappers.union(Set(14))).with("gcDone", false)
       else exitState }
@@ -121,7 +124,7 @@ module porcelain_dag_lifecycle_design {
   // Post-terminal exceptions do not write, even after the branch has moved.
   action sealedExit = all { s.life == "sealed", s.entered, not(s.exited),
     s' = s.with("exited", true) }
-  action step = any { start, enter, write(false), rivalHead, externalIndex,
+  action step = any { start(false), enter, write(false), rivalHead, externalIndex,
     crash, gc, finish("commit", false, false, false),
     finish("commit", true, false, false), finish("fail", true, false, false),
     finish("abort", false, false, false), exit(false), sealedExit }
@@ -131,7 +134,8 @@ module porcelain_dag_lifecycle_design {
   val durablePins = s.index != s.expected or s.index == 0 or
     issued(s.writes).subseteq(s.nodes)
   val errorPinned = not(s.wipError) or s.index != s.expected or s.nodes.contains(4)
-  val flatWip = s.expected == 0 or (s.wipParent == 100 and s.wipTree == Set(1))
+  val flatWip = s.expected == 0 or s.wipParent == 100
+  val fullBaseTree = s.expected == 0 or s.wipTree == Set(1, 2)
   val exactWrapperRelease = not(s.gcDone) or s.wrappers == wrapperRoots(s)
   val terminalPublication = not(s.published) or (s.life == "sealed" and
     s.head == 102 and s.index == 0 and s.finalParent == 100 and
@@ -144,10 +148,11 @@ module porcelain_dag_lifecycle_design {
     (s.index != 0 and (not(s.exitStale and s.exitWritable) or s.wipError))
   val exitSealed = s.exitReason == "none" or (s.life == "sealed" and s.exited)
   val finalNodesRetained = not(s.published) or finalReachable(s).subseteq(s.nodes)
-  val safety = durablePins and errorPinned and flatWip and exactWrapperRelease and
+  val safety = durablePins and errorPinned and flatWip and fullBaseTree and exactWrapperRelease and
     terminalPublication and successfulCommit and failedDag and abortUnpublished and
     failedExitRetained and exitSealed and finalNodesRetained
 
+  action badDropBaseTree = any { step, start(true) }
   action badMissingWipPin = any { step, write(true) }
   action badLostStaleExitIndex = any { step, exit(true) }
   action badCommitErrorRoot = any { step, finish("commit", true, true, false) }

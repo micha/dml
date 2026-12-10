@@ -210,7 +210,9 @@ class DagBuilder(Mapping):
         dag = _put(tx, core.REC_DAG, root,
                    *(part for name, identifier in bindings.items()
                      for part in (_name(name), identifier)))
-        return _put(tx, core.REC_COMMIT, _write_tree(tx, {self._name: dag}), self._base.id)
+        entries = self._base._tree(tx)
+        entries[self._name] = dag
+        return _put(tx, core.REC_COMMIT, _write_tree(tx, entries), self._base.id)
 
     def _store(self, value, binding=None):
         self._check()
