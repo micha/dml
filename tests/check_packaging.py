@@ -288,6 +288,14 @@ def installed_checks(checks, args, wheels):
     checks.run("installed-remote-head-delete-cas", [core_python, "-EB", ROOT / "tests/run_remote_head_delete_cas.py",
                *quint, ROOT / "spec/remote_head_delete_cas_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
                "--evidence", checks.logs / "head-delete-cas-observations.json", *extra])
+    checks.run("installed-remote-tag-delete-workflow", [core_python, "-EB", ROOT / "tests/run_remote_tag_delete.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/remote_tag_delete_workflow_rules.qnt",
+               "--testcas-exe", helper["dml-remote-testcas"], "--testnative-exe", helper["dml-remote-testnative"],
+               "--ssh-exe", helper["cli-ssh"], "--dml", dml,
+               "--evidence", checks.logs / "tag-delete-observations.json", *extra])
+    checks.run("installed-remote-tag-delete-cas", [core_python, "-EB", ROOT / "tests/run_remote_tag_delete_cas.py",
+               *quint, ROOT / "spec/remote_tag_delete_cas_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
+               "--evidence", checks.logs / "tag-delete-cas-observations.json", *extra])
     checks.run("installed-cas-gc-workflow", [core_python, "-EB", ROOT / "tests/run_cas_gc_workflow.py",
                *quint, ROOT / "spec/cas_gc_workflow_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
                "--testrepo-exe", helper["dml-remote-testrepo"], "--dml", dml,

@@ -482,20 +482,21 @@ def fetch_all(remote, **options):
         return result
 
 
-def delete_head(selector, **options):
+def delete_ref(selector, **options):
     with _errors():
-        if selector.kind != "head":
-            raise InvalidArgumentError("remote tag deletion is unsupported")
+        if selector.kind not in ("head", "tag"):
+            raise InvalidArgumentError("remote deletion requires a head or tag selector")
         remote = selector.remote
         _, args = _configuration(remote, options)
         target = _target(remote)
         _self_target(remote._repo, target)
-        expected = _initial(remote, "head", selector.name)
+        expected = _initial(remote, selector.kind, selector.name)
         if expected is None:
-            raise InvalidStateError("remote deletion requires an existing local tracking head")
+            raise InvalidStateError("remote deletion requires an existing local tracking ref")
         with sync.endpoint(target, args) as endpoint:
-            sync.check_capabilities(endpoint.capabilities())
-            endpoint.delete_head(selector.name, expected)
+            sync.check_capabilities(endpoint.capabilities(), selector.kind)
+            delete = endpoint.delete_tag if selector.kind == "tag" else endpoint.delete_head
+            delete(selector.name, expected)
         # Original-target deletion may finish while metadata is retargeted. Do
         # not publish or prune any local row; report the stale pin explicitly.
         with remote._repo._transaction() as tx:

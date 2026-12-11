@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import daggerml as dml
 from daggerml import core
-from daggerml import _porcelain as porcelain
+from daggerml import _merge as porcelain
 
 
 def stats(repo):

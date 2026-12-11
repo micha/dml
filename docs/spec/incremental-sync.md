@@ -4,7 +4,7 @@
 
 This document owns the private incremental sync implementation behind the
 public [`dml` CLI](cli.md) and [Python synchronization porcelain](python.md#guarded-synchronization-porcelain), typed inventory negotiation, versioned manifest, external staging,
-and filesystem/restricted SSH/executable-adapter workflows, including guarded remote head deletion.
+and filesystem/restricted SSH/executable-adapter workflows, including guarded remote head and tag deletion.
 [Remote adapters](remote-adapters.md) owns executable discovery, the two-mode
 wire protocol, process lifecycle and shared CAS-store validation.
 [Native transfer](transfer.md#disk-backed-full-closure-transfer)
@@ -76,8 +76,8 @@ not deduplicate ref names, operation IDs or receipt identity.
 Native capabilities explicitly advertise `ref_kinds: ["head", "tag"]`. A tag
 client requires that exact support before source selection or remote staging.
 Base-only capabilities remain head-only; they never authorize tag requests.
-Restricted SSH adds only `tip_tag`, `select_tag` and `list_refs` allowlisted
-operations. Existing `tip`, `select`, `list_heads`, head deletion and local apply
+Restricted SSH adds `tip_tag`, `select_tag`, `list_refs` and separately
+capability-gated `delete_tag` allowlisted operations. Existing `tip`, `select`, `list_heads`, head deletion and local apply
 remain head-only. `list_refs` returns separate `heads` and `tags` maps; typed
 selection uses the observed kind/name and exact pinned source ID in one read
 snapshot, never an ID-to-name inference. Source integrity, every-parent capture,
@@ -125,7 +125,7 @@ Executable repository adapters and CAS metadata deletion follow the
 [adapter contract](remote-adapters.md#guarded-head-deletion).
 
 Deletion removes only the selected remote head. It MUST NOT change local heads,
-tracking refs or remote definitions; remote objects, staging, manifests, pieces
+local tags, tracking refs or remote definitions; remote objects, staging, manifests, pieces
 and historical receipts remain untouched. It does not cancel concurrent push or
 fetch, reclaim storage, or create a deletion receipt/tombstone. A previously
 selected fetch can still receive its immutable selection if retained content is
@@ -142,6 +142,31 @@ remote explicitly after ambiguity; absence does not establish who deleted it.
 Repeating a completed deletion returns `not_found`, not a second success.
 Guards compare content IDs, not generations: delete/recreate at the same ID is
 indistinguishable. No generation or remote-GC guarantee is added.
+
+## Guarded remote tag deletion
+
+Explicit remote tag deletion follows the [guarded head deletion contract](#guarded-remote-head-deletion),
+including exact-ID guards, absent/mismatch statuses, ambiguity after the first
+attempted write, no automatic retry and no deletion receipt or tombstone. The
+selected namespace is always tags, never inferred from an equal-named head.
+Filesystem endpoints use `txn_tag_delete_expected` in one native write
+transaction; raw correctly sized dangling tags can be released without graph access.
+
+Restricted SSH and repository adapters MUST advertise typed refs and the separate
+`tag_delete` feature before a client sends `delete_tag(ref, expected)`. The RPC
+requires exactly `ref` and `expected`, returning `null` after commit. Missing
+support rejects with `unsupported_profile` before mutation; `head_delete` or
+typed publication support alone does not authorize tag deletion.
+
+Deletion MUST preserve every remote head, other tag, historical receipt and
+immutable object/staging file, and every local head, tag, tracking ref and remote
+definition. A historical tag-push receipt continues to acknowledge its original
+publication without recreating a deleted tag. Shared CAS metadata deletion uses
+one original-ETag write and retains `tags:{}` after the last tag; the
+[adapter deletion contract](remote-adapters.md#guarded-tag-deletion) owns its CAS details.
+The [Python contract](python.md#guarded-synchronization-porcelain) owns tracking-only
+porcelain guards; neither remote tip inspection nor a local same-name tag is a
+substitute for that guard.
 
 ## Saved state and explicit resume
 
@@ -546,14 +571,14 @@ owns commands, guards, schemas and exit codes.
 CAS GC is explicit and supports only initialized CAS-store namespaces, including
 S3. It is not native remote repository GC, local sidecar cleanup, caller-state
 cleanup or implicit sync maintenance. Routine push/fetch/tip/ls-remote/lookup,
-receipt administration and remote head deletion never list or delete immutable
+receipt administration and remote head/tag deletion never list or delete immutable
 keys. Missing optional collection capabilities fail without downgrade.
 
 The live set is the union of **every current head, every current tag and every
 retained receipt's complete manifest and piece closure**. Historical receipts
 therefore retain CAS objects even after head advancement/deletion; native receipt retention is a
-different contract. Exact head deletion releases only that head's pin. Guarded
-receipt pruning releases only that receipt's pin. Shared pieces remain live if
+different contract. Exact head or tag deletion releases only that selected ref's
+pin. Guarded receipt pruning releases only that receipt's pin. Shared pieces remain live if
 any remaining manifest references them. Unpublished uploads and pruned,
 unreferenced history can become unreachable; no age/grace-period policy applies.
 

@@ -82,6 +82,12 @@ head and never retries after ambiguity or CAS conflict. Native deletion uses the
 existing expected-delete transaction; CAS uses one original-ETag metadata write.
 Local tracking, immutable data and historical acknowledgements remain separate.
 It creates no tombstone, deletion receipt, cancellation or remote-GC authority.
+[Guarded remote tag deletion](spec/incremental-sync.md#guarded-remote-tag-deletion)
+now applies the same exact-ID discipline to the separate tag namespace. Explicit
+[CLI merge/pull](spec/cli.md#guarded-merge-and-pull) shares the porcelain's bounded
+genuine-LCA merge engine; pull defaults to fast-forward-only and preserves fetched
+tracking on a local merge rejection. These are explicit operator actions, not
+automatic synchronization.
 
 Local filesystem fetch resume can reconstruct absent sidecar staging from its
 exact saved native root. Restricted SSH and repository adapters deliberately gain

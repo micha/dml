@@ -6,12 +6,14 @@ import hashlib
 from importlib import metadata
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
 import sys
 
-from . import core, _incremental_sync as sync, remotes
+from . import core, _incremental_sync as sync, _merge, remotes
+from ._porcelain_errors import DmlError
 from ._incremental_files import capture
 from ._sync_files import Files, SyncError, encoded, read_json
 
@@ -51,9 +53,8 @@ def _id(text):
 
 
 def _delete_expected(text):
-    # Preserve spelling until remote-only canonical guard validation; local ref
-    # deletion retains the existing case-insensitive ID interface.
-    _id(text)
+    if not re.fullmatch(r'[0-9a-f]{32}', text):
+        raise argparse.ArgumentTypeError('expected an exact 32-digit lowercase hexadecimal ID')
     return text
 
 
@@ -340,6 +341,15 @@ def _sync(args):
         _cache_guard(intent['target'], args)
         if command == 'lookup':
             return _lookup(args)
+        if command == 'resume' and intent['action'] == 'fetch' and any(
+                (Path(args.state) / name).exists() for name in ('porcelain.json', 'porcelain-seal.json')):
+            from ._porcelain import Repository
+            from ._porcelain_sync import SyncOperation
+            # Pull state retains the porcelain's physical-repository and named-
+            # definition pin. Never downgrade its receive to an unguarded import.
+            with Repository(intent['local_repository'], map_size=args.map_size) as repo:
+                operation = SyncOperation.load(args.state, repository=repo, **_sync_options(args))
+                return {'id': operation.resume().id.hex()}
         if command == 'push' and intent['action'] != 'push':
             raise UsageError('push requires a saved push intent')
         return {'id': sync.resume(args.state, args)}
@@ -384,13 +394,70 @@ def _sync(args):
     return {'id': sync.resume(args.state, args)}
 
 
-def _delete_remote_head(args):
+def _delete_remote_ref(args):
     target = _resolve(args)
+    sync.validate_ref_target(target, args.ref_kind)
     _cache_guard(target, args)
+    if target['backend'] == 'filesystem':
+        try:
+            same = os.path.samefile(Path(args.repo) / 'data.mdb', Path(target['repository']) / 'data.mdb')
+        except FileNotFoundError:
+            same = False
+        if same:
+            raise SyncError('invalid_argument', 'filesystem self-deletion is unsupported')
     with sync.endpoint(target, args) as remote:
-        sync.check_capabilities(remote.capabilities())
-        remote.delete_head(args.name, args.expected)
-    return {'remote': args.remote, 'name': args.name, 'id': args.expected}
+        sync.check_capabilities(remote.capabilities(), args.ref_kind)
+        (remote.delete_tag if args.ref_kind == 'tag' else remote.delete_head)(args.name, args.expected)
+    return {**({'ref_kind': 'tag'} if args.ref_kind == 'tag' else {}),
+            'remote': args.remote, 'name': args.name, 'id': args.expected}
+
+
+def _merge_result(head, result):
+    return {'head': head, 'outcome': result.outcome, 'old': result.old.hex(),
+            'new': result.new.hex(), 'parents': [identifier.hex() for identifier in result.parents]}
+
+
+def _merge_command(args):
+    with _repo(args.repo, args) as repo:
+        with _txn(repo) as txn:
+            ours = _raw(args.expected) if args.expected is not None else core.txn_ref_get(txn, args.head.encode('ascii'))
+            if args.commit is not None:
+                theirs = _raw(args.commit)
+            elif args.tag is not None:
+                theirs = core.txn_tag_get(txn, args.tag.encode('ascii'))
+            elif args.tracking is not None:
+                theirs = core.txn_tracking_ref_get(txn, *(value.encode('ascii') for value in args.tracking))
+            else:
+                theirs = core.txn_ref_get(txn, args.source.encode('ascii'))
+        with _txn(repo, True) as txn:
+            result = _merge.merge(txn, args.head.encode('ascii'), ours, theirs,
+                                  ff_only=args.ff_only, strict=args.strict)
+    return _merge_result(args.head, result)
+
+
+def _sync_options(args):
+    return {key: getattr(args, key) for key in
+            ('timeout', 'ssh_config', 'manifest_cache', 'piece_budget', 'runtime_options')}
+
+
+def _pull(args):
+    from ._porcelain import Repository
+    head = args.into or args.ref
+    with Repository(args.repo, map_size=args.map_size) as repo:
+        # Pin before endpoint IO; even an explicit stale guard must not be
+        # refreshed after a successful tracking-only fetch.
+        ours = _raw(args.expected) if args.expected is not None else repo.refs.heads[head].id
+        remote = repo.remotes[args.remote]
+        try:
+            fetched = remote.refs.heads[args.ref].fetch(state=args.state, **_sync_options(args))
+        except DmlError as error:
+            if getattr(error, 'operation', None) is not None:
+                print(f'state: {error.operation.state_path}', file=sys.stderr)
+            raise
+        with repo._transaction(write=True) as txn:
+            result = _merge.merge(txn, head.encode('ascii'), ours, fetched.id,
+                                  ff_only=not(args.merge or args.strict), strict=args.strict)
+    return _merge_result(head, result)
 
 
 def _remote_gc(args):
@@ -441,12 +508,16 @@ def _execute(args):
         return None, 0
     if command in ('tip', 'ls-remote', 'prepare', 'push', 'fetch', 'resume', 'lookup'):
         return _sync(args), 0
+    if command == 'merge':
+        return _merge_command(args), 0
+    if command == 'pull':
+        return _pull(args), 0
     if command == 'receipt':
         return _receipts(args), 0
     if command == 'gc' and args.remote is not None:
         return _remote_gc(args), 0
     if command == 'ref' and args.ref_command == 'delete' and args.remote is not None:
-        return _delete_remote_head(args), 0
+        return _delete_remote_ref(args), 0
     if command == 'staging':
         from . import _staging_admin
         if args.staging_command == 'inspect':
@@ -503,7 +574,10 @@ def _execute(args):
                     identifier = core.txn_ref_get(txn, name).hex()
                 elif args.ref_command == 'delete':
                     identifier = args.expected
-                    core.txn_ref_delete_expected(txn, name, _raw(identifier))
+                    (core.txn_tag_delete_expected if args.ref_kind == 'tag' else core.txn_ref_delete_expected)(
+                        txn, name, _raw(identifier))
+                    if args.ref_kind == 'tag':
+                        return {'name': args.name, 'id': identifier, 'ref_kind': 'tag'}, 0
                 else:
                     identifier = args.id
                     if args.ref_command == 'update':
@@ -584,7 +658,8 @@ def _parser():
         if name in ('create', 'update'):
             command.add_argument('id', type=_id, metavar='COMMIT_ID')
         if name == 'delete':
-            command.add_argument('--remote', type=_name, help='delete only this named endpoint head; never local tracking')
+            command.add_argument('--remote', type=_name, help='delete only this named endpoint ref; never local tracking')
+            command.add_argument('--ref-kind', choices=('head', 'tag'), default='head')
         if name in ('update', 'delete'):
             command.add_argument('--expected', type=_delete_expected if name == 'delete' else _id,
                                  required=True, metavar='ID')
@@ -602,6 +677,27 @@ def _parser():
     apply.add_argument('--inspected', type=_id, required=True)
     apply.add_argument('head', type=_name)
     apply.add_argument('--expected', type=_expected, required=True)
+    merge = commands.add_parser('merge', help='guarded local merge, sharing the Python Head.merge engine')
+    merge.add_argument('head', type=_name)
+    source = merge.add_mutually_exclusive_group(required=True)
+    source.add_argument('source', nargs='?', type=_name, metavar='SOURCE_HEAD')
+    source.add_argument('--commit', type=_id, metavar='ID')
+    source.add_argument('--tag', type=_name)
+    source.add_argument('--tracking', nargs=2, type=_name, metavar=('REMOTE', 'NAME'))
+    policy = merge.add_mutually_exclusive_group()
+    policy.add_argument('--ff-only', action='store_true')
+    policy.add_argument('--strict', action='store_true')
+    merge.add_argument('--expected', type=_id, metavar='ID')
+    pull = commands.add_parser('pull', help='tracking-only fetch followed by a guarded merge; ff-only by default')
+    pull.add_argument('remote', type=_name)
+    pull.add_argument('ref', type=_name)
+    pull.add_argument('--into', type=_name, metavar='HEAD')
+    policy = pull.add_mutually_exclusive_group()
+    policy.add_argument('--ff-only', action='store_true')
+    policy.add_argument('--merge', action='store_true')
+    pull.add_argument('--strict', action='store_true')
+    pull.add_argument('--expected', type=_id, metavar='ID')
+    pull.add_argument('--state', metavar='DIR')
     log = commands.add_parser('log')
     selection = log.add_mutually_exclusive_group(required=True)
     selection.add_argument('head', nargs='?', type=_name)
@@ -662,10 +758,8 @@ def _validate(args):
             json.dumps(args.runtime_options[key], allow_nan=False).encode('utf-8')
         except (ValueError, UnicodeError, RecursionError) as error:
             raise UsageError('--runtime-option requires a finite JSON value') from error
-    if args.command == 'ref' and args.ref_command == 'delete':
-        if args.remote is not None and not re.fullmatch(r'[0-9a-f]{32}', args.expected):
-            raise UsageError('remote deletion requires an exact 32-digit lowercase hexadecimal --expected ID')
-        args.expected = args.expected.lower()
+    if args.command == 'pull' and args.ff_only and args.strict:
+        raise UsageError('pull --ff-only cannot be combined with --strict')
     if args.command == 'staging' and (args.manifest_cache is not None or args.ssh_config is not None
                                       or args.runtime_options or args.piece_budget is not None):
         raise UsageError('staging is local-only and rejects sync runtime options')
@@ -731,6 +825,9 @@ def main(argv=None):
         return 1
     except SyncError as error:
         print(f'sync: {error.status}', file=sys.stderr)
+        return 1
+    except DmlError as error:
+        print(f'repository: {error.status}', file=sys.stderr)
         return 1
     except (OSError, ValueError, UnicodeError) as error:
         print(f'repository: {"not_found" if isinstance(error, FileNotFoundError) else "storage_error"}', file=sys.stderr)

@@ -71,7 +71,7 @@ A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,
 EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
-write of `publish`, `prune_receipt`, `delete_head`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
+write of `publish`, `prune_receipt`, `delete_head`, `delete_tag`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
 reports `outcome_unknown`, even after a plausible success or rejection reply.
 Recognized framed rejections are authoritative only after clean close. An
 unconfirmed/absent receipt does not establish that publication failed.
@@ -83,7 +83,7 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?, push_receipts?, head_delete?],
+ features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?],
  ref_kinds?: [head, tag]}
 ```
 
@@ -106,6 +106,7 @@ implement these requests (field names are normative; braces below omit `op`):
 | `list_heads` (optional) | none | object mapping head names to commit IDs |
 | `list_refs` (typed refs) | none | exactly `{heads: HEADS, tags: TAGS}`, separate name-to-ID maps |
 | `delete_head` (optional) | `ref, expected` | `null` after guarded native commit |
+| `delete_tag` (typed refs, optional) | `ref, expected` | `null` after guarded native tag commit |
 | `select` | `ref, root` | head `{root, manifest_sha256, stream_sha256}` |
 | `select_tag` (typed refs) | `ref, root` | tag `{root, manifest_sha256, stream_sha256}` |
 | `inventory` | `manifest_sha256` | `null` after read snapshot closes |
@@ -168,6 +169,27 @@ a separate exact-token operation. No immutable data or staging is deleted.
 S3 head deletion uses the existing conditional `PutObject` on `metadata.json`;
 it never invokes listing or `DeleteObject`, or requires deletion permission.
 
+### Guarded tag deletion
+
+`tag_delete` separately advertises repository-mode `delete_tag`; it requires the
+exact typed-ref capability as well. `head_delete` and typed tag publication do
+not imply deletion support. The request/response fields and guard format match
+`delete_head`, but the server MUST call `txn_tag_delete_expected` in one write
+transaction and MUST NOT change equal-named heads, other tags, receipts, objects
+or staging. Missing support rejects before sending mutation. Selection, local
+isolation and unknown-outcome/no-retry rules are owned by the
+[incremental tag deletion contract](incremental-sync.md#guarded-remote-tag-deletion).
+
+CAS stores require no new low-level feature or verb. Shared orchestration reads
+one validated metadata body/ETag, requires `tags[ref].root == expected`, removes
+only that tag entry, then attempts one `cas_metadata` using the original ETag.
+It MUST preserve `tags:{}` after the last tag, every head, other tag, receipt and
+profile field. Payload is not read or deleted. After a definite CAS loss, one
+metadata reread reports `not_found` for absence, `invalid_state` for a changed
+root or `conflict` for an unchanged matching root, never another write.
+S3 uses the existing conditional metadata `PutObject`, with no listing,
+`DeleteObject` or additional deletion permission.
+
 ## CAS-store mode
 
 Capabilities:
@@ -207,7 +229,7 @@ definite unretried recognized 4xx. Ambiguous writes report `outcome_unknown`.
 Both `list_page` and `delete_object` features are required for explicit CAS GC;
 older adapters return `unsupported_profile`, never an inferred inventory or
 unconditional fallback. Routine push/fetch/tip/head enumeration/lookup/receipt
-administration/head deletion MUST NOT invoke either operation.
+administration/head/tag deletion MUST NOT invoke either operation.
 
 `list_page` enumerates the **entire** selected namespace, including
 `metadata.json` and foreign keys, not only recognized immutable objects. `limit`
@@ -393,8 +415,8 @@ follow the [incremental manifest bounds](incremental-sync.md#manifest-and-bounde
 These are encoded-size limits, not peak-memory or scratch-storage bounds.
 Publishers contend on and rewrite the entire metadata object. Receipts have no
 automatic expiration/pruning and publication fails closed at capacity. Explicit
-[receipt pruning](#shared-repository-authority) and [guarded head deletion](#guarded-head-deletion)
-remove only selected metadata, not immutable objects. Separate explicit
+[receipt pruning](#shared-repository-authority), [guarded head deletion](#guarded-head-deletion)
+and [guarded tag deletion](#guarded-tag-deletion) remove only selected metadata, not immutable objects. Separate explicit
 [guarded CAS GC](incremental-sync.md#explicit-cas-garbage-collection) can reclaim
 unreachable immutable keys under operator quiescence. There is no automatic GC,
 remote native/staging collection, force-push, atomic multi-ref operation,

@@ -102,7 +102,8 @@ def exercise(work, args, backend):
                                                                                 **options).resume())
             assert result.id == initial.id and pushed["piece_body_sent"] > 0
             source.refs.tags["v0"] = head
-            result, dedup = call("tag-push-native-dedup", lambda: origin.push(source.refs.tags["v0"]))
+            tag_operation = origin.prepare(source.refs.tags["v0"], state=work / "tag-push", operation_id="public-tag")
+            result, dedup = call("tag-push-native-dedup", tag_operation.resume)
             assert result.id == initial.id and result.tag_name is None and dedup["piece_body_sent"] == 0
             with dml.open(receiver_path, create=True) as receiver:
                 receiver.remotes["origin"] = descriptor
@@ -125,6 +126,14 @@ def exercise(work, args, backend):
                 assert set(inventory["heads"]) == {"main"} and set(inventory["tags"]) == {"v0"}
                 complete, _ = call("all-remotes-fetch", lambda: receiver.remotes.fetch(**options))
                 assert set(complete) == {"origin"} and set(complete["origin"]["tags"]) == {"v0"}
+
+            _, deleted_tag = call("guarded-tag-delete", lambda: origin.refs.tags.__delitem__("v0"))
+            assert deleted_tag["piece_body_sent"] == deleted_tag["piece_body_received"] == 0
+            assert source.refs.tags["v0"].id == source.refs.remotes["origin"].tags["v0"].id == initial.id
+            call("deleted-tag-absent", lambda: origin.refs.tags["v0"].fetch(), dml.NotFoundError)
+            result, tag_receipt = call("receipt-after-tag-delete", tag_operation.lookup)
+            assert result == initial.id and tag_receipt["piece_body_sent"] == tag_receipt["piece_body_received"] == 0
+            assert origin.refs.heads["main"].fetch().id == initial.id
 
             # Lose the actual final reply only AFTER real remote publication.
             updated = author(head, "changed", 2)

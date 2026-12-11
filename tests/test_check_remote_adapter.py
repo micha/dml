@@ -17,6 +17,32 @@ import check_remote_adapter as checker
 from process_watchdog import supervised_run
 
 
+def capability_feature_controls():
+    """Independent schemas accept optional tag deletion, not arbitrary features."""
+    repository = {"protocol": checker.PROTOCOL, "mode": "repository", "identity": "1" * 64,
+                  "limits": {"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
+                             "count_max": 16777216, "total_max": 1 << 40, "batch_max": 256},
+                  "features": ["head_delete", "tag_delete"], "ref_kinds": ["head", "tag"]}
+    checker.capabilities(repository, "repository")
+    checker.capabilities({**repository, "features": []}, "repository")
+    # A tag-delete feature does not become valid in the low-level CAS IO mode.
+    cas = {"protocol": checker.PROTOCOL, "mode": "cas-store", "identity": "1" * 64,
+           "limits": {"object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256},
+           "features": [], "checksum": "sha256"}
+    checker.capabilities(cas, "cas-store")
+    for caps in ({**repository, "features": ["tag_delete", "tag_delete"]},
+                 {**repository, "features": ["blind_tag_delete"]},
+                 {**repository, "features": "tag_delete"},
+                 {**cas, "features": ["tag_delete"]}):
+        try:
+            checker.capabilities(caps, caps["mode"])
+        except AssertionError as error:
+            assert "capability features" in str(error), error
+        else:
+            raise AssertionError("accepted invalid feature capability")
+    print("independent tag-delete capability controls: passed")
+
+
 def cleanup_order():
     """Portable regression for Windows HANDLE release before staging cleanup."""
     events = []
@@ -141,6 +167,7 @@ def main():
     parser.add_argument("--testcas-exe", type=Path, required=True)
     parser.add_argument("--process-launcher", type=Path)
     args = parser.parse_args()
+    capability_feature_controls()
     wire_frame_bounds()
     cleanup_order()
     staged_cleanup_retry()

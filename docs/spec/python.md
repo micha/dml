@@ -204,10 +204,17 @@ tracking, then forwards both flags to [Head.merge](#guarded-local-merge) with
 that exact snapshot. Fast-forward-only remains the default. With
 `ff_only=False`, divergence uses the default `-X ours` policy unless
 `strict=True` is supplied. A stale local head or merge rejection leaves fetched
-tracking intact and the local Head unchanged. `del remote.refs.heads[name]`
-requires an existing local tracking head as the sole remote expected-ID guard.
-Deletion preserves all local refs/tracking, remote tags, objects and receipts.
-There is no remote tag deletion, force, automatic retry or guard override.
+tracking intact and the local Head unchanged. `del remote.refs.heads[name]` and
+`del remote.refs.tags[name]` require an existing same-kind local tracking snapshot
+as the sole remote expected-ID guard. Names and kinds are never inferred from an
+equal ID. Both check the pinned named remote definition before endpoint IO;
+a missing or retargeted definition rejects without contacting its replacement.
+Deletion preserves all local heads, tags and tracking observations, other remote
+refs of both kinds, historical receipts, immutable objects and staging. Missing
+`tag_delete` support on SSH/repository adapters rejects before mutation. The
+[remote deletion contract](incremental-sync.md#guarded-remote-tag-deletion) owns
+exact-ID status, original-ETag and ambiguous-outcome rules. There is no force,
+automatic retry or guard override.
 
 New synchronization and attachment reject an already changed local repository
 path identity before using its borrowed handle. Stable, trusted path entries remain
@@ -397,6 +404,9 @@ Collections containing Nodes preserve their exact native member edges as
 `.value`. The installed native modules remain separately available.
 
 ### Guarded local merge
+
+The porcelain and CLI [`merge`/`pull`](cli.md#guarded-merge-and-pull) share one
+internal guarded merge engine; no separate CLI ancestry or Tree policy exists.
 
 `head.merge(other, *, ff_only=False, strict=False)` accepts only a `Head` or
 `Commit` from the identical `Repository` wrapper; `ff_only` and `strict` require

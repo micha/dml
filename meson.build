@@ -351,6 +351,24 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'remote-tag-delete-workflow', python,
+    args: ['-B', files('tests/run_remote_tag_delete.py'), quint.full_path(), lmdb_inventory,
+           files('spec/remote_tag_delete_workflow_rules.qnt'),
+           '--testcas-exe', adapter_testcas, '--testnative-exe', adapter_testnative,
+           '--ssh-exe', cli_ssh] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'remote-tag-delete-cas', python,
+    args: ['-B', files('tests/run_remote_tag_delete_cas.py'), quint.full_path(),
+           files('spec/remote_tag_delete_cas_rules.qnt'), '--testcas-exe', adapter_testcas] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'cas-gc-workflow', python,
     args: ['-B', files('tests/run_cas_gc_workflow.py'), quint.full_path(),
            files('spec/cas_gc_workflow_rules.qnt'), '--testcas-exe', adapter_testcas,

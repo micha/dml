@@ -20,8 +20,12 @@ defines canonical payloads, fallback decoding and failed-member provenance.
 Pre-Spike 3 M4 adds write-through builders, local `repo.refs.index` inspection,
 explicit `commit`/`fail`/`abort` and automatic error-DAG publication on unsealed
 context exit; the [authoring contract](spec/python.md#literal-dag-authoring) owns
-snapshot shape, retention and failure handling. Execution and maintenance
-porcelain remain Spike 3 targets.
+snapshot shape, retention and failure handling. Remote-operations Milestone 1 adds
+[guarded remote tag deletion](spec/python.md#guarded-synchronization-porcelain)
+and [CLI merge/pull](spec/cli.md#guarded-merge-and-pull), sharing the existing
+porcelain merge engine. Remaining remote administration and maintenance porcelain
+follow the [remote-operations handoff](remote-ops-and-maintenance-handoff.md);
+execution remains a later Spike 3 target.
 
 ## Authority boundary
 
@@ -276,8 +280,9 @@ with dml.open("./repo") as repo:
     origin.push(repo.refs.heads["main"])
     origin.push(repo.refs.tags["v0"])
 
-    # Guarded remote head deletion (uses local tracking ref as expected guard)
+    # Guarded remote deletion (uses only the same-kind local tracking guard)
     del origin.refs.heads["old"]
+    del origin.refs.tags["v0"]
 ```
 
 ### Sync rules
@@ -302,6 +307,10 @@ with dml.open("./repo") as repo:
   divergence, leaves tracking updated so the caller explicitly merges).
   `ff_only=False` allows the default `-X ours` merge; `strict=True` forwards the
   opt-in fail-closed policy to [Head.merge](spec/python.md#guarded-local-merge).
+- **Remote deletion:** Explicit `del origin.refs.heads[name]` or `.tags[name]`
+  uses only the existing same-kind local tracking ID as its exact guard. It
+  preserves local refs/tracking and all other remote refs, objects and receipts;
+  no force, automatic retry or guard override is exposed.
 - **Resumable state & `outcome_unknown`:** By default, `push`/`fetch` uses an
   auto-generated `operation_id` and a temporary state directory that is removed
   on definite success or definite pre-mutation failure. On `OutcomeUnknownError`
