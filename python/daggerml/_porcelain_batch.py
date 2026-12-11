@@ -144,7 +144,7 @@ class BatchSyncOperation(SyncOperation):
                 self._attempted = True
                 self._mark(intent, "attempt")
                 started = True
-                result = batch.resume(self.state_path, args, local_handle=repo._handle,
+                result = sync.resume(self.state_path, args, local_handle=repo._handle,
                                       expected_remote=_definition(intent) if intent["action"] == "fetch" else None)
                 if result != batch.result_for(intent["updates"]):
                     raise IntegrityError("atomic synchronization selection changed")
@@ -169,7 +169,10 @@ class BatchSyncOperation(SyncOperation):
                 return commits
         except BaseException:
             if not started and not self._attempted and not self.remote_acknowledged:
-                self._cleanup()
+                self._cleanup("pre_mutation_failed")
+            elif started and self.remote_acknowledged:
+                from ._state_admin import lifecycle
+                lifecycle(self.state_path, intent, "paused")
             raise
 
 
@@ -213,6 +216,7 @@ def _rows(remote, push, force, delete):
 
 
 def prepare(remote, *, push=(), force=(), delete=(), state=None, operation_id=None, **options):
+    remote._repo._ensure_writable()
     with _errors():
         rows, guards = _rows(remote, push, force, delete)
         operation_id = _identifier(operation_id)
@@ -245,6 +249,7 @@ def update(remote, *, push=(), force=(), delete=(), state=None, operation_id=Non
 
 
 def fetch_all(remote, *, state=None, operation_id=None, **options):
+    remote._repo._ensure_writable()
     with _errors():
         operation_id = _identifier(operation_id)
         state = _fresh_state(state)

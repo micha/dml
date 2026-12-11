@@ -164,7 +164,49 @@ def main():
             check(local_work.index_name in source.refs.index)
             local_work.abort()
             check(not source.refs.index)
-    print(f"Full Spike 2 M1-M6 acceptance: {checks} checks passed")
+
+            # Maintenance uses the installed public API, not private fixtures.
+            check(isinstance(source.stats(), dml.RepoStats))
+            check(source.check(include_unreachable=True).clean)
+            check(merged.history(all_parents=True)[0] == merged)
+            check(len(source.log(merged, limit=1)) == 1)
+            check(source.gc() >= 0)
+            source.compact(base / "compact-copy")
+            with dml.open(base / "compact-copy", read_only=True) as copy:
+                check(copy.check().clean)
+                check(copy.refs.heads["main"].id == head.id)
+            check(origin.gc_inspect().clean)
+            check(origin.gc().removed >= 0)
+            inspected = origin.staging.inspect()
+            check(inspected.cleanup_allowed)
+            check(origin.staging.cleanup(expected=inspected.token).removed_files >= 0)
+            receipts = origin.receipts.list()
+            check(bool(receipts) and isinstance(receipts[0], dml.ReceiptInfo))
+            receipt = receipts[0]
+            check(origin.receipts.inspect(receipt.operation_id) == receipt)
+            origin.receipts.prune(receipt.operation_id, expected=receipt.token)
+            check(source.staging.inspect().cleanup_allowed)
+            source.refs.heads["maintenance"] = head
+            maintenance = origin.prepare(source.refs.heads["maintenance"], state=base / "maintenance-state")
+            try:
+                maintenance.discard()
+                raise AssertionError("unresolved prepared state discarded")
+            except dml.InvalidStateError:
+                check(maintenance.state_path.exists())
+            maintenance.resume()
+            state_report = dml.inspect_state(maintenance.state_path)
+            check(isinstance(state_report, dml.StateReport))
+            maintenance.discard()
+            check(not maintenance.state_path.exists())
+        with dml.open(base / "source", read_only=True) as readonly:
+            check(readonly.check().clean)
+            check(readonly.stats().heads > 0)
+            try:
+                readonly.gc()
+                raise AssertionError("read-only GC mutated repository")
+            except dml.InvalidStateError:
+                check(True)
+    print(f"Full Spike 2 and remote-operations maintenance acceptance: {checks} checks passed")
 
 
 if __name__ == "__main__":

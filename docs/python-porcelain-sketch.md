@@ -26,9 +26,11 @@ and [CLI merge/pull](spec/cli.md#guarded-merge-and-pull), sharing the existing
 porcelain merge engine. Remote-operations Milestones 2–3 add guarded force,
 timestamped receipts and atomic typed batches. Milestone 4 implements
 [reachable-only wire recovery and privilege-gated native maintenance](spec/incremental-sync.md#remote-native-maintenance)
-in endpoints and CLI, not the complete maintenance porcelain. Caller-state cleanup
-and local/remote maintenance convenience APIs remain Milestone 5 in the
-[remote-operations handoff](remote-ops-and-maintenance-handoff.md). Execution
+in endpoints and CLI. Milestone 5 completes
+[maintenance/history porcelain](spec/python.md#maintenance-and-history), read-only
+repositories, and [offline state cleanup](spec/python.md#caller-state-inspection-and-cleanup).
+The [remote-operations handoff](remote-ops-and-maintenance-handoff.md) records the
+completed spike sequence. Execution
 remains a later Spike 3 target.
 
 ## Authority boundary
@@ -343,6 +345,24 @@ a second native handle. Exact state ownership, errors, options, definition races
 and repeated-resume limits belong to the
 [implemented contract](spec/python.md#syncoperation-state-and-recovery).
 
+## Maintenance and state administration
+
+The implemented [maintenance contract](spec/python.md#maintenance-and-history)
+provides `repo.stats()`, `repo.check()`, atomic `repo.gc()`, validated
+`repo.compact(destination)`, deterministic `repo.log(start)` / `commit.history()`,
+and explicit receipt/staging administration. Frozen reports detach observations
+from native handle lifetime. `dml.open(path, read_only=True)` rejects mutation,
+including remote sync/maintenance writes, while allowing inspection and compact
+copies. Remote GC preserves the distinction between atomic native collection and
+CAS token/quiescence-guarded sweeps; server privileges remain default-off.
+
+`dml.inspect_state(path)` and exact-token `dml.cleanup_state(...)` administer
+single/batch caller state separately from staging. `operation.discard()` uses the
+same discipline. Completed/proven pre-mutation failures are default-cleanable;
+paused/unknown outcomes require explicit acknowledgement. Foreign/corrupt state
+blocks cleanup, and no administration path retries remote work. See the
+[owning state contract](spec/python.md#caller-state-inspection-and-cleanup).
+
 ## Implementation prerequisites and open areas
 
 ### Core and runtime additions needed for full sketch coverage
@@ -369,7 +389,4 @@ and repeated-resume limits belong to the
 
 - `func` authoring, composition, closures, reuse/selections, versioning, and
   execution adapters.
-- Repository maintenance and history navigation (`log`, `gc`, `check`,
-  `stats`, `compact`, read-only open). Milestone 1's typed foundation errors are
-  implemented.
 - Node/DAG provenance inspection API.

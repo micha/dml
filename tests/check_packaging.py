@@ -213,7 +213,8 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/tag_transport_smoke.py"])
     for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
-                  "test_porcelain_collections.py", "test_porcelain_merge.py"):
+                  "test_porcelain_collections.py", "test_porcelain_merge.py",
+                  "test_state_admin.py", "test_porcelain_readonly.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
     dml = checks.script(core_python, "dml")
     adapter = checks.script(adapter_python, "dml-remote-s3")
@@ -228,8 +229,15 @@ def installed_checks(checks, args, wheels):
     helper = {name: args.build_dir / (name + suffix) for name in HELPERS}
     for name, path in helper.items():
         require(path.is_file(), f"missing compiled helper {name}: {path}")
+    checks.run("installed-porcelain-maintenance", [core_python, "-EB", ROOT / "tests/test_porcelain_maintenance.py",
+               "--testnative-exe", helper["dml-remote-testnative"], "--testcas-exe", helper["dml-remote-testcas"],
+               "--ssh-exe", helper["cli-ssh"]])
     quint = [args.quint]
     extra = ["--quint-script", args.quint_script] if args.quint_script else []
+    for workflow in ("state_cleanup", "porcelain_maintenance"):
+        checks.run("installed-" + workflow + "-workflow", [core_python, "-EB", ROOT / "tests" / ("run_" + workflow + ".py"),
+                   *quint, ROOT / "spec" / (workflow + "_workflow_rules.qnt"),
+                   "--evidence", checks.logs / (workflow + "-observations.json"), *extra])
     checks.run("installed-cas-tags-workflow", [core_python, "-EB", ROOT / "tests/run_cas_tags.py",
                *quint, ROOT / "spec/cas_tags_rules.qnt", *extra])
     checks.run("installed-adapter-tags-smoke", [core_python, "-EB", ROOT / "tests/adapter_tags_smoke.py",

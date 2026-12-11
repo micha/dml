@@ -180,15 +180,15 @@ def workflow(directory, backend, args):
             wide.append(repo.refs.heads[name])
         observe("wide", repo, lambda: origin.push(wide, state=work / "wide", operation_id="wide"), push=wide)
         info = origin.receipts.inspect("wide")
-        if info["batch_count"] != 256:
+        if info.batch_count != 256:
             raise AssertionError("256-descriptor receipt lost operations")
-        if backend == "testcas" and len(info["token"]) <= 64 << 10:
+        if backend == "testcas" and len(info.token) <= 64 << 10:
             raise AssertionError("large CAS receipt did not exercise enlarged administration framing")
         if backend == "testcas":
             observe("wide-fetch", repo, origin.fetch, fetch=True)
         else:
             observe("overflow-fetch", repo, origin.fetch, fetch=True)
-        observe("wide-prune", repo, lambda: origin.receipts.prune("wide", expected=info["token"]))
+        observe("wide-prune", repo, lambda: origin.receipts.prune("wide", expected=info.token))
     return rows
 
 

@@ -29,7 +29,8 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
                                      "dml-remote-s3 = dml_remote_s3:main\n")),
     }
     if kind == "core":
-        result.update({f"daggerml/{name}.py": "# test wheel\n" for name in ("__init__", "__main__", "cli", "_merge")})
+        result.update({f"daggerml/{name}.py": "# test wheel\n" for name in
+                       ("__init__", "__main__", "cli", "_merge", "_state_admin", "_porcelain_maintenance")})
         result[extension] = b"native extension placeholder"
     else:
         result["dml_remote_s3.py"] = "# test wheel\n"
@@ -71,7 +72,8 @@ class WheelAuditTests(unittest.TestCase):
         self.audit(contents)
 
     def test_missing_required_core_source_rejected(self):
-        for missing in ("daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py"):
+        for missing in ("daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",
+                        "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py"):
             with self.subTest(missing=missing):
                 contents = members()
                 del contents[missing]

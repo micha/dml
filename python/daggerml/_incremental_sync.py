@@ -626,6 +626,25 @@ def _copy_fetch(remote, files, manifest, budget=None):
 
 
 def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None):
+    from ._state_admin import lifecycle, lifecycle_class
+    intent = load_state(state)
+    if lookup:
+        return _resume(state, args, lookup=True, local_handle=local_handle, expected_remote=expected_remote)
+    previous = lifecycle_class(state, intent)
+    lifecycle(state, intent, "outcome_unknown" if previous == "outcome_unknown" else "paused")
+    try:
+        result = _resume(state, args, local_handle=local_handle, expected_remote=expected_remote)
+    except BaseException as error:
+        current = lifecycle_class(state, intent)
+        if current != "outcome_unknown":
+            lifecycle(state, intent, "paused" if getattr(error, "status", None) == "paused" else "pre_mutation_failed")
+        raise
+    # Porcelain still owes definition/ALL-tracking CAS after the clean ACK.
+    lifecycle(state, intent, "paused" if (Path(state) / "porcelain.json").exists() else "completed")
+    return result
+
+
+def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None):
     intent = load_state(state)
     if intent["profile"] == "dml-atomic-sync-v1":
         from ._atomic_sync import resume as resume_batch
@@ -660,6 +679,8 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
             manifest.check_intent(intent)
             remote.preflight(intent)
             _copy_push(remote, files, manifest, args.piece_budget)
+            from ._state_admin import lifecycle
+            lifecycle(state, intent, "outcome_unknown")
             return remote.publish(intent)
         # Filesystem recovery trusts the retained root; wire recovery separately
         # requires live-head/tag reachability and exact saved stream identity.
@@ -688,6 +709,8 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
                 importer = (core.repo_import_file_tracking_tag_remote_expected if tag
                             else core.repo_import_file_tracking_remote_expected)
                 extra = tuple(expected_remote)
+            from ._state_admin import lifecycle
+            lifecycle(state, intent, "outcome_unknown")
             return importer(
                 repo, stream, Path(tmp) / "scratch", intent["remote_label"].encode("ascii"),
                 intent["ref"].encode("ascii"), checked_id(intent["expected"], absent=True), *extra).hex()

@@ -10,9 +10,9 @@ historical context.
 
 **Status:** Initial public plumbing implemented. See the
 [Python core binding contract](spec/python.md). Broader plumbing remains open;
-an initial agent-facing porcelain direction is sketched in
-[python-porcelain-sketch.md](python-porcelain-sketch.md) (non-normative, not
-yet implemented). The installed [unified `dml` CLI](spec/cli.md)
+the implemented authoring/sync/maintenance surface and remaining execution direction
+are summarized in [python-porcelain-sketch.md](python-porcelain-sketch.md)
+(non-normative). The installed [unified `dml` CLI](spec/cli.md)
 now provides explicit local administration and named-remote incremental sync as
 an application boundary, not new native repository semantics. Runtime transport
 options stay external; `dml` is the sole public sync CLI.
@@ -55,6 +55,18 @@ is a separate filesystem operation, also available through privilege-gated nativ
 remote endpoints: closed entry grammar, no-follow containment, exact inspected
 token and operator-asserted quiescence, without an LMDB open by the sidecar operation. Caller-owned saved state remains separate. Interrupted deletion may
 leave a subset and requires reinspection, not rollback or hidden retries.
+
+The [maintenance porcelain](spec/python.md#maintenance-and-history) now provides
+frozen native/CAS reports, deterministic history, validated compact copies,
+read-only repositories, and explicit local/remote receipt, GC and staging
+administration. A read-only Repository rejects mutations before authoring or
+transport; it is not a filesystem-read-only environment. The separate
+[caller-state administrator](spec/python.md#caller-state-inspection-and-cleanup)
+classifies single/batch saved operations offline and requires exact inspection
+tokens. Paused/unknown state needs explicit acknowledgement; foreign/corrupt
+entries block cleanup. Discarding state never cancels or retries remote work.
+Interrupted deletion can invalidate its envelope and require manual investigation.
+These Python additions change neither native storage nor dependencies.
 
 ## Remote push and fetch
 
@@ -122,8 +134,8 @@ original-ETag CAS. All-ref fetch advances tracking atomically after clean source
 close; missing capability or a single conflict never falls back to per-ref writes.
 Remote publication and local tracking remain separate transactions.
 
-Still deferred: additional remote adapters; caller-state cleanup and complete
-maintenance porcelain (remote-operations Milestone 5); automatic pull/merge; and
+The five-milestone [remote-operations spike](remote-ops-and-maintenance-handoff.md)
+is complete. Still deferred: additional remote adapters; automatic pull/merge; and
 the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
 [repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).

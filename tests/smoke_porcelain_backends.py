@@ -47,7 +47,8 @@ def exercise(work, args, backend):
     @contextmanager
     def transport():
         if backend == "ssh":
-            with ssh_server(work, peer, args.dml, args.sshd) as (config, marker, wire, _):
+            with ssh_server(work, peer, args.dml, args.sshd,
+                            serve_flags=("--allow-gc", "--allow-staging-cleanup")) as (config, marker, wire, _):
                 def snapshot():
                     return [json.loads(line) for line in wire.read_text().splitlines()] if wire.exists() else []
                 yield (dml.SshRemote(host="dml-cli-loopback"), {"ssh_config": str(config), "timeout": 60},
@@ -153,10 +154,10 @@ def exercise(work, args, backend):
             forced_result, _ = call("force-with-tracking-lease", forced.resume)
             assert forced_result.id == divergent.id
             info, _ = call("force-receipt-inspect", lambda: origin.receipts.inspect("public-forced"))
-            assert info["force"] is True and type(info["created_at"]) is int and info["created_at"] > 0
+            assert info.force is True and type(info.created_at) is int and info.created_at > 0
             removed, _ = call("age-prune-no-expired", lambda: origin.receipts.prune_older_than("36500d"))
             assert removed == 0
-            call("force-receipt-prune", lambda: origin.receipts.prune("public-forced", expected=info["token"]))
+            call("force-receipt-prune", lambda: origin.receipts.prune("public-forced", expected=info.token))
             call("expired-force-lookup", forced.lookup, dml.NotFoundError)
 
             # Lose the actual final reply only AFTER real remote publication.
@@ -191,7 +192,7 @@ def exercise(work, args, backend):
             assert result["heads"]["batch-one"].id == first.id and result["heads"]["batch-two"].id == second.id
             assert result["tags"]["batch-tag"].id == first.id
             info, _ = call("atomic-receipt", lambda: origin.receipts.inspect("public-atomic"))
-            assert info["batch_count"] == 3
+            assert info.batch_count == 3
             author(one, "batch-conflict", 103)
             call("atomic-tag-conflict-rollback", lambda: origin.push([one, source.refs.tags["batch-tag"]]), dml.ConflictError)
             assert source.refs.remotes["origin"].heads["batch-one"].id == first.id
@@ -237,6 +238,34 @@ def exercise(work, args, backend):
             assert source.refs.remotes["origin"].heads["batch-lost"].id == old_lost
             call("atomic-close-explicit-recover", closing.resume)
             assert closing.remote_acknowledged
+
+            inspected, _ = call("porcelain-gc-inspect", origin.gc_inspect)
+            assert isinstance(inspected, dml.GcReport)
+            if backend == "ssh":
+                assert inspected.clean and inspected.report.clean
+                collected, _ = call("porcelain-native-gc", origin.gc)
+                staged, _ = call("porcelain-staging-inspect", origin.staging.inspect)
+                assert staged.cleanup_allowed
+                removed, _ = call("porcelain-staging-cleanup", lambda: origin.staging.cleanup(expected=staged.token))
+                assert removed.removed_files >= 0
+            else:
+                assert inspected.collectible and inspected.live.count > 0
+                collected, _ = call("porcelain-cas-gc", lambda: origin.gc(expected=inspected.token, quiescent=True))
+                call("porcelain-cas-staging-rejected", origin.staging.inspect, dml.UnsupportedProfileError)
+            assert collected.removed >= 0
+            receipts, _ = call("porcelain-receipt-list", origin.receipts.list)
+            assert receipts and all(isinstance(info, dml.ReceiptInfo) for info in receipts)
+            assert source.check().clean and source.stats().heads > 0
+            assert head.commit.history(limit=1)[0].id == head.id
+            inspected_state, _ = call("caller-state-inspect", lambda: dml.inspect_state(closing.state_path))
+            assert isinstance(inspected_state, dml.StateReport)
+            call("completed-state-discard", closing.discard)
+            assert not closing.state_path.exists()
+            source.refs.heads["discard-selected"] = head
+            discard = origin.prepare(source.refs.heads["discard-selected"], state=work / "discard")
+            call("unresolved-discard-rejected", discard.discard, dml.InvalidStateError)
+            call("explicit-unresolved-discard", lambda: discard.discard(allow_unresolved=True))
+            assert not discard.state_path.exists()
             selected_id = updated.id
         # Metadata-only recovery remains valid after local/source retirement.
         shutil.rmtree(source_path)

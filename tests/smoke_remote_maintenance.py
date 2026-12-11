@@ -176,7 +176,7 @@ def exercise(work, args, backend):
                     result = cli(receiver_path, "gc", "--remote", "origin", "--collect", config=config)
                     assert result["removed"] > 0
                     info = origin.receipts.inspect("maintenance-batch")
-                    assert info["batch_count"] == 2
+                    assert info.batch_count == 2
                     assert operation.lookup()["heads"]["side"] == second.id
                     marker.touch()
                     cli(receiver_path, "gc", "--remote", "origin", "--collect", config=config, expected="outcome_unknown")
@@ -203,6 +203,31 @@ def exercise(work, args, backend):
                     cli(source_path, "staging", "inspect", "--remote", "origin", expected="unsupported_profile")
                     cli(source_path, "gc", "--remote", "origin", "--collect", expected="invalid_argument")
                     rows.append({"label": "sdk-cas-gc-all-batch-receipt-roots-preserved", "status": "ok"})
+                # M5 adds immutable public reports on the same live endpoints.
+                public = origin.gc_inspect()
+                assert isinstance(public, dml.GcReport)
+                if backend == "ssh":
+                    assert public.clean and public.stats.heads > 0
+                    assert origin.gc().removed >= 0
+                    staged = origin.staging.inspect()
+                    assert isinstance(staged, dml.StagingReport) and staged.cleanup_allowed
+                    assert origin.staging.cleanup(expected=staged.token).removed_files >= 0
+                else:
+                    assert public.collectible and public.live.count > 0
+                    assert origin.gc(expected=public.token, quiescent=True).removed == 0
+                    try:
+                        origin.staging.inspect()
+                    except dml.UnsupportedProfileError:
+                        pass
+                    else:
+                        raise AssertionError("CAS native staging accepted")
+                assert all(isinstance(info, dml.ReceiptInfo) for info in origin.receipts.list())
+                assert source.stats().heads > 0 and source.check().clean
+                assert source.log(main, limit=1)[0].id == main.id
+                assert isinstance(dml.inspect_state(operation.state_path), dml.StateReport)
+                operation.discard()
+                assert not operation.state_path.exists()
+                rows.append({"label": "public-maintenance-and-completed-state-discard", "status": "ok"})
     report = {"backend": backend, "checks": len(rows), "rows": rows}
     (work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"backend": backend, "checks": len(rows), "status": "ok"}), flush=True)

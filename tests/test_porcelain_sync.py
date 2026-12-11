@@ -94,10 +94,10 @@ class PorcelainSyncTests(unittest.TestCase):
         self.assertEqual(operation.resume().id, fork.id)
         self.assertEqual(self.remote_tip(), fork.id)
         info = self.origin.receipts.inspect('forced')
-        self.assertTrue(info['force'])
-        self.assertGreater(info['created_at'], 0)
+        self.assertTrue(info.force)
+        self.assertGreater(info.created_at, 0)
         self.assertEqual(self.origin.receipts.prune_older_than('36500d'), 0)
-        self.origin.receipts.prune('forced', expected=info['token'])
+        self.origin.receipts.prune('forced', expected=info.token)
         with self.assertRaises(dml.NotFoundError):
             operation.lookup()
         self.assertEqual(self.repo.receipts.list(), [])

@@ -607,6 +607,12 @@ def _execute(args):
         return _remote_gc(args), 0
     if command == 'ref' and args.ref_command == 'delete' and args.remote is not None:
         return _delete_remote_ref(args), 0
+    if command == 'state':
+        from dataclasses import asdict
+        from . import _state_admin
+        report = (_state_admin._inspect(args.path) if args.state_command == 'inspect' else
+                  _state_admin._cleanup(args.path, args.expected, args.include_unresolved))
+        return asdict(report), 0
     if command == 'staging':
         return _staging(args), 0
     if command == 'init':
@@ -724,6 +730,15 @@ def _parser():
     serve.add_argument('--allow-gc', action='store_true', help='opt in to native GC inspection and collection; default off')
     serve.add_argument('--allow-staging-cleanup', action='store_true', help='opt in to staging inspection and guarded cleanup; default off')
     commands.add_parser('check').add_argument('--unreachable', action='store_true')
+    state = commands.add_parser('state', help='offline inspection and guarded caller-state cleanup; never retries sync')
+    states = state.add_subparsers(dest='state_command', required=True)
+    state_inspect = states.add_parser('inspect')
+    state_inspect.add_argument('path')
+    state_cleanup = states.add_parser('cleanup')
+    state_cleanup.add_argument('path')
+    state_cleanup.add_argument('--expected', type=_staging_token, required=True, metavar='TOKEN')
+    state_cleanup.add_argument('--include-unresolved', action='store_true')
+
     staging = commands.add_parser('staging', help='local or privilege-gated native remote external sidecar; never caller --state')
     stages = staging.add_subparsers(dest='staging_command', required=True)
     inspection = stages.add_parser('inspect', help='read-only inventory, issues and exact cleanup token; no LMDB open')
@@ -902,6 +917,9 @@ def _validate(args):
             raise UsageError('--force requires a head and an exact --expected lease; not saved-state execution')
     if args.command == 'pull' and args.ff_only and args.strict:
         raise UsageError('pull --ff-only cannot be combined with --strict')
+    if args.command == 'state':
+        if args.manifest_cache is not None or args.piece_budget is not None or args.runtime_option or args.ssh_config:
+            raise UsageError('state administration rejects transport runtime options')
     if args.command == 'staging':
         if args.manifest_cache is not None or args.piece_budget is not None:
             raise UsageError('staging rejects manifest-cache and piece-budget')

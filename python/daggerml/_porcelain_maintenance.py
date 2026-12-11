@@ -1,0 +1,309 @@
+"""Copied, immutable maintenance reports over existing native and remote APIs."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import os
+
+from . import core
+from ._porcelain_errors import InvalidArgumentError, IntegrityError, StorageError, UnsupportedProfileError, translate
+from ._remote_admin import DAMAGE
+
+
+@dataclass(frozen=True)
+class RepoStats:
+    map_size: int
+    page_size: int
+    depth: int
+    branch_pages: int
+    leaf_pages: int
+    overflow_pages: int
+    entries: int
+    snapshot_txn_id: int
+    last_page_number: int
+    last_txn_id: int
+    max_readers: int
+    num_readers: int
+    schema: int
+    datums: int
+    nodes: int
+    dags: int
+    trees: int
+    commits: int
+    heads: int
+    tags: int
+    index: int
+    tracking: int
+    named_remotes: int
+    push_receipts: int
+    unknown_malformed: int
+
+
+@dataclass(frozen=True)
+class IntegrityReport:
+    refs: int
+    broken_refs: int
+    invalid_entries: int
+    invalid_objects: int
+    reachable_objects: int
+    broken_reachable_edges: int
+    broken_unreachable_edges: int
+    intact_unreachable_objects: int
+    broken_unreachable_objects: int
+    unreachable: tuple | None = None
+
+    @property
+    def clean(self):
+        return not any(getattr(self, name) for name in DAMAGE)
+
+
+@dataclass(frozen=True)
+class ReceiptInfo:
+    operation_id: str
+    token: str
+    created_at: int
+    ref: str | None = None
+    ref_kind: str | None = None
+    expected: str | None = None
+    root: str | None = None
+    stream_sha256: str | None = None
+    force: bool = False
+    batch_count: int | None = None
+    updates_sha256: str | None = None
+
+    @classmethod
+    def _from_dict(cls, value):
+        value = dict(value)
+        if "batch_count" not in value:
+            value.setdefault("ref_kind", "head")
+        return cls(**value)
+
+
+@dataclass(frozen=True)
+class ObjectCounts:
+    count: int = 0
+    bytes: int = 0
+
+
+@dataclass(frozen=True)
+class StagingTemporary:
+    files: int
+    directories: int
+    bytes: int
+    paths: tuple
+
+
+@dataclass(frozen=True)
+class StagingIssue:
+    path: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class StagingReport:
+    profile: str
+    path: str
+    present: bool
+    pieces: ObjectCounts
+    manifests: ObjectCounts
+    temporary: StagingTemporary
+    issues: tuple
+    cleanup_allowed: bool
+    token: str | None
+
+    @classmethod
+    def _from_dict(cls, value):
+        value = dict(value)
+        for name in ("pieces", "manifests"):
+            value[name] = ObjectCounts(**value[name])
+        value["temporary"] = StagingTemporary(**{**value["temporary"],
+                                                "paths": tuple(value["temporary"]["paths"])})
+        value["issues"] = tuple(StagingIssue(**issue) for issue in value["issues"])
+        return cls(**value)
+
+
+@dataclass(frozen=True)
+class StagingCleanup:
+    path: str
+    removed_files: int
+    removed_directories: int
+    removed_bytes: int
+
+
+@dataclass(frozen=True)
+class GcReport:
+    """Native integrity/stats or CAS inventory; collection fills removal counts."""
+
+    backend: str
+    clean: bool | None = None
+    report: IntegrityReport | None = None
+    stats: RepoStats | None = None
+    profile: str | None = None
+    metadata_etag: str | None = None
+    heads: int | None = None
+    tags: int | None = None
+    receipts: int | None = None
+    live: ObjectCounts | None = None
+    unreachable: ObjectCounts | None = None
+    foreign_count: int | None = None
+    foreign_keys: tuple = ()
+    foreign_keys_truncated: bool = False
+    collectible: bool | None = None
+    token: str | None = None
+    removed: int | None = None
+    removed_bytes: int | None = None
+
+    @classmethod
+    def _from_dict(cls, value, *, cas):
+        value = dict(value)
+        if cas:
+            for name in ("live", "unreachable"):
+                if name in value:
+                    value[name] = ObjectCounts(**value[name])
+            if "foreign_keys" in value:
+                value["foreign_keys"] = tuple(value["foreign_keys"])
+        elif "report" in value:
+            value["report"] = IntegrityReport(**value["report"])
+            value["stats"] = RepoStats(**value["stats"])
+        return cls(backend="cas" if cas else "native", **value)
+
+
+def stats(repo):
+    with repo._transaction() as tx:
+        return RepoStats(**core.txn_stats(tx))
+
+
+def check(repo, *, include_unreachable=False):
+    if type(include_unreachable) is not bool:
+        raise InvalidArgumentError("include_unreachable must be bool")
+    with repo._transaction() as tx:
+        if include_unreachable:
+            report, unreachable = core.txn_check_integrity(tx, True)
+            return IntegrityReport(**report, unreachable=tuple(sorted(unreachable)))
+        return IntegrityReport(**core.txn_check_integrity(tx))
+
+
+def gc(repo):
+    repo._ensure_writable()
+    with repo._transaction(write=True) as tx:
+        return core.txn_collect_garbage(tx)
+
+
+def compact(repo, destination):
+    repo._ensure_identity()
+    try:
+        destination = os.fspath(destination)
+        from ._porcelain import _check_not_open
+        _check_not_open(destination)
+        return core.repo_compact(repo._handle, destination)
+    except core.Error as error:
+        raise translate(error) from error
+    except (TypeError, ValueError):
+        raise InvalidArgumentError("compact destination must be a filesystem path") from None
+    except OSError:
+        raise StorageError("compact destination is inaccessible") from None
+
+
+def log(repo, start, *, all_parents=False, limit=None):
+    """Iterative DFS in stored parent order, deduplicating shared ancestors."""
+    from ._porcelain import Commit, _same_commit
+    repo._ensure_open()
+    if type(all_parents) is not bool or (limit is not None and (type(limit) is not int or limit < 0)):
+        raise InvalidArgumentError("history requires bool all_parents and nonnegative integer limit")
+    root = Commit(repo, start) if type(start) is bytes else _same_commit(repo, start)
+    result, seen, active, pending = [], set(), set(), [(root.id, False)]
+    with repo._transaction() as tx:
+        while pending and (limit is None or len(result) < limit):
+            identifier, leaving = pending.pop()
+            if leaving:
+                active.remove(identifier)
+                continue
+            if identifier in active:
+                raise IntegrityError("commit parent cycle")
+            if identifier in seen:
+                continue
+            view, _, count = core.object_decode(core.txn_get_object(tx, core.REC_COMMIT, identifier))
+            parents = [core.object_view_parent(view, i) for i in range(count if all_parents else min(count, 1))]
+            result.append(Commit(repo, identifier))
+            seen.add(identifier)
+            active.add(identifier)
+            pending.append((identifier, True))
+            pending.extend((parent, False) for parent in reversed(parents))
+    return tuple(result)
+
+
+@contextmanager
+def _endpoint(remote, *, write=False):
+    from ._porcelain_sync import _configuration, _errors, _self_target, _target
+    from ._incremental_sync import endpoint, check_capabilities
+    with _errors():
+        repo = remote._repo
+        if write:
+            repo._ensure_writable()
+        _, options = _configuration(remote, {})
+        target = _target(remote)
+        _self_target(repo, target)
+        with repo._transaction() as tx:
+            remote._check_current(tx)
+        with endpoint(target, options) as receiver:
+            check_capabilities(receiver.capabilities())
+            yield receiver
+
+
+def remote_gc_inspect(remote):
+    from ._object_store import ObjectStoreEndpoint
+    with _endpoint(remote) as receiver:
+        return GcReport._from_dict(receiver.gc_inspect(), cas=isinstance(receiver, ObjectStoreEndpoint))
+
+
+def remote_gc(remote, *, expected=None, quiescent=False):
+    from ._object_store import ObjectStoreEndpoint
+    remote._repo._ensure_writable()
+    if type(quiescent) is not bool:
+        raise InvalidArgumentError("quiescent must be bool")
+    with _endpoint(remote, write=True) as receiver:
+        cas = isinstance(receiver, ObjectStoreEndpoint)
+        if cas:
+            result = receiver.gc_collect(expected, quiescent)
+        else:
+            if expected is not None or quiescent:
+                raise InvalidArgumentError("native GC does not accept CAS token/quiescence guards")
+            result = receiver.gc_collect()
+        return GcReport._from_dict(result, cas=cas)
+
+
+class Staging:
+    """Exact-inspection-token administration, never implicit cleanup."""
+
+    def __init__(self, repo, remote=None):
+        self._repo, self._remote = repo, remote
+
+    def _call(self, *, cleanup=False, expected=None, quiescent=False):
+        from . import _staging_admin
+        from ._object_store import ObjectStoreEndpoint
+        from ._porcelain_sync import _errors
+        with _errors():
+            self._repo._ensure_identity()
+            if cleanup:
+                self._repo._ensure_writable()
+            if self._remote is None:
+                value = (_staging_admin.cleanup(self._repo._path, expected, quiescent) if cleanup else
+                         _staging_admin.inspect(self._repo._path))
+            else:
+                with _endpoint(self._remote, write=cleanup) as receiver:
+                    if isinstance(receiver, ObjectStoreEndpoint):
+                        raise UnsupportedProfileError("CAS stores do not support native staging administration")
+                    value = receiver.staging_cleanup(expected, quiescent) if cleanup else receiver.staging_inspect()
+            return StagingCleanup(**value) if cleanup else StagingReport._from_dict(value)
+
+    def inspect(self):
+        return self._call()
+
+    def cleanup(self, *, expected, quiescent=True):
+        from ._sync_files import checked_digest
+        from ._porcelain_sync import _errors
+        with _errors():
+            self._repo._ensure_writable()
+            checked_digest(expected)
+            if type(quiescent) is not bool or not quiescent:
+                raise InvalidArgumentError("staging cleanup requires quiescent=True")
+            return self._call(cleanup=True, expected=expected, quiescent=quiescent)

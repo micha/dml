@@ -370,6 +370,8 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
                     with path.open("rb") as incoming:
                         remote.put("manifests", digest, path.stat().st_size, incoming)
             sync._copy_push(remote, files, union, args.piece_budget)
+            from ._state_admin import lifecycle
+            lifecycle(state, intent, "outcome_unknown")
             return remote.publish_batch(intent)
         recover = getattr(remote, "recover_fetch", None)
         if recover is not None:
@@ -395,6 +397,8 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
             target = canonical_target(backend, {key: value for key, value in intent["target"].items() if key != "backend"})
             expected_remote = backend, target
         with repository(intent["local_repository"], args.map_size, repo_handle=local_handle) as repo:
+            from ._state_admin import lifecycle
+            lifecycle(state, intent, "outcome_unknown")
             core.repo_import_file_tracking_batch_remote_expected(repo, stream, Path(tmp) / "scratch",
                 intent["remote_label"].encode("ascii"), intent["updates"], *expected_remote)
     return result_for(intent["updates"])

@@ -544,8 +544,73 @@ CORE/bin/python -B /checkout/tests/smoke_remote_maintenance.py /tmp/fresh-m4-evi
 Sources remain frozen across the final serial Quint, packaging, real-loopback,
 local Markdown-link and whitespace checks. The owning
 [maintenance/recovery contract](../docs/spec/incremental-sync.md#remote-native-maintenance)
-defines privileges and retention; maintenance porcelain/caller-state cleanup are
-not implemented by this milestone.
+defines privileges and retention. The next milestone adds the public maintenance
+and caller-state surfaces described below.
+
+## Caller-state cleanup and maintenance porcelain
+
+Before runtime edits, both teammates independently checked
+[`state_cleanup_and_maintenance_design.qnt`](../spec/state_cleanup_and_maintenance_design.qnt)
+with pinned Quint **0.33.1**, TLC and Java 21: **261 generated / 10 distinct states,
+depth 2, empty queue**. All ten `bad*` actions produced genuine invariant
+violations. Bounds are two saved operations, five classifications, two token
+generations, one foreign entry, one cleanup attempt, and read-only/writable mode
+across ten mutation kinds. Exact byte/identity scan hashing, stable/quiescent paths,
+native read-only open and transactional atomicity are assumptions; this is not
+an unbounded, codec, hostile-filesystem, crash-durability or liveness proof.
+
+```sh
+# Java 21 and pinned Quint 0.33.1 must be on PATH; run outside the checkout.
+quint verify /checkout/spec/state_cleanup_and_maintenance_design.qnt --backend=tlc --invariant=safety
+# Expected invariant failure; repeat for each bad* action in the model:
+quint verify /checkout/spec/state_cleanup_and_maintenance_design.qnt --backend=tlc --invariant=safety --step=badUnresolvedWithoutAck
+```
+
+The final gate registers these public boundary suites:
+
+- [`test_state_admin.py`](test_state_admin.py): real single/batch envelopes and
+  DMLM4 captures, completed/pre-mutation-failed/paused/unknown states, CLI-only
+  lifecycle transitions, lost ACK, post-ACK tracking conflict, checksummed
+  lifecycle tamper, exact content/identity guards, frozen reports, whole-parent
+  foreign/corrupt blocking, links/hardlinks, invalid arguments and partial deletion.
+- [`test_porcelain_readonly.py`](test_porcelain_readonly.py): no `data.mdb`
+  extension/content changes and rejection before endpoint IO across DAG, merge,
+  all ref/definition/tracking, sync and local/remote maintenance writes.
+- [`test_porcelain_maintenance.py`](test_porcelain_maintenance.py): all 25 stats,
+  detached frozen integrity/receipt/staging/GC reports, retained-tag/tracking GC,
+  validated compact copies, deterministic all-parent history, exact receipt/age
+  pruning, native-vs-CAS retention/guards, missing grants and real executable
+  repository/CAS plus restricted-server subprocess dispatch.
+- [`run_state_cleanup.py`](run_state_cleanup.py): **26** live observations
+  checked by independent [Quint rules](../spec/state_cleanup_workflow_rules.qnt),
+  with synthetic negative controls rejecting wrong classifications/statuses,
+  deletion, native/foreign changes and unexpected endpoint execution.
+- [`run_porcelain_maintenance.py`](run_porcelain_maintenance.py): **19** live
+  public-API observations checked by independent
+  [Quint rules](../spec/porcelain_maintenance_workflow_rules.qnt), including stats,
+  integrity, local/remote GC, compact/history, receipts/staging and stale guards.
+
+All repeat against the installed wheel in `check_packaging.py`; its payload audit
+requires the two new runtime modules, forbids private replay/fault helpers and
+requires empty core `Requires-Dist`. `dml-remote-s3` remains the sole Boto3 owner.
+[`porcelain_spike2_smoke.py`](porcelain_spike2_smoke.py) includes local maintenance,
+read-only compact copies and completed/unresolved state discard.
+[`smoke_porcelain_backends.py`](smoke_porcelain_backends.py) and
+[`smoke_remote_maintenance.py`](smoke_remote_maintenance.py) extend real OpenSSH
+and SDK S3 loopbacks through public maintenance and state cleanup. They do not
+establish live AWS/IAM/TLS or external deployment coverage.
+
+```sh
+nix develop .#quint -c meson test -C build/core-check-quint --print-errorlogs \
+  test_state_admin test_porcelain_readonly test_porcelain_maintenance \
+  workflow-state_cleanup workflow-porcelain_maintenance
+```
+
+See the owning [Python maintenance](../docs/spec/python.md#maintenance-and-history),
+[state](../docs/spec/python.md#caller-state-inspection-and-cleanup), and
+[CLI state](../docs/spec/cli.md#caller-state-inspection-and-cleanup) contracts.
+Partial state deletion may invalidate envelope evidence and require manual
+investigation; passing checks do not promise automatic recovery of such state.
 
 ## Guarded force push and receipt expiry
 
