@@ -449,6 +449,22 @@ observes native heads/tracking/remotes, independent LMDB inventories and data-fi
 hashes rather than trusting CLI success output. Damaged fixtures and transport
 fault injection live only in tests.
 
+The same runner additionally checks **45** explicit
+[merge/pull histories](../spec/cli_merge_workflow_histories.qnt) against
+[independent rules](../spec/cli_merge_workflow_rules.qnt): local head/tag/tracking/
+commit source selection, no-op/fast-forward/divergent output, strict clean/conflict/
+unrelated rejection, stale guards (including a no-op), guarded local tag deletion,
+and six pull cases on each of the four transports. Pull defaults to fast-forward
+only; default/strict conflicts and stale destination guards preserve successfully
+fetched tracking. Paused pull state resumes only its guarded fetch, and retargeted
+remote definitions reject resumed receive without changing tracking or the head.
+Desired IDs are constructed from independently declared fixture
+Trees and ordered parents, never command results. Synthetic controls reject wrong
+JSON, effects, local heads, tracking, definitions, statuses and incomplete coverage.
+The existing native merge suite independently exercises genuine LCAs, criss-cross
+consensus, bounds, graph damage and transactional fault rollback through the shared
+[`_merge.py`](../python/daggerml/_merge.py) engine.
+
 The transport matrix uses filesystem, the actual `dml serve` entry through a
 portable SSH pipe fixture, and the existing `dml-remote-testrepo` and
 `dml-remote-testcas` subprocess adapters. It covers saved and one-shot push,
@@ -920,6 +936,55 @@ writer and lost ACK; its wire audit allows only existing GET/HEAD/conditional PU
 and unchanged create-only immutable writes, never DeleteObject/ListObjects.
 It uses the unmodified separately installed SDK adapter, not a mocked SDK, and
 does not establish real AWS, IAM, TLS or SSH authentication coverage.
+
+## Guarded remote tag deletion
+
+`remote-tag-delete-workflow` checks 78 CLI subprocess observations across
+filesystem, restricted SSH, executable native-repository adapters and CAS.
+[Explicit histories](../spec/remote_tag_delete_histories.qnt) and
+[independent Quint rules](../spec/remote_tag_delete_workflow_rules.qnt) require
+exact statuses/output and deletion of only the selected tag row. Same-name heads,
+other tags, local heads/tags/tracking, receipts and immutable staging remain
+unchanged. Cases cover absent/stale/malformed/missing guards, missing
+`tag_delete`, physical filesystem self-target rejection, historical receipt
+lookup/resume, and lost replies before/after
+commit, malformed replies and failed close after success/rejection.
+
+`remote-tag-delete-cas` adds 24 real executable-CAS observations with unavailable
+payload: one original-ETag write, unrelated receipt/prune races, concurrent tag
+replacement/removal, definite conflict, invalid guards, last-tag `tags:{}` and
+write/close ambiguity. Its [Quint rules](../spec/remote_tag_delete_cas_rules.qnt)
+check exact operation order and preserved heads, receipt values and immutable
+inventory. Both suites run in the full gate and isolated installed-wheel checks.
+Synthetic controls reject cross-kind deletion, hidden retries, local mutation,
+receipt loss and immutable deletion. Public porcelain unit/smoke checks cover
+tracking-only guards, stale definitions, self/open-target rejection and retained
+receipts. The opt-in installed porcelain backend smoke exercises actual OpenSSH
+and SDK S3 loopback tag deletion; it does not establish external AWS/IAM/TLS coverage.
+
+Before runtime edits, both teammates independently checked the
+[finite design](../spec/remote_tag_delete_design.qnt) with **pinned Quint 0.33.1**,
+TLC and Java 21: 2168 generated states, 976 distinct, depth 6, empty queue and
+no safety violation. Bounds are four endpoint modes, two tags, a same-name head,
+one receipt, three immutable closures, one guarded deletion and one competing
+metadata update. Atomic native transactions, strong ETags and trusted immutable
+storage are assumptions; this is finite safety evidence, not an unbounded or
+liveness proof. All ten negative actions produced genuine invariant counterexamples.
+Reproduce serially in a directory outside the checkout (Java must be on PATH):
+
+```sh
+nix develop .#quint
+quint --version # 0.33.1; Java 21 must also be on PATH.
+source_root="$PWD"
+cd "$(mktemp -d)"
+quint verify "$source_root/spec/remote_tag_delete_design.qnt" --backend=tlc --invariant=safety
+for control in badMissingGuard badBlindDelete badRetryUnknown badOverwrite badCrossKind \
+  badCapabilityBypass badLostETag badKnownFailure badTrackingDelete badImmutableDelete; do
+  # Expected invariant violation / counterexample, not a tooling error:
+  quint verify "$source_root/spec/remote_tag_delete_design.qnt" \
+    --backend=tlc --invariant=safety --step="$control"
+done
+```
 
 ## Interpreter conformance
 

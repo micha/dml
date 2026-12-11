@@ -224,7 +224,7 @@ def capabilities(value, mode):
     check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
-    known = {"has_batch", "list_heads", "push_receipts", "head_delete"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
+    known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
     check(isinstance(features, list) and all(isinstance(item, str) for item in features)
           and len(set(features)) == len(features) and set(features) <= known, "capability features")
     minima = ({"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
@@ -450,14 +450,16 @@ class Runner:
             with self.wire() as wire:
                 wire.error("invalid_state", "publish", intent=intent)
         self.case("wire.repository.absence-and-stale-publish", absence)
-        if "head_delete" in self.caps["features"]:
-            def guarded_delete():
+        for kind in ("head", "tag"):
+            if kind + "_delete" not in self.caps["features"]:
+                continue
+            def guarded_delete(kind=kind):
                 with self.wire() as wire:
-                    wire.error("not_found", "delete_head", ref="conformance-absent", expected="0" * 32)
+                    wire.error("not_found", "delete_" + kind, ref="conformance-absent", expected="0" * 32)
                 for guard in (None, "absent", "A" * 32, "0" * 31):
                     with self.wire() as wire:
-                        wire.error("invalid_argument", "delete_head", ref="conformance-absent", expected=guard)
-            self.case("wire.repository.guarded-head-delete", guarded_delete)
+                        wire.error("invalid_argument", "delete_" + kind, ref="conformance-absent", expected=guard)
+            self.case("wire.repository.guarded-" + kind + "-delete", guarded_delete)
         def binary():
             with self.wire() as wire:
                 equal(wire.call("put", payload=BINARY, kind="pieces", digest=DIGEST, size=len(BINARY)), None, "put")

@@ -147,9 +147,15 @@ def main():
                 receiver.refs.remotes["origin"].heads.delete_expected("old", old)
                 check("old" not in receiver.refs.remotes["origin"].heads and old.id == merged.id)
                 check(incoming.refs.tags["same"].fetch(commit=first.id).id == merged.id)
+                tag = receiver.refs.remotes["origin"].tags["main"]
+                del incoming.refs.tags["main"]
+                check(receiver.refs.remotes["origin"].tags["main"].id == tag.id)
+                check(receiver.refs.heads["main"].id == final.id)
+                check(receiver.refs.tags["adopted"].id == merged.id)
 
             with dml.open(endpoint) as remote:
                 check("old" not in remote.refs.heads)
+                check("main" not in remote.refs.tags)
                 check(remote.refs.tags["v0"].id == merged.id)
                 check(len(remote.refs.heads["main"].parents) == 2)
                 check(not remote.refs.index)

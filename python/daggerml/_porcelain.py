@@ -6,23 +6,13 @@ import os
 import re
 import weakref
 
-from . import core
+from . import core, _merge
 from ._porcelain_errors import (
-    ConflictError, IntegrityError, InvalidArgumentError, InvalidStateError,
-    MergeConflictError, NotFoundError, translate,
+    ConflictError, InvalidArgumentError, InvalidStateError, NotFoundError, translate,
 )
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z", re.ASCII)
-
-# Total union-closure limits, not recursion-depth limits or configurable fault state.
-_MERGE_MAX_COMMITS = 100_000
-_MERGE_MAX_EDGES = 1_000_000
-_MERGE_GRAPH_ERRORS = frozenset({
-    "not_found", "invalid_header", "invalid_bounds", "invalid_kind",
-    "invalid_payload", "invalid_utf8", "unsupported_schema", "integrity_error",
-})
-
 
 _OPEN_REPOSITORIES = weakref.WeakSet()
 
@@ -62,94 +52,6 @@ def _tree(tx, commit_id):
 def _write_tree(tx, entries):
     return _put(tx, core.REC_TREE,
                 *(field for name, dag in entries.items() for field in (_name(name), dag)))
-
-
-def _merge_integrity(error):
-    status, native_code, detail = error.args
-    return IntegrityError(detail, status=status, native_code=native_code)
-
-
-def _commit_graph(tx, roots):
-    """Validate the complete union parent closure with bounded iterative DFS."""
-    graph, colors, edges = {}, {}, 0
-    try:
-        for root in roots:
-            pending = [(root, False)]
-            while pending:
-                identifier, leaving = pending.pop()
-                if leaving:
-                    colors[identifier] = 2
-                    continue
-                color = colors.get(identifier, 0)
-                if color == 2:
-                    continue
-                if color == 1:
-                    raise IntegrityError("cycle in merge commit graph")
-                if len(graph) >= _MERGE_MAX_COMMITS:
-                    raise IntegrityError("merge commit graph exceeds commit limit")
-                view, _, count = core.object_decode(
-                    core.txn_get_object(tx, core.REC_COMMIT, identifier))
-                if core.object_view_info(view)[0] != core.REC_COMMIT:
-                    raise IntegrityError("merge graph contains a non-commit record")
-                if count > _MERGE_MAX_EDGES - edges:
-                    raise IntegrityError("merge commit graph exceeds parent-edge limit")
-                parents = tuple(core.object_view_parent(view, i) for i in range(count))
-                edges += count
-                graph[identifier] = parents
-                colors[identifier] = 1
-                pending.append((identifier, True))
-                pending.extend((parent, False) for parent in reversed(parents))
-    except core.Error as error:
-        if error.args[0] in _MERGE_GRAPH_ERRORS:
-            raise _merge_integrity(error) from error
-        raise
-    return graph
-
-
-def _ancestor_ids(graph, root):
-    seen, pending = {root}, [root]
-    while pending:
-        for parent in graph[pending.pop()]:
-            if parent not in seen:
-                seen.add(parent)
-                pending.append(parent)
-    return seen
-
-
-def _lowest_common_ancestors(graph, ours, theirs):
-    common = _ancestor_ids(graph, ours) & _ancestor_ids(graph, theirs)
-    # Common ancestors are downward-closed: every intermediate parent on a
-    # path between two common ancestors is common too. Thus removing direct
-    # parents of common vertices removes exactly all non-lowest candidates.
-    # This is linear in the bounded graph, not a distance heuristic or one
-    # reachability traversal per candidate.
-    return common - {parent for identifier in common for parent in graph[identifier]}
-
-
-def _merge_trees(bases, ours, theirs, *, strict):
-    if strict and len(bases) != 1:
-        raise MergeConflictError("merge requires exactly one lowest common ancestor")
-    if not bases:
-        return {**theirs, **ours}
-    names = ours.keys() | theirs.keys()
-    for base in bases:
-        names.update(base)
-    merged = {}
-    for name in sorted(names):
-        left, right = ours.get(name), theirs.get(name)
-        if strict:
-            before = bases[0].get(name)
-            if left == right or right == before:
-                selected = left
-            elif left == before:
-                selected = right
-            else:
-                raise MergeConflictError(f"conflicting edits to DAG {name!r}")
-        else:
-            selected = right if all(base.get(name) == left for base in bases) else left
-        if selected is not None:
-            merged[name] = selected
-    return merged
 
 
 class Repository:
@@ -465,20 +367,11 @@ class Head(Mapping):
     def __len__(self):
         return len(self.commit)
 
-    def _guard(self, tx, expected=None, *, graph=False):
+    def _guard(self, tx, expected=None):
         expected = self.id if expected is None else expected
-        encoded = _name(self.name)
         try:
-            actual = core.txn_ref_get(tx, encoded)
+            actual = core.txn_ref_get(tx, _name(self.name))
         except core.Error as error:
-            if graph and error.args[0] in _MERGE_GRAPH_ERRORS:
-                # Native get validates before returning the tip. Inspect raw
-                # rows exceptionally, so even a move to a damaged commit is a
-                # conflict rather than damage attributed to the pinned history.
-                # An unreadable ref namespace still fails closed natively.
-                if dict(core.txn_ref_list(tx)).get(encoded) != expected:
-                    raise ConflictError("branch was deleted or moved") from error
-                raise _merge_integrity(error) from error
             if error.args[0] == "not_found":
                 raise ConflictError("branch was deleted or moved") from error
             raise
@@ -520,38 +413,13 @@ class Head(Mapping):
         if type(strict) is not bool:
             raise InvalidArgumentError("strict must be bool")
         ours = self.commit
-        result = ours
         with self._repo._transaction(write=True) as tx:
-            try:
-                # Even equal/ancestor no-ops must reject stale/deleted heads.
-                self._guard(tx, ours.id, graph=True)
-                graph = _commit_graph(tx, (ours.id, theirs.id))
-                if theirs.id in _ancestor_ids(graph, ours.id):
-                    pass
-                elif ours.id in _ancestor_ids(graph, theirs.id):
-                    core.txn_ref_update(tx, _name(self.name), theirs.id)
-                    # Adoption changes a head, not the origin of its snapshots.
-                    result = Commit(self._repo, theirs.id)
-                elif ff_only:
-                    raise MergeConflictError("diverged history cannot fast-forward")
-                else:
-                    base_ids = _lowest_common_ancestors(graph, ours.id, theirs.id)
-                    if strict and len(base_ids) != 1:
-                        raise MergeConflictError("merge requires exactly one lowest common ancestor")
-                    bases = [_tree(tx, identifier) for identifier in sorted(base_ids)]
-                    entries = _merge_trees(bases, ours._tree(tx), theirs._tree(tx),
-                                           strict=strict)
-                    new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries),
-                                  ours.id, theirs.id)
-                    core.txn_ref_update(tx, _name(self.name), new_id)
-                    result = Commit(self._repo, new_id)
-            except core.Error as error:
-                if error.args[0] in _MERGE_GRAPH_ERRORS:
-                    raise _merge_integrity(error) from error
-                raise
-        # Publication (including transaction commit) must succeed first.
-        self._commit = result
-        return result
+            result = _merge.merge(tx, _name(self.name), ours.id, theirs.id,
+                                  ff_only=ff_only, strict=strict)
+        # Publication (including transaction commit) must succeed first. Adoption
+        # changes a head, not tag origin; no-ops retain the current wrapper.
+        self._commit = ours if result.new == ours.id else Commit(self._repo, result.new)
+        return self.commit
 
     def delete(self):
         with self._repo._transaction(write=True) as tx:

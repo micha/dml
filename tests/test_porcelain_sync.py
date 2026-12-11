@@ -524,8 +524,69 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         self.assertEqual(self.head.id, expected)
         with dml.open(self.remote) as repo:
             self.assertNotIn("main", repo.refs.heads)
-        with self.assertRaises(TypeError):
+        with self.assertRaises(dml.InvalidStateError):
             del self.origin.refs.tags["main"]
+
+    def test_delete_tag_uses_only_tracking_tag_and_preserves_heads_tags_receipts(self):
+        self.origin.push(self.head)
+        self.repo.refs.tags["main"] = self.head
+        self.repo.refs.tags["other"] = self.head
+        # A tracking head and a same-named local tag are not a tag delete guard.
+        with self.assertRaises(dml.InvalidStateError):
+            del self.origin.refs.tags["main"]
+        self.origin.push(self.repo.refs.tags["main"])
+        self.origin.push(self.repo.refs.tags["other"])
+        expected = self.head.id
+        endpoint = wire.LocalEndpoint(self.remote)
+        receipts = endpoint.list_receipts()
+        del self.origin.refs.tags["main"]
+        self.assertEqual(self.repo.refs.tags["main"].id, expected)
+        self.assertEqual(self.repo.refs.remotes["origin"].tags["main"].id, expected)
+        self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id, expected)
+        self.assertEqual(self.head.id, expected)
+        self.assertEqual(endpoint.list_receipts(), receipts)
+        with dml.open(self.remote) as remote:
+            self.assertNotIn("main", remote.refs.tags)
+            self.assertEqual(remote.refs.tags["other"].id, expected)
+            self.assertEqual(remote.refs.heads["main"].id, expected)
+        with self.assertRaises(dml.NotFoundError):
+            del self.origin.refs.tags["main"]
+
+    def test_delete_tag_stale_tracking_and_retargeted_definition_fail_closed(self):
+        from daggerml import _porcelain_sync as porcelain
+        self.repo.refs.tags["release"] = self.head
+        self.origin.push(self.repo.refs.tags["release"])
+        old = self.head.id
+        changed = self.author()
+        with dml.open(self.remote) as remote:
+            del remote.refs.tags["release"]
+        # Recreate from a different local tag snapshot via the real endpoint,
+        # then restore the old tracking observation to exercise stale deletion.
+        del self.repo.refs.tags["release"]
+        self.repo.refs.tags["release"] = changed
+        self.origin.push(self.repo.refs.tags["release"])
+        with self.repo._transaction(write=True) as tx:
+            core.txn_tracking_tag_advance_expected(tx, b"origin", b"release", old, changed.id)
+        with self.assertRaises(dml.InvalidStateError):
+            del self.origin.refs.tags["release"]
+        self.assertEqual(self.remote_tip("tags", "release"), changed.id)
+        pinned = self.origin
+        pinned.retarget(dml.FilesystemRemote(str(self.other)), expected_tracking_tags=[
+            ("release", self.repo.refs.remotes["origin"].tags["release"])])
+        with patch.object(porcelain.sync, "endpoint", side_effect=AssertionError("network before definition guard")):
+            with self.assertRaises(dml.ConflictError):
+                del pinned.refs.tags["release"]
+
+    def test_delete_tag_rejects_self_and_already_open_targets_before_mutation(self):
+        self.repo.refs.tags["release"] = self.head
+        self.origin.push(self.repo.refs.tags["release"])
+        with dml.open(self.remote):
+            with self.assertRaises(dml.InvalidStateError):
+                del self.origin.refs.tags["release"]
+        self.repo.remotes["self"] = dml.FilesystemRemote(str(self.local))
+        with self.assertRaises(dml.InvalidArgumentError):
+            del self.repo.remotes["self"].refs.tags["release"]
+        self.assertEqual(self.remote_tip("tags", "release"), self.head.id)
 
     def test_replaced_live_repository_path_rejects_prepare_and_resume_before_network(self):
         import os

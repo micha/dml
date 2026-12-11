@@ -313,7 +313,8 @@ def main():
                     rejected("write_rejected")
                     continue
                 if is_metadata and fault in ("cas-concurrent-receipt", "cas-concurrent-head",
-                                               "cas-concurrent-delete-head", "cas-concurrent-prune"):
+                                               "cas-concurrent-delete-head", "cas-concurrent-tag",
+                                               "cas-concurrent-delete-tag", "cas-concurrent-prune"):
                     concurrent = json.loads(file.read_bytes())
                     if fault == "cas-concurrent-receipt":
                         intent = dict(next(iter(concurrent["receipts"].values())))
@@ -323,6 +324,10 @@ def main():
                         concurrent["heads"]["review"]["root"] = "2" * 32
                     elif fault == "cas-concurrent-delete-head":
                         del concurrent["heads"]["review"]
+                    elif fault == "cas-concurrent-tag":
+                        concurrent["tags"]["review"]["root"] = "2" * 32
+                    elif fault == "cas-concurrent-delete-tag":
+                        del concurrent["tags"]["review"]
                     else:
                         del concurrent["receipts"]["first"]
                     file.write_bytes(encoded(concurrent))

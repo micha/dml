@@ -78,7 +78,7 @@ heads
 ref get NAME
 ref create NAME COMMIT_ID
 ref update NAME COMMIT_ID --expected ID
-ref delete NAME --expected ID
+ref delete NAME [--ref-kind head|tag] --expected ID
 tracking list [REMOTE]
 tracking get REMOTE NAME
 tracking delete REMOTE NAME --expected ID
@@ -112,7 +112,53 @@ silently treated as heads. `tracking` always requires an explicit unambiguous su
 
 `apply` delegates to `repo_apply_tracking`: the inspected tracking ID and expected
 local head are checked together with all-parent fast-forward validation. Fetch
-and inspection never implicitly apply; no force, merge or automatic retry exists.
+and inspection never implicitly apply. Explicit merging uses the separate commands
+below; neither operation provides force or automatic retry.
+
+## Guarded merge and pull
+
+```text
+merge HEAD (SOURCE_HEAD | --tag NAME | --tracking REMOTE NAME | --commit ID)
+      [--ff-only | --strict] [--expected ID]
+pull REMOTE REF [--into HEAD] [--ff-only | --merge] [--strict]
+     [--expected ID] [--state DIR]
+```
+
+`merge` selects one existing destination head and one pinned local source snapshot.
+Source selectors are mutually exclusive; tags and tracking heads are not inferred
+from IDs. No endpoint is contacted. It uses the same internal engine as
+[Head.merge](python.md#guarded-local-merge): bounded iterative all-parent validation,
+genuine LCAs, default all-LCAs-consensus `-X ours`, strict fail-closed three-way
+merging, and ordered `(ours, theirs)` parents on divergent success. `--ff-only`
+rejects divergence; `--strict` selects strict merging and cannot be combined with
+`--ff-only`.
+
+The destination guard is the supplied `--expected` commit ID, or the head inspected
+before merging. Every path, including an equal/ancestor no-op, compares that exact
+ID within the same native write transaction as publication. A changed or deleted
+head rejects with `invalid_state`; merge-policy rejection also uses `invalid_state`.
+Neither failure writes objects or changes the destination. No lock-free progress,
+generation guard or automatic retry is promised.
+
+`pull` pins the destination before IO, fetches the selected remote **head** into
+its same-name tracking head, then invokes that shared guarded merge. `--into`
+defaults to `REF` and must name an existing local head. Fast-forward-only is the
+default; `--merge` permits default `-X ours` divergence, while `--strict` permits
+strict divergence. `--ff-only --strict` is a usage error. Fetch uses the pinned
+named remote definition and original tracking expectation. On stale local head or
+merge conflict, the successfully fetched tracking head remains updated, the local
+head remains unchanged, and the command exits 1 without success stdout.
+
+`--state` retains the fetch's sealed operation state; omitted state uses the
+porcelain's owned temporary directory. A paused/unknown fetch is never merged;
+its retained state path is printed to stderr. Explicit `resume` validates the
+saved physical repository and original named-definition pin and completes only
+that saved fetch, not the later merge. A removed/retargeted definition rejects;
+there is no downgrade to an unguarded tracking receive. After inspection use
+`merge HEAD --tracking REMOTE REF` to apply its pinned snapshot.
+No native transaction spans endpoint IO. Successful JSON for either command is
+exactly `{"head":<name>,"outcome":<noop|fast_forward|merged>,"old":<ID>,"new":<ID>,"parents":[<ordered IDs>]}`;
+`parents` describes the resulting commit, including on no-op and fast-forward.
 
 ## Repository statistics and compact copies
 
@@ -276,22 +322,31 @@ never a deletion operand.
 ## Guarded remote head deletion
 
 ```text
-ref delete --remote REMOTE NAME --expected ID
+ref delete NAME [--remote REMOTE] [--ref-kind head|tag] --expected ID
 ```
 
+`--ref-kind` defaults to `head` and selects only the named kind, locally or remotely.
+Tag deletion never falls back to head deletion, including for equal names/IDs.
+Local tag deletion uses `txn_tag_delete_expected` in one write transaction and
+supports exact-ID deletion of dangling tags. No local tag create/update form is
+added. The expected ID MUST be exactly 32 lowercase hexadecimal digits for both
+kinds and both destinations; `absent`, uppercase, missing or malformed guards are
+usage exit 2 before repository/endpoint access.
+
 `--remote` is accepted only by `ref delete`. The named endpoint is resolved once
-and negotiated, without changing any local head, tracking ref or remote
-definition. The expected ID MUST be exactly 32 lowercase hexadecimal digits;
-`absent`, uppercase, missing or malformed guards are usage exit 2 before endpoint
-access. Existing local `ref delete NAME --expected ID` remains local and retains
-its case-insensitive ID parsing.
+and negotiated, without changing any local head, tag, tracking ref or remote
+definition. Filesystem targets aliasing the selected local `data.mdb` reject
+with `invalid_argument` before endpoint access, rather than deleting local refs
+through a self-remote.
 
 Filesystem, restricted SSH and executable repository adapters advertising
-`head_delete`, and shared CAS stores support this explicit operation. Missing
-optional capability is `unsupported_profile`, never an unconditional fallback.
-Successful JSON is exactly `{"remote":<name>,"name":<head>,"id":<deleted ID>}`
-(canonically sorted on stdout), emitted only after committed deletion and clean
-remote close. Success is exit 0; missing head is `not_found`, changed head is
+`head_delete` (heads) or `tag_delete` (tags), and shared CAS stores support this
+explicit operation. Missing optional capability is `unsupported_profile` before
+deletion, never an unconditional or cross-kind fallback.
+Successful head JSON is exactly `{"remote":<name>,"name":<head>,"id":<deleted ID>}`;
+tag JSON additionally includes `"ref_kind":"tag"`. Both are canonically sorted
+on stdout and emitted only after committed deletion and clean remote close.
+Success is exit 0; missing selected ref is `not_found`, changed selected ref is
 `invalid_state`, and a definite lost CAS can be `conflict` (exit 1, no stdout).
 After the first attempted mutation, framing/timeout/close/exit failures are
 `outcome_unknown`, also exit 1 with no stdout and no retry. Inspect explicitly,
@@ -434,9 +489,11 @@ uses its sealed kind, never a CLI override or ID-to-name inference. Saved-state
 endpoint access.
 
 These are explicit low-level selectors, not synchronization porcelain or lazy
-remote descriptors. Existing local `ref`, `tracking`, `apply`, `log --tracking`,
-remote head deletion and default sync selections remain head-only. There are no
-new local-tag authoring commands or tag apply.
+remote descriptors. Local `ref get/create/update`, `tracking`, `apply`,
+`log --tracking` and default sync selections remain head-only. Explicit
+`ref delete --ref-kind tag`
+is separate from sync publication. There are no local-tag create/update commands
+or tag apply.
 
 A new operation resolves `REMOTE` from local `meta/remotes/<REMOTE>` and uses
 that same name as fetch's tracking namespace. No command accepts an ad hoc sync
@@ -511,11 +568,13 @@ strings):
 | receipt prune | `{"operation_id":<name>}` after committed guarded deletion |
 | heads, ls-remote (head/tag) | `[{"name":<name>,"id":<ID>},...]` |
 | ls-remote --ref-kind all | `[{"kind":<head or tag>,"name":<name>,"id":<ID>},...]` |
-| ref get/create/update/delete (local) | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |
-| ref delete --remote | `{"remote":<name>,"name":<name>,"id":<deleted ID>}` |
+| ref get/create/update/delete (local head) | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |
+| ref delete --ref-kind tag (local) | `{"name":<name>,"id":<deleted ID>,"ref_kind":"tag"}` |
+| ref delete --remote | `{"remote":<name>,"name":<name>,"id":<deleted ID>}`; tags additionally include `"ref_kind":"tag"` |
 | tracking list | `[{"remote":<name>,"name":<name>,"id":<ID>},...]` |
 | tracking get/delete | `{"remote":<name>,"name":<name>,"id":<ID>}` |
 | apply | `{"head":<name>,"id":<inspected ID>}` |
+| merge, pull | `{"head":<name>,"outcome":<noop or fast_forward or merged>,"old":<ID>,"new":<ID>,"parents":[<ordered IDs>]}` |
 | log | array of commit inspection objects |
 | remote list | array of definition objects |
 | remote add/retarget | `{"name":<name>,"backend":<name>,"target":<object>}` |

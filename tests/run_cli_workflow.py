@@ -15,7 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from daggerml import core
+from daggerml import core, remotes
 from native_stream_helpers import export_commit, import_expected, import_tracking
 from daggerml.cli import DEFAULT_MAP_SIZE
 from recorded_call_fixtures import literal, put
@@ -372,6 +372,115 @@ def sync_backend(o, backend):
                          "clean_last_session=" + str([event["runtime_options"] for event in traces if event["op"] == "capabilities"][-1] == {})])
 
 
+def merge_workflow(o):
+    """Observe fixed local-policy and fetch-then-CAS cases, not expected verdicts."""
+    work = o.directory / "merge-cli"
+    work.mkdir()
+    source = work / "fixture"
+    ids, _ = seed(source)
+    with repo(source) as handle:
+        txn = core.txn_begin(handle, core.TXN_WRITE)
+        try:
+            trees = {name: core.object_decode(core.txn_get_object(txn, core.REC_COMMIT, ids[name]))[1]
+                     for name in ("base", "side", "merge")}
+            for name, tree, parents in (
+                    ("joined", "base", ("base", "side")),
+                    ("clean", "base", ("base",)), ("left", "side", ("base",)),
+                    ("right", "merge", ("base",)),
+                    ("strict-joined", "merge", ("clean", "right")),
+                    ("pulled", "base", ("joined", "next"))):
+                ids[name] = put(txn, core.REC_COMMIT, trees[tree], *(ids[parent] for parent in parents))
+            core.txn_commit(txn)
+        finally:
+            core.txn_abort(txn)
+        data = export_commit(handle, ids["next"])
+    o.aliases.update({value.hex(): name for name, value in ids.items()})
+    rows = []
+
+    def setup(label, main="base", backend=None):
+        path = work / label
+        with repo(path, True) as handle:
+            import_expected(handle, data, b"forward", None)
+            txn = core.txn_begin(handle, core.TXN_WRITE)
+            try:
+                # Independent fixture constructors establish exact content IDs;
+                # no command output is used to choose its expected new ID.
+                for name, tree, parents in (
+                        ("joined", "base", ("base", "side")),
+                        ("clean", "base", ("base",)), ("left", "side", ("base",)),
+                        ("right", "merge", ("base",)),
+                        ("strict-joined", "merge", ("clean", "right")),
+                        ("pulled", "base", ("joined", "next"))):
+                    put(txn, core.REC_COMMIT, trees[tree], *(ids[parent] for parent in parents))
+                core.txn_ref_create(txn, b"main", ids[main])
+                core.txn_ref_create(txn, b"source", ids["side"])
+                core.txn_tag_create(txn, b"release", ids["next"])
+                core.txn_tracking_ref_advance_expected(txn, b"observed", b"review", ids["next"], None)
+                core.txn_commit(txn)
+            finally:
+                core.txn_abort(txn)
+            if backend:
+                destination = o.directory / backend / "remote"
+                target = {"filesystem": {"repository": str(destination)}, "ssh": {"host": "cli-fixture"},
+                          "testrepo": {"directory": str(destination)}, "testcas": {"directory": str(destination)}}[backend]
+                remotes.add_remote(handle, b"upstream", backend.encode(), target)
+        return path
+
+    def observe(label, path, command, globals=()):
+        before = native(path)["remotes"]
+        row = o.observe(label, command, path, globals=globals)
+        rows.append({key: row[key] for key in
+                     ("label", "code", "status", "canonical", "changed", "heads", "tracking", "remotes")})
+        rows[-1].update(output=[bytes.fromhex(value).decode().replace('"', '') for value in row["output"]],
+                        beforeRemotes=[o.normalize(value).encode().hex() for value in before])
+
+    for label, main, command in (
+            ("merge-noop", "base", ["merge", "main", "--commit", ids["base"].hex()]),
+            ("merge-ancestor", "next", ["merge", "main", "--commit", ids["base"].hex()]),
+            ("merge-ff", "base", ["merge", "main", "forward", "--expected", ids["base"].hex()]),
+            ("merge-tag", "base", ["merge", "main", "--tag", "release"]),
+            ("merge-tracking", "base", ["merge", "main", "--tracking", "observed", "review"]),
+            ("merge-stale", "base", ["merge", "main", "forward", "--expected", ids["side"].hex()]),
+            ("merge-stale-noop", "base", ["merge", "main", "--commit", ids["side"].hex(), "--expected", ids["side"].hex()]),
+            ("merge-default", "base", ["merge", "main", "source"]),
+            ("merge-ff-reject", "base", ["merge", "main", "source", "--ff-only"]),
+            ("merge-strict-unrelated", "base", ["merge", "main", "source", "--strict"]),
+            ("merge-strict-clean", "clean", ["merge", "main", "--commit", ids["right"].hex(), "--strict"]),
+            ("merge-strict-conflict", "left", ["merge", "main", "--commit", ids["right"].hex(), "--strict"]),
+            ("merge-policy-usage", "base", ["merge", "main", "source", "--strict", "--ff-only"]),
+            ("delete-tag", "base", ["ref", "delete", "release", "--ref-kind", "tag", "--expected", ids["next"].hex()]),
+            ("delete-tag-stale", "base", ["ref", "delete", "release", "--ref-kind", "tag", "--expected", ids["base"].hex()]),
+            ("delete-tag-absent-guard", "base", ["ref", "delete", "release", "--ref-kind", "tag", "--expected", "absent"]),
+            ("delete-tag-uppercase", "base", ["ref", "delete", "release", "--ref-kind", "tag", "--expected", "A" * 32])):
+        observe(label, setup(label, main), command)
+    for backend in ("filesystem", "ssh", "testrepo", "testcas"):
+        o.env["DML_TEST_CLI_SSH_REPO"] = str(o.directory / backend / "remote")
+        for case, main, flags in (("pull-ff", "base", []), ("pull-default-reject", "joined", []),
+                                 ("pull-merge", "joined", ["--merge"]), ("pull-strict", "joined", ["--strict"]),
+                                 ("pull-stale", "base", ["--expected", ids["side"].hex()]),
+                                 ("pull-policy-usage", "base", ["--ff-only", "--strict"])):
+            label = backend + "-" + case
+            path = setup(label, main, backend)
+            observe(label, path, ["pull", "upstream", "review", "--into", "main", "--state", work / (label + "-state"), *flags])
+    with repo(source) as handle:
+        base_data = export_commit(handle, ids["base"])
+    destination = o.directory / "filesystem" / "remote"
+    for label in ("pull-paused", "pull-paused-retarget"):
+        path, state = work / label, work / (label + "-state")
+        with repo(path, True) as handle:
+            import_expected(handle, base_data, b"main", None)
+            remotes.add_remote(handle, b"upstream", b"filesystem", {"repository": str(destination)})
+        observe(label, path, ["pull", "upstream", "review", "--into", "main", "--state", state],
+                globals=("--piece-budget", "1"))
+        if label == "pull-paused-retarget":
+            with repo(path) as handle:
+                remotes.retarget_remote(handle, b"upstream", b"filesystem", {"repository": str(destination)},
+                                        b"filesystem", {"repository": str(o.directory / "ssh" / "remote")})
+        observe("pull-resume" if label == "pull-paused" else "pull-resume-retargeted", path,
+                ["resume", "--state", state])
+    return [{"attempts": rows}]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_quint_arguments(parser)
@@ -412,6 +521,16 @@ def main():
         verdicts = evaluate(quint_command(args), args.rules.absolute(), verdict_dir, observations,
                             imports=(args.histories.absolute(),))
         check_verdicts(histories, observations, verdicts)
+        merged = merge_workflow(o)
+        merge_rules = args.rules.absolute().with_name("cli_merge_workflow_rules.qnt")
+        merge_verdict_dir = directory / "merge-verdicts"
+        merge_verdict_dir.mkdir()
+        merge_histories = read_histories(quint_command(args), merge_rules.with_name("cli_merge_workflow_histories.qnt"),
+                                         merge_verdict_dir / "histories.itf.json", ["init"])
+        merge_verdicts = evaluate(quint_command(args), merge_rules, merge_verdict_dir, merged)
+        check_verdicts(merge_histories, merged, merge_verdicts)
+        if args.evidence:
+            args.evidence.with_name(args.evidence.stem + "-merge.json").write_text(json.dumps(merged, indent=2) + "\n")
     print(f"public dml CLI: {len(o.rows)} subprocess observations accepted by Quint")
 
 

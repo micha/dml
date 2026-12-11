@@ -345,10 +345,8 @@ class _RemoteNames:
 
 
     def __delitem__(self, name):
-        if self._kind != "head":
-            raise TypeError("remote tag deletion is not supported")
-        from ._porcelain_sync import delete_head
-        delete_head(self[name])
+        from ._porcelain_sync import delete_ref
+        delete_ref(self[name])
 
 
 @dataclass(frozen=True)

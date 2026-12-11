@@ -277,6 +277,7 @@ def exercise(work, args, backend, *, endpoint_url=None):
             assert changed_fetch["piece_body_sent"] == 0 and changed_fetch["piece_body_received"] == 1452, changed_fetch
         verify(local, next_root, expected_next)
         assert full.head(local) == local_head.hex() and full.head(local, "reviewed") == selected.hex()
+        merge_pull_checks(call, local, work, selected, next_root, local_head)
         # Historical lookup is payload-free and does not reopen source/state data.
         shutil.rmtree(state / "data")
         before_intent = (state / "intent.json").read_bytes()
@@ -305,6 +306,41 @@ def exercise(work, args, backend, *, endpoint_url=None):
         (work / "summary.json").write_text(json.dumps(client.rows, indent=2))
     return {"backend": backend, "external_endpoint": endpoint_url, "commands": len(client.rows),
             "initial_frames": 45, "changed_frames": 6, "changed_piece_bytes": 1452}
+
+
+def merge_pull_checks(call, local, work, old, root, unrelated):
+    call("pull-head-create", local, "ref", "create", "pulling", old.hex())
+    result = call("pull-default-ff", local, "pull", "upstream", "review", "--into", "pulling",
+                  "--expected", old.hex(), "--state", work / "pull-ff")["result"]
+    assert result == {"head": "pulling", "outcome": "fast_forward", "old": old.hex(),
+                      "new": root.hex(), "parents": [full_parent(local, root).hex()]}, result
+    assert full.head(local, "pulling") == root.hex()
+    merged = call("merge-tracking-offline", local, "merge", "reviewed", "--tracking", "upstream", "review",
+                  "--expected", old.hex())
+    assert merged["result"] == {**result, "head": "reviewed"} and not merged["wire"], merged
+    noop = call("merge-noop-offline", local, "merge", "pulling", "--commit", root.hex(), "--expected", root.hex())
+    assert noop["result"] == {**result, "old": root.hex(), "outcome": "noop"} and not noop["wire"], noop
+    for label, flags in (("pull-default-diverged", ()), ("pull-strict-diverged", ("--strict",))):
+        call(label, local, "pull", "upstream", "review", "--into", "main", *flags,
+             "--state", work / label, status="invalid_state")
+        assert full.head(local) == unrelated.hex() and full.head(local, "review", "upstream") == root.hex()
+    call("pull-stale-destination", local, "pull", "upstream", "review", "--into", "pulling",
+         "--expected", old.hex(), "--state", work / "pull-stale", status="invalid_state")
+    assert full.head(local, "pulling") == root.hex() and full.head(local, "review", "upstream") == root.hex()
+    result = call("pull-explicit-merge", local, "pull", "upstream", "review", "--into", "main", "--merge",
+                  "--expected", unrelated.hex(), "--state", work / "pull-merge")["result"]
+    assert result["head"] == "main" and result["outcome"] == "merged" and result["old"] == unrelated.hex()
+    assert result["parents"] == [unrelated.hex(), root.hex()] and full.head(local) == result["new"]
+    with full.txn(local) as txn:
+        view, _, count = core.object_decode(core.txn_get_object(txn, core.REC_COMMIT, bytes.fromhex(result["new"])))
+        assert count == 2 and [core.object_view_parent(view, i).hex() for i in range(count)] == result["parents"]
+
+
+def full_parent(local, root):
+    with full.txn(local) as txn:
+        view, _, count = core.object_decode(core.txn_get_object(txn, core.REC_COMMIT, root))
+        assert count == 1
+        return core.object_view_parent(view, 0)
 
 
 def s3_checks(client, call, push, prepare, work, source, local, old, root, old_hashes, cache):

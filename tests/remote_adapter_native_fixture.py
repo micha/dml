@@ -58,6 +58,8 @@ def main():
         features.append("list_heads")
     if options.get("head_delete", True):
         features.append("head_delete")
+    if options.get("tag_delete", True):
+        features.append("tag_delete")
     caps = {"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
             "limits": {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
                        "count_max": COUNT_MAX, "total_max": TOTAL_MAX, "batch_max": BATCH_MAX},
@@ -124,12 +126,12 @@ def main():
                 result = remote.list_heads()
                 if len(encoded({"ok": result})) > HEADS_JSON_MAX:
                     raise SyncError("invalid_bounds", "native fixture head list")
-            elif operation == "delete_head":
+            elif operation in ("delete_head", "delete_tag"):
                 fields(request, "ref", "expected")
                 fault = options.get("fault")
                 if fault == "crash-before-publish":
                     return 7
-                result = remote.delete_head(request["ref"], request["expected"])
+                result = getattr(remote, operation)(request["ref"], request["expected"])
                 if fault == "crash-after-publish":
                     return 7
                 if fault == "bad-publish-reply":

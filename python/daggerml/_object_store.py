@@ -441,26 +441,32 @@ class ObjectStoreEndpoint:
                 for kind in ("heads", "tags")}
 
     def delete_head(self, ref, expected):
+        return self._delete_ref(ref, expected, "heads")
+
+    def delete_tag(self, ref, expected):
+        return self._delete_ref(ref, expected, "tags")
+
+    def _delete_ref(self, ref, expected, namespace):
         from ._sync_files import checked_name
         checked_name(ref)
         checked_id(expected)
-        # Metadata-only: exact damaged/dangling heads remain removable, while
-        # retained receipts and every immutable object remain untouched.
+        # Metadata-only: exact damaged/dangling refs remain removable, while
+        # other kinds, retained receipts and immutable objects stay untouched.
         etag, state = self._snapshot()
-        pointer = state["heads"].get(ref)
-        require(pointer is not None, "head as of metadata read", "not_found")
-        require(pointer["root"] == expected, "head differs from expected", "invalid_state")
-        del state["heads"][ref]
-        # Keep heads:{} even for the last head. Use the ORIGINAL ETag once;
-        # unrelated publication/pruning must never be overwritten or retried.
+        pointer = state[namespace].get(ref)
+        require(pointer is not None, "ref as of metadata read", "not_found")
+        require(pointer["root"] == expected, "ref differs from expected", "invalid_state")
+        del state[namespace][ref]
+        # Keep the empty namespace even for the last ref. Use the ORIGINAL ETag
+        # once; unrelated publication/pruning must not be overwritten or retried.
         if self.store.cas_metadata(etag, encoded(state)):
             return
         latest_etag, latest = self._snapshot()
         require(etag is None or latest_etag is not None, "disappeared metadata")
-        pointer = latest["heads"].get(ref)
-        require(pointer is not None, "head as of conflicting metadata read", "not_found")
-        require(pointer["root"] == expected, "head differs from expected", "invalid_state")
-        raise SyncError("conflict", "head metadata deletion")
+        pointer = latest[namespace].get(ref)
+        require(pointer is not None, "ref as of conflicting metadata read", "not_found")
+        require(pointer["root"] == expected, "ref differs from expected", "invalid_state")
+        raise SyncError("conflict", "ref metadata deletion")
 
     def select(self, ref, root):
         return self._select(ref, root, "heads")
