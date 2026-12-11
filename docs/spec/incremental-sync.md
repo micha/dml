@@ -34,10 +34,11 @@ new-process resume and ambiguous acknowledgments:
   explicit tag state requires the tag profile, `ref_kind: "tag"` and DMLM **version 3**.
   Full-sync/unsupported state, capabilities, completion scopes and layouts are
   not migrated or reinterpreted. Unsupported capabilities/layouts reject before staging.
-- Native push uses **DMLP version 1 for heads, version 4 for tags**; retired
-  versions 2/3 and other versions reject. The receipt binds kind, destination,
-  expectation, root and exact complete DMLL SHA-256; the sealed application intent
-  additionally binds profile, canonical manifest digest and original endpoint.
+- Native push uses **DMLP version 5** only. The receipt binds kind, force mode,
+  destination, expectation, root and exact complete DMLL SHA-256, and records
+  caller-supplied UTC epoch seconds. Retry identity ignores only the timestamp;
+  exact-token deletion includes it. The sealed application intent additionally
+  binds profile, canonical manifest digest and original endpoint.
 - Missing-record negotiation works across different selected streams and across
   arbitrary matching native receiver objects, not only earlier transfers.
   Completion files are global within this new profile's external directory.
@@ -62,6 +63,30 @@ An explicit retry can acknowledge an exact historical receipt without source,
 payload, graph or current-head access. Publication is not automatically retried
 after an ambiguous final response. Inspection and [guarded local apply](transfer.md#guarded-local-apply)
 are separate offline operations.
+
+## Guarded force push and receipt expiry
+
+A push intent MAY contain `force: true`; normal push omits this field. Force
+requires a head and an exact non-absent expected commit ID. It relaxes only
+all-parent fast-forward ancestry, not the lease CAS, replaced-tip structural
+checks, candidate closure validation, byte agreement, or original-ETag CAS.
+Tags reject force. Force and ordinary receipts cannot match one another.
+
+Receipt inspection exposes `created_at` (uint64 UTC epoch seconds) and `force`.
+Explicit age pruning removes timestamps **at or before** the supplied cutoff in
+one native write transaction or one original-ETag CAS. Malformed native receipts
+abort the whole prune. Lookup does not expire receipts or consult moving refs.
+After expiry, absence cannot certify whether an ambiguous publication succeeded.
+
+Automatic receipt expiry is opt-in: native SSH `serve --receipt-ttl DURATION`
+and CAS `receipt_ttl_seconds` policy; both default off. Positive durations use
+strict `<N>s|m|h|d` syntax. During publication, expired receipts are removed in
+the same transaction/CAS as publication, never the new receipt. Expired means
+`created_at < now - ttl` (strict; subtraction is guarded). Failed publication
+rolls expiry back. CAS collection may atomically release expired pins under the
+inspected original ETag, then independently revalidate/replan before sweeping;
+inspection alone never expires receipts. Expiry releases historical receipt pins,
+not live head/tag pins or native immutable objects.
 
 ## Explicit native tag identity and compatibility
 
@@ -97,7 +122,9 @@ capability and bounded read-only metadata negotiation and a verified clean close
 this exchange; no staging/cache/inventory/upload/CAS/delete or repository/ref
 initialization is authorized. Unsupported capability/layout or failed close leaves
 no capture/state and reports a pre-mutation failure, not publication ambiguity.
-Head preparation and filesystem/SSH tag preparation remain offline. Descriptor/ref
+Normal head preparation and filesystem/SSH tag preparation remain offline.
+Force preparation negotiates explicit `force_push` support before state creation
+or source capture, including SSH/repository adapters; resume rechecks support. Descriptor/ref
 lookup remains offline; [typed descriptor CRUD/lazy selectors](python.md#typed-remote-definitions-and-lazy-selectors)
 add no implicit handshake. Explicit porcelain synchronization is separately
 owned by the Python contract.

@@ -44,4 +44,5 @@ if __name__ == "__main__":
     wire.LocalEndpoint.delete_tag = deletion(wire.LocalEndpoint.delete_tag)
     wire.write_message = write_message
     from daggerml.cli import main
-    raise SystemExit(main(["serve", os.environ["DML_TEST_CLI_SSH_REPO"]]))
+    ttl = os.environ.get("DML_TEST_CLI_RECEIPT_TTL")
+    raise SystemExit(main(["serve", os.environ["DML_TEST_CLI_SSH_REPO"], *(["--receipt-ttl", ttl] if ttl else [])]))

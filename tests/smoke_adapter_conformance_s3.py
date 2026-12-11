@@ -34,7 +34,7 @@ def head_delete_faults(work, server, environment, runner):
         root = "1" * 32
         pointer = {"root": root, "manifest_sha256": "a" * 64, "stream_sha256": "b" * 64}
         intent = {"profile": "dml-incremental-sync-v1", "action": "push", "target": {"backend": "s3", **target},
-                  "ref": "review", "expected": None, **pointer, "operation_id": "retained"}
+                  "ref": "review", "expected": None, **pointer, "operation_id": "retained", "created_at": 100}
         state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
                  "heads": {"review": {"ref_kind": "head", **pointer}, "other": {"ref_kind": "head", **pointer}},
                  "tags": {}, "receipts": {"retained": intent}}

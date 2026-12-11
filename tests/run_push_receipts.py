@@ -15,9 +15,9 @@ from run_cli_workflow import DEFAULT_MAP_SIZE, Observer, seed, repo
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 
-def native_token(intent):
+def native_token(intent, created_at):
     expected = bytes.fromhex(intent["expected"]) if intent["expected"] else bytes(16)
-    return (b"DMLP\x01" + bytes([intent["expected"] is not None]) + expected
+    return (b"DMLP\x05" + bytes([intent["expected"] is not None]) + created_at.to_bytes(8, "little") + expected
             + bytes.fromhex(intent["root"]) + bytes.fromhex(intent["stream_sha256"])
             + intent["ref"].encode("ascii")).hex()
 
@@ -88,21 +88,31 @@ def workflow(o, backend):
             "--operation-id", "first", "--state", state]
     observe("push", push)
     intent = sync.load_state(state)
-    token = native_token(intent) if native else encoded(intent).hex()
-    # Independently construct exact stored identity from the saved INPUT intent,
-    # never from the inspected implementation result. Longest aliases first.
+    def stamp(name):
+        if native:
+            value = bytes.fromhex(snapshot()[0]["receipts/" + name])
+            return int.from_bytes(value[6:14], "little")
+        return json.loads(metadata.read_bytes())["receipts"][name]["created_at"]
+    first_stamp = stamp("first")
+    token = native_token(intent, first_stamp) if native else encoded({**intent, "created_at": first_stamp}).hex()
+    # Timestamp is an observation; all exact intent bytes are independently
+    # reconstructed from the saved input, not trusted from CLI inspection.
     o.aliases = {token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base"}
+    def normalize_stamp(row):
+        row["output"] = ["created_at=epoch" if item.startswith("created_at=") else
+                         "[0].created_at=epoch" if item.startswith("[0].created_at=") else item for item in row["output"]]
+        return row
     if backend in ("testrepo", "testnative"):
         options = ("--runtime-option", "receipts=false")
         observe("unsupported-list", ["list", "--remote", "upstream"], globals=options)
         observe("unsupported-inspect", ["inspect", "first", "--remote", "upstream"], globals=options)
         observe("unsupported-prune", ["prune", "first", "--remote", "upstream", "--expected", token], globals=options)
-    observe("list", ["list", "--remote", "upstream"])
-    observe("inspect", ["inspect", "first", "--remote", "upstream"])
+    normalize_stamp(observe("list", ["list", "--remote", "upstream"]))
+    normalize_stamp(observe("inspect", ["inspect", "first", "--remote", "upstream"]))
     if native:
-        observe("local-inspect", ["inspect", "first"], local=True)
+        normalize_stamp(observe("local-inspect", ["inspect", "first"], local=True))
     wrong_intent = {**intent, "stream_sha256": "0" * 64}
-    wrong = native_token(wrong_intent) if native else encoded(wrong_intent).hex()
+    wrong = native_token(wrong_intent, first_stamp) if native else encoded({**wrong_intent, "created_at": first_stamp}).hex()
     observe("stale", ["prune", "first", "--remote", "upstream", "--expected", wrong])
     observe("unguarded", ["prune", "first", "--remote", "upstream"])
     observe("bad-token", ["prune", "first", "--remote", "upstream", "--expected", "zz"])
@@ -115,7 +125,7 @@ def workflow(o, backend):
     if backend in ("testrepo", "testcas"):
         observe("unknown-before", ["prune", "first", "--remote", "upstream", "--expected", token],
                 globals=("--runtime-option", 'fault="crash-before-publish"'))
-        observe("recover-before", ["inspect", "first", "--remote", "upstream"])
+        normalize_stamp(observe("recover-before", ["inspect", "first", "--remote", "upstream"]))
         observe("unknown", ["prune", "first", "--remote", "upstream", "--expected", token],
                 globals=("--runtime-option", 'fault="crash-after-publish"'))
     else:
@@ -128,16 +138,17 @@ def workflow(o, backend):
     # cannot acknowledge/recover that original publication automatically.
     observe("retry", ["resume", "--state", state], state_watch=state)
     neighbor = sync.load_state(work / "neighbor-state")
-    neighbor_token = native_token(neighbor) if native else encoded(neighbor).hex()
+    neighbor_stamp = stamp("neighbor")
+    neighbor_token = native_token(neighbor, neighbor_stamp) if native else encoded({**neighbor, "created_at": neighbor_stamp}).hex()
     o.aliases = {neighbor_token: "token-neighbor", **o.aliases}
-    observe("neighbor", ["inspect", "neighbor", "--remote", "upstream"])
+    normalize_stamp(observe("neighbor", ["inspect", "neighbor", "--remote", "upstream"]))
     if backend == "testcas":
         # Exercise the real metadata ceiling, then reclaim enough capacity for
         # a same-tip publication. These are fixture-owned external setup rows.
         packed = json.loads(metadata.read_bytes())
         for index in range((1 << 20) // len(encoded(intent)) + 1):
             name = f"bulk{index:04d}"
-            packed["receipts"][name] = {**intent, "operation_id": name}
+            packed["receipts"][name] = {**intent, "operation_id": name, "created_at": first_stamp}
         while len(encoded(packed)) > (1 << 20):
             packed["receipts"].pop(next(reversed(packed["receipts"])))
         metadata.write_bytes(encoded(packed))
@@ -154,7 +165,7 @@ def workflow(o, backend):
         # Reset only our synthetic capacity fixture between independent cases.
         before["receipts"] = {name: value for name, value in before["receipts"].items()
                               if not name.startswith("bulk")}
-        historical = {**intent, "operation_id": "historical", "manifest_sha256": "1" * 64}
+        historical = {**intent, "operation_id": "historical", "manifest_sha256": "1" * 64, "created_at": first_stamp}
         before["receipts"]["historical"] = historical
         metadata.write_bytes(encoded(before))
         historical_token = encoded(historical).hex()

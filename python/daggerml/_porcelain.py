@@ -94,6 +94,12 @@ class Repository:
             self.close()
             raise
 
+    @property
+    def receipts(self):
+        from ._push_receipts import Receipts
+        self._ensure_open()
+        return Receipts(self)
+
     def _ensure_open(self):
         if self._handle is None:
             raise InvalidStateError("repository is closed")

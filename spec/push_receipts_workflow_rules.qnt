@@ -8,11 +8,11 @@ module push_receipts_workflow_rules {
     metadataBefore: int, metadataAfter: int }
   type Observation = { attempts: List[Attempt] }
   pure val backends = List("filesystem", "ssh", "testrepo", "testnative", "testcas")
-  pure val firstRow = List("expected=null", "operation_id=first", "ref=review", "root=base",
+  pure val firstRow = List("created_at=epoch", "expected=null", "force=false", "operation_id=first", "ref=review", "root=base",
     "stream_sha256=stream-base", "token=token-first")
-  pure val listRow = List("[0].expected=null", "[0].operation_id=first", "[0].ref=review", "[0].root=base",
+  pure val listRow = List("[0].created_at=epoch", "[0].expected=null", "[0].force=false", "[0].operation_id=first", "[0].ref=review", "[0].root=base",
     "[0].stream_sha256=stream-base", "[0].token=token-first")
-  pure val neighborRow = List("expected=base", "operation_id=neighbor", "ref=review", "root=base",
+  pure val neighborRow = List("created_at=epoch", "expected=base", "force=false", "operation_id=neighbor", "ref=review", "root=base",
     "stream_sha256=stream-base", "token=token-neighbor")
   pure def labels(backend: str): List[str] = List("push")
     .concat(if (Set("testrepo", "testnative").contains(backend)) List("unsupported-list", "unsupported-inspect", "unsupported-prune") else List())

@@ -135,6 +135,26 @@ def exercise(work, args, backend):
             assert result == initial.id and tag_receipt["piece_body_sent"] == tag_receipt["piece_body_received"] == 0
             assert origin.refs.heads["main"].fetch().id == initial.id
 
+            # Guarded non-fast-forward force uses ONLY the tracked lease and
+            # still traverses real native/SDK publication and receipt bytes.
+            source.refs.heads["fork"] = initial
+            divergent = author(source.refs.heads["fork"], "forked", 7)
+            author(head, "ahead", 8)
+            call("normal-ahead-push", lambda: origin.push(head))
+            del source.refs.heads["main"]
+            source.refs.heads["main"] = divergent
+            head = source.refs.heads["main"]
+            call("nonff-rejected", lambda: origin.push(head), dml.ConflictError)
+            forced = origin.prepare(head, force=True, state=work / "forced", operation_id="public-forced")
+            forced_result, _ = call("force-with-tracking-lease", forced.resume)
+            assert forced_result.id == divergent.id
+            info, _ = call("force-receipt-inspect", lambda: origin.receipts.inspect("public-forced"))
+            assert info["force"] is True and type(info["created_at"]) is int and info["created_at"] > 0
+            removed, _ = call("age-prune-no-expired", lambda: origin.receipts.prune_older_than("36500d"))
+            assert removed == 0
+            call("force-receipt-prune", lambda: origin.receipts.prune("public-forced", expected=info["token"]))
+            call("expired-force-lookup", forced.lookup, dml.NotFoundError)
+
             # Lose the actual final reply only AFTER real remote publication.
             updated = author(head, "changed", 2)
             source.refs.heads["lost"] = head

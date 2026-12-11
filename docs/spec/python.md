@@ -166,7 +166,7 @@ not perform IO. Synchronization is explicit through the following methods.
 
 ### Guarded synchronization porcelain
 
-`Remote.prepare(source, *, state=None, operation_id=None, **options)` captures a
+`Remote.prepare(source, *, state=None, operation_id=None, force=False, **options)` captures a
 push and returns `SyncOperation`; `Remote.push` has the same operands and prepares
 then explicitly resumes it, returning a same-Repository `Commit`. Source must be
 a same-Repository `Head` (pinned name and ID) or a `Commit` with observed local
@@ -176,6 +176,18 @@ source ref does not refresh the selected snapshot. Head expectation is solely th
 observed same-name local tracking head ID or absence; no manual override exists.
 Tags always require remote absence, even for a fresh same-tip operation. Exact
 historical typed receipt recovery is the only exception.
+`force` requires an exact boolean and is heads-only. With `force=True`, an
+existing local tracking head is the sole exact lease; absent tracking rejects
+before capture. It relaxes ancestry only, not structural validation or CAS, and
+requires negotiated `force_push` support before capture and again on execution.
+
+`repo.receipts` and `origin.receipts` expose copied `.list()` / `.inspect(id)`
+records, `.prune(id, expected=token)` and `.prune_older_than(duration)` (strict
+positive `<N>s|m|h|d`, inclusive wall-clock age cutoff). Inspection includes
+`created_at` and `force`; exact tokens include the timestamp, retry intent does
+not. Pruning relinquishes historical acknowledgement, never cancels a push.
+Remote administration uses the pinned definition and configured endpoint options.
+See [receipt expiry](incremental-sync.md#guarded-force-push-and-receipt-expiry).
 
 `RemoteRef.fetch(commit=None, *, state=None, operation_id=None, **options)` returns
 a pinned tracking `Commit`. `commit` is `None` to observe the current typed tip,
@@ -682,10 +694,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-head-only receive; permits rewind/divergence, never changes a local head. |
 | `repo_import_file_tracking_tag(repo, path, scratch_path, remote, name, expected)` | Atomic complete DMLL receive into only the guarded tracking-tag kind; never creates local tags/heads. |
 | `repo_import_file_tracking_remote_expected(repo, path, scratch_path, remote, name, expected, expected_backend, expected_target)`, `repo_import_file_tracking_tag_remote_expected(...)` | Head/tag receive additionally compares the exact named remote definition inside the receiving writer before insertion; backend/target are bytes. Legacy importers remain unchanged. |
-| `repo_import_incremental_file_tag_receipt(repo, path, scratch_path, name, operation_id)` | Atomic create-only tag receive with kind-bound DMLP version-4 receipt; no expected argument, fresh operations require absence even at the same tip. |
+| `repo_import_incremental_file_tag_receipt(repo, path, scratch_path, name, operation_id, now_epoch_s, receipt_ttl_s)` | Atomic create-only tag receive with DMLP v5 receipt; no expected argument, fresh operations require absence even at the same tip. |
 | `repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name, root, stream_sha256)` | Metadata-only exact tag receipt lookup; digest is exactly 32 raw SHA-256 bytes, result is the historical root. |
-| `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id)` | Complete atomic DMLL guarded head receive, with an isolated native [version-1 DMLP receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
-| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256)` | [Read-only exact version-1 DMLP lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
+| `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id, force, now_epoch_s, receipt_ttl_s)` | Complete atomic DMLL guarded head receive, with an isolated native [DMLP v5 receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
+| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256, force)` | [Read-only exact DMLP v5 lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
@@ -710,11 +722,13 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_remote_get(txn, name)` | Owned `(backend_bytes, target_bytes)` tuple. |
 | `txn_remote_list(txn)` | Owned list of `(name_bytes, backend_bytes, target_bytes)` tuples in storage-key order. |
 | `txn_remote_delete_expected(txn, name, backend, target)` | Compare/delete the saved definition; any tracking namespace row blocks deletion. |
-| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP version-1 head or version-4 tag receipt `bytes`; metadata only. |
+| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP v5 head or tag receipt `bytes`; metadata only. |
 | `txn_push_receipt_list(txn)` | Owned list of `(operation_id_bytes, receipt_bytes)` tuples in storage-key order. |
 | `txn_push_receipt_delete_expected(txn, operation_id, expected)` | Guarded metadata deletion in the caller's write transaction. Both operands are immutable `bytes`; `expected` is the complete previously inspected DMLP value. Caller still needs to commit. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
+| `txn_push_receipt_prune_older_than(txn, cutoff_epoch_s)` | Removes receipts with `created_at <= cutoff`, returning a count; caller commits. Malformed receipt aborts with integrity error. |
+| `repo_import_file_expected_force(repo, path, scratch_path, name, expected)` | Heads-only exact-lease non-fast-forward receive, retaining old-tip structural checks. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
 | `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
@@ -738,7 +752,13 @@ read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics. There is
 no public whole-stream exporter or buffer-based DMLB transfer API. Complete
-DMLL capture is application-owned; head receipt APIs accept DMLP version 1 and explicit tag receipt APIs version 4;
+Receipt `force` accepts only a Python `bool` (`TypeError` otherwise).
+Receipt timestamps, cutoffs and TTL seconds accept non-boolean Python integers
+in `0..2**64-1`: wrong types raise `TypeError`, negative/overflow values
+`OverflowError`. Zero TTL disables expiry; these thin primitives never read the
+wall clock themselves.
+
+DMLL capture is application-owned; all single-ref receipt APIs accept DMLP version 5 only;
 versions 2 and 3 remain unsupported. These thin native calls themselves perform
 no network IO; the explicit porcelain composes them as described above.
 

@@ -31,7 +31,9 @@ dml_status dml_txn_require_stored_object(dml_txn *txn, dml_record_type type,
 
 typedef struct {
   dml_bytes head;
-  bool tag; /* false: DMLP v1 head; true: absent-only DMLP v4 tag */
+  bool tag; /* DMLP v5 kind flag; tags are absent-only. */
+  bool force;
+  uint64_t created_at;
   const dml_object_id *expected;
   const dml_object_id *root;
   uint8_t bundle_hash[DML_SHA256_SIZE];

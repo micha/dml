@@ -30,7 +30,7 @@ def observe(directory, scenario):
     target = {"backend": "testcas", "directory": str(directory)}
     pointer = {"root": OLD, "stream_sha256": "a" * 64, "manifest_sha256": "b" * 64}
     intent = {**ref_fields("tag"), "action": "push", "target": target, "ref": "review", "expected": None,
-              **pointer, "operation_id": "first"}
+              **pointer, "operation_id": "first", "created_at": 100}
     state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
              "heads": {"review": {"ref_kind": "head", **pointer, "root": OTHER}},
              "tags": {"review": {"ref_kind": "tag", **pointer},

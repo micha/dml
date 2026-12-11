@@ -117,7 +117,7 @@ int main(int argc, char **argv) {
   for (size_t kind = 0; kind < 2; ++kind) {
     memset(&out, 0xa5, sizeof(out));
     dml_status status = kind == 0 ?
-      dml_repo_import_incremental_file_tag_receipt(small, wire, scratch, head, tag_operation, &out, NULL) :
+      dml_repo_import_incremental_file_tag_receipt(small, wire, scratch, head, tag_operation, 0, 0, &out, NULL) :
       dml_repo_import_file_tracking_tag(small, wire, scratch, remote, head, NULL, &out, NULL);
     CHECK(status == DML_MAP_FULL);
     for (size_t i = 0; i < sizeof(out.bytes); ++i) CHECK(out.bytes[i] == 0xa5);
@@ -136,11 +136,11 @@ int main(int argc, char **argv) {
   OK(dml_repo_import_file_expected(b, wire, scratch, head, &root, &out, NULL));
   CHECK(dml_repo_import_file_staged(b, wire, scratch, head, &out, NULL) == DML_INVALID_STATE);
   OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, &root,
-    (dml_bytes){(const uint8_t *)"file-receipt", 12}, &out, NULL)); CHECK(rows(b, 1) == 7);
+    (dml_bytes){(const uint8_t *)"file-receipt", 12}, false, 0, 0, &out, NULL)); CHECK(rows(b, 1) == 7);
   uint8_t digest[DML_SHA256_SIZE]; dml_sha256(data, len, digest);
   const dml_bytes receipt = {(const uint8_t *)"file-receipt", 12};
   OK(dml_repo_lookup_incremental_file_push_receipt(b, receipt, head, &root, &root,
-    (dml_bytes){digest, sizeof(digest)}, &out, NULL));
+    (dml_bytes){digest, sizeof(digest)}, false, &out, NULL));
   /* Independent datum frames may be swapped without changing the root graph.
    * Receipt identity still binds their exact stream order, not only the root. */
   size_t second = 24 + u32(data + 32 + first + 4);
@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
   memcpy(reordered + 32 + first + second, data + 32 + first + second, len - 32 - first - second);
   write_file(bad, reordered, len); free(reordered);
   memset(&out, 0xa5, sizeof(out));
-  CHECK(dml_repo_import_incremental_file_expected_receipt(b, bad, scratch, head, &root, receipt, &out, NULL) == DML_INVALID_STATE);
+  CHECK(dml_repo_import_incremental_file_expected_receipt(b, bad, scratch, head, &root, receipt, false, 0, 0, &out, NULL) == DML_INVALID_STATE);
   for (size_t i = 0; i < sizeof(out.bytes); ++i) CHECK(out.bytes[i] == 0xa5);
   CHECK(rows(b, 1) == 7);
   /* The reordered closure itself is valid; only its saved receipt collides. */

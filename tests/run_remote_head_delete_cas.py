@@ -72,7 +72,7 @@ def observe(directory, scenario):
     target = {"backend": "testcas", "directory": str(directory)}
     pointer = {"root": OLD, "stream_sha256": "a" * 64, "manifest_sha256": "b" * 64}
     intent = {"profile": PROFILE, "action": "push", "target": target,
-              "ref": "review", "expected": None, **pointer, "operation_id": "first"}
+              "ref": "review", "expected": None, **pointer, "operation_id": "first", "created_at": 100}
     state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
              "heads": {"review": {"ref_kind": "head", **pointer},
                        "other": {"ref_kind": "head", **pointer, "root": OTHER}}, "tags": {},
@@ -101,7 +101,8 @@ def observe(directory, scenario):
             with transport.open_adapter("testcas", {"directory": str(directory)}, fault, timeout=10) as endpoint:
                 endpoint.delete_head("review", guards.get(scenario, OLD))
                 if scenario in ("deleted-receipt-pin", "deleted-released-pin", "surviving-head-pin"):
-                    endpoint.preflight({**intent, "ref": "new", "operation_id": "probe"})
+                    endpoint.preflight({**{key: value for key, value in intent.items() if key != "created_at"},
+                                        "ref": "new", "operation_id": "probe"})
         except SyncError as error:
             status = error.status
     reaped = all(child.poll() is not None for child in children)

@@ -172,12 +172,13 @@ namespace. The value has no record envelope or padding:
 | Byte offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Version `1` for guarded head publication, or `4` for create-only tag publication, using SHA-256. Versions `0`, `2`, `3` and all others MUST reject. |
-| 5 | 1 | Expectation tag: `0` for absent, `1` for expected commit |
-| 6 | 16 | Raw expected commit ID, or all zeros for absence |
-| 22 | 16 | Raw selected commit ID |
-| 38 | 32 | SHA-256 digest of all received DMLL stream bytes |
-| 70 | 1–128 | Destination name bytes, no terminator; version selects head or tag |
+| 4 | 1 | Version `5`; all other development versions MUST reject |
+| 5 | 1 | Flags: bit 0 = expected commit present, bit 1 = tag, bit 2 = force |
+| 6 | 8 | `created_at`: unsigned little-endian Unix epoch seconds (UTC), supplied by the caller |
+| 14 | 16 | Raw expected commit ID, or all zeros for absence |
+| 30 | 16 | Raw selected commit ID |
+| 46 | 32 | SHA-256 digest of all received DMLL stream bytes |
+| 78 | 1–128 | Destination name bytes, no terminator |
 
 The IDs in the value are literals, not object references. Receipt metadata
 MUST NOT retain objects or be included in a DMLL stream. Valid receipts
@@ -186,9 +187,11 @@ value is an invalid entry. Lookup of a malformed receipt at the selected
 operation ID rejects rather than treating it as absent. Integrity checks validate
 structure, not what a caller sent or whether the listed IDs still exist.
 
-The complete value is 71–198 bytes. The format version is part of the matched
-intent and separates head and tag identity, even for equal names and targets.
-Version 4 MUST have expectation tag 0 and zero expected bytes: a fresh remote tag
+The complete value is 79–206 bytes. Reserved flag bits MUST be zero. Tags MUST
+have neither expected nor force flags; force MUST have an exact expected ID.
+Absent expectations MUST have zero expected bytes. Kind and force are part of
+matched intent, even for equal names and targets. `created_at` is excluded from
+intent matching but included in exact-byte deletion guards. A fresh tag
 publication is absent-only. An unsupported version or malformed supported value
 is not a migrated acknowledgment: lookup/import reject it with `integrity_error`,
 integrity checks report an invalid entry, and collection rejects it. The repository schema and
@@ -200,18 +203,19 @@ read snapshot; it does not add stored inventory/progress metadata or native GC
 roots. See [native inventory](transfer.md#native-incremental-inventory-and-receipt-isolation).
 
 The receiver creates at most one retained receipt per operation ID across both
-kinds. Receipts survive head/tag changes and explicit garbage collection. There is no expiry or
-overwrite API; explicit guarded pruning below is separate from object GC.
-Successful fresh IDs consume LMDB map capacity until deliberately pruned.
+kinds. Receipts survive head/tag changes and ordinary garbage collection.
+Expiry is disabled by default. Explicit age pruning and opt-in publication TTL
+below remove only receipts, independently of object retention. Successful fresh
+IDs consume LMDB map capacity until pruned; no overwrite API exists.
 
 ### Push receipt inspection and guarded pruning
 
 These transactional APIs inspect only receipt metadata, never refs, graph
-objects, stream files or external staging. All three reject unsupported LMDB
+objects, stream files or external staging. All four reject unsupported LMDB
 database flags with `integrity_error`:
 
 - `dml_txn_push_receipt_get()` accepts a read or write transaction and copies the
-  exact validated DMLP version-1 head or version-4 tag value into one required, initially empty
+  exact validated DMLP v5 value into one required, initially empty
   `dml_buffer`. The caller owns the returned bytes. Failure leaves the output
   unchanged; absence is `not_found`, malformed selected metadata `integrity_error`.
 - `dml_txn_push_receipt_list()` visits operation IDs and exact validated values in
@@ -229,6 +233,22 @@ database flags with `integrity_error`:
   transaction. All write failures poison the transaction, so a failed batch or
   commit rolls back earlier deletions. Successful deletion becomes durable only
   on commit and changes no other receipts, refs, objects or external files.
+- `dml_txn_push_receipt_prune_older_than(txn, cutoff_epoch_s, removed, error)`
+  requires a writable, nonpoisoned transaction and a required count output. It
+  removes every receipt with `created_at <= cutoff_epoch_s`, including earlier
+  uncommitted receipts. Malformed receipt keys/values reject with
+  `integrity_error`; any failure poisons the writer and leaves the count output
+  unchanged, rolling back prior deletions on commit. Success returns the removed
+  count without committing or touching refs, objects or external files.
+
+Receipted native import optionally accepts `receipt_ttl_s > 0` with caller-supplied
+`now_epoch_s`. In its publication transaction it prunes receipts with
+`created_at < now_epoch_s - receipt_ttl_s` **before** receipt matching. Subtraction
+is guarded: when `now_epoch_s <= receipt_ttl_s`, none expire. A successful retry
+may commit expiry of neighboring receipts; a failed publication rolls expiry
+back. Newly written receipts never expire in that transaction. TTL zero disables
+this behavior. Read-only lookup, ordinary GC and compact do not apply a clock or
+expire receipts. Callers can explicitly combine age pruning and GC in one writer.
 
 Pruning permanently relinquishes the historical acknowledgment; it is not
 cancellation, proof of failure, a tombstone, or permission to reuse the operation
@@ -238,8 +258,8 @@ read snapshot: an in-flight push can still create one, and a post-prune retry
 again faces the original publication guards. Same-tip head publication can create
 a new receipt; a fresh tag publication still requires absence. Guards compare byte
 values, not receipt generations; identical
-value deletion/recreation is indistinguishable. No timestamps, expiry or new
-storage schema are introduced.
+value deletion/recreation with the same timestamp is indistinguishable. Receipt
+expiry does not introduce a new repository schema or change object retention.
 
 ## Named remotes
 

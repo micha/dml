@@ -40,7 +40,7 @@ def snapshot(path, aliases):
         tracked = lambda getter: [remote.decode() + "/" + name.decode() + "=" + norm(tip)
                                  for remote, name, tip in getter(txn)]
         report = core.txn_check_integrity(txn)
-        receipts = [name.decode() + ":" + ("tag" if value[4] == 4 else "head")
+        receipts = [name.decode() + ":" + ("tag" if value[5] & 2 else "head")
                     for name, value in core.txn_push_receipt_list(txn)]
         return {"heads": refs(core.txn_ref_list), "tags": refs(core.txn_tag_list),
                 "trackingHeads": tracked(core.txn_tracking_ref_list),

@@ -298,6 +298,15 @@ with dml.open("./repo") as repo:
   guard—no manual `expected=` override is exposed in porcelain. On confirmed
   acknowledgment (never on `outcome_unknown`), the local tracking ref advances
   to the pushed commit. Tag pushes always require the remote tag to be absent.
+- **Guarded force push:** `origin.push(head, force=True)` and `.prepare(...)`
+  use the existing tracking head as the sole exact lease; tags and absent leases
+  reject. Ancestry is relaxed, not structural validation or CAS. See the
+  [implemented contract](spec/python.md#guarded-synchronization-porcelain).
+- **Receipt administration:** `repo.receipts` / `origin.receipts` expose copied
+  timestamped inspection, exact-token pruning and `.prune_older_than("7d")`.
+  Automatic expiry remains opt-in and disabled by default; the
+  [expiry contract](spec/incremental-sync.md#guarded-force-push-and-receipt-expiry)
+  owns retention and ambiguous-recovery consequences.
 - **Tracking-first fetch:** Fetching heads or tags updates only
   `repo.refs.remotes[remote].heads[name]` or
   `repo.refs.remotes[remote].tags[name]`—never local `repo.refs.heads` or

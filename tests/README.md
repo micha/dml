@@ -438,6 +438,49 @@ local consumers establish neither external-host deployment nor AWS/IAM/TLS or
 maximum-size coverage. Final actual results belong to the
 [cumulative handoff](../docs/python-porcelain-spike2-progress.md), not these commands.
 
+## Guarded force push and receipt expiry
+
+Before runtime edits, both reviewers independently ran pinned Quint **0.33.1**
+with TLC/Java 21 on
+[`force_push_and_receipt_expiry_design.qnt`](../spec/force_push_and_receipt_expiry_design.qnt):
+**163,584 generated / 81,792 distinct states, depth 6, empty queue**. All thirteen
+`bad*` negative actions produced genuine invariant violations. The finite model
+bounds one head/tag, two operation IDs, abstract commit IDs/structure, two clocks
+and disabled/5/10-second TTL; it is not a wall-clock, liveness or implementation
+proof. Reproduce from a writable temporary directory with Java 21 on `PATH`:
+
+```sh
+quint verify /checkout/spec/force_push_and_receipt_expiry_design.qnt --backend=tlc --invariant=safety
+# Expected failure, repeat for every bad* action in the model:
+quint verify /checkout/spec/force_push_and_receipt_expiry_design.qnt --backend=tlc --invariant=safety --step=badStaleLease
+```
+
+Native one-call replay and fault/boundary tests cover DMLP v5 flags/timestamps,
+force lease/non-fast-forward/damage rejection, timestamp-independent retry versus
+exact-byte deletion, inclusive age prune, strict TTL boundaries/underflow,
+malformed metadata, transaction poisoning and delete/put/commit rollback. The
+installed C maintenance consumer uses the changed public APIs; Valgrind covers
+native incremental boundaries and transfer faults.
+
+`force-receipt-expiry-workflow` checks **49** application observations across
+filesystem, actual restricted-server pipe framing, executable native repositories
+and CAS adapters. It covers force separation, stale/absent leases, tag and missing
+capability rejection, age/duration CLI checks, expired lookup, and configured
+`serve --receipt-ttl` pruning. `cas-receipt-expiry-workflow` checks **15**
+deterministic policy cases with the real core and a disk-backed conditional store:
+TTL off/strict boundary/new receipt survival, guard/CAS rollback, cached receipt
+collisions, timestamp preservation, expiry between preflight/publication (including
+same-tip), unrelated published damage, inclusive cutoff, and TTL GC with
+original-token/CAS/replanned retention checks. Test-only clock controls and faults
+are not installed. Quint owns verdicts; native replay remains separate.
+
+Both workflows also run against installed wheels. Public porcelain checks cover
+force-only tracking leases, copied receipt inspection and age administration.
+The opt-in real OpenSSH/SDK S3 porcelain smoke additionally exercises non-FF force,
+timestamped inspection, exact prune and expired lookup without patched installed
+methods. These loopbacks establish neither live AWS/IAM/TLS nor remote deployment.
+`daggerml` retains empty `Requires-Dist`; only `dml-remote-s3` owns Boto3.
+
 ## Unified CLI
 
 `cli-workflow` runs [`dml` commands](../docs/spec/cli.md) in separate

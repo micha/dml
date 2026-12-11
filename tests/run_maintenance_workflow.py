@@ -37,7 +37,7 @@ def seed(path, work):
         stream_path = work / "fixture.dmll"
         stream_path.write_bytes(stream)
         core.repo_import_incremental_file_expected_receipt(
-            handle, stream_path, work / "scratch", b"main", root, b"first")
+            handle, stream_path, work / "scratch", b"main", root, b"first", False, 100, 0)
         import_tracking(handle, stream, b"origin", b"review", None)
     finally:
         core.repo_close(handle)

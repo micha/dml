@@ -286,13 +286,19 @@ class Remote:
         # carried implicitly to a retargeted destination.
         return Remote(self._repo, self.name, descriptor)
 
-    def prepare(self, source, *, state=None, operation_id=None, **options):
-        from ._porcelain_sync import prepare
-        return prepare(self, source, state=state, operation_id=operation_id, **options)
+    @property
+    def receipts(self):
+        from ._push_receipts import Receipts
+        self._repo._ensure_open()
+        return Receipts(self._repo, self)
 
-    def push(self, source, *, state=None, operation_id=None, **options):
+    def prepare(self, source, *, state=None, operation_id=None, force=False, **options):
+        from ._porcelain_sync import prepare
+        return prepare(self, source, state=state, operation_id=operation_id, force=force, **options)
+
+    def push(self, source, *, state=None, operation_id=None, force=False, **options):
         from ._porcelain_sync import push
-        return push(self, source, state=state, operation_id=operation_id, **options)
+        return push(self, source, state=state, operation_id=operation_id, force=force, **options)
 
     def fetch(self, **options):
         from ._porcelain_sync import fetch_all

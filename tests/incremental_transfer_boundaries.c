@@ -63,7 +63,9 @@ static void alter_native(const char *path, dml_record_type type, const dml_objec
   CHECK(mdb_env_open(env, path, 0, 0600) == MDB_SUCCESS);
   CHECK(mdb_txn_begin(env, NULL, 0, &txn) == MDB_SUCCESS);
   CHECK(mdb_dbi_open(txn, NULL, 0, &db) == MDB_SUCCESS);
-  char key[64]; const char *prefix = type == DML_REC_DATUM ? "objects/datums/" : "objects/nodes/";
+  const char *prefixes[] = {"objects/datums/", "objects/nodes/", "objects/dags/", "objects/trees/", "objects/commits/"};
+  CHECK(type >= DML_REC_DATUM && type <= DML_REC_COMMIT);
+  char key[64]; const char *prefix = prefixes[type - DML_REC_DATUM];
   size_t prefix_size = strlen(prefix); memcpy(key, prefix, prefix_size);
   OK(dml_object_id_format(id, key + prefix_size, NULL));
   MDB_val k = {prefix_size + 32, key}, value;
@@ -86,10 +88,10 @@ static void check_receipt(const char *path, const dml_object_id *root, const uin
   const char key[] = "meta/push-receipts/incremental";
   MDB_val k = {sizeof(key) - 1, (void *)key}, value;
   CHECK(mdb_get(txn, db, &k, &value) == MDB_SUCCESS);
-  /* Independent version-1 layout: absent expectation, root, digest, head. */
-  uint8_t expected[74] = {'D', 'M', 'L', 'P', 1, 0};
-  memcpy(expected + 22, root->bytes, 16); memcpy(expected + 38, digest, 32);
-  memcpy(expected + 70, "main", 4);
+  /* Independent v5 layout: flags, epoch, expected, root, digest, head. */
+  uint8_t expected[82] = {'D', 'M', 'L', 'P', 5, 0};
+  memcpy(expected + 30, root->bytes, 16); memcpy(expected + 46, digest, 32);
+  memcpy(expected + 78, "main", 4);
   CHECK(value.mv_size == sizeof(expected) && memcmp(value.mv_data, expected, sizeof(expected)) == 0);
   mdb_txn_abort(txn); mdb_env_close(env);
 }
@@ -129,7 +131,7 @@ typedef struct { size_t count; dml_status stop; } receipt_visits;
 static dml_status visit_receipt(void *context, dml_bytes id, dml_bytes receipt, dml_error *error) {
   receipt_visits *visits = context;
   CHECK(id.len >= operation.len && memcmp(id.data, operation.data, operation.len) == 0);
-  CHECK(receipt.len == 74 && memcmp(receipt.data, "DMLP\1", 5) == 0);
+  CHECK(receipt.len == 82 && memcmp(receipt.data, "DMLP\5", 5) == 0);
   ++visits->count;
   if (visits->stop != DML_OK && error != NULL) *error = (dml_error){.code = visits->stop, .native_code = 123};
   return visits->stop;
@@ -144,7 +146,7 @@ static void receipt_admin(dml_repo *repo, const char *wire, const char *scratch,
   CHECK(dml_txn_push_receipt_list(NULL, visit_receipt, &visits, NULL) == DML_INVALID_ARGUMENT);
   CHECK(dml_txn_push_receipt_delete_expected(NULL, operation, (dml_bytes){0}, NULL) == DML_INVALID_STATE);
   /* Create an adjacent ID through the real API, then remove all graph state. */
-  OK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, NULL, neighbor, &out, NULL));
+  OK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, NULL, neighbor, false, 0, 0, &out, NULL));
   OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL)); size_t removed;
   OK(dml_txn_ref_delete_expected(txn, head, root, NULL));
   OK(dml_txn_collect_garbage(txn, &removed, NULL)); CHECK(removed == 5); OK(dml_txn_commit(&txn, NULL));
@@ -181,7 +183,7 @@ static void receipt_admin(dml_repo *repo, const char *wire, const char *scratch,
     CHECK(status == (which == 0 ? DML_INVALID_ARGUMENT : which == 1 ? DML_INVALID_STATE : DML_NOT_FOUND));
     b.data[38] ^= 1;
     CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
-    CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, operation, head, NULL, root, digest, &out, NULL) == DML_INVALID_STATE);
+    CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, operation, head, NULL, root, digest, false, &out, NULL) == DML_INVALID_STATE);
     /* Lookup is blocked by the active read snapshot, not by metadata state. */
   }
   OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
@@ -189,18 +191,80 @@ static void receipt_admin(dml_repo *repo, const char *wire, const char *scratch,
   OK(dml_txn_push_receipt_get(reader, operation, &absent_value, NULL));
   CHECK(absent_value.len == a.len && memcmp(absent_value.data, a.data, a.len) == 0);
   dml_buffer_free(&absent_value); dml_txn_abort(&reader);
-  CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, operation, head, NULL, root, digest, &out, NULL) == DML_NOT_FOUND);
-  OK(dml_repo_lookup_incremental_file_push_receipt(repo, neighbor, head, NULL, root, digest, &out, NULL));
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, operation, head, NULL, root, digest, false, &out, NULL) == DML_NOT_FOUND);
+  OK(dml_repo_lookup_incremental_file_push_receipt(repo, neighbor, head, NULL, root, digest, false, &out, NULL));
   OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL)); visits = (receipt_visits){0};
   OK(dml_txn_push_receipt_list(txn, visit_receipt, &visits, NULL)); CHECK(visits.count == 1);
   dml_txn_abort(&txn); CHECK(count(repo, 0) == 0);
   /* Copies survive transaction lifetime and committed deletion. */
-  CHECK(a.len == 74 && memcmp(a.data, "DMLP\1", 5) == 0);
+  CHECK(a.len == 82 && memcmp(a.data, "DMLP\5", 5) == 0);
   dml_buffer_free(&a); dml_buffer_free(&b);
 }
 static void sentinel(const dml_object_id *id) {
   for (size_t i = 0; i < sizeof(id->bytes); ++i) CHECK(id->bytes[i] == 0xa5);
 }
+static void force_and_expiry(const char *directory, const char *wire, const char *scratch,
+                              const dml_object_id *root, dml_bytes digest) {
+  char destination[4096]; path(destination, sizeof(destination), directory, "force-expiry");
+  dml_repo *repo = open_repo(destination); dml_txn *txn = NULL; dml_object_id out;
+  const dml_bytes force_id = {(const uint8_t *)"force", 5}, next = {(const uint8_t *)"next", 4};
+  const dml_bytes zero = {(const uint8_t *)"zero", 4}, maximum = {(const uint8_t *)"max", 3};
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  dml_object_id tree = object(txn, (dml_object_input){.type = DML_REC_TREE});
+  dml_object_id old = object(txn, (dml_object_input){.type = DML_REC_COMMIT, .value.commit.tree = tree});
+  CHECK(memcmp(old.bytes, root->bytes, 16) != 0);
+  OK(dml_txn_ref_create(txn, head, &old, NULL)); OK(dml_txn_commit(&txn, NULL));
+  memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_file_expected_force(repo, wire, scratch, head, NULL, &out, NULL) == DML_INVALID_ARGUMENT); sentinel(&out);
+  CHECK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, NULL, force_id, true, 10, 0, &out, NULL) == DML_INVALID_ARGUMENT); sentinel(&out);
+  CHECK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, &old, force_id, false, 10, 0, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
+  CHECK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, root, force_id, true, 10, 0, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
+  OK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, &old, force_id, true, 10, 0, &out, NULL));
+  CHECK(memcmp(out.bytes, root->bytes, 16) == 0);
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, force_id, head, &old, root, digest, false, &out, NULL) == DML_INVALID_STATE);
+  OK(dml_repo_lookup_incremental_file_push_receipt(repo, force_id, head, &old, root, digest, true, &out, NULL));
+  /* Strict TTL boundary and timestamp-independent retry preserve original bytes. */
+  OK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, &old, force_id, true, 20, 10, &out, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL)); dml_buffer receipt = {0};
+  OK(dml_txn_push_receipt_get(txn, force_id, &receipt, NULL));
+  CHECK(receipt.len == 82 && receipt.data[5] == 5 && receipt.data[6] == 10);
+  receipt.data[6] = 11;
+  CHECK(dml_txn_push_receipt_delete_expected(txn, force_id, (dml_bytes){receipt.data, receipt.len}, NULL) == DML_INVALID_STATE);
+  CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE); receipt.data[6] = 10;
+  /* Expiry and publication failure are one rollback unit. */
+  CHECK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, &old, force_id, true, 21, 10, &out, NULL) == DML_INVALID_STATE);
+  OK(dml_repo_lookup_incremental_file_push_receipt(repo, force_id, head, &old, root, digest, true, &out, NULL));
+  OK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, root, next, true, 21, 10, &out, NULL));
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, force_id, head, &old, root, digest, true, &out, NULL) == DML_NOT_FOUND);
+  size_t removed = 99; CHECK(dml_txn_push_receipt_prune_older_than(NULL, 0, &removed, NULL) == DML_INVALID_STATE && removed == 99);
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_push_receipt_prune_older_than(txn, UINT64_MAX, &removed, NULL) == DML_INVALID_STATE && removed == 99); dml_txn_abort(&txn);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_push_receipt_prune_older_than(txn, 20, &removed, NULL)); CHECK(removed == 0);
+  OK(dml_txn_push_receipt_prune_older_than(txn, 21, &removed, NULL)); CHECK(removed == 1); dml_txn_abort(&txn);
+  OK(dml_repo_lookup_incremental_file_push_receipt(repo, next, head, root, root, digest, true, &out, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_push_receipt_prune_older_than(txn, 21, &removed, NULL)); CHECK(removed == 1); OK(dml_txn_commit(&txn, NULL));
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, next, head, root, root, digest, true, &out, NULL) == DML_NOT_FOUND);
+  /* Unsigned boundary arithmetic never wraps and never expires the new receipt. */
+  OK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, root, zero, false, 0, 1, &out, NULL));
+  OK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, head, root, maximum, false, UINT64_MAX, UINT64_MAX, &out, NULL));
+  OK(dml_repo_lookup_incremental_file_push_receipt(repo, zero, head, root, root, digest, false, &out, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_push_receipt_prune_older_than(txn, UINT64_MAX, &removed, NULL)); CHECK(removed == 2); OK(dml_txn_commit(&txn, NULL));
+  dml_buffer_free(&receipt); OK(dml_repo_close(&repo, NULL));
+  /* Force cannot replace a structurally damaged old tip outside the stream. */
+  path(destination, sizeof(destination), directory, "force-damaged"); repo = open_repo(destination);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  tree = object(txn, (dml_object_input){.type = DML_REC_TREE});
+  old = object(txn, (dml_object_input){.type = DML_REC_COMMIT, .value.commit.tree = tree});
+  OK(dml_txn_ref_create(txn, head, &old, NULL)); OK(dml_txn_commit(&txn, NULL)); OK(dml_repo_close(&repo, NULL));
+  alter_native(destination, DML_REC_TREE, &tree, true); repo = open_repo(destination);
+  memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_file_expected_force(repo, wire, scratch, head, &old, &out, NULL) == DML_INTEGRITY_ERROR); sentinel(&out);
+  OK(dml_repo_close(&repo, NULL));
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   char source[4096], dest[4096], wire[4096], scratch[4096], output[4096], oversized[4096];
@@ -270,30 +334,30 @@ int main(int argc, char **argv) {
   a = open_repo(source); OK(dml_txn_begin(a, DML_TXN_READ, &txn, NULL));
   CHECK(dml_txn_export_record_file(txn, DML_REC_NODE, &parent, oversized, NULL) == DML_INTEGRITY_ERROR);
   absent(oversized); dml_txn_abort(&txn);
-  /* DMLP version 1 binds the exact guarded intent and survives object collection. */
+  /* DMLP v5 binds the exact guarded intent and survives object collection. */
   size_t n; uint8_t *stream = bytes(wire, &n); uint8_t hash[DML_SHA256_SIZE]; dml_sha256(stream, n, hash); free(stream);
   const dml_bytes digest = {hash, sizeof(hash)};
-  OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, &selected, NULL));
+  OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, false, 0, 0, &selected, NULL));
   CHECK(count(b, 1) == 5);
-  OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL));
+  OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, false, &selected, NULL));
   memset(&selected, 0xa5, sizeof(selected));
-  CHECK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, &ids[4], operation, &selected, NULL) == DML_INVALID_STATE); sentinel(&selected);
+  CHECK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, &ids[4], operation, false, 0, 0, &selected, NULL) == DML_INVALID_STATE); sentinel(&selected);
   OK(dml_txn_begin(b, DML_TXN_WRITE, &txn, NULL));
   OK(dml_txn_ref_delete_expected(txn, head, &ids[4], NULL));
   OK(dml_txn_collect_garbage(txn, &removed, NULL)); CHECK(removed == 5); OK(dml_txn_commit(&txn, NULL));
   CHECK(count(b, 0) == 0);
-  OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL));
-  OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, &selected, NULL));
+  OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, false, &selected, NULL));
+  OK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, false, 20, 0, &selected, NULL));
   CHECK(count(b, 0) == 0);
   OK(dml_repo_close(&a, NULL)); OK(dml_repo_close(&b, NULL));
   check_receipt(dest, &ids[4], hash);
-  const uint8_t unsupported[] = {0, 2, 3, 5};
+  const uint8_t unsupported[] = {0, 1, 2, 3, 4, 6};
   for (size_t i = 0; i < sizeof(unsupported); ++i) {
     receipt_version(dest, unsupported[i]); b = open_repo(dest);
     memset(&selected, 0xa5, sizeof(selected));
-    CHECK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL) == DML_INTEGRITY_ERROR);
+    CHECK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, false, &selected, NULL) == DML_INTEGRITY_ERROR);
     sentinel(&selected);
-    CHECK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, &selected, NULL) == DML_INTEGRITY_ERROR);
+    CHECK(dml_repo_import_incremental_file_expected_receipt(b, wire, scratch, head, NULL, operation, false, 0, 0, &selected, NULL) == DML_INTEGRITY_ERROR);
     sentinel(&selected);
     dml_repo_integrity report;
     OK(dml_txn_begin(b, DML_TXN_READ, &txn, NULL));
@@ -304,8 +368,8 @@ int main(int argc, char **argv) {
     CHECK(invalid_receipt.data == NULL && invalid_receipt.len == 0);
     CHECK(dml_txn_push_receipt_list(txn, visit_receipt, &invalid_visits, NULL) == DML_INTEGRITY_ERROR);
     CHECK(invalid_visits.count == 0); dml_txn_abort(&txn);
-    uint8_t valid_guard[74] = {'D', 'M', 'L', 'P', 1, 0};
-    memcpy(valid_guard + 22, ids[4].bytes, 16); memcpy(valid_guard + 38, hash, 32); memcpy(valid_guard + 70, "main", 4);
+    uint8_t valid_guard[82] = {'D', 'M', 'L', 'P', 5, 0};
+    memcpy(valid_guard + 30, ids[4].bytes, 16); memcpy(valid_guard + 46, hash, 32); memcpy(valid_guard + 78, "main", 4);
     OK(dml_txn_begin(b, DML_TXN_WRITE, &txn, NULL));
     CHECK(dml_txn_push_receipt_delete_expected(txn, operation, (dml_bytes){valid_guard, sizeof(valid_guard)}, NULL) == DML_INTEGRITY_ERROR);
     CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
@@ -313,22 +377,26 @@ int main(int argc, char **argv) {
     CHECK(dml_txn_collect_garbage(txn, &removed, NULL) == DML_INTEGRITY_ERROR);
     CHECK(removed == 123456789); dml_txn_abort(&txn); OK(dml_repo_close(&b, NULL));
   }
-  /* Explicit tag v4 is valid only for the canonical absent expectation. */
-  receipt_version(dest, 4);
-  for (size_t offset = 5; offset <= 6; ++offset) {
-    receipt_byte(dest, offset, 1); b = open_repo(dest); memset(&selected, 0xa5, sizeof(selected));
+  /* Tag+expected, tag+force, blind force and reserved flags are malformed. */
+  receipt_version(dest, 5);
+  const uint8_t bad_flags[] = {3, 4, 6, 7, 8, 255};
+  for (size_t i = 0; i < sizeof(bad_flags); ++i) {
+    receipt_byte(dest, 5, bad_flags[i]); b = open_repo(dest); memset(&selected, 0xa5, sizeof(selected));
     CHECK(dml_repo_lookup_incremental_file_tag_push_receipt(b, operation, head, &ids[4], digest, &selected, NULL) == DML_INTEGRITY_ERROR);
     sentinel(&selected);
-    CHECK(dml_repo_import_incremental_file_tag_receipt(b, wire, scratch, head, operation, &selected, NULL) == DML_INTEGRITY_ERROR);
+    CHECK(dml_repo_import_incremental_file_tag_receipt(b, wire, scratch, head, operation, 0, 0, &selected, NULL) == DML_INTEGRITY_ERROR);
     sentinel(&selected);
-    OK(dml_repo_close(&b, NULL)); receipt_byte(dest, offset, 0);
+    size_t unchanged = 99; OK(dml_txn_begin(b, DML_TXN_WRITE, &txn, NULL));
+    CHECK(dml_txn_push_receipt_prune_older_than(txn, UINT64_MAX, &unchanged, NULL) == DML_INTEGRITY_ERROR);
+    CHECK(unchanged == 99 && dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+    OK(dml_repo_close(&b, NULL));
   }
-  b = open_repo(dest);
+  receipt_byte(dest, 5, 2); b = open_repo(dest);
   OK(dml_repo_lookup_incremental_file_tag_push_receipt(b, operation, head, &ids[4], digest, &selected, NULL));
-  CHECK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL) == DML_INVALID_STATE);
+  CHECK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, false, &selected, NULL) == DML_INVALID_STATE);
   OK(dml_repo_close(&b, NULL));
-  receipt_version(dest, 1); b = open_repo(dest); CHECK(count(b, 0) == 0);
-  OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, &selected, NULL));
+  receipt_byte(dest, 5, 0); b = open_repo(dest); CHECK(count(b, 0) == 0);
+  OK(dml_repo_lookup_incremental_file_push_receipt(b, operation, head, NULL, &ids[4], digest, false, &selected, NULL));
   CHECK(memcmp(selected.bytes, ids[4].bytes, sizeof(selected.bytes)) == 0);
   receipt_admin(b, wire, scratch, &ids[4], digest);
   OK(dml_repo_close(&b, NULL));
@@ -344,6 +412,7 @@ int main(int argc, char **argv) {
     OK(dml_txn_commit(&txn, NULL)); /* Even malformed-key read failure is nonpoisoning. */
     OK(dml_repo_close(&b, NULL)); malformed_receipt_key(dest, bad_suffixes[i], false);
   }
-  puts("bounded typed-frame export, snapshot/GC race, version-1 DMLP inspect/prune and rollback passed");
+  force_and_expiry(argv[1], wire, scratch, &ids[4], digest);
+  puts("bounded typed-frame export, snapshot/GC race, force leases, DMLP v5 expiry and rollback passed");
   return 0;
 }

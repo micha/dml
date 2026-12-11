@@ -41,7 +41,7 @@ def main():
         return 1
     with repository(directory, map_size, create=True):
         pass
-    remote = LocalEndpoint(directory, map_size)
+    remote = LocalEndpoint(directory, map_size, receipt_ttl_seconds=options.get("receipt_ttl_seconds", 0))
 
     def has(kind, digest, size):
         file = remote.scoped_files(kind).path(kind, digest)
@@ -60,6 +60,9 @@ def main():
         features.append("head_delete")
     if options.get("tag_delete", True):
         features.append("tag_delete")
+    for feature in ("force_push", "receipt_expiry"):
+        if options.get(feature, True):
+            features.append(feature)
     caps = {"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
             "limits": {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
                        "count_max": COUNT_MAX, "total_max": TOTAL_MAX, "batch_max": BATCH_MAX},
@@ -149,6 +152,9 @@ def main():
             elif operation == "prune_receipt":
                 fields(request, "operation_id", "token")
                 result = remote.prune_receipt(request["operation_id"], request["token"])
+            elif operation == "prune_receipts_older_than":
+                fields(request, "cutoff")
+                result = remote.prune_receipts_older_than(request["cutoff"])
             elif operation in ("select", "select_tag"):
                 fields(request, "ref", "root")
                 checked_id(request["root"])

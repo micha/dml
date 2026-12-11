@@ -71,7 +71,7 @@ A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,
 EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
-write of `publish`, `prune_receipt`, `delete_head`, `delete_tag`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
+write of `publish`, `prune_receipt`, `prune_receipts_older_than`, `delete_head`, `delete_tag`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
 reports `outcome_unknown`, even after a plausible success or rejection reply.
 Recognized framed rejections are authoritative only after clean close. An
 unconfirmed/absent receipt does not establish that publication failed.
@@ -83,7 +83,7 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?],
+ features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?, force_push?, receipt_expiry?],
  ref_kinds?: [head, tag]}
 ```
 
@@ -119,6 +119,7 @@ implement these requests (field names are normative; braces below omit `op`):
 | `list_receipts` (optional) | none | ordered receipt inspection array |
 | `inspect_receipt` (optional) | `operation_id` | receipt inspection record |
 | `prune_receipt` (optional) | `operation_id, token` | `null` after exact guarded commit |
+| `prune_receipts_older_than` (optional) | `cutoff` (uint64 epoch seconds) | nonnegative removed count |
 
 `kind` is `pieces` or `manifests`; `size` MAY be null for unknown read/probe size.
 Digest/ID checks and complete downloaded SHA-256 verification remain independent
@@ -131,7 +132,14 @@ This is separate from CAS-store `metadata.json`'s unchanged 1-MiB bound.
 If it cannot, the adapter MUST reply `{"error":"invalid_bounds"}` and support
 clean close; only after clean close is this rejection authoritative.
 
-`push_receipts` advertises all three receipt operations. The driver rejects
+`force_push` advertises guarded heads-only non-fast-forward publication;
+clients MUST reject missing support before source capture or staging.
+`receipt_expiry` advertises `prune_receipts_older_than`, with inclusive cutoff
+and one atomic native transaction. Both are also explicit restricted-SSH features.
+Native server TTL is administrator-configured and disabled by default; CAS
+policy and expiry semantics are owned by
+[incremental sync](incremental-sync.md#guarded-force-push-and-receipt-expiry).
+`push_receipts` advertises the original three receipt operations. The driver rejects
 missing support before sending a mutation. Records and opaque exact-value tokens
 follow the [receipt inspection contract](cli.md#push-receipt-inspection-and-guarded-pruning).
 Enumeration MUST be complete, sorted and unique and fit the 10-MiB envelope;
@@ -257,10 +265,14 @@ not an atomic sweep. Missing replies, malformed responses and failed close remai
 JSON/ETag validation, target-bound exact typed receipts and separate head/tag
 selection. Its only accepted metadata layout has profile
 `dml-cas-typed-refs-v1`, integer version **2**, inventory scope `typed-sha256`,
-and exactly `profile, inventory_scope, version, heads, tags, receipts`. Both ref
+and `profile, inventory_scope, version, heads, tags, receipts`, with optional
+`receipt_ttl_seconds` (positive uint64 integer or null; omitted/null disables TTL).
+Both ref
 maps contain exact `{ref_kind,root,manifest_sha256,stream_sha256}` pointers;
 `ref_kind` MUST match the containing map (`head` or `tag`) and manifest kind.
-A missing metadata object is initialized only by a successful publication.
+A missing metadata object is initialized by successful publication or explicit
+CAS receipt-TTL policy configuration. Each receipt is the complete saved push
+intent plus required `created_at` uint64 UTC epoch seconds.
 Previous CAS version-1 layouts, unknown fields/profiles and mixed kinds reject
 before staging without migration, upgrade or metadata mutation. Malformed retained
 receipt fields or foreign-target identity are `integrity_error`; invalid caller
@@ -283,11 +295,13 @@ piece rechecks use `head_batch` in groups of at most `min(batch_max,256)`, with
 scalar HEAD fallback when batching is unavailable; manifest probes remain scalar.
 Missing or invalid published pieces MUST NOT be repaired by staging or publication.
 Scratch native LMDB validates complete all-parent closure and byte agreement;
-heads additionally require all-parent fast-forward. Tag publication uses the
+heads additionally require all-parent fast-forward unless the exact intent has
+`force: true`; force still requires an exact expected head and validated old closure. Tag publication uses the
 native create-only tag/receipt import in a disposable repository and requires
 remote absence even for a fresh same-tip operation. The metadata CAS publishes
 only the selected typed pointer plus its complete kind-bound receipt atomically,
-preserving every unrelated head, tag and receipt from the observed snapshot.
+preserving every unrelated head/tag and every unexpired receipt from the observed
+snapshot. Opt-in TTL pruning is atomic with this CAS and excludes the new receipt.
 The successfully preflighted metadata body/ETag is retained for this publication;
 a writer between preflight, staging and publication MUST NOT be silently adopted.
 The final CAS uses that original ETag once. A direct publication without a prior
@@ -301,7 +315,8 @@ local tracking tags; it never adopts or mutates a local tag/head. These rules ar
 all CAS adapters, not reimplemented in cloud SDK packages.
 
 CAS receipt inspection/listing reads bounded metadata only. A prune token is the
-complete canonical stored intent bytes (hex encoded), including target and ID.
+complete canonical stored receipt bytes (hex encoded), including target, ID,
+force mode and timestamp. Retry matching excludes only `created_at`.
 Pruning reads one body/ETag, validates exact selected intent bytes, removes only
 that row, and attempts one original-ETag CAS. Success reclaims metadata capacity
 and that receipt's historical preflight pin; it never changes live heads/tags or
@@ -413,13 +428,15 @@ from an uninitialized prefix. Versioning is not a recovery protocol.
 Metadata is bounded to 1 MiB before parsing and replacement. Immutable objects
 follow the [incremental manifest bounds](incremental-sync.md#manifest-and-bounded-inventory).
 These are encoded-size limits, not peak-memory or scratch-storage bounds.
-Publishers contend on and rewrite the entire metadata object. Receipts have no
-automatic expiration/pruning and publication fails closed at capacity. Explicit
+Publishers contend on and rewrite the entire metadata object. Receipt expiry is
+disabled by default; explicit opt-in TTL follows the
+[expiry contract](incremental-sync.md#guarded-force-push-and-receipt-expiry).
+Publication fails closed at capacity. Explicit
 [receipt pruning](#shared-repository-authority), [guarded head deletion](#guarded-head-deletion)
 and [guarded tag deletion](#guarded-tag-deletion) remove only selected metadata, not immutable objects. Separate explicit
 [guarded CAS GC](incremental-sync.md#explicit-cas-garbage-collection) can reclaim
 unreachable immutable keys under operator quiescence. There is no automatic GC,
-remote native/staging collection, force-push, atomic multi-ref operation,
+remote native/staging collection, atomic multi-ref operation,
 untrusted-writer policy or execution service.
 
 ## Black-box validation (informative)
