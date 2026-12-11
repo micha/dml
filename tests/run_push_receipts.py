@@ -69,13 +69,31 @@ def workflow(o, backend):
             # explicit map capacity to CLI/seed/observer opens, including reads.
             kwargs["globals"] = ("--runtime-option", f"map_size={DEFAULT_MAP_SIZE}",
                                  *kwargs.get("globals", ()))
+        state_watch = kwargs.get("state_watch")
+        def state_files():
+            return {str(path.relative_to(state_watch)): hashlib.sha256(path.read_bytes()).hexdigest()
+                    for path in state_watch.rglob("*") if path.is_file()} if state_watch else {}
+        saved_before = state_files()
         before, size_before, files_before = snapshot()
         row = o.observe(backend + "-" + label, ["receipt", *operands] if not label.startswith("push") and label not in ("lookup", "retry") else operands,
                         destination if local else source, watch=watch,
                         metadata_watch=None if native else metadata, **kwargs)
         row["output"] = [bytes.fromhex(value).decode("utf-8").replace('"', '') for value in row["output"]]
         after, size_after, files_after = snapshot()
+        saved_after = state_files()
+        lifecycle, lifecycle_valid = "", True
+        if state_watch:
+            value = json.loads((state_watch / "lifecycle.json").read_bytes())
+            lifecycle = value.get("classification", "")
+            payload = {key: item for key, item in value.items() if key != "lifecycle_sha256"}
+            saved_intent = json.loads((state_watch / "intent.json").read_bytes())
+            lifecycle_valid = (value.keys() == {"intent_sha256", "classification", "lifecycle_sha256"}
+                               and value["intent_sha256"] == hashlib.sha256(encoded(saved_intent)).hexdigest()
+                               and value["lifecycle_sha256"] == hashlib.sha256(encoded(payload)).hexdigest())
         row.update(backend=backend, scenario=label,
+                   statePathsChanged=sorted(key for key in saved_before.keys() | saved_after.keys()
+                                            if saved_before.get(key) != saved_after.get(key)),
+                   stateLifecycle=lifecycle, lifecycleValid=lifecycle_valid,
                    removed=[o.normalize(key + "=" + before[key]) for key in sorted(before.keys() - after.keys())],
                    added=sorted(after.keys() - before.keys()),
                    modified=sorted(key for key in before.keys() & after.keys() if before[key] != after[key]),

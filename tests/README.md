@@ -611,6 +611,10 @@ See the owning [Python maintenance](../docs/spec/python.md#maintenance-and-histo
 [CLI state](../docs/spec/cli.md#caller-state-inspection-and-cleanup) contracts.
 Partial state deletion may invalidate envelope evidence and require manual
 investigation; passing checks do not promise automatic recovery of such state.
+The receipt workflow also observes exact changed state paths and checksummed raw
+lifecycle evidence: explicit failed resume may change only `lifecycle.json`, while
+lookup remains byte-identical. Negative controls reject intent changes, invalid
+checksums, wrong retry classification and lifecycle writes during lookup.
 
 ## Guarded force push and receipt expiry
 

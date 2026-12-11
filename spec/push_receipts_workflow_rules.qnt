@@ -5,7 +5,8 @@ module push_receipts_workflow_rules {
     changed: bool, bytesChanged: bool, stateChanged: bool, publishedChanged: bool,
     heads: List[str], tracking: List[str], remotes: List[str], extra: List[str],
     removed: List[str], added: List[str], modified: List[str], filesChanged: List[str],
-    metadataBefore: int, metadataAfter: int }
+    metadataBefore: int, metadataAfter: int, statePathsChanged: List[str],
+    stateLifecycle: str, lifecycleValid: bool }
   type Observation = { attempts: List[Attempt] }
   pure val backends = List("filesystem", "ssh", "testrepo", "testnative", "testcas")
   pure val firstRow = List("created_at=epoch", "expected=null", "force=false", "operation_id=first", "ref=review", "root=base",
@@ -49,7 +50,11 @@ module push_receipts_workflow_rules {
       attempt.status == status(label),
       attempt.code == (if (Set("unguarded", "bad-token").contains(label)) 2
         else if (status(label) == "") 0 else 1),
-      attempt.output == output(label), attempt.canonical, not(attempt.stateChanged),
+      attempt.output == output(label), attempt.canonical, attempt.lifecycleValid,
+      attempt.stateChanged == (label == "retry"),
+      attempt.statePathsChanged == (if (label == "retry") List("lifecycle.json") else List()),
+      attempt.stateLifecycle == (if (label == "retry") "pre_mutation_failed"
+        else if (label == "lookup") "completed" else ""),
       if (Set("list", "inspect", "local-inspect", "stale", "unguarded", "bad-token", "absent", "repeat", "lookup", "retry", "neighbor", "push-pinned", "push-live-damage", "push-capacity", "unknown-before", "recover-before", "unsupported-list", "unsupported-inspect", "unsupported-prune").contains(label))
         not(attempt.changed) and not(attempt.bytesChanged) and not(attempt.publishedChanged) and
           attempt.removed == List() and attempt.added == List() and attempt.modified == List() and attempt.filesChanged == List() else true,
@@ -73,9 +78,18 @@ module push_receipts_workflow_rules {
   pure val control: Attempt = { label: "control", backend: "filesystem", scenario: "absent", code: 1, status: "not_found", output: List(),
     canonical: true, changed: false, bytesChanged: false, stateChanged: false, publishedChanged: false,
     heads: List(), tracking: List(), remotes: List(), extra: List(),
-    removed: List(), added: List(), modified: List(), filesChanged: List(), metadataBefore: 0, metadataAfter: 0 }
+    removed: List(), added: List(), modified: List(), filesChanged: List(), metadataBefore: 0, metadataAfter: 0,
+    statePathsChanged: List(), stateLifecycle: "", lifecycleValid: true }
+  pure val retryControl = { ...control, scenario: "retry", stateChanged: true,
+    statePathsChanged: List("lifecycle.json"), stateLifecycle: "pre_mutation_failed" }
   pure val controlsPass = all {
     verdict(control) == "pass",
+    verdict(retryControl) == "pass",
+    verdict({ ...retryControl, statePathsChanged: List("intent.json", "lifecycle.json") }) != "pass",
+    verdict({ ...retryControl, stateLifecycle: "completed" }) != "pass",
+    verdict({ ...retryControl, lifecycleValid: false }) != "pass",
+    verdict({ ...retryControl, scenario: "lookup", stateLifecycle: "completed" }) != "pass",
+    verdict({ ...control, scenario: "lookup", stateLifecycle: "completed" }) == "pass",
     verdict({ ...control, status: "", code: 0, output: List("id=base") }) != "pass",
     verdict({ ...control, scenario: "lookup", status: "", code: 0, output: List("id=base") }) != "pass",
     verdict({ ...control, scenario: "stale", status: "invalid_state", changed: true }) != "pass",
