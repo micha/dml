@@ -136,7 +136,7 @@ class AdapterSession:
                 "adapter protocol/mode", "unsupported_profile")
         checked_digest(caps["identity"])
         features = caps["features"]
-        known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
+        known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
         require(isinstance(features, list) and all(isinstance(item, str) for item in features)
                 and len(features) == len(set(features)) and set(features) <= known,
                 "adapter features", "unsupported_profile")
@@ -154,18 +154,18 @@ class AdapterSession:
 
     def _write(self, operation, fields):
         data = _encoded({"op": operation, **fields})
-        limit = (1 << 20) if operation == "prune_receipt" else (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch") else BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
+        limit = (1 << 20) if operation == "prune_receipt" else (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
         require(len(data) <= limit, "adapter header", "protocol_error")
         # Conservative at the first write: a partial publication header is also
         # ambiguous. The flag is sticky through close/EOF/exit validation.
-        if operation in ("publish", "publish_batch", "cas_metadata", "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object"):
+        if operation in ("publish", "publish_batch", "cas_metadata", "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object", "gc_collect", "staging_cleanup"):
             self.publication_sent = True
         self.process.stdin.write(data + b"\n")
         self.process.stdin.flush()
 
     def _reply(self, operation):
-        limit = ((1 << 20) if operation == "inspect_receipt" else
-                 (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch") else
+        limit = ((1 << 20) if operation in ("inspect_receipt", "staging_inspect") else
+                 (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else
                  LIST_JSON_MAX if operation == "list_page" else
                  HEADS_JSON_MAX if operation in ("list_heads", "list_refs", "list_receipts") else
                  BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX)
@@ -246,6 +246,38 @@ class SubprocessRepoEndpoint:
     def capabilities(self):
         from ._incremental_sync import capabilities
         return capabilities(self.session.caps["identity"], typed_refs="ref_kinds" in self.session.caps)
+
+    def recover_fetch(self, intent):
+        from ._incremental_sync import recover_remote_fetch
+        return recover_remote_fetch(self, intent)
+
+    def recover_select(self, ref_kind, ref, root, stream_sha256, manifest_sha256, updates=None):
+        require("reachable_recovery" in self.features, "adapter reachable recovery", "unsupported_profile")
+        checked_digest(stream_sha256)
+        checked_digest(manifest_sha256)
+        with self.session.guard():
+            return self.session.request("recover_select", ref_kind=ref_kind, ref=ref, root=root,
+                stream_sha256=stream_sha256, manifest_sha256=manifest_sha256, updates=updates)
+
+    def _maintenance(self, operation, feature, **fields):
+        from ._remote_admin import validate_result
+        require(feature in self.features, "adapter maintenance privilege", "unsupported_profile")
+        with self.session.guard():
+            return validate_result(operation, self.session.request(operation, **fields))
+
+    def gc_inspect(self):
+        return self._maintenance("gc_inspect", "native_gc")
+
+    def gc_collect(self):
+        return self._maintenance("gc_collect", "native_gc")
+
+    def staging_inspect(self):
+        return self._maintenance("staging_inspect", "staging_admin")
+
+    def staging_cleanup(self, expected, quiescent=True):
+        checked_digest(expected)
+        require(quiescent is True, "staging requires quiescence", "invalid_argument")
+        return self._maintenance("staging_cleanup", "staging_admin", expected=expected, quiescent=quiescent)
 
     def select_batch(self, updates):
         from ._atomic_sync import validate_updates

@@ -23,9 +23,13 @@ context exit; the [authoring contract](spec/python.md#literal-dag-authoring) own
 snapshot shape, retention and failure handling. Remote-operations Milestone 1 adds
 [guarded remote tag deletion](spec/python.md#guarded-synchronization-porcelain)
 and [CLI merge/pull](spec/cli.md#guarded-merge-and-pull), sharing the existing
-porcelain merge engine. Remaining remote administration and maintenance porcelain
-follow the [remote-operations handoff](remote-ops-and-maintenance-handoff.md);
-execution remains a later Spike 3 target.
+porcelain merge engine. Remote-operations Milestones 2–3 add guarded force,
+timestamped receipts and atomic typed batches. Milestone 4 implements
+[reachable-only wire recovery and privilege-gated native maintenance](spec/incremental-sync.md#remote-native-maintenance)
+in endpoints and CLI, not the complete maintenance porcelain. Caller-state cleanup
+and local/remote maintenance convenience APIs remain Milestone 5 in the
+[remote-operations handoff](remote-ops-and-maintenance-handoff.md). Execution
+remains a later Spike 3 target.
 
 ## Authority boundary
 

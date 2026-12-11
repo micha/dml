@@ -46,7 +46,7 @@ def read_message():
         raise ValueError("oversized fixture frame")
     request = json.loads(line)
     bound = ((1 << 20) if request.get("op") == "prune_receipt" else
-             (256 << 10) if request.get("op") in ("select_batch", "publish_batch", "lookup_batch") else
+             (256 << 10) if request.get("op") in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else
              (64 << 10) if request.get("op") in ("has_batch", "head_batch") else JSON_MAX)
     if len(line) > bound + 1 or encoded(request) + b"\n" != line:
         raise ValueError("noncanonical fixture frame")
@@ -500,7 +500,6 @@ def main():
                         rejected("invalid_state")
                         continue
                     state["heads"][intent["ref"]] = {key: intent[key] for key in ("root", "manifest_sha256", "stream_sha256")}
-                    import time
                     state["receipts"][intent["operation_id"]] = {**intent, "created_at": int(time.time())}
                     atomic_json(state_path, state)
                     if fault in ("crash-after-publish", "bad-publish-reply"):

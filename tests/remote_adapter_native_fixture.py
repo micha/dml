@@ -60,9 +60,13 @@ def main():
         features.append("head_delete")
     if options.get("tag_delete", True):
         features.append("tag_delete")
-    for feature in ("force_push", "receipt_expiry", "atomic_batch"):
+    for feature in ("force_push", "receipt_expiry", "atomic_batch", "reachable_recovery"):
         if options.get(feature, True):
             features.append(feature)
+    if options.get("allow_gc", False):
+        features.append("native_gc")
+    if options.get("allow_staging_cleanup", False):
+        features.append("staging_admin")
     caps = {"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
             "limits": {"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
                        "count_max": COUNT_MAX, "total_max": TOTAL_MAX, "batch_max": BATCH_MAX},
@@ -76,6 +80,11 @@ def main():
                 output.write(encoded(value) + b"\n")
     log(request)
     reply(caps)
+    maintenance_operation = None
+    def record_maintenance_fault():
+        marker = os.environ.get("DML_M4_MAINTENANCE_FAULT_TRACE")
+        if marker and maintenance_operation:
+            Path(marker).write_bytes(encoded({"backend": "testnative", "op": maintenance_operation, "fault": options.get("fault")}))
     while True:
         request = read_message()
         log(request)
@@ -84,7 +93,10 @@ def main():
             if operation == "close":
                 fields(request)
                 reply(None)
-                return 7 if options.get("fault") == "close-nonzero" else 0
+                if options.get("fault") == "close-nonzero":
+                    record_maintenance_fault()
+                    return 7
+                return 0
             if operation in ("has", "put", "get"):
                 fields(request, "kind", "digest", "size")
                 kind, digest, size = request["kind"], request["digest"], request["size"]
@@ -165,6 +177,34 @@ def main():
                 fields(request, "manifest_sha256")
                 remote.inventory(checked_digest(request["manifest_sha256"]))
                 result = None
+            elif operation == "recover_select":
+                fields(request, "ref_kind", "ref", "root", "stream_sha256", "manifest_sha256", "updates")
+                if "reachable_recovery" not in features:
+                    raise SyncError("unsupported_profile", "native fixture reachable recovery")
+                result = remote.recover_select(request["ref_kind"], request["ref"], request["root"],
+                    request["stream_sha256"], request["manifest_sha256"], updates=request["updates"])
+            elif operation in ("gc_inspect", "gc_collect", "staging_inspect", "staging_cleanup"):
+                fields(request, *(('expected', 'quiescent') if operation == "staging_cleanup" else ()))
+                feature = "native_gc" if operation.startswith("gc_") else "staging_admin"
+                if feature not in features:
+                    raise SyncError("unsupported_profile", "native fixture maintenance privilege")
+                mutates = operation in ("gc_collect", "staging_cleanup")
+                if mutates:
+                    maintenance_operation = operation
+                fault = options.get("fault")
+                if mutates and fault == "crash-before-publish":
+                    record_maintenance_fault()
+                    return 7
+                result = (remote.staging_cleanup(request["expected"], request["quiescent"])
+                          if operation == "staging_cleanup" else getattr(remote, operation)())
+                if mutates and fault == "crash-after-publish":
+                    record_maintenance_fault()
+                    return 7
+                if mutates and fault == "bad-publish-reply":
+                    record_maintenance_fault()
+                    sys.stdout.buffer.write(b"invalid-json\n")
+                    sys.stdout.buffer.flush()
+                    return 7
             elif operation == "select_batch":
                 fields(request, "updates")
                 if "atomic_batch" not in features:

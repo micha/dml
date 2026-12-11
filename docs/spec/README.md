@@ -18,7 +18,7 @@ or current validation gates.
 | Nodes, DAGs, trees, commits, names, borrowed views | [Snapshot and history objects](objects.md) |
 | Initialization, storage keys, transactions, heads/local tags/index/tracking refs, named remotes, receipt administration, retention, integrity, GC, statistics, compact copies | [Local repository and transactions](repository.md) |
 | Native record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
-| Incremental inventory, manifests, staging/resume, local external-staging inspection/cleanup, guarded remote head deletion, explicit CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
+| Incremental inventory/manifests, staging/recovery, local/remote sidecar administration, guarded remote ref deletion, native remote maintenance, CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validation/GC and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
@@ -57,9 +57,15 @@ Separate explicit CAS GC validates and retains every live head/tag/receipt closu
 requires an inspected metadata/inventory token and quiescence, blocks foreign
 keys and deletes only unreachable digest-named immutable keys, never metadata.
 Routine sync/metadata administration never invokes list/delete IO or needs S3
-delete permission. Local-only external-staging inspection and exact-token/quiescent cleanup never
-open LMDB or delete caller-owned saved state. Native filesystem fetches can
-reconstruct absent source staging; SSH/adapter wire privileges remain unchanged.
+delete permission. [Native remote maintenance](incremental-sync.md#remote-native-maintenance)
+uses native integrity-checked transactional GC and separate sidecar administration;
+SSH/repository servers require explicit grants. Local and native remote
+[sidecar work](incremental-sync.md#external-staging-administration) never opens LMDB
+or deletes caller-owned saved state; named-remote resolution and capability
+negotiation are separate. Filesystem fetches can
+reconstruct exact retained source staging; SSH/repository adapters permit only
+[reachable-only recovery](incremental-sync.md#reachable-only-wire-fetch-recovery)
+of every saved root from live head/tag ancestry.
 The [tracked scale example](recorded-scale-transfer.md) adds application-level
 selection and optional offline publication receipts. The separately packaged S3
 adapter owns its SDK dependency; daggerml remains runtime dependency-free.

@@ -224,7 +224,7 @@ def capabilities(value, mode):
     check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
-    known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
+    known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
     check(isinstance(features, list) and all(isinstance(item, str) for item in features)
           and len(set(features)) == len(features) and set(features) <= known, "capability features")
     minima = ({"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,

@@ -18,7 +18,7 @@ module staging_workflow_rules {
   pure val unsafeCleanups = List("unknown-cleanup", "nested-unknown-cleanup", "malformed-name-cleanup", "corrupt-piece-cleanup", "corrupt-manifest-cleanup", "hardlink-cleanup", "link-cleanup", "root-link-cleanup")
   pure val first = List("prepare", "inspect", "inspect-text", "missing-guard", "missing-quiescence", "bad-token",
     "wrong-token", "changed-token", "reinspect", "cleanup", "empty-inspect", "empty-cleanup",
-    "unexpected-state", "unexpected-remote", "unexpected-runtime")
+    "unexpected-state", "undefined-remote", "unexpected-runtime")
   pure val last = List("missing-repository", "no-native-inspect", "no-native-cleanup",
     "delete-fault-inspect", "delete-fault", "delete-fault-reinspect", "delete-fault-retry",
     "interrupt-inspect", "interrupt", "interrupt-reinspect", "interrupt-retry",
@@ -26,18 +26,18 @@ module staging_workflow_rules {
     "paused-fetch", "fetch-source-inspect", "fetch-source-cleanup", "resumed-fetch",
     "receipt-source-inspect", "receipt-source-cleanup", "historical-lookup",
     "ssh-prepare", "paused-ssh-push", "ssh-push-inspect", "ssh-push-cleanup", "resumed-ssh-push",
-    "paused-ssh-fetch", "ssh-fetch-inspect", "ssh-fetch-cleanup", "resumed-ssh-fetch-rejected", "fresh-ssh-fetch")
+    "paused-ssh-fetch", "ssh-fetch-inspect", "ssh-fetch-cleanup", "resumed-ssh-fetch-recovered", "fresh-ssh-fetch")
   pure val labels = first.concat(range(0, unsafeInspections.length()).foldl(List(),
     (out, i) => out.concat(List(unsafeInspections[i], unsafeCleanups[i])))).concat(last)
-  pure val usage = Set("missing-guard", "missing-quiescence", "bad-token", "unexpected-state", "unexpected-remote", "unexpected-runtime")
+  pure val usage = Set("missing-guard", "missing-quiescence", "bad-token", "unexpected-state", "unexpected-runtime")
   pure val stale = Set("wrong-token", "changed-token")
   pure val paused = Set("paused-push", "paused-fetch", "paused-ssh-push", "paused-ssh-fetch")
-  pure val nativeWrites = Set("resumed-push", "resumed-fetch", "resumed-ssh-push", "fresh-ssh-fetch")
+  pure val nativeWrites = Set("resumed-push", "resumed-fetch", "resumed-ssh-push", "resumed-ssh-fetch-recovered")
   pure val faults = Set("delete-fault", "interrupt")
   pure val deletes = Set("cleanup", "paused-cleanup", "fetch-source-cleanup", "receipt-source-cleanup",
     "empty-cleanup", "no-native-cleanup", "delete-fault-retry", "interrupt-retry", "ssh-push-cleanup", "ssh-fetch-cleanup")
   pure val sync = Set("prepare", "paused-push", "resumed-push", "paused-fetch", "resumed-fetch", "historical-lookup",
-    "ssh-prepare", "paused-ssh-push", "resumed-ssh-push", "paused-ssh-fetch", "resumed-ssh-fetch-rejected", "fresh-ssh-fetch")
+    "ssh-prepare", "paused-ssh-push", "resumed-ssh-push", "paused-ssh-fetch", "resumed-ssh-fetch-recovered", "fresh-ssh-fetch", "undefined-remote")
   pure val inspectKeys = List("cleanup_allowed", "issues", "manifests", "path", "pieces", "present", "profile", "temporary", "token")
   pure def unsafeInspect(a: Attempt): bool = unsafeInspections.indices().exists(i => a.label == unsafeInspections[i])
   pure def unsafeCleanup(a: Attempt): bool = unsafeCleanups.indices().exists(i => a.label == unsafeCleanups[i])
@@ -46,10 +46,9 @@ module staging_workflow_rules {
   pure def status(a: Attempt): str = if (usage.contains(a.label)) "invalid_argument"
     else if (stale.contains(a.label) or unsafeCleanup(a)) "invalid_state"
     else if (paused.contains(a.label)) "paused"
-    else if (a.label == "missing-repository") "not_found"
+    else if (Set("missing-repository", "undefined-remote").contains(a.label)) "not_found"
     else if (a.label == "delete-fault") "storage_error"
-    else if (a.label == "interrupt") "interrupted"
-    else if (a.label == "resumed-ssh-fetch-rejected") "integrity_error" else ""
+    else if (a.label == "interrupt") "interrupted" else ""
   pure val temporaryPaths = List(".capture-abcdefgh", ".inventory-abcdefgh", ".manifest-abcdefgh",
     ".publish-abcdefgh", ".receive-abcdefgh", "manifests/.incoming-abcdefgh", "pieces/.incoming-abcdefgh")
   pure val issuePaths = Map("unknown-inspect" -> "keep", "nested-unknown-inspect" -> ".receive-abcdefgh/keep",
@@ -63,7 +62,7 @@ module staging_workflow_rules {
   pure val changedRefs = Map("resumed-push" -> List("remote:refs/heads/review"),
     "resumed-fetch" -> List("local:refs/remotes/upstream/heads/review"),
     "resumed-ssh-push" -> List("ssh-remote:refs/heads/review"),
-    "fresh-ssh-fetch" -> List("ssh-local:refs/remotes/sshupstream/heads/review"))
+    "resumed-ssh-fetch-recovered" -> List("ssh-local:refs/remotes/sshupstream/heads/review"))
   pure def verdict(a: Attempt): str = {
     val expected = status(a)
     if (not(labels.indices().exists(i => labels[i] == a.label))) "unknown_case"
@@ -93,7 +92,7 @@ module staging_workflow_rules {
       a.remaining != List() or a.added != List() or a.modified != List())) "cleanup_wrong_effect"
     else if (a.label == "cleanup" and (a.removed != a.expectedFiles or a.removedFiles != 30 or a.removedDirectories != 7 or
       a.removedBytes != a.expectedPieceBytes + a.expectedManifestBytes + 87)) "cleanup_not_exact"
-    else if (Set("prepare", "resumed-push", "resumed-fetch", "historical-lookup", "ssh-prepare", "resumed-ssh-push", "fresh-ssh-fetch").contains(a.label) and
+    else if (Set("prepare", "resumed-push", "resumed-fetch", "historical-lookup", "ssh-prepare", "resumed-ssh-push", "resumed-ssh-fetch-recovered", "fresh-ssh-fetch").contains(a.label) and
       (a.keys != List("id") or not(a.outputId))) "wrong_selected_root"
     else if (a.label == "historical-lookup" and (not(a.stateSame) or not(a.sidecarSame))) "lookup_used_payload"
     else "ok"

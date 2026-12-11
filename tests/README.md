@@ -491,6 +491,62 @@ nix develop .#quint -c ./scripts/check.sh --quint
 python -B tests/check_packaging.py
 ```
 
+## Reachable recovery and remote native maintenance
+
+Before runtime edits, both teammates independently checked the
+[finite M4 model](../spec/remote_maintenance_and_recovery_design.qnt) with pinned
+Quint **0.33.1**, TLC and Java 21: **266 generated states, 17 distinct, depth 2,
+empty queue**. All **18** negative controls produced real invariant violations.
+The [model-only commit evidence](../docs/remote-maintenance-design-evidence.md)
+records the frozen SHA-256, bounds, assumptions and commands. These checks do not
+prove implementation, liveness, hostile filesystem-race resistance or durability.
+
+`remote-native-maintenance-workflow` runs
+[`run_remote_native_maintenance.py`](run_remote_native_maintenance.py) against
+native repositories with independent
+[Quint verdicts](../spec/remote_native_maintenance_rules.qnt). Its 35 observations
+cover live-head/tag/non-first-parent recovery, every distinct batch root, exact
+stream/manifest matching, one source authorization/export snapshot under a real
+concurrent writer, complete-source probes and corrupt-file no-repair, integrity
+blocked collection, native v6 receipt non-retention, open/borrowed handles,
+DMLM 4 staging inventory, exact cleanup and partial-failure reinspection.
+
+`remote-maintenance-transport` runs
+[`test_remote_maintenance_transport.py`](test_remote_maintenance_transport.py)
+over real restricted-server subprocesses and native executable adapters. Seven
+methods cover default-denied/enabled privileges, exact report schemas, paused
+single/distinct-batch recovery, missing capability and one unreachable batch root,
+CLI native-vs-CAS dispatch, and before/after-commit, malformed-reply and failed-close
+faults for both maintenance mutations. Faults are test-only external fixtures;
+none enters the installed library. Meson serializes both new suites so other
+fixtures cannot change shared ancestor directories during quiescent staging scans.
+The fault harness explicitly reinspects after a definite preflight `invalid_state`
+(up to ten attempts), but requires every injected case to reach `outcome_unknown`;
+it never retries an unknown outcome or relaxes runtime guards. Both suites repeat
+in [`check_packaging.py`](check_packaging.py) against the isolated core wheel.
+
+The installed [M4 smoke](smoke_remote_maintenance.py) uses actual OpenSSH and the
+real SDK/SigV4 S3 loopback. It checks paused SSH single/batch fetch after cleanup,
+head-advance recovery, deleted/force-pushed-away and one-unreachable-batch rejection,
+default and enabled maintenance privileges (including direct unauthorized RPCs),
+exact cleanup, native GC/receipt survival, ambiguous native GC, and CAS GC retaining
+**all** batch receipt put roots after live ref deletion. It does not establish real
+AWS/IAM/TLS or external SSH deployment coverage.
+
+```sh
+nix develop .#quint -c meson test -C build/core-check-quint --print-errorlogs \
+  remote-native-maintenance-workflow remote-maintenance-transport staging-admin-workflow
+# Outside the checkout; core/adapter are isolated fresh installed wheel environments:
+CORE/bin/python -B /checkout/tests/smoke_remote_maintenance.py /tmp/fresh-m4-evidence \
+  --dml CORE/bin/dml --s3-adapter ADAPTER/bin/dml-remote-s3 --sshd /usr/sbin/sshd
+```
+
+Sources remain frozen across the final serial Quint, packaging, real-loopback,
+local Markdown-link and whitespace checks. The owning
+[maintenance/recovery contract](../docs/spec/incremental-sync.md#remote-native-maintenance)
+defines privileges and retention; maintenance porcelain/caller-state cleanup are
+not implemented by this milestone.
+
 ## Guarded force push and receipt expiry
 
 Before runtime edits, both reviewers independently ran pinned Quint **0.33.1**
@@ -637,13 +693,14 @@ against the public CLI, with independent
 [`staging_workflow_rules.qnt`](../spec/staging_workflow_rules.qnt) verdicts.
 Its 63 observations cover exact completed/temporary counts, byte lengths, report
 schemas, issue paths/reasons, full file-removal inventories, stale/missing guards,
-quiescence and local-only selector requirements. Full raw native inventories,
+quiescence, local transport-option rejection and undefined-remote selection. Full raw native inventories,
 `data.mdb` bytes, lock bytes, neighboring files and caller state are observed
 independently. Paused filesystem and restricted-SSH pushes survive destination
 cleanup and retransmit, including a filesystem receiver with a retained native
 base closure. A local filesystem fetch reconstructs the exact saved native
-selection even after the source head moves. An old paused SSH fetch rejects after source cleanup without publishing,
-and a fresh explicitly selected fetch succeeds. Changed-ref keys and values are
+selection even after the source head moves. A paused SSH fetch reconstructs its
+live-reachable selection after source cleanup; a subsequent fresh fetch uses the
+updated exact tracking guard. Changed-ref keys and values are
 checked exactly, including tracking-only fetch. Historical receipt lookup works
 after sidecar/caller payload removal and source retirement. Test-only method
 patches inject deletion failure and interruption after one unlink; no success
@@ -667,7 +724,7 @@ Before implementation, Quint 0.34.0 with TLC/Java 21 explored the initial
 [`staging_admin_design.qnt`](../spec/staging_admin_design.qnt) safety design
 (6,700 distinct / 24,480 generated states, depth 11), reaching all 13 observations;
 ten independently selected negative actions each produced a counterexample.
-After clarifying local-only native recovery with no SSH/adapter wire privilege,
+After clarifying the then-local-only native recovery with no SSH/adapter wire privilege,
 the revised model explored 13,000 distinct / 46,944 generated states, depth 11,
 reaching all 14 observations, with all eleven negative controls rejecting
 (including complete-but-wrong-current-tip recovery).
@@ -686,7 +743,9 @@ quint verify /path/to/spec/staging_admin_design.qnt --backend=tlc --invariant=sa
 quint verify /path/to/spec/staging_admin_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 ```
 
-For operation safety and limitations, use the owning
+Those historical staging-design results predate M4's separately modeled
+[reachable-only wire recovery](#reachable-recovery-and-remote-native-maintenance).
+For current operation safety and limitations, use the owning
 [external staging contract](../docs/spec/incremental-sync.md#external-staging-administration).
 
 ## Explicit guarded CAS GC

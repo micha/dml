@@ -30,8 +30,8 @@ from s3_loopback_support import head_concurrency, s3_adapter_environment, s3_ser
 # No imported library methods or installed endpoint behavior are patched.
 SSH_RELAY = r'''import json,os,subprocess,sys
 from pathlib import Path
-command,peer,marker,log=sys.argv[1:]
-child=subprocess.Popen([command,"--map-size",str(2<<30),"serve",peer],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+command,peer,marker,log,*flags=sys.argv[1:]
+child=subprocess.Popen([command,"--map-size",str(2<<30),"serve",peer,*flags],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
 def copy(source,dest,length):
  remaining=length
  while remaining:
@@ -49,7 +49,7 @@ try:
   reply=child.stdout.readline((1<<20)+2)
   if not reply: break
   value=json.loads(reply)
-  if request["op"] in ("publish","publish_batch") and "ok" in value and Path(marker).exists() and Path(marker).read_text()!="close":
+  if request["op"] in ("publish","publish_batch","gc_collect","staging_cleanup") and "ok" in value and Path(marker).exists() and Path(marker).read_text()!="close":
    Path(marker).unlink();break
   if request["op"]=="close" and "ok" in value and Path(marker).exists():
    Path(marker).unlink();break
@@ -70,13 +70,13 @@ raise SystemExit(status if status>=0 else 1)
 
 
 @contextmanager
-def ssh_server(work, peer, dml, sshd):
+def ssh_server(work, peer, dml, sshd, *, serve_flags=()):
     host, member, stranger = (work / name for name in ("host-key", "member-key", "stranger-key"))
     host_pub, member_pub = keygen(host), keygen(member)
     keygen(stranger)
     relay, marker, wire = work / "ssh-relay.py", work / "drop-reply", work / "ssh-wire.jsonl"
     relay.write_text(SSH_RELAY)
-    forced = shlex.join((sys.executable, "-IB", str(relay), str(dml), str(peer), str(marker), str(wire)))
+    forced = shlex.join((sys.executable, "-IB", str(relay), str(dml), str(peer), str(marker), str(wire), *serve_flags))
     authorized = work / "authorized_keys"
     authorized.write_text(f"restrict,command={ssh_quote(forced)} {member_pub}\n")
     server_config = work / "sshd_config"

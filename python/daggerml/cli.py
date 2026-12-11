@@ -506,18 +506,50 @@ def _pull(args):
     return _merge_result(head, result)
 
 
-def _remote_gc(args):
+def _maintenance_target(args):
     target = _resolve(args)
-    # Only the shared CAS engine owns remote collection; never send native/SSH
-    # repositories a new privilege or silently fall back to local collection.
-    if target['backend'] in ('filesystem', 'ssh'):
-        raise SyncError('unsupported_profile', 'remote GC requires CAS store')
+    _cache_guard(target, args)
+    if target['backend'] == 'filesystem' and os.path.samefile(
+            Path(args.repo) / 'data.mdb', Path(target['repository']) / 'data.mdb'):
+        raise SyncError('invalid_argument', 'filesystem self-maintenance is unsupported')
+    return target
+
+
+def _remote_gc(args):
+    from ._object_store import ObjectStoreEndpoint
+    target = _maintenance_target(args)
     with sync.endpoint(target, args) as remote:
+        sync.check_capabilities(remote.capabilities())
+        if isinstance(remote, ObjectStoreEndpoint):
+            if args.collect:
+                raise UsageError('CAS collection requires --expected TOKEN --quiescent, not --collect')
+            if args.inspect:
+                return remote.gc_inspect()
+            return remote.gc_collect(args.expected, args.quiescent)
         if not hasattr(remote, 'gc_inspect'):
-            raise SyncError('unsupported_profile', 'remote GC requires CAS store')
+            raise SyncError('unsupported_profile', 'remote native GC')
+        if args.expected is not None or args.quiescent:
+            raise UsageError('native collection requires --collect; CAS guards do not apply')
         if args.inspect:
             return remote.gc_inspect()
-        return remote.gc_collect(args.expected, args.quiescent)
+        return remote.gc_collect()
+
+
+def _staging(args):
+    from . import _staging_admin
+    if args.remote is None:
+        if args.staging_command == 'inspect':
+            return _staging_admin.inspect(args.repo)
+        return _staging_admin.cleanup(args.repo, args.expected, args.quiescent)
+    from ._object_store import ObjectStoreEndpoint
+    target = _maintenance_target(args)
+    with sync.endpoint(target, args) as remote:
+        sync.check_capabilities(remote.capabilities())
+        if isinstance(remote, ObjectStoreEndpoint) or not hasattr(remote, 'staging_inspect'):
+            raise SyncError('unsupported_profile', 'remote native staging administration')
+        if args.staging_command == 'inspect':
+            return remote.staging_inspect()
+        return remote.staging_cleanup(args.expected, args.quiescent)
 
 
 def _receipts(args):
@@ -558,7 +590,8 @@ def _execute(args):
         if args.manifest_cache is not None or args.json:
             raise UsageError('serve does not accept --json or --manifest-cache')
         from ._incremental_ssh import serve
-        serve(args.path, args.map_size, receipt_ttl_seconds=args.receipt_ttl)
+        serve(args.path, args.map_size, receipt_ttl_seconds=args.receipt_ttl,
+              allow_gc=args.allow_gc, allow_staging_cleanup=args.allow_staging_cleanup)
         return None, 0
     if command in ('tip', 'ls-remote', 'prepare', 'push', 'fetch', 'resume', 'lookup'):
         return _sync(args), 0
@@ -575,10 +608,7 @@ def _execute(args):
     if command == 'ref' and args.ref_command == 'delete' and args.remote is not None:
         return _delete_remote_ref(args), 0
     if command == 'staging':
-        from . import _staging_admin
-        if args.staging_command == 'inspect':
-            return _staging_admin.inspect(args.repo), 0
-        return _staging_admin.cleanup(args.repo, args.expected, args.quiescent), 0
+        return _staging(args), 0
     if command == 'init':
         with _repo(args.path, args, True) as repo:
             return {'path': str(Path(args.path).absolute()), 'schema': core.repo_schema(repo)}, 0
@@ -679,9 +709,10 @@ def _parser():
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('version', 'schema', 'stats', 'heads'):
         commands.add_parser(name)
-    gc = commands.add_parser('gc', help='explicit local collection or inspected, quiescent remote CAS collection')
-    gc.add_argument('--remote', type=_name, help='named CAS endpoint; never remote native GC')
-    gc.add_argument('--inspect', action='store_true', help='read-only CAS inventory and exact guard; no deletion')
+    gc = commands.add_parser('gc', help='explicit local, native remote, or guarded CAS collection')
+    gc.add_argument('--remote', type=_name, help='named native repository or CAS endpoint')
+    gc.add_argument('--inspect', action='store_true', help='read-only native integrity/stats or CAS inventory/token')
+    gc.add_argument('--collect', action='store_true', help='explicit native remote collection (requires server privilege)')
     gc.add_argument('--expected', type=_gc_token, metavar='TOKEN', help='exact CAS GC token from inspection')
     gc.add_argument('--quiescent', action='store_true', help='assert ALL endpoint users stopped; NOT a lock')
     commands.add_parser('compact', help='create a validated compact copy; never replace the source').add_argument(
@@ -690,11 +721,15 @@ def _parser():
     serve = commands.add_parser('serve')
     serve.add_argument('path', metavar='REPO_PATH')
     serve.add_argument('--receipt-ttl', type=_duration, default=0, metavar='DURATION', help='opt-in native receipt expiry; default off')
+    serve.add_argument('--allow-gc', action='store_true', help='opt in to native GC inspection and collection; default off')
+    serve.add_argument('--allow-staging-cleanup', action='store_true', help='opt in to staging inspection and guarded cleanup; default off')
     commands.add_parser('check').add_argument('--unreachable', action='store_true')
-    staging = commands.add_parser('staging', help='local external sidecar only; never client --state or remote cleanup')
+    staging = commands.add_parser('staging', help='local or privilege-gated native remote external sidecar; never caller --state')
     stages = staging.add_subparsers(dest='staging_command', required=True)
-    stages.add_parser('inspect', help='read-only inventory, issues and exact cleanup token; no LMDB open')
+    inspection = stages.add_parser('inspect', help='read-only inventory, issues and exact cleanup token; no LMDB open')
+    inspection.add_argument('--remote', type=_name, help='named native endpoint; CAS staging is unsupported')
     cleanup = stages.add_parser('cleanup', help='remove recognized sidecar files only after stopping every staging user')
+    cleanup.add_argument('--remote', type=_name, help='named native endpoint; CAS staging is unsupported')
     cleanup.add_argument('--expected', type=_staging_token, required=True, metavar='TOKEN')
     cleanup.add_argument('--quiescent', action='store_true', required=True,
                          help='assert all sync users are stopped and paths remain trusted/stable; NOT a process lock')
@@ -867,21 +902,26 @@ def _validate(args):
             raise UsageError('--force requires a head and an exact --expected lease; not saved-state execution')
     if args.command == 'pull' and args.ff_only and args.strict:
         raise UsageError('pull --ff-only cannot be combined with --strict')
-    if args.command == 'staging' and (args.manifest_cache is not None or args.ssh_config is not None
-                                      or args.runtime_options or args.piece_budget is not None):
-        raise UsageError('staging is local-only and rejects sync runtime options')
+    if args.command == 'staging':
+        if args.manifest_cache is not None or args.piece_budget is not None:
+            raise UsageError('staging rejects manifest-cache and piece-budget')
+        if args.remote is None and (args.ssh_config is not None or args.runtime_options):
+            raise UsageError('local staging rejects transport runtime options')
     if args.command == 'gc':
         if args.remote is None:
-            if args.inspect or args.expected is not None or args.quiescent:
+            if args.inspect or args.collect or args.expected is not None or args.quiescent:
                 raise UsageError('GC inspection/guard/quiescence require --remote')
         else:
             if args.inspect:
-                if args.expected is not None or args.quiescent:
+                if args.collect or args.expected is not None or args.quiescent:
                     raise UsageError('GC --inspect cannot be mixed with execution guards')
+            elif args.collect:
+                if args.expected is not None or args.quiescent:
+                    raise UsageError('native --collect cannot be mixed with CAS guards')
             elif args.expected is None or not args.quiescent:
-                raise UsageError('remote GC requires --inspect or --expected TOKEN --quiescent')
-            if args.manifest_cache is not None or args.ssh_config is not None or args.piece_budget is not None:
-                raise UsageError('remote GC rejects manifest-cache, ssh-config and piece-budget')
+                raise UsageError('remote GC requires --inspect, native --collect, or CAS --expected TOKEN --quiescent')
+            if args.manifest_cache is not None or args.piece_budget is not None:
+                raise UsageError('remote GC rejects manifest-cache and piece-budget')
     if args.command in ('resume', 'lookup'):
         if (args.state is None) == (args.state_positional is None):
             raise UsageError('supply exactly one state directory, positional or --state')

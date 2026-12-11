@@ -20,6 +20,22 @@ class FixtureTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("remote_adapter_fixture.py"))],
                               input=wire, capture_output=True, timeout=10)
 
+    def test_timeout_fault_blocks_instead_of_crashing_before_handshake(self):
+        with TemporaryDirectory() as temporary:
+            for backend in ("testrepo", "testcas"):
+                with self.subTest(backend=backend):
+                    directory = Path(temporary) / backend
+                    handshake = {"op": "capabilities", "protocol": PROTOCOL, "backend": backend,
+                                 "target": {"directory": str(directory)}, "runtime_options": {"fault": "timeout"}}
+                    with self.assertRaises(subprocess.TimeoutExpired) as expired:
+                        subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("remote_adapter_fixture.py"))],
+                                       input=encoded(handshake) + b"\n", capture_output=True, timeout=1)
+                    self.assertFalse(expired.exception.stdout)
+                    self.assertFalse(expired.exception.stderr)
+                    traced = json.loads((directory / "trace.jsonl").read_text())
+                    self.assertIs(type(traced.pop("pid")), int)
+                    self.assertEqual(traced, handshake)
+
     def test_handshake_rejects_old_protocol_wrong_backend_and_noncapabilities(self):
         with TemporaryDirectory() as temporary:
             directory = Path(temporary) / "never-created"

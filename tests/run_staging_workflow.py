@@ -229,7 +229,7 @@ def workflow(o):
     empty = o.observe("empty-inspect", admin, ["staging", "inspect"], state=state)
     o.observe("empty-cleanup", admin, ["staging", "cleanup", "--expected", empty["token"], "--quiescent"], state=state)
     o.observe("unexpected-state", admin, ["staging", "inspect", "--state", state], state=state)
-    o.observe("unexpected-remote", admin, ["staging", "inspect", "--remote", "upstream"], state=state)
+    o.observe("undefined-remote", admin, ["staging", "inspect", "--remote", "upstream"], state=state)
     o.observe("unexpected-runtime", admin, ["staging", "inspect"], globals=["--piece-budget", "1"], state=state)
     outside = o.work / "outside"
     outside.mkdir()
@@ -344,9 +344,9 @@ def workflow(o):
               "--expected", "absent", "--state", ssh_fetch], globals=["--piece-budget", "1"])
     selected = o.observe("ssh-fetch-inspect", ssh_remote, ["staging", "inspect"], state=ssh_fetch)
     o.observe("ssh-fetch-cleanup", ssh_remote, ["staging", "cleanup", "--expected", selected["token"], "--quiescent"], state=ssh_fetch)
-    o.observe("resumed-ssh-fetch-rejected", ssh_local, ["resume", "--state", ssh_fetch])
+    o.observe("resumed-ssh-fetch-recovered", ssh_local, ["resume", "--state", ssh_fetch])
     o.observe("fresh-ssh-fetch", ssh_local, ["fetch", "sshupstream", "review", "--source-id", o.root,
-              "--expected", "absent", "--state", o.work / "fresh-ssh-fetch-state"])
+              "--expected", o.root, "--state", o.work / "fresh-ssh-fetch-state"])
 
 
 def main():

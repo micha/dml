@@ -151,7 +151,7 @@ def receiver_identity(path):
 
 
 class LocalEndpoint:
-    features = ("force_push", "receipt_expiry", "atomic_batch")
+    features = ("force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin")
 
     def __init__(self, path, map_size=MAP_SIZE, *, repo_handle=None, receipt_ttl_seconds=0):
         self.path = Path(path).resolve(strict=True)
@@ -198,7 +198,8 @@ class LocalEndpoint:
 
     def _select(self, ref, root, ref_kind):
         checked_name(ref)
-        manifest = capture(self.path, checked_id(root), self.files, self.map_size, ref, ref_kind)
+        manifest = capture(self.path, checked_id(root), self.files, self.map_size, ref, ref_kind,
+                           repo_handle=self.repo_handle)
         self.set_scope(manifest.stream_hash)
         return {"manifest_sha256": manifest.digest, "root": manifest.root,
                 "stream_sha256": manifest.stream_hash}
@@ -229,23 +230,109 @@ class LocalEndpoint:
         return local_publish(self, intent)
 
     def recover_fetch(self, intent):
-        """Recover absent LOCAL source staging from the exact saved native root.
+        """Trusted filesystem recovery may read an exact retained native root.
 
-        This is deliberately not an SSH/adapter wire operation. The caller has
-        already checked the saved receiver binding. Never consult a moving ref,
-        replace corrupt completed files, repair native rows, or publish here.
+        The wire uses recover_select instead: saved caller state is not authority
+        to read an unreachable root. Neither path adopts a moving current ref.
         """
         validate_intent(intent)
         require(intent["action"] == "fetch", "recovery action", "invalid_argument")
         digest = intent["manifest_sha256"]
+        batch = intent["profile"] == "dml-atomic-sync-v1"
         if not self.files.has("manifests", digest):
-            manifest = capture(self.path, checked_id(intent["root"]), self.files, self.map_size,
-                               ref_kind=intent.get("ref_kind", "head"))
-        else:
-            manifest = Manifest(self.files.path("manifests", digest), digest)
+            if batch:
+                from ._atomic_sync import capture_batch
+                recovered = capture_batch(self.path, intent["updates"], self.files, self.map_size,
+                                          repo_handle=self.repo_handle)
+                require(all(recovered[key] == intent[key] for key in recovered), "batch recovery selection")
+            else:
+                capture(self.path, checked_id(intent["root"]), self.files, self.map_size,
+                        ref_kind=intent.get("ref_kind", "head"), repo_handle=self.repo_handle)
+        from ._atomic_sync import manifest as read_manifest
+        manifest = read_manifest(self.files.path("manifests", digest), digest)
         manifest.check_intent(intent)
         if any(not self.files.has("pieces", piece, size) for piece, size in manifest.rows()):
-            materialize(self.path, self.files, manifest, self.map_size)
+            materialize(self.path, self.files, manifest, self.map_size, repo_handle=self.repo_handle)
+
+    def recover_select(self, ref_kind, ref, root, stream_sha256, manifest_sha256, updates=None):
+        """Rebuild only roots authorized by live heads/tags in the export snapshot."""
+        checked_digest(stream_sha256)
+        checked_digest(manifest_sha256)
+        self._check_maintenance_handle()
+        if updates is not None:
+            from ._atomic_sync import capture_batch, validate_updates
+            require(ref_kind is None and ref is None and root is None, "batch recovery fields", "invalid_argument")
+            validate_updates(updates, tracking=True)
+            result = capture_batch(self.path, updates, self.files, self.map_size,
+                                   repo_handle=self.repo_handle, reachable_only=True)
+        else:
+            require(ref_kind in ("head", "tag"), "recovery ref kind", "invalid_argument")
+            checked_name(ref)
+            manifest = capture(self.path, checked_id(root), self.files, self.map_size,
+                               ref_kind=ref_kind, repo_handle=self.repo_handle, reachable_only=True)
+            result = {"root": manifest.root, "manifest_sha256": manifest.digest,
+                      "stream_sha256": manifest.stream_hash}
+        require(result["stream_sha256"] == stream_sha256 and result["manifest_sha256"] == manifest_sha256,
+                "changed recovery selection", "invalid_state")
+        self.set_scope(result["stream_sha256"])
+        return result
+
+    def _check_maintenance_handle(self):
+        if self.repo_handle is None:
+            from ._porcelain import _check_not_open
+            from ._porcelain_errors import InvalidStateError
+            try:
+                _check_not_open(self.path)
+            except InvalidStateError as error:
+                raise SyncError("invalid_state", "physical repository is already open") from error
+
+    @contextmanager
+    def _maintenance_repository(self, *, read_only=False):
+        self._check_maintenance_handle()
+        if read_only and self.repo_handle is None:
+            handle = core.repo_open_readonly(self.path)
+            try:
+                yield handle
+            finally:
+                core.repo_close(handle)
+        else:
+            with repository(self.path, self.map_size, repo_handle=self.repo_handle) as handle:
+                yield handle
+
+    def gc_inspect(self):
+        with self._maintenance_repository(read_only=True) as repo:
+            txn = core.txn_begin(repo, core.TXN_READ)
+            try:
+                report, stats = core.txn_check_integrity(txn), core.txn_stats(txn)
+                damage = ("broken_refs", "invalid_entries", "invalid_objects", "broken_reachable_edges",
+                          "broken_unreachable_edges", "broken_unreachable_objects")
+                return {"report": report, "stats": stats, "clean": not any(report[key] for key in damage)}
+            finally:
+                core.txn_abort(txn)
+
+    def gc_collect(self):
+        # The core rechecks integrity and roots inside this serialized writer;
+        # an earlier read-only inspection is never a deletion plan.
+        with self._maintenance_repository() as repo:
+            txn = core.txn_begin(repo, core.TXN_WRITE)
+            try:
+                removed = core.txn_collect_garbage(txn)
+                core.txn_commit(txn)
+                return {"removed": removed}
+            finally:
+                core.txn_abort(txn)
+
+    def staging_inspect(self):
+        from ._staging_admin import inspect
+        self._check_maintenance_handle()
+        return inspect(self.path)
+
+    def staging_cleanup(self, expected, quiescent=True):
+        from ._staging_admin import cleanup
+        self._check_maintenance_handle()
+        checked_digest(expected)
+        require(type(quiescent) is bool and quiescent, "staging requires quiescence", "invalid_argument")
+        return cleanup(self.path, expected, quiescent)
 
     def tip(self, ref):
         return self._tip(ref, core.txn_ref_get)
@@ -382,6 +469,42 @@ class LocalEndpoint:
                     repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
                     checked_id(intent["expected"], absent=True), intent["operation_id"].encode("ascii"),
                     intent.get("force", False), now, self.receipt_ttl_seconds).hex()
+
+
+def recover_remote_fetch(remote, intent):
+    """Reconstruct missing wire staging, never conceal corrupt completed files.
+
+    Bindings are checked by resume before this helper. Probe the complete saved
+    selection even when a receiving repository/cache already has every record.
+    """
+    validate_intent(intent)
+    require(intent["action"] == "fetch", "recovery action", "invalid_argument")
+    if "manifest_sha256" not in intent:
+        # CAS selections have independent remote-integrity rules, not native
+        # reachable-only staging recovery.
+        return
+    with TemporaryDirectory(prefix="dml-recovery-probe-") as temporary:
+        files = Files(temporary)
+        missing = not remote.has("manifests", intent["manifest_sha256"])
+        if not missing:
+            manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
+            manifest.check_intent(intent)
+            for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
+                if not all(has_batch(remote, "pieces", group)):
+                    missing = True
+        if not missing:
+            return
+    require("reachable_recovery" in getattr(remote, "features", ()),
+            "reachable recovery capability", "unsupported_profile")
+    batch = intent["profile"] == "dml-atomic-sync-v1"
+    result = remote.recover_select(None if batch else intent.get("ref_kind", "head"),
+                                   None if batch else intent["ref"], None if batch else intent["root"],
+                                   intent["stream_sha256"], intent["manifest_sha256"],
+                                   updates=intent["updates"] if batch else None)
+    keys = {"roots", "pointers", "manifest_sha256", "stream_sha256"} if batch else {
+        "root", "manifest_sha256", "stream_sha256"}
+    require(type(result) is dict and result.keys() == keys and
+            all(result[key] == intent[key] for key in keys), "changed recovery selection", "invalid_state")
 
 
 def save_state(state, intent):
@@ -538,9 +661,8 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
             remote.preflight(intent)
             _copy_push(remote, files, manifest, args.piece_budget)
             return remote.publish(intent)
-        # Local administration may remove quiescent source sidecar files. Only
-        # built-in filesystem sources can reconstruct them from the exact saved
-        # native root; no new untrusted wire operation or CAS repair is implied.
+        # Filesystem recovery trusts the retained root; wire recovery separately
+        # requires live-head/tag reachability and exact saved stream identity.
         recover = getattr(remote, "recover_fetch", None)
         if recover is not None:
             recover(intent)

@@ -151,8 +151,9 @@ sources pin ordinary root pointers, download shared pieces once and assemble the
 union locally. After clean source close, one definition-guarded native writer
 imports objects and compares/advances **all** tracking refs atomically. Empty
 fetch still checks the pinned definition. Missing remote refs do not prune local
-tracking. Filesystem resume can reconstruct exact retained batch staging; this
-adds no SSH/adapter historical-recovery privilege.
+tracking. Filesystem resume can reconstruct exact retained batch staging;
+SSH/repository adapters require the separate
+[reachable recovery capability](#reachable-only-wire-fetch-recovery).
 
 ## Explicit native tag identity and compatibility
 
@@ -343,8 +344,9 @@ fetch also verifies availability/hash/size of the selected remote manifest and
 checksum HEAD; filesystem/SSH sources rehash external files. Availability uses
 bounded ordered batches when negotiated, with scalar fallback. Local reuse cannot conceal
 corrupt selected source staging. Missing built-in filesystem source staging can
-be [reconstructed from native records](#external-staging-administration); missing
-SSH/adapter/CAS source staging still rejects. These are additional linear control
+be [reconstructed from native records](#external-staging-administration);
+SSH/adapter reconstruction is [live-reachable only](#reachable-only-wire-fetch-recovery).
+CAS source staging still rejects. These are additional linear control
 checks, not unchanged-record body downloads. Later offline inspect/apply uses
 only the published local repository and needs no source or staging.
 Missing native records do not count as availability. Damaged native or completed
@@ -376,7 +378,7 @@ are not constant total RSS guarantees: mapped pages, LMDB spill bookkeeping,
 allocator/SDK state and OS cache are separate. External pieces grow with
 distinct staged/captured records, manifests with captured streams, native LMDB
 with retained objects and receipts. There is no cache expiry, implicit GC or
-automatic unrelated deletion. Explicit local-only
+automatic unrelated deletion. Explicit
 [external staging administration](#external-staging-administration) is separate
 from native collection/compaction and caller-owned operation state.
 
@@ -394,18 +396,20 @@ Older staging layouts are not queried or migrated.
 
 ## External staging administration
 
-The local [`staging` commands](cli.md#external-staging-inspection-and-cleanup)
-inspect and optionally remove only the selected repository's
-`.dml-incremental-sync-v1` sidecar. They MUST NOT open LMDB, read/hash/write
-`data.mdb`, inspect/change `lock.mdb`, mutate objects/refs/metadata/receipts, or
-contact a remote. An ordinary `data.mdb` directory entry is checked only as a
+The [`staging` commands](cli.md#external-staging-inspection-and-cleanup)
+inspect and optionally remove only the selected local or native remote repository's
+`.dml-incremental-sync-v1` sidecar. The sidecar inspection/cleanup implementation
+MUST NOT open LMDB, read/hash/write `data.mdb`, inspect/change `lock.mdb`, or mutate
+objects/refs/metadata/receipts. Local commands do not contact a remote; remote
+name resolution and capability negotiation may separately open LMDB. An ordinary `data.mdb` directory entry is checked only as a
 selection marker; this is not repository/schema or graph validation. No schema,
 core API or installed fault-injection state is added.
 
 Caller-owned `--state` directories (sealed intent, binding, captured push payload
 and fetch cache), explicit CAS manifest caches, S3/CAS objects and other staging
-profiles are outside this operation. There is no remote cleanup command or new
-SSH/repository-adapter wire operation. Removing a caller's saved state manually
+profiles are outside this operation. Remote administration uses the separately
+[privilege-gated native maintenance operations](#remote-native-maintenance).
+Removing a caller's saved state manually
 can lose the only push capture or the information needed for ambiguous-outcome
 lookup; sidecar cleanup does neither.
 
@@ -500,18 +504,74 @@ source availability checks, complete stream assembly and atomic guarded tracking
 publication still apply. A concurrent/interrupted cleanup or rematerialization
 may cause clean rejection, never a partial native publication.
 
-**Restricted SSH and repository adapters deliberately do not gain historical-root
-recovery privileges.** After server-side staging cleanup, a paused SSH fetch can
-fail closed; its saved state does not authorize a new wire operation or arbitrary
-unreachable-root capture. Start a fresh fetch of the current explicitly selected
-head or tag (which recaptures it), or restore the required verified staging. CAS stores
-retain their independent selected-source/preflight integrity rules. Do not clean
-server staging while expecting an old SSH fetch selection to remain resumable.
+Restricted SSH/repository adapters use
+[reachable-only wire recovery](#reachable-only-wire-fetch-recovery), not arbitrary
+historical-root capture. CAS stores retain their independent selected-source and
+preflight integrity rules.
 
 Push `lookup` after an ambiguous final reply remains independent of all source,
 sidecar and caller payload files: the sealed intent and existing receiver binding
 suffice to inspect the historical receipt. Cleanup never prunes that receipt,
 infers cancellation, reuses an operation ID or resubmits publication.
+
+## Reachable-only wire fetch recovery
+
+`reachable_recovery` explicitly authorizes `recover_select` on restricted SSH
+and executable repository adapters. Missing source manifests or any saved source
+piece trigger reconstruction only when this capability is present; absence
+returns `unsupported_profile`. Existing corrupt completed files reject without
+replacement. A complete available source selection does not require recovery.
+
+For a single selection, the request binds the original kind/name/root and both
+saved SHA-256 digests. For a batch, it binds all saved typed updates and union
+digests; every distinct saved put root MUST be reachable. In **one source read
+transaction**, the server searches all-parent ancestry from current live heads and
+tags, authorizes all requested roots, and exports their exact closure union. A different
+live head/tag may authorize an old selection; tracking/index refs and native
+receipts do not. After head advance an ancestor remains authorized, including a
+non-first-parent ancestor. A deleted or force-pushed-away root without another
+live path returns `not_found`, even if native bytes remain. One unreachable batch
+root rejects the whole reconstruction, without advancing any local tracking.
+
+Reconstructed ordinary manifests, batch union/root list and per-kind/root
+pointers MUST match the sealed selection; stream/manifest digest drift returns
+`invalid_state`. The server never substitutes current ref tips, repairs native
+objects or publishes refs. Derived per-root batch manifests come from the exported
+union, not a second moving-source read. Successful recovery is staging only;
+complete validation and clean source close still precede atomic tracking receive.
+The filesystem path endpoint retains its trusted historical-root recovery rules.
+
+## Remote native maintenance
+
+Filesystem endpoints expose native maintenance directly. Restricted SSH requires
+administrator opt-in `serve --allow-gc` for `native_gc`, and
+`serve --allow-staging-cleanup` for `staging_admin`; both flags default **off**.
+Executable repository adapters MUST advertise these features only when their
+administrator enables the corresponding privilege. Clients reject missing
+features before sending operations, and servers reject unauthorized direct RPCs
+with `unsupported_profile`. Routine synchronization does not imply either grant.
+
+`gc_inspect` returns `{report,stats,clean}` using one read-only native transaction:
+the nine integrity counters, 25 statistics fields and damage-derived clean flag.
+`gc_collect` independently calls `txn_collect_garbage` and commits in one native
+writer, returning `{removed}` only after commit. It blocks all integrity damage,
+never uses a stale inspection as a deletion plan, and never sweeps external
+staging. Native receipts, including DMLP v6 batches, retain **no** objects;
+[CAS receipts retain every put-root closure](#explicit-cas-garbage-collection).
+
+`staging_inspect` and `staging_cleanup(expected,quiescent)` delegate to the exact
+[sidecar inspection/cleanup contract](#external-staging-administration), including
+DMLM 4, no-follow containment, exact inspected token, explicit quiescence, and
+partial failure requiring reinspection. CAS endpoints do not support these RPCs.
+Filesystem maintenance rejects physical repositories already open through the
+porcelain unless explicitly borrowing that handle; named-remote CLI maintenance
+also rejects a filesystem self-target. No C-core or storage-format change is added.
+
+Native mutations share the transport's sticky first-write-through-clean-close
+`outcome_unknown` rule. They are never automatically retried. After ambiguous
+GC, inspect again; after partial/ambiguous staging cleanup, reinspect and explicitly
+submit the new token while quiescent. There is no mutation receipt or rollback
+claim for filesystem cleanup.
 
 ## Restricted OpenSSH deployment (informative)
 
@@ -549,7 +609,8 @@ zero. After attempted publication, framing/timeout/exit failure is
 is `transport_error`. One deadline covers the SSH session. Bounds are: ordinary requests and replies are at most 4096 bytes;
 `has_batch` requests/replies are at most 64 KiB;
 `select_batch`, `publish_batch` and `lookup_batch` requests/replies are at most
-256 KiB; `prune_receipt` requests and `inspect_receipt` replies are at most 1 MiB; `list_heads`, `list_refs` and `list_receipts` replies may be at most
+256 KiB; `recover_select` requests/replies also use 256 KiB;
+`prune_receipt` requests and `inspect_receipt`/`staging_inspect` replies are at most 1 MiB; `list_heads`, `list_refs` and `list_receipts` replies may be at most
 10 MiB (10,485,760 bytes). Each bound includes the JSON
 envelope and excludes the newline. `list_heads` and `list_refs` requests retain the ordinary
 4096-byte bound. Enumeration is not paginated: if the complete reply exceeds
@@ -562,7 +623,8 @@ The first `capabilities` request requires this exact profile. Its base reply has
 `profile`, `inventory_scope: typed-sha256`, `identity`, and the piece, manifest,
 count and total bounds. New endpoints additionally advertise `features` containing
 `has_batch`, `list_heads`, `push_receipts` and `atomic_batch` (plus separately
-specified delete/force/expiry features), and `batch_max:256`. New clients accept an older
+specified delete/force/expiry and `reachable_recovery` features, plus the
+administrator-gated `native_gc`/`staging_admin` grants), and `batch_max:256`. New clients accept an older
 base-only reply and use scalar probes; unsupported head enumeration rejects
 without guessing. Unknown/missing/extra fields otherwise reject. The additional
 request is `{op: inventory, manifest_sha256: DIGEST}`, acknowledged with JSON
@@ -717,7 +779,7 @@ not new delete privileges for routine publishers; see the
 
 Use [`dml` commands and operands](cli.md#sync-and-saved-state): `prepare`, `push`,
 `fetch`, `resume`, `lookup`, `tip`, `ls-remote`, `receipt list/inspect/prune`,
-explicit remote CAS `gc`, and restricted `serve`.
+explicit remote native/CAS `gc`, native remote `staging`, and restricted `serve`.
 `daggerml._incremental_sync` is private implementation/test plumbing, not a public
 CLI. Global `--map-size`, `--ssh-config`, `--timeout`, `--piece-budget`,
 `--manifest-cache`, and `--runtime-option KEY=JSON` are runtime controls, not saved
