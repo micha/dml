@@ -410,8 +410,10 @@ corrupt entry blocks the **entire** cleanup and suppresses the token.
 Runtime lifecycle evidence is intent-bound and checksummed. Classification is:
 
 - `completed`: confirmed operation completion, including porcelain tracking CAS.
-- `pre_mutation_failed`: a failure proven before final ref publication/import;
-  it does not imply that external transfer staging is empty.
+- `pre_mutation_failed`: the latest explicit execution failed before final ref
+  publication/import; it implies neither empty transfer staging nor failure of
+  an earlier execution. For example, retry after receipt pruning and payload
+  removal records this status without undoing an earlier completed publication.
 - `paused`: prepared/unattempted selection, explicit transfer pause, or confirmed
   remote ACK with unfinished local tracking publication.
 - `outcome_unknown`: attempted publication/import without confirmed completion;
