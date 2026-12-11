@@ -368,7 +368,7 @@ class SyncOperation:
             raise
 
 
-def prepare(remote, source, *, state=None, operation_id=None, **options):
+def prepare(remote, source, *, state=None, operation_id=None, force=False, **options):
     with _errors():
         repo = remote._repo
         commit = _same_commit(repo, source)
@@ -379,13 +379,17 @@ def prepare(remote, source, *, state=None, operation_id=None, **options):
         else:
             raise InvalidArgumentError("push requires a named Head or local-tag snapshot")
         _name(name)
+        if type(force) is not bool or force and kind != "head":
+            raise InvalidArgumentError("force is a boolean, heads-only option")
         operation_id = _identifier(operation_id)
         state = _fresh_state(state)
         data, args = _configuration(remote, options)
         target = _target(remote)
         _self_target(repo, target)
         expected = _initial(remote, kind, name)
-        sync.prepare_capabilities(target, args, kind)
+        if force and expected is None:
+            raise InvalidArgumentError("force requires an existing local tracking head lease")
+        sync.prepare_capabilities(target, args, kind, force)
         path, owned = _allocate(state)
         try:
             manifest = capture(repo._path, commit.id, Files(path / "data"), args.map_size,
@@ -393,7 +397,7 @@ def prepare(remote, source, *, state=None, operation_id=None, **options):
             intent = {**sync.ref_fields(kind), "action": "push", "target": target, "ref": name,
                       "expected": None if kind == "tag" else expected, "root": manifest.root,
                       "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
-                      "operation_id": operation_id}
+                      "operation_id": operation_id, **({"force": True} if force else {})}
             sync.save_state(path, intent)
             envelope = _envelope(repo, remote, intent, expected, operation_id, owned, path)
             _save_envelope(path, envelope)
@@ -404,8 +408,8 @@ def prepare(remote, source, *, state=None, operation_id=None, **options):
             raise
 
 
-def push(remote, source, *, state=None, operation_id=None, **options):
-    return prepare(remote, source, state=state, operation_id=operation_id, **options).resume()
+def push(remote, source, *, state=None, operation_id=None, force=False, **options):
+    return prepare(remote, source, state=state, operation_id=operation_id, force=force, **options).resume()
 
 
 def fetch(selector, commit=None, *, state=None, operation_id=None, **options):

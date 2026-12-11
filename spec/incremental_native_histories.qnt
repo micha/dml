@@ -5,9 +5,9 @@ module incremental_native_histories {
   pure val receive = "repo_import_incremental_file_expected_receipt"
   pure val inspect = "repo_lookup_incremental_file_push_receipt"
   pure def publish(wire: str, expected: str, operation: str, out: str): h::Request =
-    call(receive, List("dest", wire, "scratch", "incoming", expected, operation, out))
+    call(receive, List("dest", wire, "scratch", "incoming", expected, operation, "false", "0", "0", out))
   pure def lookup(operation: str, expected: str, root: str, hash: str, out: str): h::Request =
-    call(inspect, List("dest", operation, "incoming", expected, root, hash, out))
+    call(inspect, List("dest", operation, "incoming", expected, root, hash, "false", out))
   pure val requests = h::seedBoth.concat(List(
     h::begin("source", "read", "records"),
     call("txn_export_record_file", List("records", "datum", "first", "datum-frame")),

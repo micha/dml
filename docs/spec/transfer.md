@@ -61,21 +61,32 @@ old history. A valid same-tip receive validates the stream, expectation and
 old closure, then returns the selected ID without writing. Failure changes no
 committed objects or refs; success changes only the named head and needed objects.
 
+`dml_repo_import_file_expected_force()` additionally allows a lease-checked
+non-fast-forward head update. An exact non-NULL `expected` is required
+(`invalid_argument` otherwise); blind overwrite is not supported. Only ancestry
+is relaxed. If the old tip occurs in the stream, its complete local closure MUST
+already match; otherwise its direct links MUST validate. Structural damage is
+not repaired or ignored. Tags and tracking refs are not selected by this API.
+
 ### Receipted guarded publication
 
-`dml_repo_import_incremental_file_expected_receipt()` adds a durable **DMLP
-version-1** acknowledgment. The caller chooses a fresh repository-global
+`dml_repo_import_incremental_file_expected_receipt()` adds a timestamped **DMLP
+v5** acknowledgment. The caller chooses a fresh repository-global
 `operation_id` satisfying the ordinary name profile. This namespace is separate
 from refs and application-local recorded-scale receipts.
 
 - The receiver MUST validate the complete stream before its write transaction.
-  Intent binds DMLP version 1, destination head, exact expected tip or absence,
+  Intent binds kind, `force`, destination head, exact expected tip or absence,
   selected root ID, and SHA-256 of **all DMLL bytes**, including frame order.
+  The operands after `operation_id` are `bool force`, `uint64_t now_epoch_s` and
+  `uint64_t receipt_ttl_s`. Force requires an exact expected ID and uses the
+  structural checks above. Creation time is stored but excluded from matching.
 - For an unused ID, ordinary publication guards apply. Objects, head and receipt
   MUST commit atomically. An explicit valid same-tip push records only a receipt.
   Abort or storage failure leaves neither a receipt nor any publication change.
 - An existing matching receipt MUST return its historical root without reading
-  current refs or graph objects or writing. A different valid intent rejects
+  current refs or graph objects. It does not rewrite that receipt's timestamp.
+  With expiry disabled it writes nothing; configured TTL may prune neighbors. A different valid intent rejects
   with `invalid_state`; malformed retained metadata is `integrity_error`.
 - Ordinary imports neither create nor consult receipts. A stale ordinary push
   cannot backfill an acknowledgment merely because its candidate is now the tip.
@@ -85,17 +96,22 @@ for an ambiguous retry. Reassembling the same graph with another valid frame
 order changes the digest. Do not change the expectation or operation ID to
 recover an unknown outcome. A receipt is historical acknowledgment, not proof
 of the current tip, object retention, execution correctness or authentication.
-Receipts have no expiry and survive garbage collection without retaining
-objects. Explicit [guarded pruning](repository.md#push-receipt-inspection-and-guarded-pruning)
-relinquishes that acknowledgment, without cancelling a push or allowing operation
-ID reuse. See [receipt metadata](repository.md#push-receipt-metadata).
+Receipts survive ordinary garbage collection without retaining objects. Expiry
+is disabled by default. With `receipt_ttl_s > 0`, publication atomically prunes
+receipts strictly older than `now_epoch_s - receipt_ttl_s` before matching; failed
+publication rolls pruning back, and a newly written receipt never expires in its
+own transaction. Explicit [age or exact-value pruning](repository.md#push-receipt-inspection-and-guarded-pruning)
+also relinquishes acknowledgment, without cancelling a push or allowing operation
+ID reuse. Lookup does not apply TTL itself; after pruning, absence cannot resolve
+an unknown outcome. See [receipt metadata](repository.md#push-receipt-metadata).
 
 ### Create-only tag publication
 
 `dml_repo_import_incremental_file_tag_receipt(repo, path, scratch, name,
-operation_id, out, error)` validates the same complete DMLL closure, then imports
-objects, creates only `refs/tags/<name>` and records a **DMLP version-4 tag
-receipt** atomically. There is no expected argument: every fresh operation
+operation_id, now_epoch_s, receipt_ttl_s, out, error)` validates the same complete
+DMLL closure, then imports objects, creates only `refs/tags/<name>` and records a
+**DMLP v5 tag receipt** atomically. Timestamp matching and opt-in TTL follow the
+head rules; there is no tag force operand. There is no expected argument: every fresh operation
 requires absence, even when an existing tag has the identical target. Heads and
 neighboring tags are unchanged. Failed validation, occupied tags, capacity errors
 and rollback leave no objects, tag or receipt committed.
@@ -105,9 +121,9 @@ is part of receipt identity: a head receipt cannot acknowledge a tag operation,
 or vice versa. After full stream validation, an exact retained tag receipt returns its historical
 root without requiring current tags or objects; any different intent rejects.
 The import API still requires complete valid stream bytes. Only the separate
-lookup API (also used by runtime prelookup) is payload-free. Version
-4 requires an absent expectation. Versions 2 and 3 remain unsupported; no receipt
-is migrated or reinterpreted.
+lookup API (also used by runtime prelookup) is payload-free. The v5 tag flag
+requires an absent expectation and forbids force. All earlier development
+versions reject; no receipt is migrated or reinterpreted.
 
 `dml_repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name,
 root, stream_sha256, out, error)` performs the corresponding metadata-only exact
@@ -118,8 +134,8 @@ supported kinds without granting object retention or name recreation.
 ### Read-only push receipt lookup
 
 `dml_repo_lookup_incremental_file_push_receipt()` takes the original operation
-ID, head, expected tip/absence, selected root and exactly 32 raw whole-stream
-SHA-256 bytes. It requires no active repository transactions and reads only the
+ID, head, expected tip/absence, selected root, exactly 32 raw whole-stream
+SHA-256 bytes and `bool force`. Force requires an exact expected ID. It requires no active repository transactions and reads only the
 keyed receipt in one read snapshot, never current refs/objects or stream bytes.
 Exact match returns the historical root, including after its objects are
 collected. A missing row is `not_found` **as of that read**, not proof that a
@@ -246,9 +262,9 @@ importer or additional GC root. Tracking receive uses complete DMLL without rece
 Local `refs/index/*` names are excluded from sync inventories and transfer
 publication. Their explicitly selected commit/object closures use ordinary DMLL
 records, without transporting index names or creating receiver index refs.
-DMLP version 1 selects heads and version 4 selects absent-only tags. Unsupported
-versions, including 0, 2 and 3, are malformed metadata, not migrated
-acknowledgments. Lookup/import and collection reject them, while integrity checks
+DMLP v5 flags select heads or absent-only tags and bind guarded force intent.
+Every other development version is malformed metadata, not a migrated
+acknowledgment. Lookup/import and collection reject them, while integrity checks
 report invalid entries, as specified by
 [receipt metadata](repository.md#push-receipt-metadata).
 

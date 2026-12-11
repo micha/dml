@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 from daggerml import core
@@ -26,6 +27,9 @@ def validate_intent(intent):
     tag = intent.get("profile") == TAG_PROFILE
     if tag:
         extra = extra | {"ref_kind"}
+    if action == "push" and "force" in intent:
+        require(intent["force"] is True, "force flag", "invalid_argument")
+        extra = extra | {"force"}
     require(action in ("push", "fetch") and intent.keys() == base | extra
             and intent["profile"] in (PROFILE, TAG_PROFILE)
             and (not tag or intent.get("ref_kind") == "tag"),
@@ -40,6 +44,8 @@ def validate_intent(intent):
         require(intent["expected"] is None, "tag publication requires absence", "invalid_argument")
     if action == "push":
         checked_name(intent["operation_id"])
+        require(not intent.get("force", False) or (not tag and intent["expected"] is not None),
+                "force requires an exact head lease", "invalid_argument")
     else:
         checked_name(intent["remote_label"])
         require(isinstance(intent["local_repository"], str) and os.path.isabs(intent["local_repository"]),
@@ -64,7 +70,7 @@ def validate_ref_target(target, ref_kind="head"):
     return target
 
 
-def prepare_capabilities(target, args, ref_kind):
+def prepare_capabilities(target, args, ref_kind, force=False):
     """Narrow executable-tag exception: negotiate/clean-close before capture.
 
     Callers validate ALL local operands first. This exchange never reserves a
@@ -72,9 +78,11 @@ def prepare_capabilities(target, args, ref_kind):
     No operation cache is supplied and capability checks do not create one.
     """
     validate_ref_target(target, ref_kind)
-    if ref_kind == "tag" and target["backend"] not in ("filesystem", "ssh"):
+    if force or ref_kind == "tag" and target["backend"] not in ("filesystem", "ssh"):
         with endpoint(target, args) as remote:
-            check_capabilities(remote.capabilities(), "tag")
+            check_capabilities(remote.capabilities(), ref_kind)
+            if force:
+                require("force_push" in getattr(remote, "features", ()), "force push capability", "unsupported_profile")
 
 
 def ref_fields(ref_kind):
@@ -140,10 +148,14 @@ def receiver_identity(path):
 
 
 class LocalEndpoint:
-    def __init__(self, path, map_size=MAP_SIZE, *, repo_handle=None):
+    features = ("force_push", "receipt_expiry")
+
+    def __init__(self, path, map_size=MAP_SIZE, *, repo_handle=None, receipt_ttl_seconds=0):
         self.path = Path(path).resolve(strict=True)
         self.map_size = map_size
         self.repo_handle = repo_handle
+        from ._push_receipts import epoch
+        self.receipt_ttl_seconds = epoch(receipt_ttl_seconds)
         self.files = Files(self.path / ".dml-incremental-sync-v1")
         self.scope = None
 
@@ -300,6 +312,18 @@ class LocalEndpoint:
             finally:
                 core.txn_abort(txn)
 
+    def prune_receipts_older_than(self, cutoff):
+        from ._push_receipts import epoch
+        cutoff = epoch(cutoff)
+        with repository(self.path, self.map_size, repo_handle=self.repo_handle) as repo:
+            txn = core.txn_begin(repo, core.TXN_WRITE)
+            try:
+                removed = core.txn_push_receipt_prune_older_than(txn, cutoff)
+                core.txn_commit(txn)
+                return removed
+            finally:
+                core.txn_abort(txn)
+
     def lookup(self, intent):
         validate_intent(intent)
         require(intent["action"] == "push", "lookup action", "invalid_argument")
@@ -311,16 +335,18 @@ class LocalEndpoint:
             return core.repo_lookup_incremental_file_push_receipt(
                 repo, intent["operation_id"].encode("ascii"), intent["ref"].encode("ascii"),
                 checked_id(intent["expected"], absent=True), checked_id(intent["root"]),
-                bytes.fromhex(intent["stream_sha256"])).hex()
+                bytes.fromhex(intent["stream_sha256"]), intent.get("force", False)).hex()
 
     def publish(self, intent):
         validate_intent(intent)
         require(intent["action"] == "push", "publish action", "invalid_argument")
-        try:
-            return self.lookup(intent)
-        except core.Error as error:
-            if error.args[0] != "not_found":
-                raise
+        if not self.receipt_ttl_seconds:
+            try:
+                return self.lookup(intent)
+            except core.Error as error:
+                if error.args[0] != "not_found":
+                    raise
+        now = int(time.time())
         manifest = Manifest(self.files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
         manifest.check_intent(intent)
         with TemporaryDirectory(prefix=".publish-", dir=self.files.directory) as tmp:
@@ -332,10 +358,11 @@ class LocalEndpoint:
                 if intent.get("ref_kind") == "tag":
                     return core.repo_import_incremental_file_tag_receipt(
                         repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
-                        intent["operation_id"].encode("ascii")).hex()
+                        intent["operation_id"].encode("ascii"), now, self.receipt_ttl_seconds).hex()
                 return core.repo_import_incremental_file_expected_receipt(
                     repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
-                    checked_id(intent["expected"], absent=True), intent["operation_id"].encode("ascii")).hex()
+                    checked_id(intent["expected"], absent=True), intent["operation_id"].encode("ascii"),
+                    intent.get("force", False), now, self.receipt_ttl_seconds).hex()
 
 
 def save_state(state, intent):
@@ -461,6 +488,8 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
     files = Files(Path(state) / "data")
     with endpoint(intent["target"], args, files) as remote:
         caps = check_capabilities(remote.capabilities(), intent.get("ref_kind", "head"))
+        require(not intent.get("force", False) or "force_push" in getattr(remote, "features", ()),
+                "force push capability", "unsupported_profile")
         dest_identity = None
         if intent["action"] == "fetch":
             require(not lookup, "lookup requires push", "invalid_argument")
@@ -585,6 +614,7 @@ def main(argv=None):
     prepare.add_argument("operation_id")
     target_arguments(prepare)
     prepare.add_argument("--ref-kind", choices=("head", "tag"), default="head")
+    prepare.add_argument("--force", action="store_true")
     fetch = commands.add_parser("fetch", help="capture selected remote head, then receive only a local tracking ref")
     fetch.add_argument("state")
     fetch.add_argument("source_id", type=id_text)
@@ -602,6 +632,8 @@ def main(argv=None):
     tip.add_argument("--ref-kind", choices=("head", "tag"), default="head")
     serve = commands.add_parser("serve", help="restricted fixed-repository incremental-sync-v1 SSH endpoint")
     serve.add_argument("repository")
+    from ._push_receipts import duration
+    serve.add_argument("--receipt-ttl", type=duration, default=0)
     args = parser.parse_args(argv)
     try:
         from ._sync_files import decoded
@@ -614,7 +646,7 @@ def main(argv=None):
         if args.command == "serve":
             require(args.manifest_cache is None, "manifest cache requires S3", "invalid_argument")
             from ._incremental_ssh import serve
-            serve(args.repository, args.map_size)
+            serve(args.repository, args.map_size, receipt_ttl_seconds=args.receipt_ttl)
             return 0
         if args.command == "prepare":
             target = validate_ref_target(target_from_args(args), args.ref_kind)
@@ -627,13 +659,16 @@ def main(argv=None):
             checked_id(args.expected, absent=True)
             state = Path(args.state)
             require(not state.exists(), "fresh state directory", "invalid_state")
-            prepare_capabilities(target, args, args.ref_kind)
+            require(not args.force or args.ref_kind == "head" and args.expected is not None,
+                    "force requires an exact head lease", "invalid_argument")
+            prepare_capabilities(target, args, args.ref_kind, args.force)
             state.mkdir()
             manifest = capture(args.source, checked_id(args.source_id), Files(state / "data"), args.map_size,
                                ref_kind=args.ref_kind)
             intent = {**ref_fields(args.ref_kind), "action": "push", "target": target, "ref": args.ref,
                       "expected": args.expected, "root": manifest.root, "stream_sha256": manifest.stream_hash,
-                      "manifest_sha256": manifest.digest, "operation_id": args.operation_id}
+                      "manifest_sha256": manifest.digest, "operation_id": args.operation_id,
+                      **({"force": True} if args.force else {})}
             save_state(state, intent)
             result = manifest.root
         elif args.command == "fetch":

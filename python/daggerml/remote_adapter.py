@@ -136,7 +136,7 @@ class AdapterSession:
                 "adapter protocol/mode", "unsupported_profile")
         checked_digest(caps["identity"])
         features = caps["features"]
-        known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
+        known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
         require(isinstance(features, list) and all(isinstance(item, str) for item in features)
                 and len(features) == len(set(features)) and set(features) <= known,
                 "adapter features", "unsupported_profile")
@@ -158,7 +158,7 @@ class AdapterSession:
         require(len(data) <= limit, "adapter header", "protocol_error")
         # Conservative at the first write: a partial publication header is also
         # ambiguous. The flag is sticky through close/EOF/exit validation.
-        if operation in ("publish", "cas_metadata", "prune_receipt", "delete_head", "delete_tag", "delete_object"):
+        if operation in ("publish", "cas_metadata", "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object"):
             self.publication_sent = True
         self.process.stdin.write(data + b"\n")
         self.process.stdin.flush()
@@ -239,6 +239,7 @@ class SubprocessRepoEndpoint:
         require(session.caps["mode"] == "repository", "adapter mode", "unsupported_profile")
         self.session = session
         self.batch_max = session.caps["limits"]["batch_max"]
+        self.features = session.caps["features"]
 
     def capabilities(self):
         from ._incremental_sync import capabilities
@@ -253,6 +254,8 @@ class SubprocessRepoEndpoint:
         validate_intent(intent)
         if intent.get("ref_kind") == "tag":
             self._typed()
+        require(not intent.get("force", False) or "force_push" in self.features,
+                "adapter force push", "unsupported_profile")
 
     def set_scope(self, digest):
         checked_digest(digest)
@@ -381,6 +384,15 @@ class SubprocessRepoEndpoint:
         with self.session.guard():
             require(self.session.request("prune_receipt", operation_id=checked_name(operation_id), token=token) is None,
                     "adapter receipt prune", "protocol_error")
+
+    def prune_receipts_older_than(self, cutoff):
+        from ._push_receipts import epoch
+        cutoff = epoch(cutoff)
+        require("receipt_expiry" in self.features, "adapter receipt expiry", "unsupported_profile")
+        with self.session.guard():
+            result = self.session.request("prune_receipts_older_than", cutoff=cutoff)
+            require(type(result) is int and result >= 0, "adapter receipt prune count", "protocol_error")
+            return result
 
     def _publication(self, operation, intent):
         self._intent(intent)

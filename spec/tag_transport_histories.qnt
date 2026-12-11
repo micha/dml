@@ -7,7 +7,7 @@ module tag_transport_histories {
   pure val inspect = "repo_lookup_incremental_file_tag_push_receipt"
   pure val track = "repo_import_file_tracking_tag"
   pure def push(wire: str, operation: str, out: str): h::Request =
-    call(receive, List("dest", wire, "scratch", "incoming", operation, out))
+    call(receive, List("dest", wire, "scratch", "incoming", operation, "0", "0", out))
   pure def lookup(operation: str, root: str, hash: str, out: str): h::Request =
     call(inspect, List("dest", operation, "incoming", root, hash, out))
   pure def fetch(wire: str, expected: str, out: str): h::Request =
@@ -16,7 +16,7 @@ module tag_transport_histories {
     (out, row) => out.concat(List(push(row.packed, "unused", "invalid-tag-stream"),
       fetch(row.packed, "none", "invalid-tracking-tag-stream"))))).concat(List(
     // Same name head/tag are distinct; receipt operation IDs are NOT distinct.
-    call("repo_import_incremental_file_expected_receipt", List("dest", h::minimal, "scratch", "incoming", "none", "same-tip", "head")),
+    call("repo_import_incremental_file_expected_receipt", List("dest", h::minimal, "scratch", "incoming", "none", "same-tip", "false", "0", "0", "head")),
     lookup("unused", "oldHead", digest, "absent"),
     push(h::minimal, "push-A", "accepted"),
     push(h::minimal, "push-A", "retry"),
@@ -27,8 +27,8 @@ module tag_transport_histories {
     lookup("push-A", "oldHead", digest, "historical"),
     lookup("push-A", "root", digest, "wrong-root"),
     lookup("push-A", "oldHead", "0000000000000000000000000000000000000000000000000000000000000000", "wrong-digest"),
-    call("repo_lookup_incremental_file_push_receipt", List("dest", "push-A", "incoming", "none", "oldHead", digest, "wrong-kind")),
-    call("repo_import_incremental_file_expected_receipt", List("dest", h::minimal, "scratch", "incoming", "oldHead", "push-A", "head-collision")),
+    call("repo_lookup_incremental_file_push_receipt", List("dest", "push-A", "incoming", "none", "oldHead", digest, "false", "wrong-kind")),
+    call("repo_import_incremental_file_expected_receipt", List("dest", h::minimal, "scratch", "incoming", "oldHead", "push-A", "false", "0", "0", "head-collision")),
     push(h::minimal, "same-tip", "tag-collision"),
     lookup("same-tip", "oldHead", digest, "head-receipt-cannot-ack-tag"),
     h::receive(h::minimal, "origin", "main", "none", "tracking-head"),

@@ -304,13 +304,14 @@ def _prepare(args, target):
         raise SyncError('invalid_state', 'fresh state directory')
     # argparse/_validate already checked every local operand. Only executable
     # tags negotiate support and a clean close here, before state or capture.
-    sync.prepare_capabilities(target, args, args.ref_kind)
+    sync.prepare_capabilities(target, args, args.ref_kind, args.force)
     state.mkdir()  # Never reuse an old intent or overwrite another operation.
     manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size,
                        ref_kind=args.ref_kind)
     intent = {**sync.ref_fields(args.ref_kind), 'action': 'push', 'target': target, 'ref': args.ref,
               'expected': args.expected, 'root': manifest.root, 'stream_sha256': manifest.stream_hash,
-              'manifest_sha256': manifest.digest, 'operation_id': args.operation_id}
+              'manifest_sha256': manifest.digest, 'operation_id': args.operation_id,
+              **({'force': True} if args.force else {})}
     sync.save_state(state, intent)
     return manifest.root
 
@@ -481,6 +482,14 @@ def _receipts(args):
             return remote.list_receipts()
         if action == 'inspect':
             return remote.inspect_receipt(args.operation_id)
+        if action == 'ttl':
+            if not hasattr(remote, 'set_receipt_ttl'):
+                raise SyncError('unsupported_profile', 'TTL policy configuration requires a CAS store')
+            return {'receipt_ttl_seconds': remote.set_receipt_ttl(args.policy)}
+        if args.older_than is not None:
+            import time
+            now = int(time.time())
+            return {'removed': 0 if args.older_than > now else remote.prune_receipts_older_than(now - args.older_than)}
         remote.prune_receipt(args.operation_id, args.expected)
         return {'operation_id': args.operation_id}
     if args.remote is None:
@@ -504,7 +513,7 @@ def _execute(args):
         if args.manifest_cache is not None or args.json:
             raise UsageError('serve does not accept --json or --manifest-cache')
         from ._incremental_ssh import serve
-        serve(args.path, args.map_size)
+        serve(args.path, args.map_size, receipt_ttl_seconds=args.receipt_ttl)
         return None, 0
     if command in ('tip', 'ls-remote', 'prepare', 'push', 'fetch', 'resume', 'lookup'):
         return _sync(args), 0
@@ -631,7 +640,9 @@ def _parser():
     commands.add_parser('compact', help='create a validated compact copy; never replace the source').add_argument(
         'destination', metavar='DEST', help='new or empty local destination directory')
     commands.add_parser('init').add_argument('path', metavar='PATH')
-    commands.add_parser('serve').add_argument('path', metavar='REPO_PATH')
+    serve = commands.add_parser('serve')
+    serve.add_argument('path', metavar='REPO_PATH')
+    serve.add_argument('--receipt-ttl', type=_duration, default=0, metavar='DURATION', help='opt-in native receipt expiry; default off')
     commands.add_parser('check').add_argument('--unreachable', action='store_true')
     staging = commands.add_parser('staging', help='local external sidecar only; never client --state or remote cleanup')
     stages = staging.add_subparsers(dest='staging_command', required=True)
@@ -642,15 +653,19 @@ def _parser():
                          help='assert all sync users are stopped and paths remain trusted/stable; NOT a process lock')
     receipts = commands.add_parser('receipt', help='inspect or explicitly relinquish historical push acknowledgements')
     receipt = receipts.add_subparsers(dest='receipt_command', required=True)
+    ttl = receipt.add_parser('ttl', help='configure CAS receipt TTL; default off')
+    ttl.add_argument('--remote', type=_name)
+    ttl.add_argument('policy', type=lambda text: None if text == 'off' else _duration(text))
     for name in ('list', 'inspect', 'prune'):
         command = receipt.add_parser(name, help=('guarded deletion; NOT cancellation; never reuse operation IDs'
                                                 if name == 'prune' else None))
         command.add_argument('--remote', type=_name, help='named endpoint (default: exact local repository)')
         if name != 'list':
-            command.add_argument('operation_id', type=_name)
+            command.add_argument('operation_id', type=_name, **({'nargs': '?'} if name == 'prune' else {}))
         if name == 'prune':
-            command.add_argument('--expected', type=_receipt_token, required=True, metavar='TOKEN',
+            command.add_argument('--expected', type=_receipt_token, metavar='TOKEN',
                                  help='exact token returned by receipt inspection; no blind deletion')
+            command.add_argument('--older-than', type=_duration, metavar='DURATION', help='explicit inclusive age pruning')
     ref = commands.add_parser('ref').add_subparsers(dest='ref_command', required=True)
     for name in ('get', 'create', 'update', 'delete'):
         command = ref.add_parser(name)
@@ -735,6 +750,7 @@ def _parser():
             command.add_argument('--source-id', type=_id, required=name != 'push')
             command.add_argument('--expected', type=_expected, required=name != 'push', default=_UNSET)
             if name != 'fetch':
+                command.add_argument('--force', action='store_true', help='heads only; requires an exact expected lease')
                 command.add_argument('--operation-id', type=_name, required=name != 'push')
             command.add_argument('--state', required=True, metavar='DIR')
     for name in ('resume', 'lookup'):
@@ -742,6 +758,14 @@ def _parser():
         command.add_argument('state_positional', nargs='?', metavar='DIR')
         command.add_argument('--state', metavar='DIR')
     return parser
+
+
+def _duration(text):
+    from ._push_receipts import duration
+    try:
+        return duration(text)
+    except SyncError as error:
+        raise argparse.ArgumentTypeError('expected positive <N>s|m|h|d') from error
 
 
 def _validate(args):
@@ -758,6 +782,15 @@ def _validate(args):
             json.dumps(args.runtime_options[key], allow_nan=False).encode('utf-8')
         except (ValueError, UnicodeError, RecursionError) as error:
             raise UsageError('--runtime-option requires a finite JSON value') from error
+    if args.command == 'receipt' and args.receipt_command == 'prune':
+        if args.older_than is not None:
+            if args.operation_id is not None or args.expected is not None:
+                raise UsageError('--older-than cannot be combined with operation ID or --expected')
+        elif args.operation_id is None or args.expected is None:
+            raise UsageError('prune requires OPERATION_ID --expected TOKEN or --older-than DURATION')
+    if args.command in ('prepare', 'push') and args.force:
+        if args.remote is None or args.ref_kind == 'tag' or args.expected in (_UNSET, None):
+            raise UsageError('--force requires a head and an exact --expected lease; not saved-state execution')
     if args.command == 'pull' and args.ff_only and args.strict:
         raise UsageError('pull --ff-only cannot be combined with --strict')
     if args.command == 'staging' and (args.manifest_cache is not None or args.ssh_config is not None
@@ -781,7 +814,7 @@ def _validate(args):
         args.state = args.state or args.state_positional
     if args.command == 'push':
         if args.remote is None:
-            if args.expected is not _UNSET or any(value is not None for value in (args.ref, args.source_id, args.operation_id, args.ref_kind)):
+            if args.expected is not _UNSET or any(value is not None for value in (args.ref, args.source_id, args.operation_id, args.ref_kind)) or args.force:
                 raise UsageError('push --state cannot be mixed with one-shot operands or --ref-kind')
         elif args.ref is None or args.source_id is None or args.operation_id is None or args.expected is _UNSET:
             raise UsageError('one-shot push requires REMOTE REF --source-id --expected --operation-id --state')

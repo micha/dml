@@ -113,7 +113,10 @@ silently treated as heads. `tracking` always requires an explicit unambiguous su
 `apply` delegates to `repo_apply_tracking`: the inspected tracking ID and expected
 local head are checked together with all-parent fast-forward validation. Fetch
 and inspection never implicitly apply. Explicit merging uses the separate commands
-below; neither operation provides force or automatic retry.
+below. `prepare` and one-shot `push` accept `--force` for heads only, requiring
+an exact non-absent `--expected` lease. This relaxes ancestry only and negotiates
+`force_push` before capture; it never bypasses structural validation or CAS.
+Saved-state execution cannot override force mode. Neither operation automatically retries.
 
 ## Guarded merge and pull
 
@@ -364,6 +367,8 @@ for CAS pin preservation see [adapter authority](remote-adapters.md#guarded-head
 receipt list [--remote REMOTE]
 receipt inspect OPERATION_ID [--remote REMOTE]
 receipt prune OPERATION_ID [--remote REMOTE] --expected TOKEN
+receipt prune [--remote REMOTE] --older-than DURATION
+receipt ttl --remote REMOTE DURATION|off
 ```
 
 Without `--remote`, these operate on the exact local repository. With it, the
@@ -374,14 +379,20 @@ List is sorted by operation ID. List/inspect read historical metadata only: they
 neither stage payload nor certify current heads, graph integrity or retention.
 
 Head inspection records have exactly `operation_id`, `token`, `ref`, `expected`
-(commit ID or JSON null), `root`, and `stream_sha256`. Native and CAS tag records additionally
+(commit ID or JSON null), `root`, `stream_sha256`, `created_at` (uint64 UTC epoch
+seconds), and `force` (boolean). Native and CAS tag records additionally
 have `ref_kind: "tag"`; their `expected` is always null. The opaque token binds
 kind even for equal names/IDs. The opaque lowercase-hex
-token is the complete native DMLP value or canonical CAS saved intent; it is not
+token is the complete native DMLP v5 value or canonical timestamped CAS receipt; it is not
 just a root, hash or operation ID. Treat it as endpoint-specific. Prune requires
 that exact inspected token and compares/deletes atomically. It never changes
-heads, objects, immutable staging or neighboring receipts. There is no force,
-all-receipts, expiry or unconditional deletion form. CAS deletion shrinks bounded
+heads, objects, immutable staging or neighboring receipts. There is no force or
+unconditional exact-row deletion form. `--older-than` instead explicitly removes
+all receipts at or before `now - duration`; it cannot be mixed with an operation
+ID or `--expected`. Durations are strictly positive `<N>s|m|h|d` values.
+`receipt ttl` configures CAS `receipt_ttl_seconds` (or null for `off`); native
+SSH administrators use `serve REPO_PATH --receipt-ttl DURATION`. TTL defaults off.
+See [expiry semantics](incremental-sync.md#guarded-force-push-and-receipt-expiry). CAS deletion shrinks bounded
 metadata and releases that receipt's historical preflight pin, not any live head.
 Native ownership and statuses are defined in
 [receipt metadata](repository.md#push-receipt-inspection-and-guarded-pruning).
@@ -565,7 +576,8 @@ strings):
 | gc --remote --expected --quiescent | `{"metadata_etag":<quoted opaque ETag>,"removed":<integer>,"removed_bytes":<integer>}` |
 | receipt list | array of receipt inspection records (above) |
 | receipt inspect | one receipt inspection record |
-| receipt prune | `{"operation_id":<name>}` after committed guarded deletion |
+| receipt prune | `{"operation_id":<name>}` after guarded deletion; `{"removed":<count>}` for age pruning |
+| receipt ttl | `{"receipt_ttl_seconds":<positive seconds or null>}` |
 | heads, ls-remote (head/tag) | `[{"name":<name>,"id":<ID>},...]` |
 | ls-remote --ref-kind all | `[{"kind":<head or tag>,"name":<name>,"id":<ID>},...]` |
 | ref get/create/update/delete (local head) | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |

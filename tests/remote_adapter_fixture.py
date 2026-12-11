@@ -451,6 +451,7 @@ def main():
             elif op in ("list_receipts", "inspect_receipt", "prune_receipt"):
                 def inspection(name, intent):
                     return {"operation_id": name, "token": encoded(intent).hex(),
+                            "created_at": intent["created_at"], "force": intent.get("force", False),
                             **{key: intent[key] for key in ("ref", "expected", "root", "stream_sha256")}}
                 if op == "list_receipts":
                     reply([inspection(name, intent) for name, intent in sorted(state["receipts"].items())])
@@ -483,7 +484,7 @@ def main():
                 intent = request["intent"]
                 old_receipt = state["receipts"].get(intent["operation_id"])
                 if old_receipt is not None:
-                    reply(intent["root"]) if old_receipt == intent else rejected("invalid_state")
+                    reply(intent["root"]) if {key: value for key, value in old_receipt.items() if key != "created_at"} == intent else rejected("invalid_state")
                 elif op == "lookup":
                     rejected("not_found")
                 else:
@@ -497,7 +498,8 @@ def main():
                         rejected("invalid_state")
                         continue
                     state["heads"][intent["ref"]] = {key: intent[key] for key in ("root", "manifest_sha256", "stream_sha256")}
-                    state["receipts"][intent["operation_id"]] = intent
+                    import time
+                    state["receipts"][intent["operation_id"]] = {**intent, "created_at": int(time.time())}
                     atomic_json(state_path, state)
                     if fault in ("crash-after-publish", "bad-publish-reply"):
                         if fault == "bad-publish-reply":

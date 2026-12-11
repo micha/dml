@@ -221,7 +221,7 @@ dml_status dml_txn_remote_get(dml_txn *txn, dml_bytes name, dml_buffer *backend,
  * poison writes. */
 dml_status dml_txn_remote_list(dml_txn *txn, dml_remote_visitor visitor, void *context,
                                 dml_error *error);
-/* Historical DMLP v1 head / v4 tag metadata only: no current ref/object access
+/* Historical DMLP v5 head/tag metadata only: no current ref/object access
  * or retention.
  * Get copies the exact validated stored bytes into a required initially empty
  * output buffer; failure leaves it unchanged. List visits operation IDs in
@@ -238,12 +238,18 @@ dml_status dml_txn_push_receipt_list(dml_txn *txn, dml_push_receipt_visitor visi
 /* Delete only the exact validated bytes previously inspected, in this write
  * transaction. Invalid expected bytes return INVALID_ARGUMENT; absence NOT_FOUND,
  * malformed stored metadata INTEGRITY_ERROR, mismatch INVALID_STATE. Every write
- * failure poisons the transaction. No tombstone, expiry, cancellation or object
+ * failure poisons the transaction. No tombstone, cancellation or object
  * deletion: commit permanently relinquishes this historical acknowledgement.
  * Quiesce/recover ambiguous pushes before pruning; NEVER reuse operation IDs.
  * Equal byte values are equal guards, not ref/receipt generation checks. */
 dml_status dml_txn_push_receipt_delete_expected(dml_txn *txn, dml_bytes operation_id,
                                                  dml_bytes expected, dml_error *error);
+/* Remove every validated receipt with created_at <= cutoff_epoch_s in this
+ * caller-owned writer. Default policy never expires receipts. Malformed keys,
+ * values or unsupported flags reject with INTEGRITY_ERROR. On any failure the
+ * writer is poisoned and removed stays unchanged; commit/abort owns durability. */
+dml_status dml_txn_push_receipt_prune_older_than(dml_txn *txn, uint64_t cutoff_epoch_s,
+                                                size_t *removed, dml_error *error);
 /* Commit consumes the handle on success or failure; abort is null-safe. */
 dml_status dml_txn_commit(dml_txn **txn, dml_error *error);
 void dml_txn_abort(dml_txn **txn);

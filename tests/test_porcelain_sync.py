@@ -59,6 +59,58 @@ class PorcelainSyncTests(unittest.TestCase):
         self.assertEqual(self.repo.refs.heads["main"].id, next_commit.id)
         self.assertEqual(self.remote_tip(), next_commit.id)
 
+    def test_receipt_duration_and_native_projection_boundaries(self):
+        from daggerml._push_receipts import duration, inspection
+        for text, expected in [('1s', 1), ('2m', 120), ('3h', 10800), ('4d', 345600)]:
+            self.assertEqual(duration(text), expected)
+        for bad in ('0s', '01s', '-1s', '1', '1.0s', '1S', ' 1s', '1s ', '18446744073709551616s', '9' * 1000 + 'd', None, True, 1):
+            with self.subTest(bad=bad), self.assertRaises(SyncError):
+                duration(bad)
+        value = b'DMLP\x05\x05' + (2**64 - 1).to_bytes(8, 'little') + bytes(64) + b'main'
+        info = inspection('op', value)
+        self.assertTrue(info['force'])
+        self.assertEqual(info['created_at'], 2**64 - 1)
+        for flags in (4, 3, 6, 7, 8, 255):
+            with self.subTest(flags=flags), self.assertRaises(SyncError):
+                inspection('op', value[:5] + bytes([flags]) + value[6:])
+        with self.assertRaises(SyncError):
+            inspection('op', b'DMLP\x01' + value[5:])
+
+    def test_force_uses_tracking_lease_and_receipt_age_administration(self):
+        initial = self.author()
+        self.origin.push(self.head)
+        self.repo.refs.heads['fork'] = initial
+        fork = self.repo.refs.heads['fork']
+        with fork.dag('diverged') as dag:
+            dag.commit(99)
+        self.author(value=2)
+        self.origin.push(self.head)
+        del self.repo.refs.heads['main']
+        self.repo.refs.heads['main'] = fork
+        self.head = self.repo.refs.heads['main']
+        with self.assertRaises(dml.ConflictError):
+            self.origin.push(self.head)
+        operation = self.origin.prepare(self.head, force=True, state=self.base / 'forced', operation_id='forced')
+        self.assertEqual(operation.resume().id, fork.id)
+        self.assertEqual(self.remote_tip(), fork.id)
+        info = self.origin.receipts.inspect('forced')
+        self.assertTrue(info['force'])
+        self.assertGreater(info['created_at'], 0)
+        self.assertEqual(self.origin.receipts.prune_older_than('36500d'), 0)
+        self.origin.receipts.prune('forced', expected=info['token'])
+        with self.assertRaises(dml.NotFoundError):
+            operation.lookup()
+        self.assertEqual(self.repo.receipts.list(), [])
+        self.assertEqual(self.repo.receipts.prune_older_than('1s'), 0)
+
+    def test_force_rejects_tags_absent_lease_and_non_bool_before_capture(self):
+        self.repo.refs.tags['v0'] = self.head
+        for source, force in ((self.head, True), (self.head, 1), (self.repo.refs.tags['v0'], True)):
+            state = self.base / 'invalid-force'
+            with self.subTest(force=force), self.assertRaises(dml.InvalidArgumentError):
+                self.origin.prepare(source, force=force, state=state)
+            self.assertFalse(state.exists())
+
     def test_tag_alias_names_survive_equal_snapshot_ids_and_fresh_same_tip_rejects(self):
         for name in ("one", "two"):
             self.repo.refs.tags[name] = self.head

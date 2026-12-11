@@ -73,7 +73,10 @@ is implemented across native metadata and sync endpoints. Guards identify exact
 values, not generations; no tombstones are added. Pruning relinquishes historical
 acknowledgement, does not cancel in-flight publication, and never permits ID reuse.
 CAS prune reclaims bounded metadata and historical pins while preserving live-head
-integrity; it does not implement remote GC.
+integrity; it does not itself collect objects. Timestamped DMLP v5/CAS receipts,
+explicit age pruning, opt-in TTL and exact-lease heads-only force push are now
+implemented; see [their owning contract](spec/incremental-sync.md#guarded-force-push-and-receipt-expiry).
+TTL defaults off; force relaxes ancestry, never structural validation or CAS.
 
 Explicit [guarded remote head deletion](spec/incremental-sync.md#guarded-remote-head-deletion)
 is implemented over filesystem, restricted SSH, executable repositories and CAS
@@ -105,7 +108,7 @@ delete authority. Partial/unknown sweeps require reinspection, never automatic r
 No lock, generation identity, version purge or physical-space promise is added.
 
 Still deferred: additional remote adapters; remote native GC and remote staging
-cleanup; caller-state cleanup; automatic receipt expiry/pruning; force push, atomic multi-ref
+cleanup; caller-state cleanup; atomic multi-ref
 updates and automatic pull/merge; and the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
 [repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).

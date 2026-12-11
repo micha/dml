@@ -124,6 +124,7 @@ if sys.argv[3] == 'core':
                  'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt',
                  'repo_import_file_tracking_tag', 'repo_import_incremental_file_tag_receipt',
                  'repo_lookup_incremental_file_tag_push_receipt',
+                 'repo_import_file_expected_force', 'txn_push_receipt_prune_older_than',
                  'repo_open_readonly', 'txn_stats', 'repo_compact', 'txn_tag_create',
                  'txn_tag_get', 'txn_tag_list', 'txn_tag_delete_expected',
                  'txn_tracking_ref_advance_expected', 'txn_tracking_tag_get', 'txn_tracking_tag_list',
@@ -280,6 +281,14 @@ def installed_checks(checks, args, wheels):
                "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],
                "--testnative-exe", helper["dml-remote-testnative"], "--ssh-exe", helper["cli-ssh"],
                "--dml", dml, "--evidence", checks.logs / "receipt-observations.json", *extra])
+    checks.run("installed-force-receipt-expiry-workflow", [core_python, "-EB", ROOT / "tests/run_force_receipt_expiry.py",
+               *quint, helper["lmdb_inventory"], ROOT / "spec/force_receipt_expiry_workflow_rules.qnt",
+               "--testcas-exe", helper["dml-remote-testcas"], "--testnative-exe", helper["dml-remote-testnative"],
+               "--ssh-exe", helper["cli-ssh"], "--dml", dml,
+               "--evidence", checks.logs / "force-expiry-observations.json", *extra])
+    checks.run("installed-cas-receipt-expiry-workflow", [core_python, "-EB", ROOT / "tests/run_cas_receipt_expiry.py",
+               *quint, ROOT / "spec/cas_receipt_expiry_workflow_rules.qnt",
+               "--evidence", checks.logs / "cas-expiry-observations.json", *extra])
     checks.run("installed-remote-head-delete-workflow", [core_python, "-EB", ROOT / "tests/run_remote_head_delete.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/remote_head_delete_workflow_rules.qnt",
                "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],

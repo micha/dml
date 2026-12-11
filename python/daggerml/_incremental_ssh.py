@@ -12,9 +12,9 @@ BATCH_JSON_MAX = 64 << 10
 HEADS_JSON_MAX = 10 << 20
 
 
-def serve(path, map_size):
+def serve(path, map_size, *, receipt_ttl_seconds=0):
     require(os.environ.get("SSH_ORIGINAL_COMMAND") == COMMAND, "server restricted command", "invalid_argument")
-    remote = LocalEndpoint(path, map_size)
+    remote = LocalEndpoint(path, map_size, receipt_ttl_seconds=receipt_ttl_seconds)
     source, output = sys.stdin.buffer, sys.stdout.buffer
     negotiated = False
     while True:
@@ -25,7 +25,7 @@ def serve(path, map_size):
             if operation == "capabilities":
                 _fields(request, "profile")
                 require(request["profile"] == PROFILE, "SSH profile", "unsupported_profile")
-                result = {**remote.capabilities(), "features": ["has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete"], "batch_max": 256}
+                result = {**remote.capabilities(), "features": ["has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry"], "batch_max": 256}
                 negotiated = True
             else:
                 require(negotiated, "SSH negotiation", "unsupported_profile")
@@ -76,6 +76,9 @@ def serve(path, map_size):
                 elif operation == "prune_receipt":
                     _fields(request, "operation_id", "token")
                     result = remote.prune_receipt(request["operation_id"], request["token"])
+                elif operation == "prune_receipts_older_than":
+                    _fields(request, "cutoff")
+                    result = remote.prune_receipts_older_than(request["cutoff"])
                 elif operation == "inventory":
                     _fields(request, "manifest_sha256")
                     remote.inventory(checked_digest(request["manifest_sha256"]))
@@ -120,7 +123,7 @@ class SSHEndpoint(FullEndpoint):
             self.batch_max = result.pop("batch_max", None)
             require(isinstance(self.features, list) and all(isinstance(item, str) for item in self.features)
                     and len(set(self.features)) == len(self.features)
-                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete"}
+                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry"}
                     and type(self.batch_max) is int and 0 < self.batch_max <= 256,
                     "SSH optional capabilities", "unsupported_profile")
         self.typed_refs = isinstance(result, dict) and result.get("ref_kinds") == ["head", "tag"]
@@ -248,6 +251,22 @@ class SSHEndpoint(FullEndpoint):
                 raise
             raise self._unknown(error) from error
 
+    def prune_receipts_older_than(self, cutoff):
+        from ._push_receipts import epoch
+        cutoff = epoch(cutoff)
+        require("receipt_expiry" in getattr(self, "features", []), "SSH receipt expiry", "unsupported_profile")
+        self.publication_attempted = True
+        try:
+            write_message(self.process.stdin, {"op": "prune_receipts_older_than", "cutoff": cutoff})
+            removed = self._reply()
+            require(type(removed) is int and removed >= 0, "SSH receipt prune count", "protocol_error")
+            return removed
+        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+            from ._sync_ssh import _RemoteError
+            if isinstance(error, _RemoteError):
+                raise
+            raise self._unknown(error) from error
+
     def set_scope(self, stream_hash):
         checked_digest(stream_hash)
         self.scope = None
@@ -256,6 +275,8 @@ class SSHEndpoint(FullEndpoint):
         validate_intent(intent)
         require(intent.get("ref_kind") != "tag" or getattr(self, "typed_refs", False),
                 "SSH tag support", "unsupported_profile")
+        require(not intent.get("force", False) or "force_push" in getattr(self, "features", []),
+                "SSH force push", "unsupported_profile")
 
     def lookup(self, intent):
         self.preflight(intent)

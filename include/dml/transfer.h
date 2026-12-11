@@ -46,6 +46,13 @@ dml_status dml_repo_import_file_staged(dml_repo *repo, const char *path, const c
 dml_status dml_repo_import_file_expected(dml_repo *repo, const char *path, const char *scratch_path,
                                          dml_bytes name, const dml_object_id *expected,
                                          dml_object_id *out, dml_error *error);
+/* Lease-checked head receive allowing non-fast-forward replacement. expected
+ * is required. Only ancestry is relaxed: an old tip inside the stream requires
+ * its complete byte-matching local closure; otherwise its direct links must
+ * validate. Same-tip success writes nothing. */
+dml_status dml_repo_import_file_expected_force(dml_repo *repo, const char *path,
+    const char *scratch_path, dml_bytes name, const dml_object_id *expected,
+    dml_object_id *out, dml_error *error);
 /* Receive to (remote,name) tracking namespace, not a head. Exact expectation
  * required, but rewind/divergence is allowed. An old tip inside the stream must
  * have a byte-matching complete local closure; outside it, its direct links
@@ -53,13 +60,17 @@ dml_status dml_repo_import_file_expected(dml_repo *repo, const char *path, const
 dml_status dml_repo_import_file_tracking(dml_repo *repo, const char *path, const char *scratch_path,
                                          dml_bytes remote, dml_bytes name, const dml_object_id *expected,
                                          dml_object_id *out, dml_error *error);
-/* DMLP version-1 guarded head publication. operation_id is a repository-wide valid
- * name. DMLP v4 is reserved for the explicit tag APIs below; other versions are
- * malformed metadata (INTEGRITY_ERROR).
+/* DMLP v5 guarded head publication. operation_id is a repository-wide valid
+ * name. force requires exact expected and relaxes only ancestry as above.
+ * Creation time is caller-supplied UTC epoch seconds and excluded from retry
+ * identity. ttl=0 disables expiry; otherwise receipts strictly older than
+ * now_epoch_s-receipt_ttl_s are pruned atomically before matching/publication.
+ * Failed publication rolls pruning back; a new receipt is never auto-pruned.
  * First success stores a durable receipt atomically with publication (or alone
  * for same-tip). A matching retry returns the historical root without resolving
- * current refs/objects or writing. Different intent returns INVALID_STATE.
- * Identity includes name, expected tip/absence, root and SHA-256 of ALL DMLL
+ * current refs/objects; only configured TTL pruning may write on a retry.
+ * Different intent returns INVALID_STATE.
+ * Identity includes kind, force, name, expected tip/absence, root and SHA-256 of ALL DMLL
  * bytes. Receipts retain no objects and survive GC. */
 dml_status dml_repo_import_incremental_file_expected_receipt(dml_repo *repo,
                                                              const char *path,
@@ -67,6 +78,8 @@ dml_status dml_repo_import_incremental_file_expected_receipt(dml_repo *repo,
                                                              dml_bytes name,
                                                              const dml_object_id *expected,
                                                              dml_bytes operation_id,
+                                                             bool force, uint64_t now_epoch_s,
+                                                             uint64_t receipt_ttl_s,
                                                              dml_object_id *out,
                                                              dml_error *error);
 /* Read-only historical lookup, no stream/current refs/objects needed. Digest
@@ -79,6 +92,7 @@ dml_status dml_repo_lookup_incremental_file_push_receipt(dml_repo *repo,
                                                         const dml_object_id *expected,
                                                         const dml_object_id *root,
                                                         dml_bytes stream_sha256,
+                                                        bool force,
                                                         dml_object_id *out,
                                                         dml_error *error);
 
@@ -102,10 +116,11 @@ dml_status dml_repo_import_file_tracking_tag_remote_expected(dml_repo *repo, con
     const char *scratch_path, dml_bytes remote, dml_bytes name, const dml_object_id *expected,
     dml_bytes expected_backend, dml_bytes expected_target, dml_object_id *out, dml_error *error);
 
-/* Absent-only local-tag publication with a DMLP v4 receipt. A fresh operation
+/* Absent-only local-tag publication with a DMLP v5 receipt. A fresh operation
  * rejects ANY existing tag, including the same root. Exact historical receipt
- * retry returns the original root without resolving current refs/objects or
- * writing. Input is still fully parsed/validated before receipt matching.
+ * retry returns the original root without resolving current refs/objects;
+ * only configured TTL pruning may write. Input is fully parsed/validated first.
+ * now_epoch_s and receipt_ttl_s have the same rules as the head receipt API.
  * Operation IDs share the head receipt namespace; kind is part of identity.
  * Objects, tag and receipt commit atomically; failures leave out unchanged. */
 dml_status dml_repo_import_incremental_file_tag_receipt(dml_repo *repo,
@@ -113,6 +128,7 @@ dml_status dml_repo_import_incremental_file_tag_receipt(dml_repo *repo,
                                                         const char *scratch_path,
                                                         dml_bytes name,
                                                         dml_bytes operation_id,
+                                                        uint64_t now_epoch_s, uint64_t receipt_ttl_s,
                                                         dml_object_id *out,
                                                         dml_error *error);
 /* Read-only exact historical tag receipt lookup: no stream/current refs/objects

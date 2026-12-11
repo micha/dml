@@ -575,7 +575,7 @@ static void check_bad_flags_listing(const char *path) {
   CHECK(dml_txn_push_receipt_get(txn, bytes("op"), &receipt, NULL) == DML_INTEGRITY_ERROR);
   CHECK(receipt.data == NULL && receipt.len == 0 && visits.count == 0);
   OK(dml_txn_commit(&txn, NULL));
-  uint8_t expected[71] = {'D', 'M', 'L', 'P', 1, 0}; expected[70] = 'a';
+  uint8_t expected[79] = {'D', 'M', 'L', 'P', 5, 0}; expected[78] = 'a';
   OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
   CHECK(dml_txn_push_receipt_delete_expected(txn, bytes("op"), (dml_bytes){expected, sizeof(expected)}, NULL) == DML_INTEGRITY_ERROR);
   CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
