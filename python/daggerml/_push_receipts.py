@@ -6,9 +6,10 @@ Pruning relinquishes historical acknowledgement, not cancellation or ID reuse.
 import re
 from ._sync_files import checked_name, decoded, encoded, require
 
-TOKEN_MAX = 16 << 10
+TOKEN_MAX = 512 << 10
 UINT64_MAX = (1 << 64) - 1
 _FIELDS = {"operation_id", "token", "ref", "expected", "root", "stream_sha256", "created_at", "force"}
+_BATCH_FIELDS = {"operation_id", "token", "batch_count", "updates_sha256", "stream_sha256", "created_at"}
 
 
 def epoch(value):
@@ -44,7 +45,13 @@ def inspection(operation_id, value):
     checked_name(operation_id)
     require(isinstance(value, bytes) and 0 < len(value) * 2 <= TOKEN_MAX,
             "receipt bytes", "invalid_argument")
-    if value.startswith(b"DMLP\x05"):
+    if value.startswith(b"DMLP\x06"):
+        require(len(value) == 80 and value[5] == 0 and 1 <= int.from_bytes(value[14:16], "little") <= 256,
+                "native batch receipt", "invalid_argument")
+        fields = {"batch_count": int.from_bytes(value[14:16], "little"),
+                  "updates_sha256": value[16:48].hex(), "stream_sha256": value[48:80].hex(),
+                  "created_at": int.from_bytes(value[6:14], "little")}
+    elif value.startswith(b"DMLP\x05"):
         flags = value[5] if len(value) > 5 else 255
         has_expected, tag, force = bool(flags & 1), bool(flags & 2), bool(flags & 4)
         require(79 <= len(value) <= 206 and flags & ~7 == 0
@@ -65,15 +72,21 @@ def inspection(operation_id, value):
         intent = receipt_intent(stored)
         require(intent["action"] == "push" and intent["operation_id"] == operation_id
                 and encoded(stored) == value, "CAS receipt identity", "invalid_argument")
-        fields = {key: intent[key] for key in ("ref", "expected", "root", "stream_sha256")}
-        fields.update(created_at=stored["created_at"], force=intent.get("force", False))
-        if intent.get("ref_kind") == "tag":
-            fields["ref_kind"] = "tag"
+        if intent["profile"] == "dml-atomic-sync-v1":
+            from ._atomic_sync import descriptor_hash
+            fields = {"batch_count": len(intent["updates"]), "updates_sha256": descriptor_hash(intent["updates"]),
+                      "stream_sha256": intent["stream_sha256"], "created_at": stored["created_at"]}
+        else:
+            fields = {key: intent[key] for key in ("ref", "expected", "root", "stream_sha256")}
+            fields.update(created_at=stored["created_at"], force=intent.get("force", False))
+            if intent.get("ref_kind") == "tag":
+                fields["ref_kind"] = "tag"
     return {"operation_id": operation_id, "token": value.hex(), **fields}
 
 
 def validate_inspection(value):
-    require(isinstance(value, dict) and value.keys() == (_FIELDS | {"ref_kind"} if value.get("ref_kind") == "tag" else _FIELDS),
+    require(isinstance(value, dict) and value.keys() == (_BATCH_FIELDS if "batch_count" in value else
+            _FIELDS | {"ref_kind"} if value.get("ref_kind") == "tag" else _FIELDS),
             "receipt inspection fields", "protocol_error")
     require(inspection(value["operation_id"], token_bytes(value["token"])) == value,
             "receipt inspection identity", "protocol_error")

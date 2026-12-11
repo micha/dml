@@ -332,16 +332,39 @@ def _lookup(args):
                         'receiver_identity': caps['identity'], 'destination_identity': None}
             if read_json(binding) != expected:
                 _failure('invalid_state', 'resume identity/intent')
+        if intent['profile'] == 'dml-atomic-sync-v1':
+            from ._atomic_sync import check_endpoint
+            check_endpoint(remote)
+            return remote.lookup_batch(intent)
         return {'id': remote.lookup(intent)}
 
 
 def _sync(args):
     command = args.command
+    if command == 'fetch' and args.all:
+        from ._porcelain import Repository
+        with Repository(args.repo, map_size=args.map_size) as repo:
+            try:
+                result = repo.remotes[args.remote].fetch(state=args.state, **_sync_options(args))
+                return {kind: {name: commit.id.hex() for name, commit in values.items()} for kind, values in result.items()}
+            except DmlError as error:
+                if getattr(error, 'operation', None) is not None:
+                    print(f'state: {error.operation.state_path}', file=sys.stderr)
+                raise
     if command in ('resume', 'lookup') or command == 'push' and args.remote is None:
         intent = sync.load_state(args.state)
         _cache_guard(intent['target'], args)
         if command == 'lookup':
             return _lookup(args)
+        if intent['profile'] == 'dml-atomic-sync-v1':
+            if any((Path(args.state) / name).exists() for name in ('porcelain.json', 'porcelain-seal.json')):
+                from ._porcelain import Repository
+                from ._porcelain_sync import SyncOperation
+                envelope = read_json(Path(args.state) / 'porcelain.json', 256 << 10)
+                with Repository(envelope['local_repository'], map_size=args.map_size) as repo:
+                    result = SyncOperation.load(args.state, repository=repo, **_sync_options(args)).resume()
+                    return {kind: {name: commit.id.hex() for name, commit in values.items()} for kind, values in result.items()}
+            return sync.resume(args.state, args)
         if command == 'resume' and intent['action'] == 'fetch' and any(
                 (Path(args.state) / name).exists() for name in ('porcelain.json', 'porcelain-seal.json')):
             from ._porcelain import Repository
@@ -393,6 +416,28 @@ def _sync(args):
         local = sync.LocalEndpoint(intent['local_repository'], args.map_size)
         sync.bind_state(state, intent, caps, local.capabilities()['identity'])
     return {'id': sync.resume(args.state, args)}
+
+
+def _push_batch(args):
+    from . import _atomic_sync as batch
+    updates = args.batch_updates
+    target = _resolve(args)
+    _cache_guard(target, args)
+    if target['backend'] == 'filesystem' and os.path.samefile(Path(args.repo) / 'data.mdb', Path(target['repository']) / 'data.mdb'):
+        raise SyncError('invalid_argument', 'filesystem self-synchronization is unsupported')
+    state = Path(args.state)
+    if os.path.lexists(state):
+        raise SyncError('invalid_state', 'fresh state directory')
+    with sync.endpoint(target, args) as endpoint:
+        batch.check_endpoint(endpoint)
+        if any(row['op'] == 'force_put' for row in updates) and 'force_push' not in endpoint.features:
+            raise SyncError('unsupported_profile', 'guarded batch force')
+    state.mkdir()
+    selection = batch.capture_batch(args.repo, updates, Files(state / 'data'), args.map_size)
+    intent = {'profile': batch.PROFILE, 'action': 'push', 'target': target, 'updates': updates,
+              'operation_id': args.operation_id, **selection}
+    sync.save_state(state, intent)
+    return sync.resume(state, args)
 
 
 def _delete_remote_ref(args):
@@ -517,6 +562,8 @@ def _execute(args):
         return None, 0
     if command in ('tip', 'ls-remote', 'prepare', 'push', 'fetch', 'resume', 'lookup'):
         return _sync(args), 0
+    if command == 'push-batch':
+        return _push_batch(args), 0
     if command == 'merge':
         return _merge_command(args), 0
     if command == 'pull':
@@ -739,16 +786,25 @@ def _parser():
             command.add_argument('--prune-tracking', action='append', default=[], metavar='REF=COMMIT_ID')
             command.add_argument('--expected-backend', type=_name)
             command.add_argument('--expected-target-json', metavar='JSON')
+    atomic = commands.add_parser('push-batch', help='one atomic typed push/delete batch')
+    atomic.add_argument('remote', type=_name)
+    plans = atomic.add_mutually_exclusive_group(required=True)
+    plans.add_argument('--plan', metavar='JSON_FILE', help='JSON array of typed update descriptors')
+    plans.add_argument('--update', action='append', metavar='JSON_DESCRIPTOR', help='repeat for each typed update')
+    atomic.add_argument('--operation-id', type=_name, required=True)
+    atomic.add_argument('--state', required=True, metavar='DIR')
     for name in ('tip', 'ls-remote', 'prepare', 'push', 'fetch'):
         command = commands.add_parser(name)
         command.add_argument('--ref-kind', choices=('head', 'tag', 'all') if name == 'ls-remote' else ('head', 'tag'),
-                             default=None if name == 'push' else 'head', help='explicit ref kind; executable tags require negotiated support')
+                             default=None if name in ('push', 'fetch') else 'head', help='explicit ref kind; executable tags require negotiated support')
         command.add_argument('remote', type=_name, **({'nargs': '?'} if name == 'push' else {}))
         if name != 'ls-remote':
-            command.add_argument('ref', type=_name, **({'nargs': '?'} if name == 'push' else {}))
+            command.add_argument('ref', type=_name, **({'nargs': '?'} if name in ('push', 'fetch') else {}))
         if name in ('prepare', 'push', 'fetch'):
-            command.add_argument('--source-id', type=_id, required=name != 'push')
-            command.add_argument('--expected', type=_expected, required=name != 'push', default=_UNSET)
+            command.add_argument('--source-id', type=_id, required=name == 'prepare')
+            command.add_argument('--expected', type=_expected, required=name == 'prepare', default=_UNSET)
+            if name == 'fetch':
+                command.add_argument('--all', action='store_true', help='atomically receive all heads and tags')
             if name != 'fetch':
                 command.add_argument('--force', action='store_true', help='heads only; requires an exact expected lease')
                 command.add_argument('--operation-id', type=_name, required=name != 'push')
@@ -788,6 +844,24 @@ def _validate(args):
                 raise UsageError('--older-than cannot be combined with operation ID or --expected')
         elif args.operation_id is None or args.expected is None:
             raise UsageError('prune requires OPERATION_ID --expected TOKEN or --older-than DURATION')
+    if args.command == 'push-batch':
+        from . import _atomic_sync as batch
+        try:
+            args.batch_updates = (read_json(args.plan, batch.JSON_MAX) if args.plan is not None else
+                [json.loads(value, object_pairs_hook=remotes._pairs, parse_constant=remotes._constant) for value in args.update])
+            batch.validate_updates(args.batch_updates)
+            if len(encoded(args.batch_updates)) > batch.JSON_MAX:
+                raise ValueError('batch plan exceeds control bound')
+        except (SyncError, ValueError, UnicodeError, RecursionError) as error:
+            raise UsageError('batch plan requires 1..256 unique, guarded typed update descriptors') from error
+    if args.command == 'fetch':
+        if args.all:
+            if args.ref is not None or args.source_id is not None or args.expected is not _UNSET or args.ref_kind is not None:
+                raise UsageError('fetch --all cannot be combined with per-ref selectors or guards')
+        elif args.ref is None or args.source_id is None or args.expected is _UNSET:
+            raise UsageError('fetch requires REF --source-id --expected, or --all')
+        else:
+            args.ref_kind = args.ref_kind or 'head'
     if args.command in ('prepare', 'push') and args.force:
         if args.remote is None or args.ref_kind == 'tag' or args.expected in (_UNSET, None):
             raise UsageError('--force requires a head and an exact --expected lease; not saved-state execution')

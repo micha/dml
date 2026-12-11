@@ -136,7 +136,7 @@ class AdapterSession:
                 "adapter protocol/mode", "unsupported_profile")
         checked_digest(caps["identity"])
         features = caps["features"]
-        known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
+        known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
         require(isinstance(features, list) and all(isinstance(item, str) for item in features)
                 and len(features) == len(set(features)) and set(features) <= known,
                 "adapter features", "unsupported_profile")
@@ -154,19 +154,21 @@ class AdapterSession:
 
     def _write(self, operation, fields):
         data = _encoded({"op": operation, **fields})
-        limit = BATCH_JSON_MAX if operation in ("has_batch", "head_batch", "prune_receipt") else JSON_MAX
+        limit = (1 << 20) if operation == "prune_receipt" else (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch") else BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
         require(len(data) <= limit, "adapter header", "protocol_error")
         # Conservative at the first write: a partial publication header is also
         # ambiguous. The flag is sticky through close/EOF/exit validation.
-        if operation in ("publish", "cas_metadata", "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object"):
+        if operation in ("publish", "publish_batch", "cas_metadata", "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object"):
             self.publication_sent = True
         self.process.stdin.write(data + b"\n")
         self.process.stdin.flush()
 
     def _reply(self, operation):
-        limit = (LIST_JSON_MAX if operation == "list_page" else
+        limit = ((1 << 20) if operation == "inspect_receipt" else
+                 (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch") else
+                 LIST_JSON_MAX if operation == "list_page" else
                  HEADS_JSON_MAX if operation in ("list_heads", "list_refs", "list_receipts") else
-                 BATCH_JSON_MAX if operation in ("has_batch", "head_batch", "inspect_receipt") else JSON_MAX)
+                 BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX)
         line = self.process.stdout.readline(limit + 2)
         require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
         value = decoded(line[:-1])
@@ -244,6 +246,35 @@ class SubprocessRepoEndpoint:
     def capabilities(self):
         from ._incremental_sync import capabilities
         return capabilities(self.session.caps["identity"], typed_refs="ref_kinds" in self.session.caps)
+
+    def select_batch(self, updates):
+        from ._atomic_sync import validate_updates
+        validate_updates(updates, tracking=True)
+        require("atomic_batch" in self.features, "adapter atomic batch", "unsupported_profile")
+        with self.session.guard():
+            return self.session.request("select_batch", updates=updates)
+
+    def preflight_batch(self, intent):
+        from ._atomic_sync import validate_intent
+        validate_intent(intent)
+        self._typed()
+        require("atomic_batch" in self.features, "adapter atomic batch", "unsupported_profile")
+        require(not any(row["op"] == "force_put" for row in intent["updates"]) or "force_push" in self.features,
+                "adapter force push", "unsupported_profile")
+
+    def _batch(self, operation, intent):
+        from ._atomic_sync import result_for
+        self.preflight_batch(intent)
+        with self.session.guard():
+            result = self.session.request(operation, intent=intent)
+            require(result == result_for(intent["updates"]), "adapter batch result", "protocol_error")
+            return result
+
+    def lookup_batch(self, intent):
+        return self._batch("lookup_batch", intent)
+
+    def publish_batch(self, intent):
+        return self._batch("publish_batch", intent)
 
     def _typed(self):
         require(self.session.caps.get("ref_kinds") == ["head", "tag"],

@@ -50,18 +50,22 @@ def exercise(work, args, backend):
             with ssh_server(work, peer, args.dml, args.sshd) as (config, marker, wire, _):
                 def snapshot():
                     return [json.loads(line) for line in wire.read_text().splitlines()] if wire.exists() else []
-                yield dml.SshRemote(host="dml-cli-loopback"), {"ssh_config": str(config), "timeout": 60}, snapshot, lambda: marker.touch()
+                yield (dml.SshRemote(host="dml-cli-loopback"), {"ssh_config": str(config), "timeout": 60},
+                       snapshot, lambda: marker.touch(), lambda: marker.write_text("close"))
         else:
             with s3_server(work) as server:
                 with s3_adapter_environment(work, server, adapter=args.s3_adapter) as changes, environment(changes):
                     def fault():
                         with server.lock:
                             server.fault = "lost_ack"
+                    close_marker = work / "fail-adapter-close"
+                    os.environ["DML_S3_LOOPBACK_CLOSE_MARKER"] = str(close_marker)
                     yield (dml.S3Remote(bucket="dml-full-fixture", prefix="porcelain", region="us-east-1"),
-                           {"runtime_options": {"head_workers": 4}, "timeout": 60}, lambda: wire_snapshot(server), fault)
+                           {"runtime_options": {"head_workers": 4}, "timeout": 60}, lambda: wire_snapshot(server), fault,
+                           lambda: close_marker.touch())
                     assert not server.failures, server.failures
 
-    with transport() as (descriptor, options, snapshot, lose_ack):
+    with transport() as (descriptor, options, snapshot, lose_ack, lose_close):
         def call(label, function, expected_error=None):
             before = len(snapshot())
             try:
@@ -175,6 +179,64 @@ def exercise(work, args, backend):
             assert source.refs.remotes["origin"].heads["lost"].id == updated.id
             result, last = call("receipt-after-head-delete", pending.lookup)
             assert result == updated.id and last["piece_body_sent"] == last["piece_body_received"] == 0
+            # M3: actual native/OpenSSH and SDK/SigV4 atomic mixed-root batches.
+            source.refs.heads["batch-one"] = head
+            source.refs.heads["batch-two"] = head
+            one, two = source.refs.heads["batch-one"], source.refs.heads["batch-two"]
+            first = author(one, "batch-one", 101)
+            second = author(two, "batch-two", 102)
+            source.refs.tags["batch-tag"] = one
+            atomic = origin.prepare([one, two, source.refs.tags["batch-tag"]], state=work / "atomic", operation_id="public-atomic")
+            result, _ = call("atomic-mixed-push", atomic.resume)
+            assert result["heads"]["batch-one"].id == first.id and result["heads"]["batch-two"].id == second.id
+            assert result["tags"]["batch-tag"].id == first.id
+            info, _ = call("atomic-receipt", lambda: origin.receipts.inspect("public-atomic"))
+            assert info["batch_count"] == 3
+            author(one, "batch-conflict", 103)
+            call("atomic-tag-conflict-rollback", lambda: origin.push([one, source.refs.tags["batch-tag"]]), dml.ConflictError)
+            assert source.refs.remotes["origin"].heads["batch-one"].id == first.id
+            result, _ = call("atomic-conflict-tip-unchanged", lambda: origin.refs.heads["batch-one"].fetch())
+            assert result.id == first.id
+            with dml.open(work / "atomic-receiver", create=True) as receiver:
+                receiver.remotes["origin"] = descriptor
+                unchanged = receiver.refs.heads["main"].id
+                inventory, _ = call("atomic-all-fetch", lambda: receiver.remotes["origin"].with_options(**options).fetch())
+                assert inventory["heads"]["batch-one"].id == first.id
+                assert inventory["heads"]["batch-two"].id == second.id
+                assert inventory["tags"]["batch-tag"].id == first.id
+                assert receiver.refs.heads["main"].id == unchanged and not receiver.refs.tags
+            call("atomic-delete-head-and-tag", lambda: origin.update(delete=[origin.refs.heads["batch-two"], origin.refs.tags["batch-tag"]]))
+            assert source.refs.remotes["origin"].heads["batch-two"].id == second.id
+            assert source.refs.remotes["origin"].tags["batch-tag"].id == first.id
+            inventory, _ = call("atomic-deleted-inventory", origin.fetch)
+            assert "batch-two" not in inventory["heads"] and "batch-tag" not in inventory["tags"]
+            source.refs.heads["batch-lost"] = one
+            batch_lost = source.refs.heads["batch-lost"]
+            uncertain = origin.prepare([one, batch_lost], state=work / "atomic-lost", operation_id="public-atomic-lost")
+            old_one = source.refs.remotes["origin"].heads["batch-one"].id
+            lose_ack()
+            call("atomic-lost-reply", uncertain.resume, dml.OutcomeUnknownError)
+            assert not uncertain.remote_acknowledged
+            assert source.refs.remotes["origin"].heads["batch-one"].id == old_one
+            assert "batch-lost" not in source.refs.remotes["origin"].heads
+            shutil.rmtree(uncertain.state_path / "data")
+            historical, no_body = call("atomic-payload-free-lookup", uncertain.lookup)
+            assert historical["heads"]["batch-one"] == one.id and historical["heads"]["batch-lost"] == batch_lost.id
+            assert no_body["piece_body_sent"] == no_body["piece_body_received"] == 0
+            call("atomic-explicit-recover", uncertain.resume)
+            assert source.refs.remotes["origin"].heads["batch-one"].id == one.id
+            assert source.refs.remotes["origin"].heads["batch-lost"].id == batch_lost.id
+            old_one, old_lost = one.id, batch_lost.id
+            author(one, "close-one", 104)
+            author(batch_lost, "close-two", 105)
+            closing = origin.prepare([one, batch_lost], state=work / "atomic-close", operation_id="public-atomic-close")
+            lose_close()
+            call("atomic-failed-close", closing.resume, dml.OutcomeUnknownError)
+            assert not closing.remote_acknowledged
+            assert source.refs.remotes["origin"].heads["batch-one"].id == old_one
+            assert source.refs.remotes["origin"].heads["batch-lost"].id == old_lost
+            call("atomic-close-explicit-recover", closing.resume)
+            assert closing.remote_acknowledged
             selected_id = updated.id
         # Metadata-only recovery remains valid after local/source retirement.
         shutil.rmtree(source_path)

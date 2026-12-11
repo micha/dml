@@ -103,7 +103,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -268,6 +268,12 @@ if get_option('quint_tests')
   endforeach
 
   test(
+    'quint-atomic-batch-core', python,
+    args: ['-B', files('tests/run_atomic_batch_core.py'), quint.full_path(), private_python_core, lmdb_inventory,
+           files('spec/atomic_batch_core_rules.qnt')] + quint_args,
+    timeout: replay_timeout,
+  )
+  test(
     'quint-file-transfer', python,
     args: ['-B', trace_interpreter, quint.full_path(), private_python_core, lmdb_inventory,
            files('spec/file_transfer_histories.qnt', 'spec/file_transfer_rules.qnt'),
@@ -336,6 +342,15 @@ if get_option('quint_tests')
     'cas-receipt-expiry-workflow', python,
     args: ['-B', files('tests/run_cas_receipt_expiry.py'), quint.full_path(),
            files('spec/cas_receipt_expiry_workflow_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
+    'atomic-sync-workflow', python,
+    args: ['-B', files('tests/run_atomic_sync.py'), quint.full_path(),
+           files('spec/atomic_sync_workflow_rules.qnt'), '--testnative-exe', adapter_testnative,
+           '--testcas-exe', adapter_testcas, '--ssh-exe', cli_ssh] + quint_args,
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,

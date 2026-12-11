@@ -83,6 +83,9 @@ OPERATIONS = {
     "object_view_binding": Operation(("view", "int"), "entry"),
     "object_view_info": Operation(("view",), "info"),
     "datum_decode": Operation(("packed",), "datum"),
+    "repo_apply_batch_file_receipt": Operation(("repo", "path", "path", "batch", "name", "int", "int"), observes_failure=True),
+    "repo_lookup_batch_push_receipt": Operation(("repo", "name", "batch", "digest"), observes_failure=True),
+    "repo_import_file_tracking_batch_remote_expected": Operation(("repo", "path", "path", "name", "batch", "name", "text"), observes_failure=True),
     "repo_apply_tracking": Operation(("repo", "name", "name", "id", "name", "optional_id")),
     "repo_import_file": Operation(("repo", "path", "path"), "id", observes_failure=True),
     "repo_import_file_staged": Operation(("repo", "path", "path", "name"), "id", observes_failure=True),
@@ -186,6 +189,16 @@ class CoreHistory:
         return self.directory / alias
 
     def resolve(self, kind, arg):
+        if kind == "batch":
+            if arg == "none":
+                return []
+            rows = []
+            for encoded in arg.split(';'):
+                ref_kind, name, op, expected, target = encoded.split('|')
+                rows.append(dict(kind=ref_kind, name=name, op=op,
+                    expected=None if expected == 'none' else self.resolve('id', expected).hex(),
+                    target=None if target == 'none' else self.resolve('id', target).hex()))
+            return rows
         if kind == "optional_id":
             return None if arg == "none" else self.resolve("id", arg)
         if kind == "optional_name":

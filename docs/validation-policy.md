@@ -43,7 +43,9 @@ closure validation, foreign/pagination rejection,
 ETag/quiescence guards and partial/ambiguous sweep reinspection), local external-staging inspection and
 guarded cleanup (including paused filesystem/SSH push recovery, local fetch native
 rematerialization, closed SSH fetch rejection, no-follow containment and partial
-deletion), and metadata-capacity/concurrent-CAS/recovery workflows,
+deletion), and metadata-capacity/concurrent-CAS/recovery workflows, atomic mixed multi-ref
+push/delete and all-ref tracking fetch (DMLL v2, DMLP v6, complete-batch rollback,
+exact-intent recovery, original-ETag publication and definition/ALL-tracking CAS),
 and separate incremental manifest/SSH/S3 workflow checks (including all-published
 preflight, control-cache/dedup and selected-source integrity),
 recorded scale handoff and local publication retry

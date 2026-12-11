@@ -9,8 +9,9 @@
  * scratch writes must succeed so late receiver faults reach publication. */
 static size_t fail_at, allocation_count;
 static bool fail_put, fail_commit, fail_receipt_put, fail_receipt_delete, fail_tag_put;
-static size_t object_puts, head_puts, receipt_puts, tag_puts;
+static size_t object_puts, head_puts, receipt_puts, tag_puts, fail_ref_at, batch_ref_puts;
 static const char *fault_repo;
+static const dml_object_id *remove_object_at_commit;
 static const dml_bytes stage_ref = {(const uint8_t *)"incoming", 8};
 static const dml_bytes remote = {(const uint8_t *)"origin", 6};
 static const dml_bytes review_ref = {(const uint8_t *)"review", 6};
@@ -30,7 +31,10 @@ int dml_fault_put(MDB_txn *txn, MDB_dbi db, MDB_val *key, MDB_val *value, unsign
     bool receipt = prefix(key, "meta/push-receipts/");
     bool tag = prefix(key, "refs/tags/") || prefix(key, "refs/remotes/origin/tags/");
     object_puts += prefix(key, "objects/"); head_puts += prefix(key, "refs/heads/"); receipt_puts += receipt; tag_puts += tag;
-    if (fail_put || (receipt && fail_receipt_put) || (tag && fail_tag_put)) return MDB_MAP_FULL;
+    bool ref = prefix(key, "refs/heads/") || prefix(key, "refs/tags/") || prefix(key, "refs/remotes/");
+    if (ref) ++batch_ref_puts;
+    if (fail_put || (receipt && fail_receipt_put) || (tag && fail_tag_put) ||
+        (ref && fail_ref_at != 0 && batch_ref_puts == fail_ref_at)) return MDB_MAP_FULL;
   }
   return mdb_put(txn, db, key, value, flags);
 }
@@ -44,6 +48,15 @@ int dml_fault_cursor_del(MDB_cursor *cursor, unsigned flags) {
 }
 int dml_fault_commit(MDB_txn *txn) {
   if (fail_commit && receiving(txn)) { mdb_txn_abort(txn); return MDB_MAP_FULL; }
+  if (remove_object_at_commit != NULL && receiving(txn)) {
+    /* Test-only raw corruption fixture: all ref kinds now dangle. */
+    char key[49] = "objects/commits/"; MDB_dbi db;
+    if (dml_object_id_format(remove_object_at_commit, key + 16, NULL) != DML_OK ||
+        mdb_dbi_open(txn, NULL, 0, &db) != MDB_SUCCESS) abort();
+    MDB_val value = {48, key};
+    if (mdb_del(txn, db, &value, NULL) != MDB_SUCCESS) abort();
+    remove_object_at_commit = NULL;
+  }
   return mdb_txn_commit(txn);
 }
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -342,6 +355,137 @@ static void definition_faults(dml_repo *repo, const char *wire, const char *scra
   OK(dml_txn_remote_delete_expected(txn, remote, backend, target, NULL)); OK(dml_txn_commit(&txn, NULL));
 }
 
+static void batch_faults(dml_repo *repo, const char *wire, const char *scratch,
+    const dml_object_id *root, const dml_object_id *tree) {
+  const dml_bytes a = {(const uint8_t *)"batch-a", 7}, b = {(const uint8_t *)"batch-b", 7};
+  const dml_bytes operation = {(const uint8_t *)"batch", 5};
+  const dml_bytes backend = {(const uint8_t *)"filesystem", 10}, target = {(const uint8_t *)"A", 1};
+  dml_ref_update updates[] = {
+    {DML_REF_HEAD, a, DML_REF_PUT, NULL, root},
+    {DML_REF_HEAD, b, DML_REF_PUT, NULL, root},
+    {DML_REF_TAG, a, DML_REF_PUT, NULL, root}};
+  CHECK(dml_repo_apply_batch_file_receipt(repo, wire, scratch, updates, 0, operation, 0, 0, NULL) == DML_INVALID_ARGUMENT);
+  CHECK(dml_repo_apply_batch_file_receipt(repo, wire, scratch, updates, 257, operation, 0, 0, NULL) == DML_INVALID_ARGUMENT);
+  char *multi = example_scratch(scratch); CHECK(multi != NULL);
+  FILE *source = fopen(wire, "rb"), *output = fopen(multi, "wb"); CHECK(source != NULL && output != NULL);
+  uint8_t old[32], header[24] = {'D', 'M', 'L', 'L', 2};
+  CHECK(fread(old, 1, 32, source) == 32); header[8] = 1; memcpy(header + 16, old + 24, 8);
+  CHECK(fwrite(header, 1, 24, output) == 24 && fwrite(root->bytes, 1, 16, output) == 16);
+  uint8_t buffer[4096]; size_t n;
+  while ((n = fread(buffer, 1, sizeof(buffer), source)) != 0) CHECK(fwrite(buffer, 1, n, output) == n);
+  CHECK(!ferror(source) && fclose(source) == 0 && fclose(output) == 0);
+  for (size_t i = 0; i < 3; ++i) {
+    object_puts = head_puts = receipt_puts = tag_puts = batch_ref_puts = 0;
+    fail_ref_at = i == 0 ? 2 : 0; fail_receipt_put = i == 1; fail_commit = i == 2;
+    dml_error error = {0};
+    dml_status status = dml_repo_apply_batch_file_receipt(repo, multi, scratch, updates, 3, operation, 10, 0, &error);
+    if (status != DML_MAP_FULL) fprintf(stderr, "batch fault %zu: %s (%s)\n", i, dml_status_name(status), error.detail);
+    CHECK(status == DML_MAP_FULL);
+    fail_ref_at = 0; fail_receipt_put = fail_commit = false;
+    CHECK(object_puts > 1 && head_puts == 2 && receipt_puts == (i == 0 ? 0 : 1));
+    ref_present(repo, a, root, DML_NOT_FOUND); ref_present(repo, b, root, DML_NOT_FOUND);
+    object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND); object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+    dml_txn *tx = NULL; dml_buffer r = {0}; dml_object_id id;
+    OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+    CHECK(dml_txn_tag_get(tx, a, &id, NULL) == DML_NOT_FOUND);
+    CHECK(dml_txn_push_receipt_get(tx, operation, &r, NULL) == DML_NOT_FOUND); dml_txn_abort(&tx);
+  }
+  for (size_t attempt = 1; attempt < 256; ++attempt) {
+    allocation_count = 0; fail_at = attempt;
+    dml_status s = dml_repo_apply_batch_file_receipt(repo, multi, scratch, updates, 3, operation, 10, 0, NULL);
+    fail_at = 0;
+    if (s == DML_OK) { CHECK(attempt > 1 && allocation_count == attempt - 1); break; }
+    CHECK(attempt != 255 && s == DML_OUT_OF_MEMORY); ref_present(repo, a, root, DML_NOT_FOUND);
+    object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+  }
+  fail_put = fail_commit = true;
+  OK(dml_repo_apply_batch_file_receipt(repo, multi, scratch, updates, 3, operation, 99, 0, NULL));
+  fail_put = fail_commit = false;
+  dml_txn *tx = NULL; dml_buffer receipt = {0};
+  OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+  OK(dml_txn_push_receipt_get(tx, operation, &receipt, NULL));
+  CHECK(receipt.len == 80 && receipt.data[4] == 6 && receipt.data[6] == 10 && receipt.data[14] == 3);
+  dml_txn_abort(&tx);
+  dml_ref_update reversed[] = {updates[2], updates[1], updates[0]};
+  OK(dml_repo_lookup_batch_push_receipt(repo, operation, reversed, 3, (dml_bytes){receipt.data + 48, 32}, NULL));
+  /* Both tracking kinds roll back together on the second ref write. */
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  OK(dml_txn_remote_create(tx, remote, backend, target, NULL)); OK(dml_txn_commit(&tx, NULL));
+  dml_ref_update tracking[] = {updates[0], updates[2]};
+  fail_ref_at = 2; batch_ref_puts = 0;
+  CHECK(dml_repo_import_file_tracking_batch_remote_expected(repo, multi, scratch, remote,
+    tracking, 2, backend, target, NULL) == DML_MAP_FULL); fail_ref_at = 0;
+  dml_object_id id;
+  OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+  CHECK(dml_txn_tracking_ref_get(tx, remote, a, &id, NULL) == DML_NOT_FOUND);
+  CHECK(dml_txn_tracking_tag_get(tx, remote, a, &id, NULL) == DML_NOT_FOUND); dml_txn_abort(&tx);
+  OK(dml_repo_import_file_tracking_batch_remote_expected(repo, multi, scratch, remote, tracking, 2, backend, target, NULL));
+  dml_ref_update bound[DML_REF_BATCH_MAX]; char names[DML_REF_BATCH_MAX][16];
+  for (size_t i = 0; i < DML_REF_BATCH_MAX; ++i) {
+    int width = snprintf(names[i], sizeof(names[i]), "bound-%03zu", i); CHECK(width > 0 && width < 16);
+    bound[i] = (dml_ref_update){DML_REF_HEAD, {(const uint8_t *)names[i], (size_t)width}, DML_REF_PUT, NULL, root};
+  }
+  const dml_bytes bounds = {(const uint8_t *)"bounds", 6}, bounds_delete = {(const uint8_t *)"bounds-delete", 13};
+  remove_object_at_commit = root;
+  OK(dml_repo_apply_batch_file_receipt(repo, multi, scratch, bound, DML_REF_BATCH_MAX, bounds, 10, 0, NULL));
+  object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+  output = fopen(multi, "wb"); CHECK(output != NULL); memset(header + 8, 0, 16);
+  CHECK(fwrite(header, 1, 24, output) == 24 && fclose(output) == 0);
+  for (size_t i = 0; i < 3; ++i) { updates[i].op = DML_REF_DELETE; updates[i].expected = root; updates[i].target = NULL; }
+  dml_bytes deletion = {(const uint8_t *)"batch-delete", 12};
+  for (size_t i = 0; i < DML_REF_BATCH_MAX; ++i) { bound[i].op = DML_REF_DELETE; bound[i].expected = root; bound[i].target = NULL; }
+  OK(dml_repo_apply_batch_file_receipt(repo, multi, scratch, bound, DML_REF_BATCH_MAX, bounds_delete, 20, 0, NULL));
+  OK(dml_repo_apply_batch_file_receipt(repo, multi, scratch, updates, 3, deletion, 20, 0, NULL));
+  ref_present(repo, a, root, DML_NOT_FOUND); ref_present(repo, b, root, DML_NOT_FOUND);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  OK(dml_txn_tracking_ref_delete_expected(tx, remote, a, root, NULL));
+  OK(dml_txn_tracking_tag_delete_expected(tx, remote, a, root, NULL));
+  OK(dml_txn_remote_delete_expected(tx, remote, backend, target, NULL));
+  size_t removed; OK(dml_txn_collect_garbage(tx, &removed, NULL)); CHECK(removed > 1);
+  OK(dml_txn_push_receipt_prune_older_than(tx, 20, &removed, NULL)); CHECK(removed == 4);
+  OK(dml_txn_commit(&tx, NULL)); dml_buffer_free(&receipt);
+  CHECK(remove(multi) == 0); free(multi);
+}
+
+static void root_limit(dml_repo *source, dml_repo *dest, const char *scratch, const dml_object_id *tree) {
+  dml_object_id roots[DML_REF_BATCH_MAX]; dml_ref_update updates[DML_REF_BATCH_MAX];
+  char names[DML_REF_BATCH_MAX][16]; dml_txn *tx = NULL;
+  OK(dml_txn_begin(source, DML_TXN_WRITE, &tx, NULL));
+  for (size_t i = 0; i < DML_REF_BATCH_MAX; ++i) {
+    roots[i] = put(tx, (dml_object_input){.type = DML_REC_COMMIT,
+      .value.commit = {*tree, {i == 0 ? NULL : &roots[i - 1], i == 0 ? 0 : 1}}});
+    int width = snprintf(names[i], sizeof(names[i]), "root-%03zu", i); CHECK(width > 0 && width < 16);
+    updates[i] = (dml_ref_update){DML_REF_HEAD, {(const uint8_t *)names[i], (size_t)width}, DML_REF_PUT, NULL, &roots[i]};
+  }
+  OK(dml_txn_commit(&tx, NULL));
+  char *wire = example_scratch(scratch), *frame = wire == NULL ? NULL : example_scratch(wire);
+  CHECK(wire != NULL && frame != NULL);
+  uint8_t header[24] = {'D', 'M', 'L', 'L', 2}; header[9] = 1; header[16] = header[17] = 1;
+  FILE *out = fopen(wire, "wbx"); CHECK(out != NULL && fwrite(header, 1, 24, out) == 24);
+  CHECK(fwrite(roots, sizeof(roots[0]), DML_REF_BATCH_MAX, out) == DML_REF_BATCH_MAX);
+  OK(dml_txn_begin(source, DML_TXN_READ, &tx, NULL));
+  for (size_t i = 0; i <= DML_REF_BATCH_MAX; ++i) {
+    OK(dml_txn_export_record_file(tx, i == 0 ? DML_REC_TREE : DML_REC_COMMIT, i == 0 ? tree : &roots[i - 1], frame, NULL));
+    FILE *in = fopen(frame, "rb"); CHECK(in != NULL); uint8_t bytes[256]; size_t n;
+    while ((n = fread(bytes, 1, sizeof(bytes), in)) != 0) CHECK(fwrite(bytes, 1, n, out) == n);
+    CHECK(!ferror(in) && fclose(in) == 0 && remove(frame) == 0);
+  }
+  dml_txn_abort(&tx); CHECK(fclose(out) == 0);
+  const dml_bytes operation = {(const uint8_t *)"root-limit", 10}, deletion = {(const uint8_t *)"root-limit-delete", 17};
+  OK(dml_repo_apply_batch_file_receipt(dest, wire, scratch, updates, DML_REF_BATCH_MAX, operation, 0, 0, NULL));
+  ref_present(dest, updates[255].name, &roots[255], DML_OK);
+  memset(header + 8, 0, 16); out = fopen(wire, "wb");
+  CHECK(out != NULL && fwrite(header, 1, 24, out) == 24 && fclose(out) == 0);
+  for (size_t i = 0; i < DML_REF_BATCH_MAX; ++i) {
+    updates[i].op = DML_REF_DELETE; updates[i].expected = &roots[i]; updates[i].target = NULL;
+  }
+  OK(dml_repo_apply_batch_file_receipt(dest, wire, scratch, updates, DML_REF_BATCH_MAX, deletion, 0, 0, NULL));
+  OK(dml_txn_begin(dest, DML_TXN_WRITE, &tx, NULL)); size_t removed;
+  OK(dml_txn_collect_garbage(tx, &removed, NULL)); CHECK(removed == 257);
+  OK(dml_txn_push_receipt_prune_older_than(tx, 0, &removed, NULL)); CHECK(removed == 2);
+  OK(dml_txn_commit(&tx, NULL)); CHECK(remove(wire) == 0); free(frame); free(wire);
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 4);
   dml_repo *source = NULL, *dest = NULL; const dml_repo_options options = {.create = true};
@@ -351,7 +495,9 @@ int main(int argc, char **argv) {
   CHECK(wire != NULL && scratch != NULL); OK(example_export_stream(source, &root, wire, NULL));
   fault_repo = argv[2]; stage_faults(dest, wire, scratch, &root, &tree); apply_faults(dest, wire, scratch, &root);
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_open(argv[3], &options, &dest, NULL));
-  fault_repo = argv[3]; tag_faults(dest, wire, scratch, &root, &tree);
+  fault_repo = argv[3]; batch_faults(dest, wire, scratch, &root, &tree);
+  root_limit(source, dest, scratch, &tree);
+  tag_faults(dest, wire, scratch, &root, &tree);
   definition_faults(dest, wire, scratch, &root, &tree);
   receipt_faults(dest, wire, scratch, &root, &tree); fault_repo = NULL;
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_close(&source, NULL));

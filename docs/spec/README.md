@@ -17,7 +17,7 @@ or current validation gates.
 | Datum kinds, canonical records, content identity, buffers, errors | [Records and datums](records.md) |
 | Nodes, DAGs, trees, commits, names, borrowed views | [Snapshot and history objects](objects.md) |
 | Initialization, storage keys, transactions, heads/local tags/index/tracking refs, named remotes, receipt administration, retention, integrity, GC, statistics, compact copies | [Local repository and transactions](repository.md) |
-| Native record export, DMLL streams, atomic import, guarded receipts, local apply | [Commit transfer](transfer.md) |
+| Native record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Incremental inventory, manifests, staging/resume, local external-staging inspection/cleanup, guarded remote head deletion, explicit CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validation/GC and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
@@ -38,7 +38,8 @@ create-only local tags, local staging index refs and separate head/tag tracking 
 explicit GC and validated compact copies are separate operations; compaction
 never replaces a live source repository. Native transfer exports individual validated record frames;
 callers assemble dependency-first DMLL streams. Complete native imports are
-atomic, unpinned or staged, guarded to a head, create-only tag or typed tracking ref; incremental push
+atomic, unpinned or staged, guarded to a head, create-only tag or typed tracking ref, or a mixed atomic head/tag put/delete
+batch with one receipt and definition-guarded atomic tracking receive; incremental push
 receipts retain historical acknowledgment without retaining objects, with explicit
 exact-value inspection, age pruning, opt-in TTL and lease-checked head force push.
 
@@ -83,8 +84,8 @@ The embedded-client S3 replay bridge remains test-only and is not installed.
 The Gen1 `ssh_transfer`, `s3_transfer`, `_push_receipt`, Gen2 `full_sync`,
 `_sync_s3` and public `incremental_sync` module entry points are removed.
 DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
-imports, bounded record exports and timestamped DMLP v5 head/tag receipts
-remain. Every other development receipt format rejects; these are not
+imports (single-root v1 and multi-root v2), bounded record exports, timestamped
+DMLP v5 head/tag and v6 batch receipts remain. Every other development receipt format rejects; these are not
 compatibility interfaces. Existing head-profile/DMLM2 artifacts remain head-only;
 explicit tag-profile/DMLM3 artifacts require kind identity. CAS metadata requires
 the new `dml-cas-typed-refs-v1` version-2 layout, without migration. Mixed artifacts

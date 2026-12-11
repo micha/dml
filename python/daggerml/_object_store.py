@@ -23,7 +23,7 @@ GC_KEY = re.compile(r"(pieces|manifests)/([0-9a-f]{64})")
 
 
 class ObjectStoreEndpoint:
-    features = ("force_push", "receipt_expiry")
+    features = ("force_push", "receipt_expiry", "atomic_batch")
 
     def __init__(self, store, target, map_size, cache=None, manifest_cache=None):
         self.store = store
@@ -93,8 +93,13 @@ class ObjectStoreEndpoint:
 
     @staticmethod
     def _roots(state):
-        from itertools import chain
-        return chain(state["heads"].values(), state["tags"].values(), state["receipts"].values())
+        yield from state["heads"].values()
+        yield from state["tags"].values()
+        for receipt in state["receipts"].values():
+            if receipt.get("profile") == "dml-atomic-sync-v1":
+                yield from receipt["pointers"]
+            else:
+                yield receipt
 
     def _manifest(self, pointer, files):
         from ._incremental_sync import _manifest_from_remote
@@ -104,6 +109,7 @@ class ObjectStoreEndpoint:
             with path.open("rb") as source:
                 files.put("manifests", digest, path.stat().st_size, source)
         manifest = _manifest_from_remote(self, digest, files)
+        require(isinstance(manifest, Manifest), "S3 published pointer requires a single-root manifest")
         manifest.check_intent(pointer)
         if self.manifest_cache is not None and not self.manifest_cache.has("manifests", digest, manifest.size):
             with manifest.path.open("rb") as source:
@@ -414,6 +420,9 @@ class ObjectStoreEndpoint:
 
     @staticmethod
     def _receipt(state, intent):
+        if intent.get("profile") == "dml-atomic-sync-v1":
+            from ._atomic_sync import cas_receipt
+            return cas_receipt(state, intent)
         actual = state["receipts"].get(intent["operation_id"])
         if actual is None:
             return None
@@ -523,6 +532,21 @@ class ObjectStoreEndpoint:
         require(pointer["root"] == expected, "ref differs from expected", "invalid_state")
         raise SyncError("conflict", "ref metadata deletion")
 
+    def select_batch(self, updates):
+        from ._atomic_sync import cas_select
+        return cas_select(self, updates)
+
+    def preflight_batch(self, intent):
+        return self.preflight(intent)
+
+    def lookup_batch(self, intent):
+        from ._atomic_sync import cas_lookup
+        return cas_lookup(self, intent)
+
+    def publish_batch(self, intent):
+        from ._atomic_sync import cas_publish
+        return cas_publish(self, intent)
+
     def select(self, ref, root):
         return self._select(ref, root, "heads")
 
@@ -543,6 +567,9 @@ class ObjectStoreEndpoint:
 
     @staticmethod
     def _guard(state, intent):
+        if intent.get("profile") == "dml-atomic-sync-v1":
+            from ._atomic_sync import cas_guard
+            return cas_guard(state, intent)
         namespace = "tags" if intent.get("ref_kind") == "tag" else "heads"
         old = state[namespace].get(intent["ref"])
         require((old["root"] if old else None) == intent["expected"], "S3 typed ref guard", "invalid_state")

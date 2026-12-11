@@ -7,6 +7,7 @@ The native importer remains the authority for complete stream validation.
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import struct
 from tempfile import TemporaryDirectory
 
 from . import core
@@ -40,7 +41,7 @@ def _dependencies(kind, packed):
             yield core.REC_COMMIT, core.object_view_parent(view, index)
 
 
-def export_stream(repo, root, path, ref=None, *, ref_kind="head"):
+def export_stream(repo, root, path, ref=None, *, ref_kind="head", roots=None, selections=()):
     """Create a fresh trusted local stream; return the root selected in one snapshot."""
     require(ref_kind in ("head", "tag"), "source ref kind", "invalid_argument")
     path = Path(path)
@@ -52,6 +53,17 @@ def export_stream(repo, root, path, ref=None, *, ref_kind="head"):
             getter = core.txn_tag_get if ref_kind == "tag" else core.txn_ref_get
             root = getter(txn, ref)
             selected_ref = True
+        for kind, name, expected in selections:
+            getter = core.txn_tag_get if kind == "tag" else core.txn_ref_get
+            require(getter(txn, name.encode("ascii")) == expected, "batch source changed", "invalid_state")
+        if selections:
+            selected_ref = True
+        batch = roots is not None
+        selected_roots = sorted(set(roots)) if batch else [root]
+        def header(count):
+            if batch:
+                return struct.pack("<4sIIIQ", b"DMLL", 2, len(selected_roots), 0, count) + b"".join(selected_roots)
+            return HEADER.pack(b"DMLL", 1, root, count)
         with TemporaryDirectory(prefix=".dml-records-", dir=path.parent) as tmp:
             frame = Path(tmp) / "frame"
             with closing(sqlite3.connect(Path(tmp) / "index.sqlite")) as index, path.open("xb") as output:
@@ -60,9 +72,10 @@ def export_stream(repo, root, path, ref=None, *, ref_kind="head"):
                 index.execute("PRAGMA temp_store=FILE")
                 index.execute("CREATE TABLE seen (kind INTEGER, id BLOB, state INTEGER, PRIMARY KEY(kind,id)) WITHOUT ROWID")
                 index.execute("CREATE TABLE pending (seq INTEGER PRIMARY KEY, kind INTEGER, id BLOB, finish INTEGER)")
-                index.execute("INSERT INTO pending VALUES (0,?,?,0)", (core.REC_COMMIT, root))
-                output.write(HEADER.pack(b"DMLL", 1, root, 0))
-                count, total, sequence = 0, HEADER.size, 0
+                for position, selected in enumerate(reversed(selected_roots)):
+                    index.execute("INSERT INTO pending VALUES (?,?,?,0)", (position, core.REC_COMMIT, selected))
+                output.write(header(0))
+                count, total, sequence = 0, len(header(0)), len(selected_roots)
                 while row := index.execute("SELECT seq,kind,id,finish FROM pending ORDER BY seq DESC LIMIT 1").fetchone():
                     seq, kind, identifier, finish = row
                     index.execute("DELETE FROM pending WHERE seq=?", (seq,))
@@ -103,8 +116,8 @@ def export_stream(repo, root, path, ref=None, *, ref_kind="head"):
                     # Bound SQLite dirty state independently of the closure size.
                     index.commit()
                 output.seek(0)
-                output.write(HEADER.pack(b"DMLL", 1, root, count))
-        return root
+                output.write(header(count))
+        return selected_roots if batch else root
     except BaseException as error:
         if owned:
             path.unlink(missing_ok=True)

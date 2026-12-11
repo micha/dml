@@ -21,6 +21,9 @@ COMMAND = PROFILE
 
 def validate_intent(intent):
     require(isinstance(intent, dict), "intent", "invalid_argument")
+    if intent.get("profile") == "dml-atomic-sync-v1":
+        from ._atomic_sync import validate_intent as validate_batch
+        return validate_batch(intent)
     base = {"profile", "action", "target", "ref", "expected", "root", "stream_sha256", "manifest_sha256"}
     action = intent.get("action")
     extra = {"operation_id"} if action == "push" else {"local_repository", "remote_label"}
@@ -148,7 +151,7 @@ def receiver_identity(path):
 
 
 class LocalEndpoint:
-    features = ("force_push", "receipt_expiry")
+    features = ("force_push", "receipt_expiry", "atomic_batch")
 
     def __init__(self, path, map_size=MAP_SIZE, *, repo_handle=None, receipt_ttl_seconds=0):
         self.path = Path(path).resolve(strict=True)
@@ -206,8 +209,24 @@ class LocalEndpoint:
         validate_intent(intent)
 
     def inventory(self, digest):
-        manifest = Manifest(self.files.path("manifests", digest), digest)
-        materialize(self.path, self.files, manifest, self.map_size)
+        from ._atomic_sync import manifest as read_manifest
+        manifest = read_manifest(self.files.path("manifests", digest), digest)
+        materialize(self.path, self.files, manifest, self.map_size, repo_handle=self.repo_handle)
+
+    def select_batch(self, updates):
+        from ._atomic_sync import local_select
+        return local_select(self, updates)
+
+    def preflight_batch(self, intent):
+        validate_intent(intent)
+
+    def lookup_batch(self, intent):
+        from ._atomic_sync import local_lookup
+        return local_lookup(self, intent)
+
+    def publish_batch(self, intent):
+        from ._atomic_sync import local_publish
+        return local_publish(self, intent)
 
     def recover_fetch(self, intent):
         """Recover absent LOCAL source staging from the exact saved native root.
@@ -367,12 +386,12 @@ class LocalEndpoint:
 
 def save_state(state, intent):
     validate_intent(intent)
-    save_json(Path(state) / "intent.json", intent)
+    save_json(Path(state) / "intent.json", intent, 256 << 10)
     save_json(Path(state) / "seal.json", {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest()})
 
 
 def load_state(state):
-    intent = validate_intent(read_json(Path(state) / "intent.json"))
+    intent = validate_intent(read_json(Path(state) / "intent.json", 256 << 10))
     seal = read_json(Path(state) / "seal.json")
     require(seal == {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest()}, "changed saved intent", "invalid_state")
     return intent
@@ -421,7 +440,8 @@ def _manifest_from_remote(remote, digest, files):
             require(actual == digest, "manifest digest")
             with path.open("rb") as source:
                 files.put("manifests", digest, size, source)
-    return Manifest(files.path("manifests", digest), digest)
+    from ._atomic_sync import manifest as read_manifest
+    return read_manifest(files.path("manifests", digest), digest)
 
 
 def batches(rows, maximum=256):
@@ -483,8 +503,11 @@ def _copy_fetch(remote, files, manifest, budget=None):
 
 
 def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None):
-    native_capability()
     intent = load_state(state)
+    if intent["profile"] == "dml-atomic-sync-v1":
+        from ._atomic_sync import resume as resume_batch
+        return resume_batch(state, args, lookup=lookup, local_handle=local_handle, expected_remote=expected_remote)
+    native_capability()
     files = Files(Path(state) / "data")
     with endpoint(intent["target"], args, files) as remote:
         caps = check_capabilities(remote.capabilities(), intent.get("ref_kind", "head"))

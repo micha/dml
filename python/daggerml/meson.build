@@ -1,5 +1,5 @@
 package_sources = []
-foreach name : ['__init__', '_merge', '_porcelain', '_porcelain_remotes', '_porcelain_sync', '_porcelain_errors', '_porcelain_datums', '_porcelain_nodes', '_porcelain_builder', '_porcelain_profiles', '_porcelain_tracking',
+foreach name : ['__init__', '_atomic_sync', '_porcelain_batch', '_merge', '_porcelain', '_porcelain_remotes', '_porcelain_sync', '_porcelain_errors', '_porcelain_datums', '_porcelain_nodes', '_porcelain_builder', '_porcelain_profiles', '_porcelain_tracking',
                 'builtin', 'calls', 'remotes', 'cli', '__main__',
                 '_sync_files', '_sync_ssh', '_record_stream', '_incremental_sync',
                 '_incremental_files', '_incremental_ssh', '_object_store', '_push_receipts', '_staging_admin', 'remote_adapter']

@@ -47,6 +47,17 @@ dml_status dml_txn_match_push_receipt(dml_txn *txn, dml_bytes id, const dml_push
 dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
                                        dml_error *error);
 
+/* Fixed DMLP v6 receipt; names/descriptors are validated and hashed by receiver. */
+typedef struct {
+  uint64_t created_at;
+  uint16_t count;
+  uint8_t descriptors_hash[DML_SHA256_SIZE], stream_hash[DML_SHA256_SIZE];
+} dml_batch_push_intent;
+dml_status dml_txn_match_batch_push_receipt(dml_txn *txn, dml_bytes id,
+    const dml_batch_push_intent *intent, bool *matches, dml_error *error);
+dml_status dml_txn_create_batch_push_receipt(dml_txn *txn, dml_bytes id,
+    const dml_batch_push_intent *intent, dml_error *error);
+
 /* Visit the current transaction view in the required mode. Valid push receipts
  * and remote definitions are metadata and are not visited. Type is zero for an
  * unrecognized key or malformed metadata; otherwise suffix follows the object/ref prefix. Bytes

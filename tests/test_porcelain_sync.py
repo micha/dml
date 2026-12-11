@@ -456,8 +456,7 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         self.assertIsNone(result["tags"]["one"].tag_name)
         self.assertEqual(set(self.repo.remotes.fetch()), {"origin"})
 
-    def test_bulk_late_selection_failure_preserves_earlier_progress_and_names_failed_ref(self):
-        from daggerml import _porcelain_sync as porcelain
+    def test_bulk_late_selection_failure_leaves_all_tracking_unchanged(self):
         self.author()
         self.origin.push(self.head)
         self.repo.refs.tags["later"] = self.head
@@ -466,20 +465,16 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
             repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
             origin = repo.remotes["origin"]
             local_before = repo.refs.heads["main"].id
-            fetch = porcelain.fetch
-            def remove_later_after_head(selector, *args, **kwargs):
-                result = fetch(selector, *args, **kwargs)
-                if selector.kind == "head":
-                    with dml.open(self.remote) as remote:
-                        del remote.refs.tags["later"]
-                return result
-            with patch.object(porcelain, "fetch", remove_later_after_head), self.assertRaises(dml.NotFoundError) as caught:
+            select = wire.LocalEndpoint.select_batch
+            def remove_later_after_inventory(endpoint, updates):
+                with dml.open(self.remote) as remote:
+                    del remote.refs.tags["later"]
+                return select(endpoint, updates)
+            with patch.object(wire.LocalEndpoint, "select_batch", remove_later_after_inventory), self.assertRaises(dml.NotFoundError) as caught:
                 repo.remotes.fetch()
             self.assertEqual(caught.exception.remote_name, "origin")
-            self.assertEqual(caught.exception.remote_ref.kind, "tag")
-            self.assertEqual(caught.exception.remote_ref.name, "later")
-            self.assertEqual(caught.exception.remote_ref.remote.name, "origin")
-            self.assertEqual(repo.refs.remotes["origin"].heads["main"].id, self.head.id)
+            self.assertFalse(hasattr(caught.exception, "remote_ref"))
+            self.assertNotIn("main", repo.refs.remotes["origin"].heads)
             self.assertNotIn("later", repo.refs.remotes["origin"].tags)
             self.assertEqual(repo.refs.heads["main"].id, local_before)
             self.assertEqual(list(repo.refs.tags), [])

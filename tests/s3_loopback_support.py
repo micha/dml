@@ -499,7 +499,14 @@ def adapter_main():
     require(any(str(file) == "dml_remote_s3.py" and installed.locate_file(file).resolve() == module
                 for file in installed.files or []), "adapter is not an installed wheel module")
     audit("adapter", executable=os.sys.executable, module=str(module))
-    return dml_remote_s3.main()
+    status = dml_remote_s3.main()
+    # External process-lifecycle fault AFTER the real installed adapter finishes
+    # its acknowledged close. No endpoint/library publication is simulated.
+    marker = os.environ.get("DML_S3_LOOPBACK_CLOSE_MARKER")
+    if status == 0 and marker is not None and Path(marker).exists():
+        Path(marker).unlink()
+        return 7
+    return status
 
 
 if __name__ == "__main__":

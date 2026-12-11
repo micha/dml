@@ -44,8 +44,9 @@ Replies are exactly `{"ok":VALUE}` or `{"error":STATUS}`. Duplicate members,
 noncanonical encodings, unknown statuses/fields, stdout noise, overlong headers,
 truncation and unexpected process exits reject. All request headers and replies
 are at most 4096 bytes (excluding newline), with only these exceptions:
-`has_batch`/`head_batch` requests and replies, `prune_receipt` requests and
-`inspect_receipt` replies are at most 64 KiB; `list_page` replies are at most
+`has_batch`/`head_batch` requests and replies are at most 64 KiB;
+`select_batch`/`publish_batch`/`lookup_batch` requests and replies are at most
+256 KiB; `prune_receipt` requests, `inspect_receipt` replies and `list_page` replies are at most
 1 MiB; `list_heads`/`list_refs`/`list_receipts` replies are at most 10 MiB.
 Listing requests retain the 4096-byte bound.
 An overlong wire reply is a transport failure, not a framed rejection.
@@ -71,7 +72,7 @@ A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,
 EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
-write of `publish`, `prune_receipt`, `prune_receipts_older_than`, `delete_head`, `delete_tag`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
+write of `publish`, `publish_batch`, `prune_receipt`, `prune_receipts_older_than`, `delete_head`, `delete_tag`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
 reports `outcome_unknown`, even after a plausible success or rejection reply.
 Recognized framed rejections are authoritative only after clean close. An
 unconfirmed/absent receipt does not establish that publication failed.
@@ -83,7 +84,7 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?, force_push?, receipt_expiry?],
+ features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?, force_push?, receipt_expiry?, atomic_batch?],
  ref_kinds?: [head, tag]}
 ```
 
@@ -116,6 +117,9 @@ implement these requests (field names are normative; braces below omit `op`):
 | `get` | `kind, digest, size` | `{size}`, then bytes |
 | `publish` | `intent` | exact intent root |
 | `lookup` | `intent` | exact historical root, or `not_found`/collision rejection |
+| `select_batch` (`atomic_batch`) | `updates` | `{roots,pointers,manifest_sha256,stream_sha256}` for one native union |
+| `publish_batch` (`atomic_batch`) | `intent` | `{heads:{name:ID},tags:{name:ID}}` for non-delete descriptors |
+| `lookup_batch` (`atomic_batch`) | `intent` | same exact historical batch result, or `not_found`/collision rejection |
 | `list_receipts` (optional) | none | ordered receipt inspection array |
 | `inspect_receipt` (optional) | `operation_id` | receipt inspection record |
 | `prune_receipt` (optional) | `operation_id, token` | `null` after exact guarded commit |
@@ -131,6 +135,15 @@ The complete encoded `list_heads` or `list_refs` reply envelope MUST fit the
 This is separate from CAS-store `metadata.json`'s unchanged 1-MiB bound.
 If it cannot, the adapter MUST reply `{"error":"invalid_bounds"}` and support
 clean close; only after clean close is this rejection authoritative.
+
+`atomic_batch` requires typed refs and authorizes the
+[atomic batch contract](incremental-sync.md#atomic-typed-batches), never emulation
+with sequential single-ref operations. `updates` is a bounded typed descriptor
+array; selection checks every requested kind/name against its exact target in
+one read snapshot. Batch source selection/staging is not publication. Publication
+and one v6 receipt share a native writer; clean close is required before any
+caller tracking ACK. Batch lookup is metadata-only and cannot silently expire
+receipts. Ordinary single-ref wire verbs and profiles are unchanged.
 
 `force_push` advertises guarded heads-only non-fast-forward publication;
 clients MUST reject missing support before source capture or staging.
@@ -271,8 +284,10 @@ Both ref
 maps contain exact `{ref_kind,root,manifest_sha256,stream_sha256}` pointers;
 `ref_kind` MUST match the containing map (`head` or `tag`) and manifest kind.
 A missing metadata object is initialized by successful publication or explicit
-CAS receipt-TTL policy configuration. Each receipt is the complete saved push
-intent plus required `created_at` uint64 UTC epoch seconds.
+CAS receipt-TTL policy configuration. Each receipt is the complete saved single-ref or atomic-batch push
+intent plus required `created_at` uint64 UTC epoch seconds. Batch intents include
+per-kind/root ordinary manifest pointers; every such pointer, not an invented
+single batch root, participates in preflight and full-closure GC retention.
 Previous CAS version-1 layouts, unknown fields/profiles and mixed kinds reject
 before staging without migration, upgrade or metadata mutation. Malformed retained
 receipt fields or foreign-target identity are `integrity_error`; invalid caller
@@ -436,8 +451,10 @@ Publication fails closed at capacity. Explicit
 and [guarded tag deletion](#guarded-tag-deletion) remove only selected metadata, not immutable objects. Separate explicit
 [guarded CAS GC](incremental-sync.md#explicit-cas-garbage-collection) can reclaim
 unreachable immutable keys under operator quiescence. There is no automatic GC,
-remote native/staging collection, atomic multi-ref operation,
-untrusted-writer policy or execution service.
+remote native/staging collection, untrusted-writer policy or execution service.
+Atomic multi-ref publication is owned by the shared
+[batch engine](incremental-sync.md#atomic-typed-batches), using the existing
+conditional metadata IO; the S3 adapter needs no new low-level verb.
 
 ## Black-box validation (informative)
 

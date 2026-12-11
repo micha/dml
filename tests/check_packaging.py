@@ -125,6 +125,8 @@ if sys.argv[3] == 'core':
                  'repo_import_file_tracking_tag', 'repo_import_incremental_file_tag_receipt',
                  'repo_lookup_incremental_file_tag_push_receipt',
                  'repo_import_file_expected_force', 'txn_push_receipt_prune_older_than',
+                 'repo_apply_batch_file_receipt', 'repo_lookup_batch_push_receipt',
+                 'repo_import_file_tracking_batch_remote_expected',
                  'repo_open_readonly', 'txn_stats', 'repo_compact', 'txn_tag_create',
                  'txn_tag_get', 'txn_tag_list', 'txn_tag_delete_expected',
                  'txn_tracking_ref_advance_expected', 'txn_tracking_tag_get', 'txn_tracking_tag_list',
@@ -209,7 +211,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_porcelain_nodes.py",
+    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
@@ -281,6 +283,11 @@ def installed_checks(checks, args, wheels):
                "--testrepo-exe", helper["dml-remote-testrepo"], "--testcas-exe", helper["dml-remote-testcas"],
                "--testnative-exe", helper["dml-remote-testnative"], "--ssh-exe", helper["cli-ssh"],
                "--dml", dml, "--evidence", checks.logs / "receipt-observations.json", *extra])
+    checks.run("installed-atomic-batch-core", [core_python, "-EB", ROOT / "tests/run_atomic_batch_core.py",
+               *quint, "daggerml.core", helper["lmdb_inventory"], ROOT / "spec/atomic_batch_core_rules.qnt", *extra])
+    checks.run("installed-atomic-sync-workflow", [core_python, "-EB", ROOT / "tests/run_atomic_sync.py",
+               *quint, ROOT / "spec/atomic_sync_workflow_rules.qnt", "--testnative-exe", helper["dml-remote-testnative"],
+               "--testcas-exe", helper["dml-remote-testcas"], "--ssh-exe", helper["cli-ssh"], *extra])
     checks.run("installed-force-receipt-expiry-workflow", [core_python, "-EB", ROOT / "tests/run_force_receipt_expiry.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/force_receipt_expiry_workflow_rules.qnt",
                "--testcas-exe", helper["dml-remote-testcas"], "--testnative-exe", helper["dml-remote-testnative"],
