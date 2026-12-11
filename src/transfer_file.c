@@ -42,6 +42,7 @@ typedef struct {
   uint64_t order, offset;
   uint32_t length;
   uint8_t reachable, must_exist;
+  uint16_t ancestor;
   uint8_t is_error_datum : 1;
 } object_meta;
 typedef struct {
@@ -49,7 +50,8 @@ typedef struct {
   FILE *spool;
   uint8_t *buffer;
   uint64_t count, total;
-  dml_object_id root;
+  dml_object_id root, roots[DML_REF_BATCH_MAX];
+  uint32_t version, root_count;
   uint8_t digest[DML_SHA256_SIZE];
 } file_input;
 
@@ -188,12 +190,39 @@ static dml_status parse_file(file_input *in, const char *path, const char *scrat
   FILE *file = fopen(path, "rb");
   if (file == NULL) return io_error(e, "opening transfer input failed");
   uint8_t header[FILE_HEADER];
-  dml_status s = read_bytes(file, header, sizeof(header), e);
-  if (s == DML_OK && (memcmp(header, "DMLL", 4) != 0 || dml_read_u32_le(header + 4) != 1))
-    s = fail(e, DML_INVALID_HEADER, "unsupported transfer file magic/version");
+  dml_status s = read_bytes(file, header, 8, e);
+  dml_sha256_context hash; dml_sha256_init(&hash);
   if (s == DML_OK) {
-    memcpy(in->root.bytes, header + 8, 16); in->count = dml_read_u64_le(header + 24);
-    if (in->count == 0 || in->count > MAX_COUNT) s = fail(e, DML_INVALID_BOUNDS, "invalid transfer record count");
+    in->version = dml_read_u32_le(header + 4);
+    if (memcmp(header, "DMLL", 4) != 0 || (in->version != 1 && in->version != 2))
+      s = fail(e, DML_INVALID_HEADER, "unsupported transfer file magic/version");
+  }
+  size_t header_size = in->version == 1 ? FILE_HEADER : 24;
+  if (s == DML_OK) s = read_bytes(file, header + 8, header_size - 8, e);
+  if (s == DML_OK) {
+    dml_sha256_update(&hash, header, header_size);
+    if (in->version == 1) {
+      in->root_count = 1; memcpy(in->roots[0].bytes, header + 8, 16);
+      in->count = dml_read_u64_le(header + 24);
+    } else {
+      in->root_count = dml_read_u32_le(header + 8);
+      in->count = dml_read_u64_le(header + 16);
+      if (dml_read_u32_le(header + 12) != 0)
+        s = fail(e, DML_INVALID_HEADER, "nonzero multi-root reserved field");
+      else if (in->root_count > DML_REF_BATCH_MAX)
+        s = fail(e, DML_INVALID_BOUNDS, "too many transfer roots");
+      for (uint32_t i = 0; s == DML_OK && i < in->root_count; ++i) {
+        s = read_bytes(file, in->roots[i].bytes, DML_OBJECT_ID_SIZE, e);
+        for (uint32_t j = 0; s == DML_OK && j < i; ++j)
+          if (equal_id(&in->roots[i], &in->roots[j]))
+            s = fail(e, DML_INVALID_PAYLOAD, "duplicate transfer root");
+        if (s == DML_OK) dml_sha256_update(&hash, in->roots[i].bytes, DML_OBJECT_ID_SIZE);
+      }
+      header_size += (size_t)in->root_count * DML_OBJECT_ID_SIZE;
+    }
+    in->root = in->roots[0];
+    if (in->count > MAX_COUNT || ((in->root_count == 0) != (in->count == 0)))
+      s = fail(e, DML_INVALID_BOUNDS, "invalid transfer root/record count");
   }
   if (s == DML_OK) s = disk_open(&in->index, scratch, e);
   if (s == DML_OK) {
@@ -201,9 +230,7 @@ static dml_status parse_file(file_input *in, const char *path, const char *scrat
     if (in->spool == NULL) s = io_error(e, "opening validated transfer spool failed");
     else { in->buffer = malloc(MAX_RECORD); if (in->buffer == NULL) s = fail(e, DML_OUT_OF_MEMORY, "allocating transfer record buffer"); }
   }
-  dml_sha256_context hash; dml_sha256_init(&hash);
-  if (s == DML_OK) dml_sha256_update(&hash, header, sizeof(header));
-  in->total = FILE_HEADER;
+  in->total = header_size;
   for (uint64_t i = 0; s == DML_OK && i < in->count; ++i) {
     uint8_t wire[FRAME_HEADER]; s = read_bytes(file, wire, sizeof(wire), e);
     if (s != DML_OK) break;
@@ -236,11 +263,14 @@ static dml_status parse_file(file_input *in, const char *path, const char *scrat
         s = fail(e, DML_INVALID_KIND, "error node target is not an error datum");
     }
     if (s != DML_OK) break;
-    if (i + 1 == in->count && (type != DML_REC_COMMIT || !equal_id(&id, &in->root))) {
+    if (in->version == 1 && i + 1 == in->count && (type != DML_REC_COMMIT || !equal_id(&id, &in->root))) {
       s = fail(e, type == DML_REC_COMMIT ? DML_INTEGRITY_ERROR : DML_INVALID_PAYLOAD, "final frame is not the selected commit"); break;
     }
-    meta = (object_meta){.order = i, .offset = in->total - FILE_HEADER - i * FRAME_HEADER,
-      .length = length, .reachable = i + 1 == in->count,
+    bool is_root = false;
+    for (uint32_t j = 0; type == DML_REC_COMMIT && j < in->root_count; ++j)
+      if (equal_id(&id, &in->roots[j])) is_root = true;
+    meta = (object_meta){.order = i, .offset = in->total - header_size - i * FRAME_HEADER,
+      .length = length, .reachable = is_root,
       .is_error_datum = type == DML_REC_DATUM && dml_read_u32_le(in->buffer + 20) == DML_DATUM_ERROR};
     s = write_bytes(in->spool, in->buffer, length, e);
     if (s == DML_OK) s = meta_put(&in->index, type, &id, &meta, e);
@@ -257,6 +287,11 @@ static dml_status parse_file(file_input *in, const char *path, const char *scrat
   }
   if (fclose(file) != 0 && s == DML_OK) s = io_error(e, "closing transfer input failed");
   if (s == DML_OK) dml_sha256_final(&hash, in->digest);
+  for (uint32_t i = 0; s == DML_OK && i < in->root_count; ++i) {
+    object_meta meta; bool found;
+    s = meta_get(&in->index, DML_REC_COMMIT, &in->roots[i], &meta, &found, e);
+    if (s == DML_OK && !found) s = fail(e, DML_INVALID_PAYLOAD, "listed root commit is missing");
+  }
   for (uint64_t i = in->count; s == DML_OK && i != 0;) {
     --i; dml_record_type type; dml_object_id id; object_meta meta;
     s = indexed_record(in, i, &type, &id, &meta, e);
@@ -306,6 +341,8 @@ static dml_status import_file(dml_repo *repo, const char *path, const char *scra
   if (s != DML_OK) return s;
   file_input in = {0};
   s = parse_file(&in, path, scratch, e);
+  if (s == DML_OK && in.root_count != 1)
+    s = fail(e, DML_INVALID_ARGUMENT, "single-ref import requires exactly one root");
   dml_push_intent intent = {.head = name, .tag = tag, .force = force, .created_at = now,
     .expected = expected, .root = &in.root};
   memcpy(intent.bundle_hash, in.digest, DML_SHA256_SIZE);
@@ -411,6 +448,197 @@ dml_status dml_repo_import_incremental_file_tag_receipt(dml_repo *repo, const ch
                                                         dml_object_id *out, dml_error *e) {
   return import_file(repo, path, scratch, NULL, name, NULL, &operation, true, false, true, false, now, ttl, NULL, NULL, out, e);
 }
+/* Root-specific commit-parent reachability. Membership in the multi-root
+ * object union is NOT an ancestry proof for a particular head update. */
+static dml_status require_ancestor(file_input *in, const dml_object_id *target,
+    const dml_object_id *old, uint16_t generation, dml_error *e) {
+  object_meta meta; bool found;
+  dml_status s = meta_get(&in->index, DML_REC_COMMIT, target, &meta, &found, e);
+  if (s != DML_OK) return s;
+  if (!found) return fail(e, DML_INVALID_PAYLOAD, "batch target is not a stream root");
+  uint64_t order = meta.order;
+  meta.ancestor = generation;
+  s = meta_put(&in->index, DML_REC_COMMIT, target, &meta, e);
+  for (uint64_t i = order + 1; s == DML_OK && i != 0;) {
+    --i; dml_record_type type; dml_object_id id;
+    s = indexed_record(in, i, &type, &id, &meta, e);
+    if (s != DML_OK || type != DML_REC_COMMIT || meta.ancestor != generation) continue;
+    if (equal_id(&id, old)) return DML_OK;
+    dml_object_refs refs; dml_object_id parent; dml_record_type dependency;
+    dml_object_refs_init(&refs, in->buffer, type);
+    while (s == DML_OK && dml_object_refs_next(&refs, &dependency, &parent)) {
+      if (dependency != DML_REC_COMMIT) continue;
+      s = meta_get(&in->index, dependency, &parent, &meta, &found, e);
+      if (s == DML_OK && !found) s = fail(e, DML_INTEGRITY_ERROR, "missing indexed parent");
+      if (s == DML_OK) { meta.ancestor = generation; s = meta_put(&in->index, dependency, &parent, &meta, e); }
+    }
+    if (s == DML_OK) s = disk_flush(&in->index, e);
+  }
+  return s != DML_OK ? s : fail(e, DML_INVALID_STATE, "batch head would not fast-forward");
+}
+static int compare_update(const void *a, const void *b) {
+  const dml_ref_update *x = *(const dml_ref_update *const *)a;
+  const dml_ref_update *y = *(const dml_ref_update *const *)b;
+  if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
+  size_t n = x->name.len < y->name.len ? x->name.len : y->name.len;
+  int order = memcmp(x->name.data, y->name.data, n);
+  return order != 0 ? order : x->name.len < y->name.len ? -1 : x->name.len > y->name.len;
+}
+static dml_status batch_intent(const dml_ref_update *updates, size_t count, bool tracking,
+    dml_batch_push_intent *intent, dml_error *e) {
+  if (count > DML_REF_BATCH_MAX || (count != 0 && updates == NULL) || (!tracking && count == 0))
+    return fail(e, DML_INVALID_ARGUMENT, "batch requires 1..256 updates (tracking permits empty)");
+  const dml_ref_update *sorted[DML_REF_BATCH_MAX];
+  for (size_t i = 0; i < count; ++i) {
+    const dml_ref_update *u = &updates[i]; sorted[i] = u;
+    dml_status s = dml_name_validate(u->name, e);
+    if (s != DML_OK) return s;
+    if ((u->kind != DML_REF_HEAD && u->kind != DML_REF_TAG) ||
+        (u->op != DML_REF_PUT && u->op != DML_REF_FORCE_PUT && u->op != DML_REF_DELETE) ||
+        (tracking && u->op != DML_REF_PUT) ||
+        (u->op == DML_REF_DELETE ? u->expected == NULL || u->target != NULL : u->target == NULL) ||
+        (u->op == DML_REF_FORCE_PUT && (u->kind != DML_REF_HEAD || u->expected == NULL)) ||
+        (!tracking && u->kind == DML_REF_TAG && u->op == DML_REF_PUT && u->expected != NULL))
+      return fail(e, DML_INVALID_ARGUMENT, "invalid batch ref descriptor");
+  }
+  qsort(sorted, count, sizeof(sorted[0]), compare_update);
+  dml_sha256_context hash; dml_sha256_init(&hash);
+  for (size_t i = 0; i < count; ++i) {
+    const dml_ref_update *u = sorted[i];
+    if (i != 0 && compare_update(&sorted[i - 1], &sorted[i]) == 0)
+      return fail(e, DML_INVALID_ARGUMENT, "duplicate batch ref");
+    uint8_t prefix[4] = {(uint8_t)u->kind, (uint8_t)u->op, 0, 0};
+    dml_write_u16_le(prefix + 2, (uint16_t)u->name.len);
+    dml_sha256_update(&hash, prefix, sizeof(prefix));
+    dml_sha256_update(&hash, u->name.data, u->name.len);
+    uint8_t ids[34] = {0}; ids[0] = u->expected != NULL; ids[17] = u->target != NULL;
+    if (u->expected != NULL) memcpy(ids + 1, u->expected->bytes, 16);
+    if (u->target != NULL) memcpy(ids + 18, u->target->bytes, 16);
+    dml_sha256_update(&hash, ids, sizeof(ids));
+  }
+  intent->count = (uint16_t)count;
+  dml_sha256_final(&hash, intent->descriptors_hash);
+  return DML_OK;
+}
+static dml_status batch_roots(file_input *in, const dml_ref_update *updates, size_t count, dml_error *e) {
+  bool used[DML_REF_BATCH_MAX] = {0};
+  for (size_t i = 0; i < count; ++i) {
+    if (updates[i].target == NULL) continue;
+    bool found = false;
+    for (uint32_t j = 0; j < in->root_count; ++j)
+      if (equal_id(updates[i].target, &in->roots[j])) { used[j] = true; found = true; }
+    if (!found) return fail(e, DML_INVALID_PAYLOAD, "batch target missing from stream roots");
+  }
+  for (uint32_t j = 0; j < in->root_count; ++j)
+    if (!used[j]) return fail(e, DML_INVALID_PAYLOAD, "stream root not targeted by batch");
+  return DML_OK;
+}
+static dml_status batch_file(dml_repo *repo, const char *path, const char *scratch,
+    const dml_bytes *remote, const dml_ref_update *updates, size_t count,
+    const dml_bytes *operation, uint64_t now, uint64_t ttl,
+    const dml_bytes *backend, const dml_bytes *target, dml_error *e) {
+  if (path == NULL) return fail(e, DML_INVALID_ARGUMENT, "batch stream path required");
+  dml_status s = dml_repo_transfer_ready(repo, e);
+  dml_batch_push_intent intent = {.created_at = now};
+  if (s == DML_OK) s = batch_intent(updates, count, remote != NULL, &intent, e);
+  if (s == DML_OK && operation != NULL) s = dml_name_validate(*operation, e);
+  if (s == DML_OK && remote != NULL) s = dml_name_validate(*remote, e);
+  if (s == DML_OK && backend != NULL) s = dml_name_validate(*backend, e);
+  if (s == DML_OK && target != NULL) s = dml_validate_remote_target(*target, e);
+  if (s != DML_OK) return s;
+  file_input in = {0};
+  s = parse_file(&in, path, scratch, e);
+  if (s == DML_OK) s = batch_roots(&in, updates, count, e);
+  memcpy(intent.stream_hash, in.digest, DML_SHA256_SIZE);
+  dml_txn *txn = NULL; bool matched = false; size_t pruned = 0;
+  if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_WRITE, &txn, e);
+  if (s == DML_OK && operation != NULL && ttl > 0 && now > ttl)
+    s = dml_txn_push_receipt_prune_older_than(txn, now - ttl - 1, &pruned, e);
+  if (s == DML_OK && backend != NULL) {
+    dml_buffer actual_backend = {0}, actual_target = {0};
+    s = dml_txn_remote_get(txn, *remote, &actual_backend, &actual_target, e);
+    if (s == DML_NOT_FOUND) s = fail(e, DML_INVALID_STATE, "pinned remote definition was deleted");
+    else if (s == DML_OK && (actual_backend.len != backend->len || actual_target.len != target->len ||
+        memcmp(actual_backend.data, backend->data, backend->len) != 0 ||
+        memcmp(actual_target.data, target->data, target->len) != 0))
+      s = fail(e, DML_INVALID_STATE, "pinned remote definition changed");
+    dml_buffer_free(&actual_backend); dml_buffer_free(&actual_target);
+  }
+  if (s == DML_OK && operation != NULL)
+    s = dml_txn_match_batch_push_receipt(txn, *operation, &intent, &matched, e);
+  /* Complete ALL guards and no-repair checks before any repository insertion. */
+  for (size_t i = 0; s == DML_OK && !matched && i < count; ++i) {
+    const dml_ref_update *u = &updates[i]; dml_object_id actual;
+    s = dml_txn_read_typed_ref_id(txn, remote, u->kind == DML_REF_TAG, u->name, &actual, e);
+    if (s == DML_NOT_FOUND && u->expected == NULL) { s = DML_OK; dml_error_clear(e); }
+    else if (s == DML_NOT_FOUND || (s == DML_OK &&
+        (u->expected == NULL || !equal_id(&actual, u->expected))))
+      s = fail(e, DML_INVALID_STATE, "batch ref differs from saved expectation");
+  }
+  for (size_t i = 0; s == DML_OK && !matched && i < count; ++i) {
+    const dml_ref_update *u = &updates[i];
+    if (u->expected == NULL || u->op == DML_REF_DELETE) continue;
+    s = require_old(&in, txn, u->expected, true, e);
+    if (s == DML_OK && remote == NULL && u->op == DML_REF_PUT && u->kind == DML_REF_HEAD)
+      s = require_ancestor(&in, u->target, u->expected, (uint16_t)(i + 1), e);
+  }
+  for (uint64_t i = 0; s == DML_OK && !matched && i < in.count; ++i) {
+    dml_record_type type; dml_object_id id; object_meta meta;
+    s = indexed_record(&in, i, &type, &id, &meta, e);
+    if (s == DML_OK && !meta.must_exist) {
+      s = dml_txn_store_validated_object(txn, type, &id, (dml_bytes){in.buffer, meta.length}, e);
+      if (s == DML_OK) s = dml_txn_spill_transfer(txn, e);
+    }
+  }
+  for (size_t i = 0; s == DML_OK && !matched && i < count; ++i) {
+    const dml_ref_update *u = &updates[i];
+    if (u->op == DML_REF_DELETE) {
+      s = u->kind == DML_REF_TAG ? dml_txn_tag_delete_expected(txn, u->name, u->expected, e)
+        : dml_txn_ref_delete_expected(txn, u->name, u->expected, e);
+    } else if (u->expected == NULL || !equal_id(u->expected, u->target)) {
+      if (remote != NULL) s = u->kind == DML_REF_TAG
+        ? dml_txn_tracking_tag_advance_expected(txn, *remote, u->name, u->target, u->expected, e)
+        : dml_txn_tracking_ref_advance_expected(txn, *remote, u->name, u->target, u->expected, e);
+      else if (u->kind == DML_REF_TAG) s = dml_txn_tag_create(txn, u->name, u->target, e);
+      else s = dml_txn_write_ref(txn, NULL, u->name, u->target, u->expected == NULL, e);
+    }
+  }
+  if (s == DML_OK && !matched && operation != NULL)
+    s = dml_txn_create_batch_push_receipt(txn, *operation, &intent, e);
+  if (s == DML_OK && (pruned != 0 || !matched)) s = dml_txn_commit(&txn, e);
+  dml_txn_abort(&txn);
+  disk_close(&in.index); if (in.spool != NULL) fclose(in.spool); free(in.buffer);
+  if (s == DML_OK) dml_error_clear(e);
+  return s;
+}
+dml_status dml_repo_apply_batch_file_receipt(dml_repo *repo, const char *path,
+    const char *scratch, const dml_ref_update *updates, size_t count, dml_bytes operation,
+    uint64_t now, uint64_t ttl, dml_error *e) {
+  return batch_file(repo, path, scratch, NULL, updates, count, &operation, now, ttl, NULL, NULL, e);
+}
+dml_status dml_repo_import_file_tracking_batch_remote_expected(dml_repo *repo,
+    const char *path, const char *scratch, dml_bytes remote, const dml_ref_update *updates,
+    size_t count, dml_bytes backend, dml_bytes target, dml_error *e) {
+  return batch_file(repo, path, scratch, &remote, updates, count, NULL, 0, 0, &backend, &target, e);
+}
+dml_status dml_repo_lookup_batch_push_receipt(dml_repo *repo, dml_bytes operation,
+    const dml_ref_update *updates, size_t count, dml_bytes stream_hash, dml_error *e) {
+  if (stream_hash.data == NULL || stream_hash.len != DML_SHA256_SIZE)
+    return fail(e, DML_INVALID_ARGUMENT, "batch lookup requires SHA256 digest");
+  dml_status s = dml_repo_transfer_ready(repo, e);
+  dml_batch_push_intent intent = {0};
+  if (s == DML_OK) s = batch_intent(updates, count, false, &intent, e);
+  if (s == DML_OK) s = dml_name_validate(operation, e);
+  memcpy(intent.stream_hash, stream_hash.data, DML_SHA256_SIZE);
+  dml_txn *txn = NULL; bool matched = false;
+  if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_READ, &txn, e);
+  if (s == DML_OK) s = dml_txn_match_batch_push_receipt(txn, operation, &intent, &matched, e);
+  dml_txn_abort(&txn);
+  if (s == DML_OK && !matched) s = fail(e, DML_NOT_FOUND, "batch receipt not found as of read");
+  if (s == DML_OK) dml_error_clear(e);
+  return s;
+}
+
 static dml_status lookup_file_push_receipt(dml_repo *repo, dml_bytes operation,
                                            dml_bytes name, const dml_object_id *expected,
                                            const dml_object_id *root, dml_bytes hash, bool tag, bool force,

@@ -72,10 +72,10 @@ def decoded(data):
         raise SyncError("invalid_argument", "JSON") from error
 
 
-def read_json(path):
+def read_json(path, maximum=JSON_MAX):
     with open(path, "rb") as stream:
-        data = stream.read(JSON_MAX + 1)
-    require(len(data) <= JSON_MAX, "intent", "invalid_bounds")
+        data = stream.read(maximum + 1)
+    require(len(data) <= maximum, "intent", "invalid_bounds")
     return decoded(data)
 
 
@@ -90,9 +90,9 @@ def sync_directory(path):
             os.close(fd)
 
 
-def save_json(path, value):
+def save_json(path, value, maximum=JSON_MAX):
     data = encoded(value)
-    require(len(data) <= JSON_MAX, "intent", "invalid_bounds")
+    require(len(data) <= maximum, "intent", "invalid_bounds")
     with open(path, "xb") as stream:
         stream.write(data)
         stream.flush()
@@ -224,8 +224,8 @@ class StreamManifest:
     """Shared complete-stream verification for typed incremental manifests."""
 
     def check_intent(self, intent):
-        require(self.root == intent["root"] and self.stream_hash == intent["stream_sha256"]
-                and self.digest == intent["manifest_sha256"], "manifest intent")
+        require(self.root == intent.get("root") and self.stream_hash == intent.get("stream_sha256")
+                and self.digest == intent.get("manifest_sha256"), "manifest intent")
 
     def assemble(self, files, path):
         digest = hashlib.sha256()

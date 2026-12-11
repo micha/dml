@@ -20,7 +20,7 @@ installed alternative to executable S3 adapters.
 The existing head profile and SSH command token are `dml-incremental-sync-v1`.
 Explicit filesystem/restricted-SSH and safely negotiated executable/CAS tag
 operations use the separate saved-intent profile `dml-incremental-tags-v1`; the fixed SSH command token is unchanged.
-Both select one immutable commit and its **complete typed closure, including all
+These single-ref profiles select one immutable commit and its **complete typed closure, including all
 parents**. Inventory determines which complete record frames need transport;
 it is never a closure-validity or publication authority. The final input is
 still a complete self-contained DMLL v1 stream, not a native thin import.
@@ -34,7 +34,7 @@ new-process resume and ambiguous acknowledgments:
   explicit tag state requires the tag profile, `ref_kind: "tag"` and DMLM **version 3**.
   Full-sync/unsupported state, capabilities, completion scopes and layouts are
   not migrated or reinterpreted. Unsupported capabilities/layouts reject before staging.
-- Native push uses **DMLP version 5** only. The receipt binds kind, force mode,
+- Single-ref native push uses **DMLP version 5**; atomic batches use version 6 as described below. The receipt binds kind, force mode,
   destination, expectation, root and exact complete DMLL SHA-256, and records
   caller-supplied UTC epoch seconds. Retry identity ignores only the timestamp;
   exact-token deletion includes it. The sealed application intent additionally
@@ -72,7 +72,8 @@ all-parent fast-forward ancestry, not the lease CAS, replaced-tip structural
 checks, candidate closure validation, byte agreement, or original-ETag CAS.
 Tags reject force. Force and ordinary receipts cannot match one another.
 
-Receipt inspection exposes `created_at` (uint64 UTC epoch seconds) and `force`.
+Single-ref receipt inspection exposes `created_at` (uint64 UTC epoch seconds) and `force`.
+Batch inspection exposes the timestamp, count, canonical descriptor digest and stream digest.
 Explicit age pruning removes timestamps **at or before** the supplied cutoff in
 one native write transaction or one original-ETag CAS. Malformed native receipts
 abort the whole prune. Lookup does not expire receipts or consult moving refs.
@@ -87,6 +88,71 @@ rolls expiry back. CAS collection may atomically release expired pins under the
 inspected original ETag, then independently revalidate/replan before sweeping;
 inspection alone never expires receipts. Expiry releases historical receipt pins,
 not live head/tag pins or native immutable objects.
+
+## Atomic typed batches
+
+The `dml-atomic-sync-v1` profile publishes 1–256 unique `(kind, name)` descriptors
+in one operation. Each descriptor has exactly `kind` (`head` or `tag`), `name`,
+`op` (`put`, `force_put` or `delete`), `expected` and `target`. IDs are lowercase
+32-hex strings; `null` expected means absence. Puts require a target; deletes
+require an exact expected ID and null target. Tags are create-only; force puts
+require an exact head lease. Equal names in different kinds remain independent.
+Duplicate typed destinations reject before capture or mutation.
+
+All guards and replacement-history validation precede object insertion. Normal
+head puts require commit-parent ancestry from **that descriptor's target**;
+membership under another batch root is not ancestry. One native transaction
+commits every ref/object change, one DMLP v6 receipt and optional TTL pruning, or
+none. Receipt identity is the canonical sorted descriptor digest and whole-stream
+SHA-256, excluding creation time; v5 and v6 share the operation-ID namespace.
+The [native transfer contract](transfer.md) owns exact DMLL/DMLP bytes.
+
+Filesystem, restricted SSH and repository adapters require `atomic_batch` before
+state creation/source capture and again during execution. SSH/adapters expose
+`select_batch(updates)`, `publish_batch(intent)` and `lookup_batch(intent)`; batch
+requests/replies and saved intent/envelope JSON are bounded to 256 KiB. Missing
+support rejects without per-ref fallback. One lost reply or failed close is
+`outcome_unknown`, never automatic resubmission or local tracking publication.
+Metadata-only exact historical lookup does not require current refs or payload.
+
+A batch captures one deduplicated dependency-first DMLL v2 union with the sorted
+unique put targets as roots; delete-only batches have zero roots/frames. Its
+manifest is:
+
+```text
+DMLM 4 ROOT_COUNT COUNT TOTAL STREAM_SHA256\n
+root ROOT_ID\n
+```
+
+Exactly `ROOT_COUNT` strictly sorted unique root lines precede the ordinary
+`KIND OBJECT_ID PIECE_SHA256 SIZE` rows. Root count is 0–256; frame count is zero
+iff root count is zero. Total includes the 24-byte v2 header plus 16 bytes per
+root. Existing frame/count/byte/line bounds apply. Local no-follow staging
+inspection and guarded cleanup recognize this grammar, including empty streams.
+Batch capture also derives ordinary per-kind/root manifests in a disposable
+native repository: live CAS pointers remain independently single-ref selectable.
+This costs additional temporary disk IO, not third-party runtime dependencies.
+
+CAS batches validate all retained publication pointers before staging, upload
+shared pieces once, validate old/candidate closures natively, and publish every
+put/delete plus one batch receipt in **one original-preflight-ETag metadata CAS**.
+No conflicting snapshot is adopted and no second CAS is attempted. Unlike native
+raw-ID batch deletion and standalone metadata-only CAS deletion, a CAS batch's
+unified all-published preflight also requires intact deleted-pointer payloads;
+use standalone guarded deletion to release a damaged CAS pointer first. Batch receipts
+include the saved batch intent and timestamp; their per-root pointers retain every
+put root for later preflight/GC, even after live ref deletion. Delete-only receipts
+retain no closure. No routine operation lists/deletes immutable CAS objects.
+
+All-head/tag fetch pins one typed inventory and original local tracking guards,
+then selects the complete set or rejects; more than 256 refs rejects without
+partial publication. Filesystem/SSH/repository sources export one union. CAS
+sources pin ordinary root pointers, download shared pieces once and assemble the
+union locally. After clean source close, one definition-guarded native writer
+imports objects and compares/advances **all** tracking refs atomically. Empty
+fetch still checks the pinned definition. Missing remote refs do not prune local
+tracking. Filesystem resume can reconstruct exact retained batch staging; this
+adds no SSH/adapter historical-recovery privilege.
 
 ## Explicit native tag identity and compatibility
 
@@ -350,7 +416,7 @@ updates from ordinary reads are not a no-atime guarantee. It reports presence,
 counts and logical byte lengths of SHA-256-valid completed pieces/manifests,
 recognized temporary files/directories, and sorted issues. A completed piece must
 also have a bounded, well-shaped typed frame header; a completed manifest must
-satisfy the supported head-version-2 or explicit-tag-version-3 header and
+satisfy the supported head-version-2, explicit-tag-version-3 or multi-root-version-4 header and
 row/count/total grammar. This is not a native object
 integrity audit or proof that every manifest dependency is present.
 
@@ -481,8 +547,9 @@ An acknowledgment is authoritative only after clean close, stdout EOF and exit
 zero. After attempted publication, framing/timeout/exit failure is
 `outcome_unknown`; no automatic publication retry occurs. Before publication it
 is `transport_error`. One deadline covers the SSH session. Bounds are: ordinary requests and replies are at most 4096 bytes;
-`has_batch` requests/replies, `prune_receipt` requests and `inspect_receipt`
-replies are at most 64 KiB; `list_heads`, `list_refs` and `list_receipts` replies may be at most
+`has_batch` requests/replies are at most 64 KiB;
+`select_batch`, `publish_batch` and `lookup_batch` requests/replies are at most
+256 KiB; `prune_receipt` requests and `inspect_receipt` replies are at most 1 MiB; `list_heads`, `list_refs` and `list_receipts` replies may be at most
 10 MiB (10,485,760 bytes). Each bound includes the JSON
 envelope and excludes the newline. `list_heads` and `list_refs` requests retain the ordinary
 4096-byte bound. Enumeration is not paginated: if the complete reply exceeds
@@ -494,7 +561,8 @@ the separate 1-MiB CAS `metadata.json` limit.
 The first `capabilities` request requires this exact profile. Its base reply has
 `profile`, `inventory_scope: typed-sha256`, `identity`, and the piece, manifest,
 count and total bounds. New endpoints additionally advertise `features` containing
-`has_batch`, `list_heads` and `push_receipts`, and `batch_max:256`. New clients accept an older
+`has_batch`, `list_heads`, `push_receipts` and `atomic_batch` (plus separately
+specified delete/force/expiry features), and `batch_max:256`. New clients accept an older
 base-only reply and use scalar probes; unsupported head enumeration rejects
 without guessing. Unknown/missing/extra fields otherwise reject. The additional
 request is `{op: inventory, manifest_sha256: DIGEST}`, acknowledged with JSON
@@ -522,7 +590,7 @@ any staging PUT.
 | --- | --- |
 | `metadata.json` | Bounded JSON with exactly `profile: dml-cas-typed-refs-v1`, `inventory_scope: typed-sha256`, `version: 2`, `heads`, `tags`, `receipts` |
 | `pieces/PIECE_SHA256` | Immutable complete typed frame, shared across streams |
-| `manifests/MANIFEST_SHA256` | Immutable canonical head DMLM 2 or tag DMLM 3 manifest |
+| `manifests/MANIFEST_SHA256` | Immutable canonical head DMLM 2, tag DMLM 3 or batch-union DMLM 4 manifest |
 
 Each pointer contains exactly `ref_kind` (`head` or `tag`, matching its map),
 root, manifest SHA-256 and stream SHA-256. Receipts retain exact saved push intents.
@@ -534,7 +602,7 @@ The [adapter checksum and CAS rules](remote-adapters.md#cas-store-mode) apply; k
 staging PUT**:
 
 1. Read bounded metadata and check the original destination guard.
-2. Iterate every head/tag pointer **and retained receipt intent**, including
+2. Iterate every head/tag pointer **and every root pointer of each retained receipt**, including
    historical manifests no longer named by a head. Obtain each manifest from
    verified local bytes or a full digest-checked GET, and independently check its
    remote full-object SHA-256 and size with checksum HEAD.

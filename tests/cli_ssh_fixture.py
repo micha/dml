@@ -40,6 +40,17 @@ if __name__ == "__main__":
         original_write(output, value, maximum)
         if attempted and replies == 2 and fault == "close-nonzero":
             raise SystemExit(7)
+    original_batch = wire.LocalEndpoint.publish_batch
+    def publish_batch(self, intent):
+        global attempted
+        attempted = True
+        if fault == "crash-before-publish":
+            raise SystemExit(7)
+        result = original_batch(self, intent)
+        if fault == "crash-after-publish":
+            raise SystemExit(7)
+        return result
+    wire.LocalEndpoint.publish_batch = publish_batch
     wire.LocalEndpoint.delete_head = deletion(wire.LocalEndpoint.delete_head)
     wire.LocalEndpoint.delete_tag = deletion(wire.LocalEndpoint.delete_tag)
     wire.write_message = write_message

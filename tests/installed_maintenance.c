@@ -103,7 +103,43 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   CHECK(memcmp(out.bytes, root->bytes, 16) == 0);
   OK(dml_repo_lookup_incremental_file_push_receipt(receiver, head_operation, tag, &child, root, digest, true, &out, NULL));
   CHECK(dml_repo_lookup_incremental_file_push_receipt(receiver, head_operation, tag, &child, root, digest, false, &out, NULL) == DML_INVALID_STATE);
-  dml_buffer_free(&receipt); OK(dml_repo_close(&receiver, NULL));
+  dml_buffer_free(&receipt);
+  /* Installed multi-root ABI: shared tree, parent and child occur only once. */
+  char child_path[4096]; CHECK(snprintf(child_path, sizeof(child_path), "%s/child.frame", directory) > 0);
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
+  OK(dml_txn_export_record_file(txn, DML_REC_COMMIT, &child, child_path, NULL)); dml_txn_abort(&txn);
+  uint8_t multi[24] = {'D', 'M', 'L', 'L', 2}; multi[8] = 2; multi[16] = 3;
+  file = fopen(wire, "wb"); CHECK(file != NULL && fwrite(multi, 1, 24, file) == 24);
+  CHECK(fwrite(root->bytes, 1, 16, file) == 16 && fwrite(child.bytes, 1, 16, file) == 16);
+  append_file(file, tree_path); append_file(file, commit_path); append_file(file, child_path); CHECK(fclose(file) == 0);
+  dml_bytes batch = {(const uint8_t *)"batch", 5};
+  dml_ref_update updates[] = {{DML_REF_HEAD, batch, DML_REF_PUT, NULL, &child},
+                            {DML_REF_TAG, batch, DML_REF_PUT, NULL, root}};
+  OK(dml_repo_apply_batch_file_receipt(receiver, wire, scratch, updates, 2, batch, 40, 0, NULL));
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
+  OK(dml_txn_push_receipt_get(txn, batch, &receipt, NULL));
+  CHECK(receipt.len == 80 && receipt.data[4] == 6 && receipt.data[6] == 40 && receipt.data[14] == 2);
+  dml_txn_abort(&txn);
+  OK(dml_repo_lookup_batch_push_receipt(receiver, batch, updates, 2, (dml_bytes){receipt.data + 48, 32}, NULL));
+  CHECK(dml_repo_import_incremental_file_expected_receipt(receiver, wire, scratch, batch, NULL,
+    batch, false, 40, 0, &out, NULL) == DML_INVALID_ARGUMENT); /* Single-ref stream API rejects two roots. */
+  OK(dml_repo_import_file_tracking_batch_remote_expected(receiver, wire, scratch, remote, updates, 2, backend, target, NULL));
+  CHECK(dml_repo_import_file_tracking_batch_remote_expected(receiver, wire, scratch, remote, updates, 2, backend, target, NULL) == DML_INVALID_STATE);
+  updates[0].expected = &child; updates[1].expected = root;
+  CHECK(dml_repo_import_file_tracking_batch_remote_expected(receiver, wire, scratch, remote, updates, 2, backend, wrong, NULL) == DML_INVALID_STATE);
+  OK(dml_repo_import_file_tracking_batch_remote_expected(receiver, wire, scratch, remote, updates, 2, backend, target, NULL));
+  file = fopen(wire, "wb"); memset(multi + 8, 0, 16);
+  CHECK(file != NULL && fwrite(multi, 1, 24, file) == 24 && fclose(file) == 0);
+  updates[0].op = updates[1].op = DML_REF_DELETE; updates[0].target = updates[1].target = NULL;
+  dml_bytes batch_delete = {(const uint8_t *)"batch-delete", 12};
+  OK(dml_repo_apply_batch_file_receipt(receiver, wire, scratch, updates, 2, batch_delete, 50, 0, NULL));
+  OK(dml_repo_lookup_batch_push_receipt(receiver, batch, (dml_ref_update[]){
+    {DML_REF_TAG, batch, DML_REF_PUT, NULL, root}, {DML_REF_HEAD, batch, DML_REF_PUT, NULL, &child}},
+    2, (dml_bytes){receipt.data + 48, 32}, NULL));
+  OK(dml_txn_begin(receiver, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_push_receipt_delete_expected(txn, batch, (dml_bytes){receipt.data, receipt.len}, NULL));
+  OK(dml_txn_commit(&txn, NULL)); dml_buffer_free(&receipt);
+  OK(dml_repo_close(&receiver, NULL));
 }
 
 static dml_object_id installed_object(dml_txn *tx, dml_object_input input) {
@@ -226,5 +262,5 @@ int main(int argc, char **argv) {
   OK(dml_txn_tracking_tag_get(txn, remote, tag, &selected, NULL)); CHECK(memcmp(&selected, &commit, sizeof(commit)) == 0);
   dml_txn_abort(&txn); tag_transport(argv[1], repo, &tree, &commit); OK(dml_repo_close(&repo, NULL));
   index_error_consumer(argv[1]);
-  puts("installed maintenance, index/error and typed tag transport consumer: passed"); return 0;
+  puts("installed maintenance, index/error, typed tag and atomic multi-root consumer: passed"); return 0;
 }

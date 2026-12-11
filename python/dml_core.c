@@ -1159,6 +1159,109 @@ static PyObject *repo_lookup_incremental_file_tag_push_receipt(PyObject *self, P
   return lookup_file_push_receipt(self, args, true);
 }
 
+static int batch_hex_id(PyObject *obj, dml_object_id *id) {
+  if (!PyUnicode_CheckExact(obj)) {
+    PyErr_SetString(PyExc_TypeError, "batch ID must be lowercase hexadecimal text or None"); return 0;
+  }
+  Py_ssize_t n; const char *hex = PyUnicode_AsUTF8AndSize(obj, &n);
+  if (hex == NULL) return 0;
+  if (n != 32) { PyErr_SetString(PyExc_ValueError, "batch ID must have 32 lowercase hexadecimal characters"); return 0; }
+  for (Py_ssize_t i = 0; i < n; ++i)
+    if (!((hex[i] >= '0' && hex[i] <= '9') || (hex[i] >= 'a' && hex[i] <= 'f'))) {
+      PyErr_SetString(PyExc_ValueError, "batch ID must be lowercase hexadecimal"); return 0;
+    }
+  return dml_object_id_parse(hex, (size_t)n, id, NULL) == DML_OK;
+}
+static int read_batch(PyObject *rows, dml_ref_update updates[DML_REF_BATCH_MAX],
+    dml_object_id expected[DML_REF_BATCH_MAX], dml_object_id targets[DML_REF_BATCH_MAX], size_t *count) {
+  if (!PyList_CheckExact(rows) && !PyTuple_CheckExact(rows)) {
+    PyErr_SetString(PyExc_TypeError, "batch updates must be a list or tuple"); return 0;
+  }
+  Py_ssize_t n = PySequence_Size(rows);
+  if (n > DML_REF_BATCH_MAX) { PyErr_SetString(PyExc_ValueError, "batch exceeds 256 updates"); return 0; }
+  *count = (size_t)n;
+  for (Py_ssize_t i = 0; i < n; ++i) {
+    PyObject *row = PyList_CheckExact(rows) ? PyList_GET_ITEM(rows, i) : PyTuple_GET_ITEM(rows, i);
+    if (!PyDict_CheckExact(row) || PyDict_Size(row) != 5) {
+      PyErr_SetString(PyExc_TypeError, "batch descriptor must contain kind, name, op, expected and target"); return 0;
+    }
+    PyObject *kind = PyDict_GetItemString(row, "kind"), *name = PyDict_GetItemString(row, "name");
+    PyObject *op = PyDict_GetItemString(row, "op"), *guard = PyDict_GetItemString(row, "expected");
+    PyObject *target = PyDict_GetItemString(row, "target");
+    if (kind == NULL || name == NULL || op == NULL || guard == NULL || target == NULL ||
+        !PyUnicode_CheckExact(kind) || !PyUnicode_CheckExact(name) || !PyUnicode_CheckExact(op)) {
+      PyErr_SetString(PyExc_TypeError, "batch kind/name/op must be text and all fields required"); return 0;
+    }
+    const char *k = PyUnicode_AsUTF8(kind), *o = PyUnicode_AsUTF8(op); Py_ssize_t length;
+    const char *text = PyUnicode_AsUTF8AndSize(name, &length);
+    if (k == NULL || o == NULL || text == NULL) return 0;
+    int kind_index = PyUnicode_CompareWithASCIIString(kind, "head") == 0 ? 0 :
+      PyUnicode_CompareWithASCIIString(kind, "tag") == 0 ? 1 : -1;
+    int op_index = PyUnicode_CompareWithASCIIString(op, "put") == 0 ? 0 :
+      PyUnicode_CompareWithASCIIString(op, "force_put") == 0 ? 1 :
+      PyUnicode_CompareWithASCIIString(op, "delete") == 0 ? 2 : -1;
+    if (kind_index < 0 || op_index < 0) { PyErr_SetString(PyExc_ValueError, "unknown batch kind or op"); return 0; }
+    updates[i] = (dml_ref_update){.kind = (dml_ref_kind)kind_index,
+      .name = {(const uint8_t *)text, (size_t)length}, .op = (dml_ref_update_op)op_index};
+    if (guard != Py_None) { if (!batch_hex_id(guard, &expected[i])) return 0; updates[i].expected = &expected[i]; }
+    if (target != Py_None) { if (!batch_hex_id(target, &targets[i])) return 0; updates[i].target = &targets[i]; }
+  }
+  return 1;
+}
+static PyObject *batch_transfer(PyObject *self, PyObject *args, int operation) {
+  PyObject *owner, *path = NULL, *scratch = NULL, *rows, *id = NULL;
+  PyObject *remote = NULL, *backend = NULL, *target = NULL, *hash = NULL, *now_obj = NULL, *ttl_obj = NULL;
+  if (operation == 0) {
+    if (!PyArg_ParseTuple(args, "OOOOOO|O:repo_apply_batch_file_receipt", &owner, &path, &scratch,
+        &rows, &id, &now_obj, &ttl_obj)) return NULL;
+  } else if (operation == 1) {
+    if (!PyArg_ParseTuple(args, "OOOO:repo_lookup_batch_push_receipt", &owner, &id, &rows, &hash)) return NULL;
+  } else if (!PyArg_ParseTuple(args, "OOOOOOO:repo_import_file_tracking_batch_remote_expected",
+      &owner, &path, &scratch, &remote, &rows, &backend, &target)) return NULL;
+  dml_ref_update updates[DML_REF_BATCH_MAX];
+  dml_object_id expected[DML_REF_BATCH_MAX], targets[DML_REF_BATCH_MAX]; size_t count;
+  dml_bytes operation_id = {0}, label = {0}, expected_backend = {0}, expected_target = {0}, digest = {0};
+  uint64_t now = 0, ttl = 0;
+  if ((id != NULL && !read_bytes(id, &operation_id)) ||
+      (remote != NULL && !read_bytes(remote, &label)) ||
+      (backend != NULL && !read_bytes(backend, &expected_backend)) ||
+      (target != NULL && !read_bytes(target, &expected_target)) ||
+      (hash != NULL && !read_bytes(hash, &digest)) ||
+      (now_obj != NULL && !read_epoch(now_obj, &now)) ||
+      (ttl_obj != NULL && !read_epoch(ttl_obj, &ttl))) return NULL;
+  PyObject *encoded_path = NULL, *encoded_scratch = NULL;
+  if (path != NULL && (!PyUnicode_FSConverter(path, &encoded_path) ||
+      !PyUnicode_FSConverter(scratch, &encoded_scratch))) {
+    Py_XDECREF(encoded_path); return NULL;
+  }
+  /* __fspath__ may execute arbitrary Python and mutate nested descriptors or
+   * close the repository. Borrow descriptor bytes only AFTER both conversions,
+   * then revalidate the handle immediately before native IO. */
+  if (!read_batch(rows, updates, expected, targets, &count)) {
+    Py_XDECREF(encoded_path); Py_XDECREF(encoded_scratch); return NULL;
+  }
+  repo_handle *repo = get_repo(owner);
+  if (repo == NULL) { Py_XDECREF(encoded_path); Py_XDECREF(encoded_scratch); return NULL; }
+  dml_error error = {0}; dml_status status;
+  if (operation == 0) status = dml_repo_apply_batch_file_receipt(repo->repo,
+    PyBytes_AS_STRING(encoded_path), PyBytes_AS_STRING(encoded_scratch), updates, count, operation_id, now, ttl, &error);
+  else if (operation == 1) status = dml_repo_lookup_batch_push_receipt(repo->repo, operation_id, updates, count, digest, &error);
+  else status = dml_repo_import_file_tracking_batch_remote_expected(repo->repo,
+    PyBytes_AS_STRING(encoded_path), PyBytes_AS_STRING(encoded_scratch), label, updates, count,
+    expected_backend, expected_target, &error);
+  Py_XDECREF(encoded_path); Py_XDECREF(encoded_scratch);
+#ifdef DML_PRIVATE_REPLAY
+  (void)self;
+  return output_result(status, Py_NewRef(Py_None));
+#else
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+#endif
+}
+static PyObject *repo_apply_batch_file_receipt(PyObject *self, PyObject *args) { return batch_transfer(self, args, 0); }
+static PyObject *repo_lookup_batch_push_receipt(PyObject *self, PyObject *args) { return batch_transfer(self, args, 1); }
+static PyObject *repo_import_file_tracking_batch_remote_expected(PyObject *self, PyObject *args) { return batch_transfer(self, args, 2); }
+
 static PyObject *repo_apply_tracking(PyObject *self, PyObject *args) {
   PyObject *capsule, *remote_obj, *tracking_name_obj, *tracking_obj, *name_obj, *head_obj;
   if (!PyArg_ParseTuple(args, "OOOOOO:repo_apply_tracking", &capsule, &remote_obj, &tracking_name_obj,
@@ -1456,6 +1559,9 @@ static PyMethodDef methods[] = {
   {"repo_import_file_tracking_tag_remote_expected", repo_import_file_tracking_tag_remote_expected, METH_VARARGS, NULL},
   {"repo_import_incremental_file_tag_receipt", repo_import_incremental_file_tag_receipt, METH_VARARGS, NULL},
   {"repo_lookup_incremental_file_tag_push_receipt", repo_lookup_incremental_file_tag_push_receipt, METH_VARARGS, NULL},
+  {"repo_apply_batch_file_receipt", repo_apply_batch_file_receipt, METH_VARARGS, NULL},
+  {"repo_lookup_batch_push_receipt", repo_lookup_batch_push_receipt, METH_VARARGS, NULL},
+  {"repo_import_file_tracking_batch_remote_expected", repo_import_file_tracking_batch_remote_expected, METH_VARARGS, NULL},
   {"repo_apply_tracking", repo_apply_tracking, METH_VARARGS, NULL},
   {"txn_collect_garbage", txn_collect_garbage, METH_O, NULL},
   {"txn_check_integrity", txn_check_integrity, METH_VARARGS, NULL},

@@ -39,13 +39,15 @@ def rejected(status):
 
 
 def read_message():
-    line = sys.stdin.buffer.readline((64 << 10) + 2)
+    line = sys.stdin.buffer.readline((1 << 20) + 2)
     if not line:
         raise EOFError()
-    if not line.endswith(b"\n") or len(line) > (64 << 10) + 1:
+    if not line.endswith(b"\n") or len(line) > (1 << 20) + 1:
         raise ValueError("oversized fixture frame")
     request = json.loads(line)
-    bound = (64 << 10) if request.get("op") in ("has_batch", "head_batch", "prune_receipt") else JSON_MAX
+    bound = ((1 << 20) if request.get("op") == "prune_receipt" else
+             (256 << 10) if request.get("op") in ("select_batch", "publish_batch", "lookup_batch") else
+             (64 << 10) if request.get("op") in ("has_batch", "head_batch") else JSON_MAX)
     if len(line) > bound + 1 or encoded(request) + b"\n" != line:
         raise ValueError("noncanonical fixture frame")
     return request

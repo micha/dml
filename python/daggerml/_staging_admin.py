@@ -266,16 +266,32 @@ class _Scan:
             require(0 < size <= MANIFEST_MAX, "staged manifest")
             line = stream.readline(257)
             fields = line.removesuffix(b"\n").split(b" ")
-            if fields[:3] == [b"DMLM", b"3", b"tag"]:
-                fields = [b"DMLM", b"2", *fields[3:]]
-            require(line.endswith(b"\n") and len(line) <= 256 and len(fields) == 7
-                    and fields[:2] == [b"DMLM", b"2"] and ID.fullmatch(fields[2].decode("ascii"))
-                    and HEX.fullmatch(fields[6].decode("ascii"))
-                    and all(DECIMAL.fullmatch(fields[i]) for i in (3, 4, 5)), "staged manifest")
-            count, total, frames = (int(fields[i]) for i in (3, 4, 5))
-            require(0 < count <= COUNT_MAX and HEADER.size < total <= TOTAL_MAX
-                    and frames == total - HEADER.size, "staged manifest")
-            actual = HEADER.size
+            if fields[:2] == [b"DMLM", b"4"]:
+                require(line.endswith(b"\n") and len(line) <= 256 and len(fields) == 6
+                        and HEX.fullmatch(fields[5].decode("ascii"))
+                        and all(part == b"0" or DECIMAL.fullmatch(part) for part in fields[2:5]), "staged batch manifest")
+                roots, count, total = map(int, fields[2:5])
+                actual = 24 + 16 * roots
+                require(0 <= roots <= 256 and 0 <= count <= COUNT_MAX and actual <= total <= TOTAL_MAX
+                        and ((roots == 0) == (count == 0)), "staged batch manifest")
+                previous = b""
+                for _ in range(roots):
+                    root = stream.readline(257)
+                    require(len(root) == 38 and root.startswith(b"root ") and root.endswith(b"\n")
+                            and ID.fullmatch(root[5:-1].decode("ascii")) and root > previous,
+                            "staged batch root")
+                    previous = root
+            else:
+                if fields[:3] == [b"DMLM", b"3", b"tag"]:
+                    fields = [b"DMLM", b"2", *fields[3:]]
+                require(line.endswith(b"\n") and len(line) <= 256 and len(fields) == 7
+                        and fields[:2] == [b"DMLM", b"2"] and ID.fullmatch(fields[2].decode("ascii"))
+                        and HEX.fullmatch(fields[6].decode("ascii"))
+                        and all(DECIMAL.fullmatch(fields[i]) for i in (3, 4, 5)), "staged manifest")
+                count, total, frames = (int(fields[i]) for i in (3, 4, 5))
+                require(0 < count <= COUNT_MAX and HEADER.size < total <= TOTAL_MAX
+                        and frames == total - HEADER.size, "staged manifest")
+                actual = HEADER.size
             for _ in range(count):
                 line = stream.readline(257)
                 row = line.removesuffix(b"\n").split(b" ")

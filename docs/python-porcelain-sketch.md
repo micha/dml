@@ -328,9 +328,12 @@ with dml.open("./repo") as repo:
   explicit cross-process state can still pass `state=` or use
   `origin.prepare(...)` and `dml.SyncOperation.load(state)`.
 
-M6 clarifications: bulk fetch returns kind/name-preserving maps and can leave
-partial progress; lookup returns a historical ID without tracking mutation, while
-resume requires the original open Repository or explicit same-physical attachment.
+Current remote-operations additions: bulk fetch returns kind/name-preserving maps
+and advances all selected tracking refs atomically. `origin.push([head1, head2, tag])`
+and `origin.update(push=..., force=..., delete=...)` use one atomic remote batch
+and one resumable operation; deletes retain local tracking observations.
+Lookup returns historical IDs without tracking mutation, while resume requires
+the original open Repository or explicit same-physical attachment.
 Filesystem self-sync and already-open filesystem targets reject rather than opening
 a second native handle. Exact state ownership, errors, options, definition races
 and repeated-resume limits belong to the

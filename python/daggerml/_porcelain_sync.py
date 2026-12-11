@@ -240,6 +240,9 @@ class SyncOperation:
             except (TypeError, ValueError):
                 raise InvalidArgumentError("state must be a directory path") from None
             intent = sync.load_state(path)
+            if intent["profile"] == "dml-atomic-sync-v1":
+                from ._porcelain_batch import BatchSyncOperation
+                return BatchSyncOperation.load(path, repository=repository, **options)
             envelope = _load_envelope(path, intent)
             # Loading is offline: attachment is checked only when resuming.
             operation = cls(path, envelope, repository, _options(b"{}", options))
@@ -369,6 +372,12 @@ class SyncOperation:
 
 
 def prepare(remote, source, *, state=None, operation_id=None, force=False, **options):
+    if type(source) in (list, tuple):
+        if type(force) is not bool:
+            raise InvalidArgumentError("force must be boolean")
+        from ._porcelain_batch import prepare as prepare_batch
+        return prepare_batch(remote, **({"force": source} if force else {"push": source}),
+                             state=state, operation_id=operation_id, **options)
     with _errors():
         repo = remote._repo
         commit = _same_commit(repo, source)
@@ -456,34 +465,8 @@ def fetch(selector, commit=None, *, state=None, operation_id=None, **options):
 
 
 def fetch_all(remote, **options):
-    with _errors():
-        _, args = _configuration(remote, options)
-        target = _target(remote)
-        _self_target(remote._repo, target)
-        with remote._repo._transaction() as tx:
-            remote._check_current(tx)
-        with sync.endpoint(target, args) as endpoint:
-            sync.check_capabilities(endpoint.capabilities(), "tag")
-            refs = endpoint.list_refs()
-            if type(refs) is not dict or refs.keys() != {"heads", "tags"}:
-                raise IntegrityError("remote typed inventory")
-            for values in refs.values():
-                if type(values) is not dict:
-                    raise IntegrityError("remote typed inventory")
-                for name, identifier in values.items():
-                    _name(name)
-                    checked_id(identifier)
-        result = {"heads": {}, "tags": {}}
-        for namespace in ("heads", "tags"):
-            mapping = getattr(remote.refs, namespace)
-            for name in sorted(refs[namespace]):
-                selected = mapping[name]
-                try:
-                    result[namespace][name] = fetch(selected, bytes.fromhex(refs[namespace][name]), **options)
-                except DmlError as error:
-                    error.remote_ref = selected
-                    raise
-        return result
+    from ._porcelain_batch import fetch_all as fetch_batch
+    return fetch_batch(remote, **options)
 
 
 def delete_ref(selector, **options):

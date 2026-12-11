@@ -12,9 +12,11 @@ owns the Python request/result workflow.
 
 ## Repository behavior
 
-A DMLL stream describes exactly one commit's transitive typed object closure,
-including every parent commit. It MUST contain one frame per `(type, ID)`, all
-dependencies before their users, and the selected commit last. A receiver MUST
+A DMLL stream describes the union of its listed commits' transitive typed object
+closures, including every parent commit. It MUST contain one frame per `(type,
+ID)`, with all dependencies before their users and no unreachable frames. DMLL
+v1 lists one commit and requires it last; [DMLL v2](#dmll-v2-multi-root-format)
+lists 0–256 roots for atomic batches. A receiver MUST
 reject missing dependencies even if it already stores them. Streams contain no
 refs, receipt metadata, named remote definitions or external URI resources.
 They are external files, not LMDB records or retention roots.
@@ -22,8 +24,9 @@ They are external files, not LMDB records or retention roots.
 `dml_repo_import_file()` validates the entire stream, then imports atomically
 without changing refs. Existing byte-identical objects are reused; conflicting
 stored values MUST NOT be replaced. Reimport succeeds while local data agrees.
-The repository MUST have no active transactions. All import variants require a
-root-ID output and leave it and committed repository state unchanged on failure.
+The repository MUST have no active transactions. Single-ref import variants
+require exactly one stream root and a root-ID output. Batch variants return only
+status. Failure leaves any output and committed repository state unchanged.
 Paths are trusted local C strings. See [disk-backed import](#disk-backed-full-closure-transfer)
 for scratch, validation and resource rules shared by every variant.
 
@@ -146,6 +149,62 @@ For metadata-only get/list and exact-byte transactional deletion, see
 [receipt inspection and guarded pruning](repository.md#push-receipt-inspection-and-guarded-pruning).
 Pruning is separate from retry lookup and does not prove publication failed.
 
+### Atomic multi-ref publication
+
+`dml_repo_apply_batch_file_receipt(repo, path, scratch, updates, count,
+operation_id, now_epoch_s, receipt_ttl_s, error)` accepts **1–256** unique
+`(kind, name)` descriptors. `dml_ref_update` contains a `DML_REF_HEAD` or
+`DML_REF_TAG` kind, name, operation, nullable expected ID and nullable target ID:
+
+| Operation | Guard and target |
+| --- | --- |
+| `DML_REF_PUT` head | Target required; absence or exact expected ID; target-specific commit-parent fast-forward |
+| `DML_REF_FORCE_PUT` head | Exact expected and target required; only ancestry is relaxed |
+| `DML_REF_PUT` tag | Target required, expected MUST be NULL; any existing tag rejects |
+| `DML_REF_DELETE` head/tag | Exact expected required; target MUST be NULL |
+
+Duplicates, invalid combinations and counts reject with `invalid_argument`.
+The stream's unique roots MUST equal the unique non-delete targets. A delete-only
+batch uses the empty v2 stream. One shared dependency-first stream is validated
+before the receiving writer; every guard and replaced-tip integrity check MUST
+pass before any object insertion. A normal head's ancestry MUST be checked from
+that descriptor's target, never inferred from membership in a sibling root's
+closure. A replaced old tip within the union requires its complete byte-matching
+local closure; outside it, direct links must validate. DELETE compares only the
+stored raw ID, like ordinary guarded release, and may remove dangling/damaged
+refs without validating or repairing their objects.
+
+Missing objects are inserted once. All puts/deletes, one DMLP v6 batch receipt
+and configured TTL pruning commit in **one LMDB transaction**. Any validation,
+guard, capacity or commit failure rolls back the whole batch. A valid exact
+historical receipt bypasses current refs/objects after stream validation.
+Descriptor order does not affect identity; stream byte order does. Single-ref
+v5 and batch v6 receipts share the operation-ID namespace; a different supported
+intent/format is `invalid_state`, not an absent or malformed receipt. The
+[repository receipt contract](repository.md#push-receipt-metadata) owns encoding.
+
+`dml_repo_lookup_batch_push_receipt(repo, operation_id, updates, count,
+stream_sha256, error)` performs read-only exact-intent lookup without stream,
+current refs/objects or expiry. It returns `ok`, `not_found`, `invalid_state` or
+`integrity_error` under the same historical lookup rules. Missing acknowledgment
+MUST NOT trigger automatic resubmission of an `outcome_unknown` operation.
+
+### Atomic multi-ref tracking receive
+
+`dml_repo_import_file_tracking_batch_remote_expected(repo, path, scratch,
+remote, updates, count, expected_backend, expected_target, error)` receives all
+selected tracking heads and tags together. Descriptors use `DML_REF_PUT` only;
+tracking tags may have exact present expectations, and rewind/divergence is
+allowed for either kind. Root-set, closure and replaced-tip checks follow the
+batch rules above, without head ancestry restrictions.
+
+One write transaction compares the pinned named remote backend/target and **all**
+original tracking expectations before insertion, imports the shared union once,
+and advances all tracking refs. Any failure preserves all committed state. No
+local head/tag or receipt changes. Missing remote refs do not delete tracking.
+An empty descriptor array is permitted only with the empty v2 stream, for
+same-writer definition validation on an empty fetch/delete-only acknowledgment.
+
 ### Guarded tracking receive
 
 `dml_repo_import_file_tracking()` uses the same complete validation and atomic
@@ -267,6 +326,28 @@ Every other development version is malformed metadata, not a migrated
 acknowledgment. Lookup/import and collection reject them, while integrity checks
 report invalid entries, as specified by
 [receipt metadata](repository.md#push-receipt-metadata).
+
+### DMLL v2 multi-root format
+
+All integers are unsigned little-endian. The fixed header is 24 bytes:
+
+| Offset | Bytes | Field |
+| ---: | ---: | --- |
+| 0 | 4 | ASCII `DMLL` |
+| 4 | 4 | Version `2` |
+| 8 | 4 | Root count, 0–256 |
+| 12 | 4 | Reserved, MUST be zero |
+| 16 | 8 | Frame count |
+| 24 | `16 * root_count` | Unique raw commit IDs |
+
+The listed roots MUST exist as commit frames. The frame format and resource
+limits are the same as v1 below. Frames form one deduplicated dependency-first
+union; every frame MUST be reachable from a listed root. Roots need not be final
+or independent of each other. Zero roots requires zero frames and exact EOF;
+a nonzero root count requires a nonzero frame count. Batch APIs additionally
+require the root set to equal all unique descriptor targets. v1 is unchanged and
+is also accepted by batch APIs when its one root equals the full target set.
+Single-ref APIs accept either framing version only with exactly one root.
 
 ### DMLL v1 format and limits
 

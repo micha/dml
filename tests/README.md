@@ -438,6 +438,59 @@ local consumers establish neither external-host deployment nor AWS/IAM/TLS or
 maximum-size coverage. Final actual results belong to the
 [cumulative handoff](../docs/python-porcelain-spike2-progress.md), not these commands.
 
+## Atomic multi-ref updates
+
+`quint-atomic-batch-core` runs the [native observer](run_atomic_batch_core.py):
+**46 steps, one C API call per step**. Its
+[independent Quint rules](../spec/atomic_batch_core_rules.qnt) predict exact
+committed inventories, including fixed DMLP v6 hash/byte vectors. Cases cover
+mixed head PUT/FORCE_PUT/DELETE and tag create/delete, duplicate destinations,
+invalid/missing/extra roots, sibling-root ancestry rejection, single-conflict
+rollback, order-independent historical receipt lookup, timestamp/exact-token
+separation, failed-publication TTL rollback, definition/ALL-tracking CAS,
+delete-only empty streams and inclusive v6 age pruning. Existing v1 histories
+remain active; the unsupported-version fixture now uses version 3, not the newly
+supported version 2.
+
+`native-transfer-faults` additionally tests a second-ref map-full failure,
+receipt insertion and commit failure, every native allocation failure, mixed
+tracking rollback, the full 256-descriptor and 256-distinct-root boundaries, and
+exact-ID deletion of raw-dangling heads/tags. These faults link only into a test copy. Run this binary
+under Valgrind when changing the receiver. The
+[installed C consumer](installed_maintenance.c) exercises the public batch and
+multi-root ABI using only installed headers/archive. The installed provenance
+process integration remains required.
+
+`test_atomic_sync` checks public porcelain and binding lifetimes against real
+native repositories. `atomic-sync-workflow` observes filesystem, restricted SSH,
+executable repository and CAS backends with separate
+[Quint verdicts](../spec/atomic_sync_workflow_rules.qnt). It covers atomic
+push/delete/fetch, historical payload-free recovery, lost reply/failed close,
+original-ETag conflict, absent capabilities, CLI plan/explicit-descriptor and
+state paths, maximum-width batches and receipt administration.
+`check_packaging.py` repeats the public core replay, unit cases and workflows
+against an isolated installed wheel and audits empty core `Requires-Dist`.
+The [real backend smoke](smoke_porcelain_backends.py) adds multi-root push,
+conflict rollback, all-ref fetch, mixed deletion and ambiguous batch recovery on
+both OpenSSH and the real SDK/SigV4 S3 loopback; it does not establish AWS/IAM/TLS
+coverage.
+
+Before runtime edits, both teammates independently ran pinned Quint **0.33.1**
+with TLC/Java 21 on the [finite design](../spec/atomic_multi_ref_design.qnt):
+**672 generated states, 15 distinct, depth 2, empty queue**. All **25** negative
+controls produced actual invariant violations. The
+[frozen evidence](../docs/atomic-multi-ref-design-evidence.md) records bounds,
+commands, source hash and the preimplementation commit boundary. This is not an
+implementation or liveness proof.
+
+```sh
+nix develop .#quint -c meson test -C build/core-check-quint --print-errorlogs \
+  quint-atomic-batch-core test_atomic_sync atomic-sync-workflow native-transfer-faults
+# Final gate (run on frozen sources, without overlapping validation):
+nix develop .#quint -c ./scripts/check.sh --quint
+python -B tests/check_packaging.py
+```
+
 ## Guarded force push and receipt expiry
 
 Before runtime edits, both reviewers independently ran pinned Quint **0.33.1**

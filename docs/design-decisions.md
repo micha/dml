@@ -107,9 +107,14 @@ bounded list/one-key delete IO belongs to CAS adapters; routine publishers need 
 delete authority. Partial/unknown sweeps require reinspection, never automatic retry.
 No lock, generation identity, version purge or physical-space promise is added.
 
+[Atomic typed batches](spec/incremental-sync.md#atomic-typed-batches) now publish
+mixed head/tag puts and exact deletes with one receipt in one native writer or
+original-ETag CAS. All-ref fetch advances tracking atomically after clean source
+close; missing capability or a single conflict never falls back to per-ref writes.
+Remote publication and local tracking remain separate transactions.
+
 Still deferred: additional remote adapters; remote native GC and remote staging
-cleanup; caller-state cleanup; atomic multi-ref
-updates and automatic pull/merge; and the historical execution-snapshot protocol.
+cleanup; caller-state cleanup; automatic pull/merge; and the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
 [repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).
 The [remote push and fetch epic](archive/epics/remote-push-fetch.md) records the earlier

@@ -181,10 +181,33 @@ existing local tracking head is the sole exact lease; absent tracking rejects
 before capture. It relaxes ancestry only, not structural validation or CAS, and
 requires negotiated `force_push` support before capture and again on execution.
 
+`Remote.prepare([head1, head2, tag], ...)` captures one atomic batch and returns a
+`SyncOperation`; `Remote.push` accepts the same list/tuple and returns
+`{"heads": {name: Commit}, "tags": {name: Commit}}`. Scalar push is unchanged.
+Batch `force=True` puts every supplied source under an exact head lease; a tag
+rejects. Mixed operations use
+`Remote.update(*, push=(), force=(), delete=(), state=None, operation_id=None, **options)`.
+Push/force operands are named same-Repository head/tag snapshots as above;
+delete operands MUST be typed selectors from that same pinned Remote.
+Lists/tuples contain at most 256 unique typed destinations in total; duplicate
+kind/name pairs, missing delete/force leases and tag force reject before capture.
+All expectations come solely from one local tracking snapshot; no guard override
+or remote-tip substitution exists. `atomic_batch` is negotiated before capture.
+
+One batch has one resumable operation/receipt. Only after clean confirmed ACK does
+one local writer check the original definition and **all** non-delete tracking
+guards, advancing those refs together or none. Delete descriptors preserve their
+local tracking observations, including delete-only batches; the definition is
+still checked. Return maps omit deleted refs. A stale final tracking guard leaves
+every earlier tracking advance rolled back while `remote_acknowledged` remains
+true. Remote atomicity does not make remote publication and local tracking one
+distributed transaction. See [atomic transport](incremental-sync.md#atomic-typed-batches).
+
 `repo.receipts` and `origin.receipts` expose copied `.list()` / `.inspect(id)`
 records, `.prune(id, expected=token)` and `.prune_older_than(duration)` (strict
 positive `<N>s|m|h|d`, inclusive wall-clock age cutoff). Inspection includes
-`created_at` and `force`; exact tokens include the timestamp, retry intent does
+`created_at` and, for scalar receipts, `force`; batch summaries instead include
+count and descriptor/stream digests. Exact tokens include the timestamp, retry intent does
 not. Pruning relinquishes historical acknowledgement, never cancels a push.
 Remote administration uses the pinned definition and configured endpoint options.
 See [receipt expiry](incremental-sync.md#guarded-force-push-and-receipt-expiry).
@@ -198,16 +221,19 @@ canonical remote definition and original tracking guard in the same writer as
 complete closure import and tracking publication. Missing/retargeted definitions,
 stale tracking and native errors leave the entire receive unchanged.
 
-`Remote.fetch(**options)` enumerates all heads and tags once, then fetches each
-exact typed selection. It returns `{"heads": {name: Commit}, "tags": {name: Commit}}`;
-`repo.remotes.fetch(**options)` returns `{remote_name: result}` for saved remote
-definitions. These are ordered sequential operations, not an atomic network
-snapshot or multi-ref transaction. A later selection/fetch failure leaves earlier
-successful tracking updates. A per-ref bulk error exposes `remote_ref` (the failing
-typed selector, including failure before state capture); earlier inventory or
-negotiation failure has no selected ref. All-remotes errors expose `remote_name`;
-`operation` is available only after a resumable checkpoint exists. Missing
-remote refs do not prune tracking and no fetched ref is adopted locally.
+`Remote.fetch(*, state=None, operation_id=None, **options)` enumerates all heads
+and tags once and selects that exact typed set, bounded to 256 refs, for one
+atomic tracking receive. It returns `{"heads": {name: Commit}, "tags": {name: Commit}}`.
+The original definition and **all** tracking expectations are compared in the
+same writer as shared object import/publication, only after clean source close.
+Selection, closure, definition or any tracking conflict leaves the entire receive
+unchanged. Empty fetch still checks the definition. This is not a cross-endpoint
+network transaction: selection can reject if the inventory moves before capture.
+`repo.remotes.fetch(**options)` remains sequential **between remotes**, returning
+`{remote_name: result}`; a later remote failure preserves earlier remote results
+and exposes `remote_name`. An atomic batch error does not identify an arbitrarily
+chosen `remote_ref`; `operation` exists only after its sealed checkpoint.
+Missing remote refs do not prune tracking and no fetched ref is adopted locally.
 
 `Remote.pull(head, *, ff_only=True, strict=False, state=None, operation_id=None, **options)`
 requires a same-Repository local `Head`; `ff_only` and `strict` require exact
@@ -261,7 +287,7 @@ copied, external to all sealed state and omitted from repr/diagnostics.
 
 ### SyncOperation state and recovery
 
-Every stateful single-ref path has a public unique `operation_id`: an explicit
+Every stateful single-ref or batch path has a public unique `operation_id`: an explicit
 native-name string or an auto-generated UUID, including fetch (whose wire intent
 remains unchanged). `operation.state_path` exposes the state directory.
 `SyncOperation.load(state, *, repository=None, **options)` validates both the
@@ -271,8 +297,8 @@ The envelope binds the exact original named definition, typed selection, origina
 tracking expectation, local repository physical identity, operation ID and state
 ownership; it is not a credential store or new LMDB entity.
 
-`operation.lookup(**options)` returns the historical 16-byte push ID after exact
-receipt lookup and clean close. It needs no local/source repository or payload,
+`operation.lookup(**options)` returns the historical 16-byte push ID for a scalar
+operation, or kind/name-to-ID maps for a batch, after exact receipt lookup and clean close. It needs no local/source repository or payload,
 never publishes tracking and does not infer failure from `not_found`.
 `operation.resume(*, repository=None, **options)` requires its still-open original
 Repository or explicit attachment of a newly opened Repository for the same
@@ -698,6 +724,9 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name, root, stream_sha256)` | Metadata-only exact tag receipt lookup; digest is exactly 32 raw SHA-256 bytes, result is the historical root. |
 | `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id, force, now_epoch_s, receipt_ttl_s)` | Complete atomic DMLL guarded head receive, with an isolated native [DMLP v5 receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
 | `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256, force)` | [Read-only exact DMLP v5 lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
+| `repo_apply_batch_file_receipt(repo, path, scratch_path, updates, operation_id, now_epoch_s[, receipt_ttl_s])` | Atomic mixed-ref DMLL publication and one v6 receipt; optional TTL defaults to `0`. Returns `None`. |
+| `repo_lookup_batch_push_receipt(repo, operation_id, updates, stream_sha256)` | Metadata-only exact v6 batch lookup; digest is 32 raw SHA-256 bytes. Returns `None` on a match, `not_found` for absence and `invalid_state` for an operation-ID collision. |
+| `repo_import_file_tracking_batch_remote_expected(repo, path, scratch_path, remote, updates, expected_backend, expected_target)` | Atomic definition-guarded multi-ref tracking receive; remote/backend/opaque target are `bytes`. Returns `None`. Empty updates are permitted only with an empty v2 stream, still checking the definition. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |
@@ -722,7 +751,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_remote_get(txn, name)` | Owned `(backend_bytes, target_bytes)` tuple. |
 | `txn_remote_list(txn)` | Owned list of `(name_bytes, backend_bytes, target_bytes)` tuples in storage-key order. |
 | `txn_remote_delete_expected(txn, name, backend, target)` | Compare/delete the saved definition; any tracking namespace row blocks deletion. |
-| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP v5 head or tag receipt `bytes`; metadata only. |
+| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP v5 head/tag or v6 batch receipt `bytes`; metadata only. |
 | `txn_push_receipt_list(txn)` | Owned list of `(operation_id_bytes, receipt_bytes)` tuples in storage-key order. |
 | `txn_push_receipt_delete_expected(txn, operation_id, expected)` | Guarded metadata deletion in the caller's write transaction. Both operands are immutable `bytes`; `expected` is the complete previously inspected DMLP value. Caller still needs to commit. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
@@ -744,22 +773,35 @@ Arguments are positional. Functions without a listed result return `None`.
 
 Disk-transfer paths accept `str`, `bytes` or `os.PathLike`, using the same
 filesystem conversion as `repo_open`. The scratch path must not exist and is
-removed on normal return. Names, operation IDs and raw IDs still use `bytes`;
+removed on normal return. Scalar names, operation IDs and raw IDs use `bytes`;
 `expected=None` requires absence. Repository-level file operations require no
-active repository transaction, and reserve their Python result bytes before
-calling mutating C operations. `txn_export_record_file` instead requires a live
+active repository transaction; scalar imports reserve their Python result bytes
+before calling mutating C operations. `txn_export_record_file` instead requires a live
 read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics. There is
-no public whole-stream exporter or buffer-based DMLB transfer API. Complete
-Receipt `force` accepts only a Python `bool` (`TypeError` otherwise).
+no public whole-stream exporter or buffer-based DMLB transfer API.
+
+For the three batch primitives, `updates` is a list/tuple of exact descriptor
+`dict`s with exactly `kind`, `name`, `op`, `expected` and `target`. Descriptor
+kind/name/op are `str`; expected/target are 32-lowercase-hex `str` or `None`,
+not raw ID bytes. `kind` is `head` or `tag`; `op` is `put`, `force_put` or
+`delete`. Publication/lookup require 1–256 unique typed destinations; tracking
+permits 0–256 put-only descriptors and allows tag rewind guards. The
+[native batch contract](transfer.md) owns guard, root-set, closure, damage and
+rollback rules. Both filesystem conversions occur before borrowing descriptor
+strings; path callbacks cannot invalidate those pointers or bypass final handle
+validation. These calls return `None`, not an invented single batch root.
+
+Single-ref receipt `force` accepts only a Python `bool` (`TypeError` otherwise).
 Receipt timestamps, cutoffs and TTL seconds accept non-boolean Python integers
 in `0..2**64-1`: wrong types raise `TypeError`, negative/overflow values
 `OverflowError`. Zero TTL disables expiry; these thin primitives never read the
 wall clock themselves.
 
-DMLL capture is application-owned; all single-ref receipt APIs accept DMLP version 5 only;
-versions 2 and 3 remain unsupported. These thin native calls themselves perform
+DMLL capture is application-owned; single-ref publication/matching uses DMLP v5,
+batch publication/matching uses v6, and administration accepts both. Other
+receipt formats remain unsupported. These thin native calls themselves perform
 no network IO; the explicit porcelain composes them as described above.
 
 Ref lists work in live read or write transactions and contain copied `bytes`.

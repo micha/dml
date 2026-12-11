@@ -167,12 +167,13 @@ its owning workflow; compaction never migrates or resets it. See
 A [receipted guarded push](transfer.md#receipted-guarded-publication) uses a
 caller-supplied, repository-wide operation ID in the same [ASCII name
 profile](objects.md#names-and-canonical-ordering) as heads, in a separate
-namespace. The value has no record envelope or padding:
+namespace. Supported values are single-ref **DMLP v5** and atomic-batch
+**DMLP v6**. Neither has a record envelope or padding. The v5 layout is:
 
 | Byte offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Version `5`; all other development versions MUST reject |
+| 4 | 1 | Version `5` |
 | 5 | 1 | Flags: bit 0 = expected commit present, bit 1 = tag, bit 2 = force |
 | 6 | 8 | `created_at`: unsigned little-endian Unix epoch seconds (UTC), supplied by the caller |
 | 14 | 16 | Raw expected commit ID, or all zeros for absence |
@@ -180,19 +181,43 @@ namespace. The value has no record envelope or padding:
 | 46 | 32 | SHA-256 digest of all received DMLL stream bytes |
 | 78 | 1–128 | Destination name bytes, no terminator |
 
-The IDs in the value are literals, not object references. Receipt metadata
+The v6 value is exactly **80 bytes**:
+
+| Byte offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | ASCII `DMLP` |
+| 4 | 1 | Version `6` |
+| 5 | 1 | Reserved flags, MUST be zero |
+| 6 | 8 | Caller-supplied `created_at`, u64 little-endian UTC epoch seconds |
+| 14 | 2 | Descriptor count, u16 little-endian, 1–256 |
+| 16 | 32 | SHA-256 of canonical sorted descriptors |
+| 48 | 32 | SHA-256 of all received DMLL bytes |
+
+Canonical descriptors sort by kind (`0` head, `1` tag), then unsigned name bytes.
+Each descriptor contributes, without padding: kind u8; operation u8 (`0` PUT,
+`1` FORCE_PUT, `2` DELETE); name length u16 little-endian; name bytes; expected
+presence u8 and 16 raw expected bytes; target presence u8 and 16 raw target
+bytes. Absent IDs contribute zero presence and sixteen zero bytes. The count is
+stored separately; descriptor order in API input is irrelevant. The digest binds
+kind, name, operation/force, exact expected/absence and exact target/absence.
+Timestamp is excluded from matching but included in exact deletion guards.
+
+The IDs in v5 are literals, not object references; v6 stores only digests.
+Receipt metadata
 MUST NOT retain objects or be included in a DMLL stream. Valid receipts
 are not counted as refs or objects by integrity checks; a malformed key or
 value is an invalid entry. Lookup of a malformed receipt at the selected
 operation ID rejects rather than treating it as absent. Integrity checks validate
 structure, not what a caller sent or whether the listed IDs still exist.
 
-The complete value is 79–206 bytes. Reserved flag bits MUST be zero. Tags MUST
+The complete v5 value is 79–206 bytes. Reserved flag bits MUST be zero. Tags MUST
 have neither expected nor force flags; force MUST have an exact expected ID.
 Absent expectations MUST have zero expected bytes. Kind and force are part of
 matched intent, even for equal names and targets. `created_at` is excluded from
 intent matching but included in exact-byte deletion guards. A fresh tag
-publication is absent-only. An unsupported version or malformed supported value
+publication is absent-only. A supported v5/v6 format mismatch for the same
+operation ID is a different intent (`invalid_state`). Versions other than 5/6
+MUST reject. An unsupported version or malformed supported value
 is not a migrated acknowledgment: lookup/import reject it with `integrity_error`,
 integrity checks report an invalid entry, and collection rejects it. The repository schema and
 other key families are unchanged.
@@ -203,7 +228,7 @@ read snapshot; it does not add stored inventory/progress metadata or native GC
 roots. See [native inventory](transfer.md#native-incremental-inventory-and-receipt-isolation).
 
 The receiver creates at most one retained receipt per operation ID across both
-kinds. Receipts survive head/tag changes and ordinary garbage collection.
+single-ref kinds and batches. Receipts survive head/tag changes and ordinary garbage collection.
 Expiry is disabled by default. Explicit age pruning and opt-in publication TTL
 below remove only receipts, independently of object retention. Successful fresh
 IDs consume LMDB map capacity until pruned; no overwrite API exists.
@@ -215,7 +240,7 @@ objects, stream files or external staging. All four reject unsupported LMDB
 database flags with `integrity_error`:
 
 - `dml_txn_push_receipt_get()` accepts a read or write transaction and copies the
-  exact validated DMLP v5 value into one required, initially empty
+  exact validated DMLP v5/v6 value into one required, initially empty
   `dml_buffer`. The caller owns the returned bytes. Failure leaves the output
   unchanged; absence is `not_found`, malformed selected metadata `integrity_error`.
 - `dml_txn_push_receipt_list()` visits operation IDs and exact validated values in

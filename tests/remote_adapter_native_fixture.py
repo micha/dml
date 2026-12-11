@@ -60,7 +60,7 @@ def main():
         features.append("head_delete")
     if options.get("tag_delete", True):
         features.append("tag_delete")
-    for feature in ("force_push", "receipt_expiry"):
+    for feature in ("force_push", "receipt_expiry", "atomic_batch"):
         if options.get(feature, True):
             features.append(feature)
     caps = {"protocol": PROTOCOL, "mode": "repository", "identity": remote.capabilities()["identity"],
@@ -165,6 +165,25 @@ def main():
                 fields(request, "manifest_sha256")
                 remote.inventory(checked_digest(request["manifest_sha256"]))
                 result = None
+            elif operation == "select_batch":
+                fields(request, "updates")
+                if "atomic_batch" not in features:
+                    raise SyncError("unsupported_profile", "native fixture atomic batch")
+                result = remote.select_batch(request["updates"])
+            elif operation in ("publish_batch", "lookup_batch"):
+                fields(request, "intent")
+                if "atomic_batch" not in features:
+                    raise SyncError("unsupported_profile", "native fixture atomic batch")
+                fault = options.get("fault")
+                if operation == "publish_batch" and fault == "crash-before-publish":
+                    return 7
+                result = getattr(remote, operation)(request["intent"])
+                if operation == "publish_batch" and fault == "crash-after-publish":
+                    return 7
+                if operation == "publish_batch" and fault == "bad-publish-reply":
+                    sys.stdout.buffer.write(b"invalid-json\n")
+                    sys.stdout.buffer.flush()
+                    return 7
             elif operation in ("publish", "lookup"):
                 fields(request, "intent")
                 intent = request["intent"]

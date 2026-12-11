@@ -41,15 +41,17 @@ def copy(source,dest,length):
  dest.flush()
 try:
  while True:
-  line=sys.stdin.buffer.readline(65538)
+  line=sys.stdin.buffer.readline((1<<20)+2)
   if not line: break
   request=json.loads(line)
   child.stdin.write(line);child.stdin.flush()
   if request["op"]=="put": copy(sys.stdin.buffer,child.stdin,request["size"])
-  reply=child.stdout.readline(65538)
+  reply=child.stdout.readline((1<<20)+2)
   if not reply: break
   value=json.loads(reply)
-  if request["op"]=="publish" and "ok" in value and Path(marker).exists():
+  if request["op"] in ("publish","publish_batch") and "ok" in value and Path(marker).exists() and Path(marker).read_text()!="close":
+   Path(marker).unlink();break
+  if request["op"]=="close" and "ok" in value and Path(marker).exists():
    Path(marker).unlink();break
   sys.stdout.buffer.write(reply);sys.stdout.buffer.flush()
   if request["op"]=="get" and "ok" in value:

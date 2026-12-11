@@ -300,6 +300,10 @@ class Remote:
         from ._porcelain_sync import push
         return push(self, source, state=state, operation_id=operation_id, force=force, **options)
 
+    def update(self, *, push=(), force=(), delete=(), state=None, operation_id=None, **options):
+        from ._porcelain_batch import update
+        return update(self, push=push, force=force, delete=delete, state=state, operation_id=operation_id, **options)
+
     def fetch(self, **options):
         from ._porcelain_sync import fetch_all
         return fetch_all(self, **options)

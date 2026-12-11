@@ -163,6 +163,39 @@ No native transaction spans endpoint IO. Successful JSON for either command is
 exactly `{"head":<name>,"outcome":<noop|fast_forward|merged>,"old":<ID>,"new":<ID>,"parents":[<ordered IDs>]}`;
 `parents` describes the resulting commit, including on no-op and fast-forward.
 
+## Atomic multi-ref synchronization
+
+```text
+push-batch REMOTE (--plan JSON_FILE | --update JSON_DESCRIPTOR [...])
+           --operation-id OP --state DIR
+fetch REMOTE --all --state DIR
+```
+
+`push-batch` accepts a JSON array from `--plan` or repeatable explicit JSON
+`--update` descriptors, never both. Each descriptor has exactly
+`{"kind":"head"|"tag","name":NAME,"op":"put"|"force_put"|"delete","expected":ID|null,"target":ID|null}`.
+The [atomic batch contract](incremental-sync.md#atomic-typed-batches) owns guards,
+1–256 unique typed destinations, create-only tags, exact-lease head force,
+DMLL v2 union capture and one receipt. Local plan validation precedes endpoint IO;
+invalid plans are usage errors. `atomic_batch` is negotiated before fresh state
+or capture. Explicit plan IDs are lowercase; null is absence, not a blind guard.
+
+One remote transaction/CAS publishes every update or none. `push-batch` is an
+explicit low-level plan: it does not advance local tracking. `fetch --all` instead
+pins the named definition and all local tracking expectations, selects all remote
+heads/tags (at most 256), and receives them in one native writer after clean source
+close. It never moves local heads/tags or prunes missing tracking. Its empty case
+still validates the definition. `--all` rejects per-ref selectors/IDs/guards.
+
+Both return `{"heads":{NAME:ID},"tags":{NAME:ID}}`, omitting delete descriptors.
+Caller state is retained; `lookup` and explicit `resume` accept batch state and
+return the same shape. Bound all-fetch/porcelain resume checks its saved local
+physical identity and original remote definition rather than downgrading to a
+raw receive. One failed close or ambiguous write reports `outcome_unknown`, with
+no success stdout or automatic retry. Historical batch lookup does not require
+source/payload access. Remote publication and local tracking remain separate
+atomic boundaries, not one distributed transaction.
+
 ## Repository statistics and compact copies
 
 `stats` uses one read transaction and emits the 25 numeric
@@ -383,10 +416,13 @@ Head inspection records have exactly `operation_id`, `token`, `ref`, `expected`
 seconds), and `force` (boolean). Native and CAS tag records additionally
 have `ref_kind: "tag"`; their `expected` is always null. The opaque token binds
 kind even for equal names/IDs. The opaque lowercase-hex
-token is the complete native DMLP v5 value or canonical timestamped CAS receipt; it is not
+token is the complete native DMLP v5/v6 value or canonical timestamped CAS receipt; it is not
 just a root, hash or operation ID. Treat it as endpoint-specific. Prune requires
 that exact inspected token and compares/deletes atomically. It never changes
-heads, objects, immutable staging or neighboring receipts. There is no force or
+heads, objects, immutable staging or neighboring receipts. Batch inspection instead
+has exactly `operation_id`, `token`, `batch_count`, `updates_sha256`,
+`stream_sha256` and `created_at`; it does not invent one root or ref for a batch.
+Tokens are bounded to 512 KiB of lowercase hexadecimal text. There is no force or
 unconditional exact-row deletion form. `--older-than` instead explicitly removes
 all receipts at or before `now - duration`; it cannot be mixed with an operation
 ID or `--expected`. Durations are strictly positive `<N>s|m|h|d` values.
@@ -481,6 +517,7 @@ prepare REMOTE REF --source-id ID --expected ID|absent --operation-id OP --state
 push --state DIR
 push REMOTE REF --source-id ID --expected ID|absent --operation-id OP --state DIR
 fetch REMOTE REF --source-id ID --expected ID|absent --state DIR
+fetch REMOTE --all --state DIR
 resume (--state DIR | DIR)
 lookup (--state DIR | DIR)
 serve REPO_PATH
@@ -592,7 +629,8 @@ strings):
 | remote add/retarget | `{"name":<name>,"backend":<name>,"target":<object>}` |
 | remote show | definition object plus `"tracking":` tracking-list array |
 | remote remove | `{"name":<name>}` |
-| tip/prepare/push/fetch/resume/lookup | `{"id":<ID>}` |
+| tip/prepare/push/fetch/resume/lookup (single-ref) | `{"id":<ID>}` |
+| push-batch, fetch --all, batch resume/lookup | `{"heads":{<name>:<ID>,...},"tags":{<name>:<ID>,...}}` |
 
 The nine-counter object has exactly `refs`, `broken_refs`, `invalid_entries`,
 `invalid_objects`, `reachable_objects`, `broken_reachable_edges`,

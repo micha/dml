@@ -726,6 +726,8 @@ static MDB_val push_receipt_value(const dml_push_intent *intent, uint8_t value[P
 static bool valid_push_receipt(const MDB_val *value) {
   const uint8_t *bytes = value->mv_data;
   static const uint8_t absent[DML_OBJECT_ID_SIZE] = {0};
+  if (value->mv_size == 80 && memcmp(bytes, "DMLP\6\0", 6) == 0)
+    return dml_read_u16_le(bytes + 14) >= 1 && dml_read_u16_le(bytes + 14) <= 256;
   return value->mv_size > PUSH_RECEIPT_HEAD && value->mv_size <= PUSH_RECEIPT_VALUE_MAX &&
          memcmp(bytes, push_receipt_header, sizeof(push_receipt_header)) == 0 &&
          (bytes[PUSH_RECEIPT_FLAGS] & ~7u) == 0 &&
@@ -804,7 +806,7 @@ dml_status dml_txn_push_receipt_delete_expected(dml_txn *txn, dml_bytes id,
   dml_status status = dml_name_validate(id, error);
   MDB_val guard = {expected.len, (void *)expected.data};
   if (status == DML_OK && (expected.data == NULL || !valid_push_receipt(&guard))) {
-    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected receipt must be valid DMLP version 5 bytes");
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected receipt must be valid DMLP v5 or v6 bytes");
   }
   uint8_t key_data[PUSH_RECEIPT_KEY_MAX];
   MDB_val key, value;
@@ -896,6 +898,37 @@ dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, const dml_pus
   MDB_val key = push_receipt_key(id, key_data), value = push_receipt_value(intent, value_data);
   int code = mdb_put(txn->native, txn->repo->dbi, &key, &value, MDB_NOOVERWRITE);
   return code == MDB_SUCCESS ? DML_OK : storage_error(error, code, "creating push receipt");
+}
+
+static MDB_val batch_push_receipt_value(const dml_batch_push_intent *intent, uint8_t value[80]) {
+  memcpy(value, "DMLP\6\0", 6);
+  dml_write_u64_le(value + 6, intent->created_at);
+  dml_write_u16_le(value + 14, intent->count);
+  memcpy(value + 16, intent->descriptors_hash, DML_SHA256_SIZE);
+  memcpy(value + 48, intent->stream_hash, DML_SHA256_SIZE);
+  return (MDB_val){80, value};
+}
+dml_status dml_txn_match_batch_push_receipt(dml_txn *txn, dml_bytes id,
+    const dml_batch_push_intent *intent, bool *matches, dml_error *error) {
+  *matches = false;
+  uint8_t key_data[PUSH_RECEIPT_KEY_MAX], value_data[80];
+  MDB_val key = push_receipt_key(id, key_data), actual;
+  dml_status status = read_push_receipt(txn, &key, &actual, error);
+  if (status == DML_NOT_FOUND) { dml_error_clear(error); return DML_OK; }
+  if (status != DML_OK) return status;
+  MDB_val wanted = batch_push_receipt_value(intent, value_data);
+  if (actual.mv_size != wanted.mv_size || memcmp(actual.mv_data, wanted.mv_data, 6) != 0 ||
+      memcmp((const uint8_t *)actual.mv_data + 14, value_data + 14, 66) != 0)
+    return dml_set_error(error, DML_INVALID_STATE, 0, "push operation ID is already bound to another intent");
+  *matches = true;
+  return DML_OK;
+}
+dml_status dml_txn_create_batch_push_receipt(dml_txn *txn, dml_bytes id,
+    const dml_batch_push_intent *intent, dml_error *error) {
+  uint8_t key_data[PUSH_RECEIPT_KEY_MAX], value_data[80];
+  MDB_val key = push_receipt_key(id, key_data), value = batch_push_receipt_value(intent, value_data);
+  int code = mdb_put(txn->native, txn->repo->dbi, &key, &value, MDB_NOOVERWRITE);
+  return code == MDB_SUCCESS ? DML_OK : storage_error(error, code, "creating batch push receipt");
 }
 
 static size_t object_key(dml_record_type type, const dml_object_id *id, char key[48]) {
