@@ -302,6 +302,37 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   cli_ssh = executable('cli-ssh', 'tests/cli_ssh_launcher.c', install: false)
+  foreach suite : ['test_state_admin', 'test_porcelain_readonly']
+    test(
+      suite, python,
+      args: ['-B', files('tests/' + suite + '.py')],
+      env: binding_env,
+      depends: public_python_core,
+      is_parallel: false,
+      timeout: replay_timeout,
+    )
+  endforeach
+  foreach workflow : ['state_cleanup', 'porcelain_maintenance']
+    test(
+      'workflow-' + workflow, python,
+      args: ['-B', files('tests/run_' + workflow + '.py'), quint.full_path(),
+             files('spec/' + workflow + '_workflow_rules.qnt')] + quint_args,
+      env: binding_env,
+      depends: public_python_core,
+      is_parallel: false,
+      timeout: replay_timeout,
+    )
+  endforeach
+  test(
+    'test_porcelain_maintenance', python,
+    args: ['-B', files('tests/test_porcelain_maintenance.py'),
+           '--testnative-exe', adapter_testnative, '--testcas-exe', adapter_testcas,
+           '--ssh-exe', cli_ssh],
+    env: binding_env,
+    depends: [public_python_core, adapter_testnative, adapter_testcas, cli_ssh],
+    is_parallel: false,
+    timeout: replay_timeout,
+  )
   test(
     'staging-admin-boundaries', python,
     args: ['-B', files('tests/run_staging_boundaries.py'), quint.full_path(),

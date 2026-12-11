@@ -15,3 +15,5 @@ is authoritative.
 6. [Remotes and Options](06-remotes-and-options.md) — save typed targets and select remote refs without contacting them.
 7. [Sync and Tracking](07-sync-and-tracking.md) — push, fetch, pull, and inspect local tracking snapshots.
 8. [Sync Recovery and Errors](08-sync-recovery-and-errors.md) — resume sealed operations and interpret typed failures.
+9. [Atomic Batches and Guarded Force](09-batches-and-force.md) — publish mixed refs atomically and replace a diverged head under its tracking lease.
+10. [Maintenance and Caller State](10-maintenance-and-state.md) — inspect frozen reports, open read-only copies, and explicitly clean staging, receipts and saved operations.

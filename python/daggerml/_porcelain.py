@@ -57,9 +57,12 @@ def _write_tree(tx, entries):
 class Repository:
     """An explicitly closed local repository; IDs are always 16-byte bytes."""
 
-    def __init__(self, path, *, create=False, default_branch="main", map_size=0):
-        if type(create) is not bool:
-            raise InvalidArgumentError("create must be bool")
+    def __init__(self, path, *, create=False, default_branch="main", map_size=0, read_only=False):
+        if type(create) is not bool or type(read_only) is not bool:
+            raise InvalidArgumentError("create and read_only must be bool")
+        if read_only and create:
+            raise InvalidStateError("read-only repositories cannot be created")
+        self._read_only = read_only
         if type(map_size) is not int or not 0 <= map_size <= (1 << 64) - 1:
             raise InvalidArgumentError("map_size must be a nonnegative 64-bit integer")
         if default_branch is not None:
@@ -71,7 +74,7 @@ class Repository:
         new = create and not os.path.lexists(data)
         _check_not_open(path)
         try:
-            self._handle = core.repo_open(path, create, map_size)
+            self._handle = (core.repo_open_readonly(path) if read_only else core.repo_open(path, create, map_size))
             self._path = os.path.realpath(os.path.abspath(os.fsdecode(path)))
             self._physical_key = _physical_repository(self._path)
             _OPEN_REPOSITORIES.add(self)
@@ -100,6 +103,41 @@ class Repository:
         self._ensure_open()
         return Receipts(self)
 
+    @property
+    def read_only(self):
+        return self._read_only
+
+    @property
+    def staging(self):
+        from ._porcelain_maintenance import Staging
+        self._ensure_open()
+        return Staging(self)
+
+    def stats(self):
+        from ._porcelain_maintenance import stats
+        return stats(self)
+
+    def check(self, *, include_unreachable=False):
+        from ._porcelain_maintenance import check
+        return check(self, include_unreachable=include_unreachable)
+
+    def gc(self):
+        from ._porcelain_maintenance import gc
+        return gc(self)
+
+    def compact(self, destination):
+        from ._porcelain_maintenance import compact
+        return compact(self, destination)
+
+    def log(self, start, *, all_parents=False, limit=None):
+        from ._porcelain_maintenance import log
+        return log(self, start, all_parents=all_parents, limit=limit)
+
+    def _ensure_writable(self):
+        self._ensure_identity()
+        if self._read_only:
+            raise InvalidStateError("repository is read-only")
+
     def _ensure_open(self):
         if self._handle is None:
             raise InvalidStateError("repository is closed")
@@ -111,7 +149,7 @@ class Repository:
 
     @contextmanager
     def _transaction(self, write=False):
-        self._ensure_open()
+        self._ensure_writable() if write else self._ensure_open()
         tx = None
         try:
             tx = core.txn_begin(self._handle, core.TXN_WRITE if write else core.TXN_READ)
@@ -311,6 +349,9 @@ class Commit(Mapping):
             view, _, count = core.object_decode(core.txn_get_object(tx, core.REC_COMMIT, self.id))
             return tuple(Commit(self._repo, core.object_view_parent(view, i)) for i in range(count))
 
+    def history(self, *, all_parents=False, limit=None):
+        return self._repo.log(self, all_parents=all_parents, limit=limit)
+
     def _tree(self, tx):
         return _tree(tx, self.id)
 
@@ -386,6 +427,7 @@ class Head(Mapping):
 
     def dag(self, name):
         from ._porcelain_builder import DagBuilder
+        self._repo._ensure_writable()
         return DagBuilder(self, name)
 
     def _publish_dag(self, name, base, writer):
@@ -441,6 +483,7 @@ def _same_commit(repo, value):
     return value
 
 
-def open(path, *, create=False, default_branch="main", map_size=0):
-    """Open a local repository, optionally initializing its default branch."""
-    return Repository(path, create=create, default_branch=default_branch, map_size=map_size)
+def open(path, *, create=False, default_branch="main", map_size=0, read_only=False):
+    """Open a local repository; read-only opens never extend data.mdb."""
+    return Repository(path, create=create, default_branch=default_branch, map_size=map_size,
+                      read_only=read_only)

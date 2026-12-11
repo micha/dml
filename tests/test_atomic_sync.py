@@ -60,9 +60,9 @@ class AtomicSyncTests(unittest.TestCase):
         self.assertEqual(set(result["tags"]), {"main"})
         self.assertEqual(self.tips(), {"heads": {"main": self.main.id.hex(), "side": self.side.id.hex()}, "tags": {"main": self.main.id.hex()}})
         info = self.origin.receipts.inspect("mixed")
-        self.assertEqual(info["batch_count"], 3)
-        self.assertEqual(info["updates_sha256"], batch.descriptor_hash(intent["updates"]))
-        self.assertEqual(len(bytes.fromhex(info["token"])), 80)
+        self.assertEqual(info.batch_count, 3)
+        self.assertEqual(info.updates_sha256, batch.descriptor_hash(intent["updates"]))
+        self.assertEqual(len(bytes.fromhex(info.token)), 80)
 
     def test_cli_batch_usage_rejections_precede_repository_and_state(self):
         from daggerml.cli import main
@@ -234,8 +234,8 @@ class AtomicSyncTests(unittest.TestCase):
         endpoint = sync.LocalEndpoint(self.remote)
         self.assertEqual(endpoint.lookup_batch(reversed_intent), batch.result_for(intent["updates"]))
         token = self.origin.receipts.inspect("receipt")
-        self.assertEqual(token["updates_sha256"], batch.descriptor_hash(reversed_intent["updates"]))
-        self.origin.receipts.prune("receipt", expected=token["token"])
+        self.assertEqual(token.updates_sha256, batch.descriptor_hash(reversed_intent["updates"]))
+        self.origin.receipts.prune("receipt", expected=token.token)
         with self.assertRaises(dml.NotFoundError):
             operation.lookup()
 

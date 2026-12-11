@@ -11,7 +11,9 @@ local heads or tags.
 A head push expects the observed same-name tracking head ID, or remote absence
 if none is tracked. A tag push always requires remote absence, even at the same
 ID. Tracking advances only after clean remote acknowledgment and a successful
-local definition/tracking comparison. No force or guard override is provided.
+local definition/tracking comparison. Heads-only `force=True` retains that exact
+tracking lease; there is no blind overwrite or manual guard override. See
+[atomic batches and guarded force](09-batches-and-force.md).
 Index refs are local WIP roots, not sync inventory or publication targets.
 
 The filesystem endpoint is closed before sync opens it; never open the same
@@ -95,7 +97,7 @@ with tempfile.TemporaryDirectory() as tmp:
         tag = origin.refs.tags["v1"].fetch()
         assert fetched.id == tag.id == tip
         assert repo.refs.heads["main"].commit == before and not repo.refs.tags
-        inventory = origin.fetch()                # all heads and tags, sequentially
+        inventory = origin.fetch()                # all heads and tags, atomic tracking receive
         assert set(inventory["heads"]) == {"main"}
         assert set(inventory["tags"]) == {"v1"}
         assert set(repo.remotes.fetch()) == {"origin"}
@@ -119,14 +121,14 @@ its supplied guard; a stale ID rejects atomically. `del`/`pop` select and delete
 within one writer. No pruning changes local refs or implicitly collects objects.
 Wrappers alone do not retain objects against GC.
 
-Bulk fetch enumerates once, then fetches sequentially—not as an atomic network
-snapshot or multi-ref transaction. Missing remote refs do not prune tracking;
-earlier successful updates survive a later failure. Per-ref bulk failures expose
-`error.remote_ref`; all-remotes failures also expose `error.remote_name`.
-Inventory/negotiation failures before selection have no `remote_ref`, and
-`error.operation` is available only after a resumable checkpoint exists.
+Bulk fetch selects the typed inventory and receives all selected tracking refs
+in one definition/ALL-tracking-CAS transaction after clean source close. A failed
+batch does not partially advance tracking; missing remote refs do not prune it.
+Separate remotes still complete independently. `error.operation` is available only
+after a resumable checkpoint exists; earlier negotiation failures have no saved
+operation.
 
-## Pull policies and guarded remote head deletion
+## Pull policies and guarded remote ref deletion
 
 `origin.pull(head)` fetches the same-name head, then fast-forwards by default.
 A rejected merge leaves the fetched tracking snapshot available for inspection.
@@ -175,15 +177,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert b.refs.heads["main"].commit == tracked["main"] == expected
         try:
             del incoming.refs.tags["v1"]
-        except TypeError:
-            pass                                  # remote tag deletion is unsupported
+        except dml.InvalidStateError:
+            pass                                  # no matching local tracking-tag guard
         else:
-            raise AssertionError("cannot delete a remote tag")
+            raise AssertionError("deletion requires an existing tracking tag")
 ```
 
-Remote head deletion requires existing local tracking; without it,
-`InvalidStateError` is raised. It preserves local heads/tags/tracking, remote
-tags, objects and receipts. There is no automatic retry, force or manual guard.
+Remote head/tag deletion requires existing same-kind local tracking; without it,
+`InvalidStateError` is raised. It preserves local heads/tags/tracking, other remote
+refs, objects and receipts. There is no automatic retry, force or manual guard.
 Pull flags accept exact `bool`s and are validated before fetch.
 
 [Previous: Remotes and Options](06-remotes-and-options.md) · [Index](README.md) · [Next: Sync Recovery and Errors](08-sync-recovery-and-errors.md)

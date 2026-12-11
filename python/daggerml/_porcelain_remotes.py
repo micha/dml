@@ -292,6 +292,20 @@ class Remote:
         self._repo._ensure_open()
         return Receipts(self._repo, self)
 
+    @property
+    def staging(self):
+        from ._porcelain_maintenance import Staging
+        self._repo._ensure_open()
+        return Staging(self._repo, self)
+
+    def gc_inspect(self):
+        from ._porcelain_maintenance import remote_gc_inspect
+        return remote_gc_inspect(self)
+
+    def gc(self, *, expected=None, quiescent=False):
+        from ._porcelain_maintenance import remote_gc
+        return remote_gc(self, expected=expected, quiescent=quiescent)
+
     def prepare(self, source, *, state=None, operation_id=None, force=False, **options):
         from ._porcelain_sync import prepare
         return prepare(self, source, state=state, operation_id=operation_id, force=force, **options)

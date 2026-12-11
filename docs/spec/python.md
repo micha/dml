@@ -21,7 +21,9 @@ that records fixed calls through this binding.
 
 `import daggerml as dml` exports `open`, `Repository`, `Head`, `Commit`, `Dag`,
 `DagBuilder`, `Node`, `Uri`, `Map`, `Set`, `Error`, the remote descriptors/handles below,
-`SyncOperation` and the error classes below. These
+`SyncOperation`, the frozen maintenance reports `RepoStats`, `IntegrityReport`,
+`ReceiptInfo`, `StagingReport`, `StateReport`, `GcReport`, the state functions
+`inspect_state` / `cleanup_state`, and the error classes below. These
 stdlib-only helpers provide repository/ref administration, DAG authoring,
 provenance-preserving collections, immutable local tags, offline typed tracking snapshots,
 guarded local merging, typed remote definitions/lazy selection and explicit guarded
@@ -32,7 +34,7 @@ They compose the native API without changing native records, CLI initialization,
 
 ### Repository and snapshots
 
-- `dml.open(path, *, create=False, default_branch="main", map_size=0)` returns a
+- `dml.open(path, *, create=False, default_branch="main", map_size=0, read_only=False)` returns a
   `Repository` with context-manager support and idempotent explicit `close()`.
   A newly created environment (no `data.mdb` before open, and only the schema
   entry in the initial write snapshot) gets the universal empty-tree,
@@ -72,6 +74,71 @@ They compose the native API without changing native records, CLI initialization,
   `head.delete()` compares the stored ref with the handle's observed ID in the
   same write transaction; a moved or deleted branch raises `ConflictError`.
   This is a value-based guard, not a generation/ABA guard.
+
+### Maintenance and history
+
+`read_only=True` MUST be a boolean, rejects `create=True` with `InvalidStateError`,
+and opens through `core.repo_open_readonly`; it does not extend `data.mdb` or apply
+`map_size`. It still uses LMDB's ordinary lock file. `repo.read_only` exposes the
+mode. Every repository mutation MUST reject with `InvalidStateError`, including
+DAG authoring, merge, all ref/definition/tracking writes, GC, receipt pruning,
+sidecar cleanup, sync prepare/push/fetch/pull/resume, and remote maintenance writes.
+Remote inspection and offline state administration remain allowed. Compact copies
+write a distinct destination and are allowed from read-only sources.
+
+- `repo.stats()` returns a detached frozen `RepoStats` containing all
+  [25 native statistics fields](repository.md#repository-statistics). Statistics are not an
+  integrity audit or physical-space guarantee.
+- `repo.check(*, include_unreachable=False)` returns frozen `IntegrityReport`
+  with the [nine native counters](#integrity-results) and boolean `clean`.
+  `unreachable` is `None` by default; with the boolean option enabled it is a sorted
+  tuple of `(native_record_type: int, id: bytes)` pairs for intact unreachable
+  objects. Damage is reported, not silently repaired.
+- `repo.gc()` returns the integer removed-object count only after one atomic
+  `txn_collect_garbage` write transaction commits. Integrity damage blocks collection.
+- `repo.compact(destination)` creates a distinct validated copy and returns `None`.
+  Nonempty/live destinations and the source itself reject; it never replaces
+  storage, collects objects or copies sidecars/caller state.
+- `repo.log(start, *, all_parents=False, limit=None)` and
+  `commit.history(*, all_parents=False, limit=None)` return tuples of pinned
+  `Commit`s. `start` is a same-Repository `Head`/`Commit` or exact 16-byte ID.
+  Traversal is iterative depth-first, newest first, in stored parent order;
+  the default follows the first parent, while `all_parents=True` visits each
+  ancestor once. Traversed parent cycles reject. `limit` is a nonnegative integer
+  or `None`; zero returns an empty tuple.
+- `repo.receipts` and `origin.receipts` expose `.list()` (sorted list of frozen
+  `ReceiptInfo`), `.inspect(operation_id)`, `.prune(operation_id, expected=token)`
+  and `.prune_older_than("7d")` (integer removed count). Inspections expose
+  `operation_id`, `token`, `created_at`, scalar `ref`/`ref_kind`/`expected`/`root`/
+  `stream_sha256`/`force`, or batch `batch_count`/`updates_sha256`/`stream_sha256`;
+  inapplicable fields are `None` (batch `force` is `False`). IDs/digests/tokens are
+  lowercase hex strings. The token is the exact serialized receipt, **not** a
+  SHA-256 scan token. Pruning relinquishes acknowledgement, not live refs or data;
+  native receipts retain no objects, while CAS receipts pin saved put-root closures.
+  [Expiry semantics](incremental-sync.md#guarded-force-push-and-receipt-expiry)
+  own age/TTL effects; automatic expiry remains default-off.
+- `repo.staging` and `origin.staging` expose `.inspect()` (frozen `StagingReport`)
+  and `.cleanup(expected=token, quiescent=True)` (frozen removal counts).
+  Reports copy immutable piece/manifest counts, temporary paths and issues.
+  Cleanup requires the exact path/identity/content scan token and an explicit
+  operator assertion that **all users are stopped**. It never cleans caller state.
+  CAS staging and SSH/repository servers without `staging_admin` raise
+  `UnsupportedProfileError`; server grants remain default-off.
+
+`origin.gc_inspect()` returns frozen `GcReport`. Native reports contain `clean`,
+`report: IntegrityReport` and `stats: RepoStats`; CAS reports contain inventory
+counts, metadata ETag, `collectible` and an exact scan `token`. Inapplicable optional
+scalar/report fields are `None`; foreign-key tuples and truncation flags default
+to empty/false. `origin.gc(*, expected=None, quiescent=False)` returns
+`GcReport` removal counts. CAS collection requires its inspected token and
+`quiescent=True`; native collection accepts neither CAS guard, uses one atomic
+integrity-checked native transaction, and requires the server's explicit `native_gc`
+grant. CAS partial/ambiguous sweeps and native staging partial deletion require
+reinspection, never automatic retry. Maintenance retains the original pinned
+remote definition and existing self-target/open-handle guards. See
+[native maintenance](incremental-sync.md#remote-native-maintenance) and
+[CAS GC](incremental-sync.md#explicit-cas-garbage-collection) for retention and
+privilege boundaries.
 
 ### Offline tracking snapshots
 
@@ -327,6 +394,51 @@ cleanup; explicit caller-owned `state=` is never silently deleted. Errors expose
 `operation.remote_acknowledged` even if later local publication fails. Such a
 local failure retains its own error type/status and is not relabeled unknown,
 rolled back remotely, or reported as discarded recovery state.
+
+### Caller-state inspection and cleanup
+
+`dml.inspect_state(path)` performs offline no-follow inspection of one saved state
+or a parent containing saved-state directories. It returns frozen `StateReport`
+with `profile`, absolute `path`, immutable `entries`, exact scan `token`, and
+`cleanup_allowed`. Each entry exposes `path`, `classification`, optional `action`,
+wire `profile`, `operation_id`, and immutable path/reason `issues`. Unknown files
+and directories are opaque; links, reparse points, hardlinks, malformed data,
+invalid intent seals/envelopes/lifecycle markers are `corrupt_or_foreign`. Both
+single-ref and atomic batch envelopes and DMLM4 data are validated. Any foreign or
+corrupt entry blocks the **entire** cleanup and suppresses the token.
+
+Runtime lifecycle evidence is intent-bound and checksummed. Classification is:
+
+- `completed`: confirmed operation completion, including porcelain tracking CAS.
+- `pre_mutation_failed`: a failure proven before final ref publication/import;
+  it does not imply that external transfer staging is empty.
+- `paused`: prepared/unattempted selection, explicit transfer pause, or confirmed
+  remote ACK with unfinished local tracking publication.
+- `outcome_unknown`: attempted publication/import without confirmed completion;
+  an old attempted state without lifecycle evidence is conservative unknown.
+- `corrupt_or_foreign`: unrecognized or unverifiable entry, never cleanup-authorized.
+
+A durable unknown marker precedes final publication/import. Crashes do not imply
+failure. A prior unknown remains unknown on a later failed precheck; only explicit
+successful retry resolves it. Inspection/cleanup MUST NOT contact an endpoint,
+perform receipt lookup, retry publication, or modify LMDB, remote data or receipts.
+
+`dml.cleanup_state(path, *, expected=token, include_unresolved=False)` reinspects
+and requires the exact path/identity/full-content token. By default every entry
+must be `completed` or `pre_mutation_failed`; `paused`/`outcome_unknown` require the
+explicit boolean acknowledgement `include_unresolved=True`. This deliberately
+relinquishes recovery evidence, **not** cancellation or proof of remote failure.
+`operation.discard(*, allow_unresolved=False)` validates its sealed operation and
+uses the same guarded cleanup, including for caller-owned state. Cleanup returns
+`StateReport` with `removed_states`, `removed_files`, and `removed_bytes`; successful
+single-state cleanup removes that directory, parent cleanup leaves the empty parent.
+
+The operator MUST stop all state users and keep entries stable during cleanup.
+This is not a lock or hostile-filesystem security boundary. No recursive deletion
+of unknown entries is allowed. An OS failure may leave a subset; the old token
+MUST NOT be retried. Reinspect first. If partial deletion destroyed envelope evidence,
+inspection classifies it corrupt and automatic cleanup remains blocked; manual
+operator investigation is required. No migration of old pre-1.0 state is provided.
 
 ### Tag snapshot origin
 

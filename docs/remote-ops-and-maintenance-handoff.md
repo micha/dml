@@ -1,6 +1,7 @@
 # Remote operations and maintenance spike: implementation plan and handoff
 
-Status: Non-normative working implementation plan and session handoff.
+Status: Non-normative completed implementation plan and session handoff.
+All five milestones are implemented; the as-built contracts linked below own behavior.
 
 ## Authority boundary
 
@@ -496,6 +497,37 @@ porcelain, CLI state commands, walkthrough, and final spike audit.
    - Repository-local Markdown link/anchor verification and `git diff --check`
 
 ---
+
+## Final spike audit
+
+All five milestones now have owning contracts and independent runtime checks.
+The final milestone adds only Python administration/porcelain, tests and docs;
+it changes no C source, public header, native ABI/storage format or adapter SDK
+ownership. `daggerml` retains empty `Requires-Dist`; only `dml-remote-s3` owns Boto3.
+
+| Delivered boundary | Owning contract | Verification |
+| --- | --- | --- |
+| Guarded typed ref deletion, shared CLI merge/pull, exact-lease force | [Sync](spec/incremental-sync.md), [CLI](spec/cli.md#guarded-merge-and-pull) | Existing native/CAS workflow, transport and real-loopback suites |
+| Timestamped receipts/age/opt-in TTL and atomic typed batches | [Sync](spec/incremental-sync.md#atomic-typed-batches), [transfer](spec/transfer.md) | Core one-call replay plus separate application workflows and installed consumers |
+| Reachable-only recovery and default-off remote native administration | [Native maintenance](spec/incremental-sync.md#remote-native-maintenance) | Distinct-root recovery, privilege/ambiguity tests and real OpenSSH/SDK loopbacks |
+| Read-only repositories, frozen maintenance/history and native-vs-CAS dispatch | [Python maintenance](spec/python.md#maintenance-and-history) | Public unit/Quint workflows, installed wheel and walkthrough |
+| No-follow single/batch state classification and exact-token discard | [Python state](spec/python.md#caller-state-inspection-and-cleanup), [CLI state](spec/cli.md#caller-state-inspection-and-cleanup) | Model-first TLC and negative controls, live Quint observations, failure-path unit/installed checks |
+
+The [M5 validation inventory](../tests/README.md#caller-state-cleanup-and-maintenance-porcelain)
+records bounds and checks. Both reviewers independently checked the finite design
+before runtime edits (Quint 0.33.1/TLC: 261 generated, 10 distinct, depth 2, empty
+queue; all ten negative controls violated the invariant). Source-frozen final
+validation uses the full serial gate, packaging, installed C/Valgrind, real
+OpenSSH and SDK S3 loopbacks, all walkthrough blocks, local links/anchors,
+offline diagram interactions and whitespace checks. Local loopbacks do not
+establish live AWS/IAM/TLS, external deployment or untested platform coverage.
+
+Partial external deletion is not transactional: reinspection can classify a
+partially deleted state envelope corrupt, requiring manual investigation.
+Quiescence/stable paths are operator preconditions, not locks or protection
+against hostile concurrent replacement. Discard never cancels or retries an
+unknown remote publication. No migration or automatic maintenance was added.
+The remaining execution/provenance work below is still explicitly deferred.
 
 ## Explicitly out of scope (deferred)
 

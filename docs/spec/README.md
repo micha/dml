@@ -23,7 +23,7 @@ or current validation gates.
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
 | Exact scale request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
-| Local Python porcelain, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
+| Local/remote Python maintenance porcelain, caller-state classification/cleanup, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
 | Fixed built-ins, value nodes, recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Implementation closures and synchronous call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |
 | Working vocabulary | [Glossary](glossary.md) |
@@ -74,7 +74,8 @@ adapter owns its SDK dependency; daggerml remains runtime dependency-free.
 [entity diagram](../lmdb-entity-diagram.html) depicts implemented storage.
 The optional [Python APIs](python.md) expose native operations, local head/tag administration, offline typed tracking inspection/pruning, typed descriptor CRUD and lazy remote-ref
 selectors, guarded synchronization and sealed recovery, DAG authoring,
-provenance-preserving collections, guarded local merge and snapshot inspection; built-ins
+provenance-preserving collections, guarded local merge, read-only open, maintenance/history
+reports and [offline guarded caller-state cleanup](python.md#caller-state-inspection-and-cleanup); built-ins
 and implementation closures use ordinary DAGs, not additional native types or
 a general evaluator. The [feasibility checkpoint](https://github.com/micha/dml/tree/feasibility-complete)
 is historical evidence, not current scope or coverage.

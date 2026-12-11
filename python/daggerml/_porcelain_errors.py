@@ -39,6 +39,10 @@ class InvalidStateError(DmlError):
     status = "invalid_state"
 
 
+class UnsupportedProfileError(DmlError):
+    status = "unsupported_profile"
+
+
 class IntegrityError(DmlError):
     status = "integrity_error"
 

@@ -19,7 +19,7 @@ from ._incremental_files import capture
 from ._porcelain import Commit, Head, _name, _same_commit
 from ._porcelain_errors import (
     ConflictError, DmlError, IntegrityError, InvalidArgumentError, InvalidStateError,
-    OutcomeUnknownError, PausedError, StorageError, translate,
+    OutcomeUnknownError, PausedError, StorageError, UnsupportedProfileError, translate,
 )
 from ._porcelain_remotes import Remote, _from_definition, _options
 from ._sync_files import Files, MAP_SIZE, SyncError, checked_id, encoded, read_json, save_json
@@ -38,7 +38,7 @@ def _errors(operation=None):
             cls = {"paused": PausedError, "outcome_unknown": OutcomeUnknownError,
                    "invalid_state": ConflictError, "conflict": ConflictError,
                    "not_found": None, "invalid_argument": InvalidArgumentError,
-                   "integrity_error": IntegrityError}.get(error.status, DmlError)
+                   "integrity_error": IntegrityError, "unsupported_profile": UnsupportedProfileError}.get(error.status, DmlError)
             if cls is None:
                 from ._porcelain_errors import NotFoundError
                 cls = NotFoundError
@@ -284,7 +284,7 @@ class SyncOperation:
         repo = self._repo if repository is None else repository
         if not isinstance(repo, Repository):
             raise InvalidStateError("resume requires an explicit open Repository")
-        repo._ensure_identity()
+        repo._ensure_writable()
         if sync.receiver_identity(repo._path) != self._envelope["local_identity"]:
             raise ConflictError("operation repository identity changed")
         backend, data = _definition(intent)
@@ -294,7 +294,16 @@ class SyncOperation:
             remote._check_current(tx)
         return repo, remote
 
-    def _cleanup(self):
+    def discard(self, *, allow_unresolved=False):
+        from ._state_admin import cleanup_state, inspect_state
+        self._loaded()
+        report = inspect_state(self.state_path)
+        return cleanup_state(self.state_path, expected=report.token, include_unresolved=allow_unresolved)
+
+    def _cleanup(self, classification="completed"):
+        from ._state_admin import cleanup_state, inspect_state, lifecycle
+        intent = sync.load_state(self.state_path)
+        lifecycle(self.state_path, intent, classification)
         ownership = self._envelope["owned_directory"]
         if self._envelope["owned"] and self.state_path.exists():
             directory = self.state_path.stat()
@@ -302,7 +311,8 @@ class SyncOperation:
             # usable operation, but its inherited flag cannot authorize deletion.
             if (str(self.state_path.resolve()) == ownership["path"]
                     and (directory.st_dev, directory.st_ino) == (ownership["device"], ownership["inode"])):
-                shutil.rmtree(self.state_path)
+                report = inspect_state(self.state_path)
+                cleanup_state(self.state_path, expected=report.token)
 
     def lookup(self, **options):
         with _errors(self):
@@ -365,7 +375,10 @@ class SyncOperation:
             # execution starts, retain conservatively on every failure, not only
             # errors whose status happens to describe uncertainty.
             if not started and not self._attempted and not self.remote_acknowledged:
-                self._cleanup()
+                self._cleanup("pre_mutation_failed")
+            elif started and self.remote_acknowledged:
+                from ._state_admin import lifecycle
+                lifecycle(self.state_path, intent, "paused")
             if isinstance(error, DmlError):
                 error.operation = self
             raise
@@ -380,6 +393,7 @@ def prepare(remote, source, *, state=None, operation_id=None, force=False, **opt
                              state=state, operation_id=operation_id, **options)
     with _errors():
         repo = remote._repo
+        repo._ensure_writable()
         commit = _same_commit(repo, source)
         if isinstance(source, Head):
             kind, name = "head", source.name
@@ -425,6 +439,7 @@ def fetch(selector, commit=None, *, state=None, operation_id=None, **options):
     with _errors():
         remote, kind, name = selector.remote, selector.kind, selector.name
         repo = remote._repo
+        repo._ensure_writable()
         if commit is not None:
             if isinstance(commit, (Head, Commit)):
                 commit = _same_commit(repo, commit).id
@@ -470,6 +485,7 @@ def fetch_all(remote, **options):
 
 
 def delete_ref(selector, **options):
+    selector.remote._repo._ensure_writable()
     with _errors():
         if selector.kind not in ("head", "tag"):
             raise InvalidArgumentError("remote deletion requires a head or tag selector")

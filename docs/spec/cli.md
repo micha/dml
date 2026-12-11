@@ -57,8 +57,8 @@ emits its report and `repository: integrity_error`.
 
 Read-only commands MUST NOT start a write transaction or change repository
 contents. Opening LMDB still uses its ordinary lock file and is not a
-filesystem-read-only environment. `staging` is the exception: it does not open
-LMDB or touch its data/lock files at all. Remote `tip` and `ls-remote` do not stage or
+filesystem-read-only environment. `staging` and `state` are exceptions: their
+filesystem administration does not open LMDB or touch its data/lock files at all. Remote `tip` and `ls-remote` do not stage or
 publish. Lookup is read-only for saved state and receiver metadata. `serve` is a
 binary protocol endpoint, not ordinary JSON/text CLI output, and rejects `--json`.
 
@@ -74,6 +74,8 @@ gc
 compact DEST
 staging inspect
 staging cleanup --expected TOKEN --quiescent
+state inspect PATH
+state cleanup PATH --expected TOKEN [--include-unresolved]
 heads
 ref get NAME
 ref create NAME COMMIT_ID
@@ -221,6 +223,40 @@ is a separate offline operator procedure after closing every process's handles.
 Both commands open source `data.mdb` read-only, including on Windows; normal
 LMDB reader locking can still create or update `lock.mdb`. `compact` writes only
 its explicit destination. Neither command initializes a missing repository.
+
+## Caller-state inspection and cleanup
+
+```text
+dml --json state inspect PATH
+dml --json state cleanup PATH --expected TOKEN [--include-unresolved]
+```
+
+These commands operate offline on one saved `--state` directory or a parent of
+saved-state directories. They do not open the selected `--repo`, contact a remote,
+look up receipts, or retry an operation. Transport runtime options, piece budgets
+and manifest caches reject as usage errors. State and sidecar cleanup are separate;
+see the [owning classification and safety contract](python.md#caller-state-inspection-and-cleanup).
+
+`inspect` exits **0** even when entries are corrupt or foreign. JSON contains
+`profile: "dml-caller-state-admin-v1"`, absolute `path`, `entries`, `token`,
+`cleanup_allowed` and zero `removed_states`/`removed_files`/`removed_bytes`.
+Each entry contains `path`, `classification`, optional `action`, wire `profile`,
+`operation_id`, and path/reason `issues`. Classifications are `completed`,
+`pre_mutation_failed`, `paused`, `outcome_unknown`, or `corrupt_or_foreign`.
+Unknown files/directories and links remain untouched; any corrupt/foreign entry
+makes `token` null and blocks the whole cleanup.
+
+`cleanup` requires the exact lowercase 64-hex inspection token and rescans full
+identity/content before deletion. Default cleanup requires every entry completed
+or proven pre-mutation-failed. A paused or unknown operation requires explicit
+`--include-unresolved`, which relinquishes recovery evidence, not cancellation or
+proof of failure. Missing/malformed tokens are usage exit **2**; stale tokens,
+unacknowledged unresolved states, and any corrupt/foreign entry return
+`sync: invalid_state`, exit **1**, without deleting anything. Success emits the
+same inspected report with removal counts (zero for an empty parent), removing a single state or
+leaving an emptied parent. **Stop all state users first.** Partial OS failure may
+leave a subset; reinspect, never retry the old token. Missing envelope evidence
+after partial deletion blocks automatic cleanup and requires operator investigation.
 
 ## External staging inspection and cleanup
 
@@ -648,6 +684,7 @@ strings):
 | receipt inspect | one receipt inspection record |
 | receipt prune | `{"operation_id":<name>}` after guarded deletion; `{"removed":<count>}` for age pruning |
 | receipt ttl | `{"receipt_ttl_seconds":<positive seconds or null>}` |
+| state inspect / cleanup | caller-state report and removal counts [above](#caller-state-inspection-and-cleanup) |
 | heads, ls-remote (head/tag) | `[{"name":<name>,"id":<ID>},...]` |
 | ls-remote --ref-kind all | `[{"kind":<head or tag>,"name":<name>,"id":<ID>},...]` |
 | ref get/create/update/delete (local head) | `{"name":<name>,"id":<ID>}` (deleted ID for delete) |

@@ -115,6 +115,8 @@ class Receipts:
         from ._incremental_sync import endpoint, check_capabilities
         with _errors():
             self._repo._ensure_identity()
+            if method in ('prune_receipt', 'prune_receipts_older_than'):
+                self._repo._ensure_writable()
             if self._remote is not None:
                 remote = self._remote
                 _, options = _configuration(remote, {})
@@ -135,10 +137,12 @@ class Receipts:
                 return core.txn_push_receipt_prune_older_than(tx, epoch(args[0]))
 
     def list(self):
-        return self._call('list_receipts')
+        from ._porcelain_maintenance import ReceiptInfo
+        return [ReceiptInfo._from_dict(value) for value in self._call('list_receipts')]
 
     def inspect(self, operation_id):
-        return self._call('inspect_receipt', operation_id)
+        from ._porcelain_maintenance import ReceiptInfo
+        return ReceiptInfo._from_dict(self._call('inspect_receipt', operation_id))
 
     def prune(self, operation_id, *, expected):
         return self._call('prune_receipt', operation_id, expected)
@@ -147,6 +151,7 @@ class Receipts:
         import time
         from ._porcelain_sync import _errors
         with _errors():
+            self._repo._ensure_writable()
             seconds = duration(older_than)
             now = int(time.time())
             if seconds > now:
