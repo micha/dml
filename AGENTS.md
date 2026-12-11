@@ -24,3 +24,7 @@ when its depicted storage or boundaries change.
 
 Treat `build/` as disposable and keep temporary Git worktrees outside it. Preserve
 experiment evidence separately; see `git show archive/experiments:experiments/README.md`.
+
+## Worktrees
+
+Check out worktrees into the `worktrees` dir, at `worktrees/<owner>/<repository>`.
