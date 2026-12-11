@@ -145,7 +145,9 @@ def workflow(work, args):
         return observe(kwargs.pop("label"), ["gc", "--remote", "origin", "--expected", token, "--quiescent"], **kwargs)
 
     observe("missing-metadata", inspect)
-    observe("unsupported-filesystem", ["gc", "--remote", "local", "--inspect"])
+    # Native filesystem maintenance is supported, but this definition points at
+    # the caller's own physical repository and must reject before inspection.
+    observe("filesystem-self-target", ["gc", "--remote", "local", "--inspect"])
     observe("unsupported-repository", ["gc", "--remote", "repository", "--inspect"])
     first = publish("base", "review", "first")
     publish("side", "retired", "historical")

@@ -51,9 +51,9 @@ CLI `stats` and `compact` are read-only so Windows does not extend `data.mdb`.
 Statistics classify key shapes and are not an integrity audit or free-space
 promise. In-place replacement, automatic maintenance and remote GC are not
 provided by these operations. Explicit [external staging administration](spec/incremental-sync.md#external-staging-administration)
-is a separate local-only filesystem operation: closed entry grammar, no-follow
-containment, exact inspected token and operator-asserted quiescence, without any
-LMDB open. Caller-owned saved state remains separate. Interrupted deletion may
+is a separate filesystem operation, also available through privilege-gated native
+remote endpoints: closed entry grammar, no-follow containment, exact inspected
+token and operator-asserted quiescence, without an LMDB open by the sidecar operation. Caller-owned saved state remains separate. Interrupted deletion may
 leave a subset and requires reinspection, not rollback or hidden retries.
 
 ## Remote push and fetch
@@ -93,10 +93,19 @@ tracking on a local merge rejection. These are explicit operator actions, not
 automatic synchronization.
 
 Local filesystem fetch resume can reconstruct absent sidecar staging from its
-exact saved native root. Restricted SSH and repository adapters deliberately gain
-no historical/unreachable-root recovery operation; cleanup can require a fresh
-fetch of the current selected head. This preserves the existing untrusted wire
-privilege boundary rather than treating a saved client intent as authorization.
+exact saved native root. Restricted SSH/repository adapters now expose
+[reachable-only recovery](spec/incremental-sync.md#reachable-only-wire-fetch-recovery):
+every saved single/batch root must remain reachable from a live head/tag in the
+same read snapshot used for export. Saved client state never authorizes arbitrary
+unreachable commits or substitution of a moving tip.
+
+[Remote native maintenance](spec/incremental-sync.md#remote-native-maintenance)
+is implemented for filesystem endpoints and separately privilege-gated SSH/repository
+adapters. `serve --allow-gc` and `--allow-staging-cleanup` default off. GC pairs
+read-only integrity/statistics with explicit atomic native collection; sidecar
+cleanup retains exact-token/quiescence and partial-failure reinspection. Native
+receipts retain no objects; CAS receipts protect every saved put-root closure.
+No core/storage-format or third-party dependency change is involved.
 
 Explicit [guarded CAS GC](spec/incremental-sync.md#explicit-cas-garbage-collection)
 is implemented separately from routine sync. It retains every live head and
@@ -113,8 +122,9 @@ original-ETag CAS. All-ref fetch advances tracking atomically after clean source
 close; missing capability or a single conflict never falls back to per-ref writes.
 Remote publication and local tracking remain separate transactions.
 
-Still deferred: additional remote adapters; remote native GC and remote staging
-cleanup; caller-state cleanup; automatic pull/merge; and the historical execution-snapshot protocol.
+Still deferred: additional remote adapters; caller-state cleanup and complete
+maintenance porcelain (remote-operations Milestone 5); automatic pull/merge; and
+the historical execution-snapshot protocol.
 These are not part of the completed tooling slices in the
 [repository/sync delivery record](archive/repo-sync-tool-design.md#delivery-slices).
 The [remote push and fetch epic](archive/epics/remote-push-fetch.md) records the earlier

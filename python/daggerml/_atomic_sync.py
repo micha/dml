@@ -234,7 +234,8 @@ def split_stream(path, files, output_path):
     return BatchManifest(files.path("manifests", result.digest), result.digest)
 
 
-def capture_batch(path, updates, files, map_size, *, repo_handle=None, selections=False, pointers=True):
+def capture_batch(path, updates, files, map_size, *, repo_handle=None, selections=False, pointers=True,
+                  reachable_only=False):
     from ._record_stream import export_stream
     roots = roots_for(updates)
     files.directory.mkdir(parents=True, exist_ok=True)
@@ -244,7 +245,8 @@ def capture_batch(path, updates, files, map_size, *, repo_handle=None, selection
         stream = tmp / "capture.dmll"
         selected = [(row["kind"], row["name"], checked_id(row["target"])) for row in updates] if selections else ()
         with repository(path, map_size, repo_handle=repo_handle) as repo:
-            export_stream(repo, None, stream, roots=[bytes.fromhex(root) for root in roots], selections=selected)
+            export_stream(repo, None, stream, roots=[bytes.fromhex(root) for root in roots], selections=selected,
+                          reachable_only=reachable_only)
         union = split_stream(stream, files, tmp / "manifest")
         values = []
         if roots and pointers:
@@ -369,15 +371,10 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
                         remote.put("manifests", digest, path.stat().st_size, incoming)
             sync._copy_push(remote, files, union, args.piece_budget)
             return remote.publish_batch(intent)
+        recover = getattr(remote, "recover_fetch", None)
+        if recover is not None:
+            recover(intent)
         if "manifest_sha256" in intent:
-            if isinstance(remote, sync.LocalEndpoint):
-                # Local filesystem authority may reconstruct the exact retained
-                # selection; this adds no SSH/adapter recovery privilege.
-                if not remote.files.has("manifests", intent["manifest_sha256"]):
-                    recovered = capture_batch(remote.path, intent["updates"], remote.files, remote.map_size)
-                    require(all(recovered[key] == intent[key] for key in ("roots", "manifest_sha256", "stream_sha256")),
-                            "batch recovery selection")
-                remote.inventory(intent["manifest_sha256"])
             union = sync._manifest_from_remote(remote, intent["manifest_sha256"], files)
             union.check_intent(intent)
             materialize(intent["local_repository"], files, union, args.map_size, repo_handle=local_handle)

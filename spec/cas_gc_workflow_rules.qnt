@@ -11,7 +11,7 @@ module cas_gc_workflow_rules {
     foreignCount: int, foreignTruncated: bool, heads: int, tags: int, receipts: int,
     removed: int, removedBytes: int }
   type Observation = { attempts: List[Attempt] }
-  pure val labels = List("missing-metadata", "unsupported-filesystem", "unsupported-repository",
+  pure val labels = List("missing-metadata", "filesystem-self-target", "unsupported-repository",
     "inspect-initial", "stale-token", "missing-selection", "missing-quiescence", "missing-guard",
     "bad-token", "mixed-inspection", "local-remote-flags", "cache-rejected", "unsupported-old-adapter",
     "foreign-inspect", "foreign-refused", "damaged-live-piece", "missing-live-piece", "damaged-live-manifest",
@@ -47,7 +47,8 @@ module cas_gc_workflow_rules {
   pure def status(label: str): str =
     if (usage.contains(label)) "usage"
     else if (Set("missing-metadata", "metadata-disappeared").contains(label)) "not_found"
-    else if (Set("unsupported-filesystem", "unsupported-repository", "unsupported-old-adapter").contains(label)) "unsupported_profile"
+    else if (label == "filesystem-self-target") "invalid_argument"
+    else if (Set("unsupported-repository", "unsupported-old-adapter").contains(label)) "unsupported_profile"
     else if (Set("stale-token", "foreign-refused", "escaping-refused", "metadata-drift", "drift-during-scan", "disappear-during-scan", "head-change-stale-token", "drift-after-first-delete").contains(label)) "invalid_state"
     else if (Set("damaged-live-piece", "missing-live-piece", "damaged-live-manifest", "digest-valid-wrong-stream", "digest-valid-wrong-root", "digest-valid-missing-dependency").contains(label)) "integrity_error"
     else if (Set("pagination-duplicate", "pagination-reversed", "pagination-empty-truncated", "pagination-repeated-cursor", "pagination-bad-size").contains(label)) "transport_error"
@@ -93,7 +94,7 @@ module cas_gc_workflow_rules {
       not(hasOperation(row, "delete_object")) else true,
     if (row.label == "historical-lookup") row.resultKeys == List("id") and not(hasOperation(row, "list_page")) else true,
     if (ambiguous.contains(row.label) or Set("partial-sweep", "drift-after-first-delete").contains(row.label)) hasOperation(row, "delete_object") else true,
-    if (usage.contains(row.label)) row.operations == List() else true,
+    if (usage.contains(row.label) or row.label == "filesystem-self-target") row.operations == List() else true,
   }) "pass" else "cas_gc_contract"
   pure def historyVerdicts(o: Observation): List[str] = o.attempts.foldl(List(), (out, row) => out.append(verdict(row)))
   pure def verdictAccepted(v: str): bool = v == "pass"
@@ -107,8 +108,14 @@ module cas_gc_workflow_rules {
     liveCount: -1, liveBytes: -1, unreachableCount: -1, unreachableBytes: -1,
     profile: "", token: "", etag: "quoted-etag", collectible: false, foreignKeys: List(),
     foreignCount: -1, foreignTruncated: false, heads: -1, tags: -1, receipts: -1, removed: 0, removedBytes: 0 }
+  pure val selfControl = { ...control, label: "filesystem-self-target", code: 1,
+    status: "invalid_argument", output: false, resultKeys: List(), operations: List() }
   pure val controlsPass = all {
     verdict(control) == "pass",
+    verdict(selfControl) == "pass",
+    verdict({ ...selfControl, status: "ok", code: 0, output: true }) != "pass",
+    verdict({ ...selfControl, operations: List("get_metadata") }) != "pass",
+    verdict({ ...selfControl, localPreserved: false }) != "pass",
     verdict({...control, removedKeys: List("base:2"), after: List()}) != "pass",
     verdict({...control, removed: 1}) != "pass",
     verdict({...control, removedBytes: 25}) != "pass",

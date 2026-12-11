@@ -225,26 +225,28 @@ its explicit destination. Neither command initializes a missing repository.
 ## External staging inspection and cleanup
 
 ```text
-dml -R REPO --json staging inspect
-dml -R REPO --json staging cleanup --expected TOKEN --quiescent
+dml -R REPO --json staging inspect [--remote REMOTE]
+dml -R REPO --json staging cleanup [--remote REMOTE] --expected TOKEN --quiescent
 ```
 
-These commands select only the exact local repository's
-`.dml-incremental-sync-v1` sidecar, never a named remote or caller `--state`.
-No LMDB open or transaction is performed; `--map-size` has no effect. Sync-specific
-`--manifest-cache`, `--ssh-config`, `--piece-budget` and nonempty
-`--runtime-option` selectors are usage errors. There is no `--remote`, `--state`,
-force, age-based, automatic or remote staging cleanup form. See the authoritative
+These commands select the exact local repository's sidecar, or with `--remote`
+the named native endpoint's `.dml-incremental-sync-v1`, never caller `--state`.
+The sidecar operation does not open LMDB; resolving a named remote and negotiating
+its identity may do so. Remote SSH/repository adapters require `staging_admin`;
+missing grants and CAS stores return `unsupported_profile`. Filesystem self-targets
+reject. `--manifest-cache` and `--piece-budget` are usage errors; `--ssh-config`
+and adapter runtime options are allowed only for remote staging. There is no
+force, age-based or automatic cleanup form. See the authoritative
 [staging scope, closed temporary grammar and containment contract](incremental-sync.md#external-staging-administration).
 
 **Stop all sidecar users before cleanup**, including restricted-SSH service
 sessions and adapter processes. The required `--quiescent` flag asserts that
 this is done and paths will remain trusted/stable; it does not enforce a lock or
-detect active processes. Do not clean server staging if an old paused SSH fetch
-must remain resumable. Local filesystem fetches can reconstruct absent staging
-from the exact retained native selection; SSH/repository-adapter wire protocols
-are unchanged and may reject after server cleanup. A fresh explicitly selected
-fetch recaptures the current head. Paused filesystem/SSH pushes keep their own
+detect active processes. Local filesystem fetches can reconstruct absent staging
+from the exact retained native selection; SSH/repository adapters require
+[reachable-only recovery](incremental-sync.md#reachable-only-wire-fetch-recovery)
+for every saved single/batch root. Unreachable selections reject; a fresh fetch
+recaptures the current head. Paused filesystem/SSH pushes keep their own
 caller capture and can retransmit. Mid-flight interruption can reject safely;
 no partial ref publication is authorized.
 
@@ -292,6 +294,32 @@ outcome is resolved. The separate [receipt prune](#push-receipt-inspection-and-g
 command deliberately relinquishes historical acknowledgement; staging cleanup
 does not.
 
+## Remote native garbage collection
+
+```text
+dml -R REPO --json gc --remote REMOTE --inspect
+dml -R REPO --json gc --remote REMOTE --collect
+```
+
+`--inspect` dispatches by endpoint mode. Native filesystem/SSH/repository modes
+return exactly `{report,stats,clean}`: all nine integrity counters and 25 native
+statistics from one read transaction. Inspection reports damage without collecting.
+`--collect` explicitly requests one integrity-checked native collection transaction
+and returns `{removed:N}` only after commit. SSH/repository endpoints require
+`native_gc`; missing privilege is `unsupported_profile`, never a CAS or local
+fallback. Integrity damage blocks collection without partial changes. Native
+receipts do not retain objects, including batch receipts.
+
+Native collection rejects CAS `--expected` / `--quiescent` guards; CAS collection
+rejects `--collect`. Bare remote `gc` is a usage error: choose inspection or the
+mode's explicit execution form. Filesystem self-targets reject. Local bare `gc`
+is unchanged. `--ssh-config`, runtime options and timeout are permitted for native
+remotes; manifest cache and piece budget are not. No remote command changes local
+refs/tracking. Read/close failure is `transport_error`; from the first attempted
+mutation write through clean close it is `outcome_unknown`, with no automatic
+retry or success stdout. See the
+[native maintenance contract](incremental-sync.md#remote-native-maintenance).
+
 ## Guarded remote CAS garbage collection
 
 ```text
@@ -299,18 +327,17 @@ dml -R REPO --json gc --remote REMOTE --inspect
 dml -R REPO --json gc --remote REMOTE --expected TOKEN --quiescent
 ```
 
-Bare `gc` remains local native collection. `--remote` selects a named CAS-store
-endpoint once; filesystem, restricted SSH and executable repository modes return
-`unsupported_profile`, never remote native GC. Older CAS adapters without both
-optional collection IO capabilities also reject. Neither command changes local
+Bare `gc` remains local native collection. This form selects a named CAS-store
+endpoint once; native endpoints use the separate explicit form above. Older CAS
+adapters without both optional collection IO capabilities reject. Neither command changes local
 heads/tracking/remote definitions or caller-owned state. Inspection never deletes,
 initializes metadata or writes a durable manifest cache.
 
 `--inspect` is mutually exclusive with execution guards. Execution requires both
 an exact lowercase 64-hex `--expected` token from a safe inspection and explicit
 `--quiescent`; missing/malformed guards, mixed forms or remote-only flags without
-`--remote` are usage exit **2** before endpoint access. `--manifest-cache`,
-`--ssh-config` and `--piece-budget` are rejected for remote GC. Adapter runtime
+`--remote` are usage exit **2** before endpoint access. `--manifest-cache` and
+`--piece-budget` are rejected for remote GC. Adapter runtime
 options and the session `--timeout` remain available; `--map-size` bounds each
 scratch native closure validation. There is no force, automatic, age-based,
 unconditional or all-remotes form. Stop every namespace user as required by the
@@ -520,7 +547,7 @@ fetch REMOTE REF --source-id ID --expected ID|absent --state DIR
 fetch REMOTE --all --state DIR
 resume (--state DIR | DIR)
 lookup (--state DIR | DIR)
-serve REPO_PATH
+serve REPO_PATH [--receipt-ttl DURATION] [--allow-gc] [--allow-staging-cleanup]
 ```
 
 `tip`, `prepare`, one-shot `push` and `fetch` accept explicit
@@ -583,6 +610,12 @@ opening the source repository or publishing. It is useful after `outcome_unknown
 and remains possible after head advancement or payload removal. An absent receipt
 is not proof that the original publication failed. Resume is a separate explicit
 caller decision.
+
+`serve --allow-gc` advertises `native_gc`; `--allow-staging-cleanup` advertises
+`staging_admin`. Both default off and independently gate inspection and mutation;
+unauthorized direct RPCs also reject. Routine sync always advertises
+`reachable_recovery`, which grants only live-head/tag-reachable reconstruction.
+These are administrator flags, never client-controlled remote paths or grants.
 
 `serve` delegates directly to `_incremental_ssh.serve` for a fixed repository and
 requires `SSH_ORIGINAL_COMMAND` to equal `dml-incremental-sync-v1` exactly. Deploy

@@ -112,7 +112,8 @@ def split_stream(path, files, manifest_path, ref_kind="head"):
     return result
 
 
-def capture(path, root, files, map_size, ref=None, ref_kind="head", *, repo_handle=None):
+def capture(path, root, files, map_size, ref=None, ref_kind="head", *, repo_handle=None,
+            reachable_only=False):
     require(ref_kind in ("head", "tag"), "capture ref kind", "invalid_argument")
     files.directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".capture-", dir=files.directory) as tmp:
@@ -120,7 +121,7 @@ def capture(path, root, files, map_size, ref=None, ref_kind="head", *, repo_hand
         with repository(path, map_size, repo_handle=repo_handle) as repo:
             from ._record_stream import export_stream
             selected = export_stream(repo, root, stream, ref.encode("ascii") if ref is not None else None,
-                                     ref_kind=ref_kind)
+                                     ref_kind=ref_kind, reachable_only=reachable_only)
         require(selected == root, "source", "invalid_state")
         manifest = split_stream(stream, files, Path(tmp) / "manifest", ref_kind)
         return Manifest(files.path("manifests", manifest.digest), manifest.digest)

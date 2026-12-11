@@ -14,22 +14,28 @@ ATOMIC_JSON_MAX = 256 << 10
 ADMIN_JSON_MAX = 1 << 20
 
 
-def serve(path, map_size, *, receipt_ttl_seconds=0):
+def serve(path, map_size, *, receipt_ttl_seconds=0, allow_gc=False, allow_staging_cleanup=False):
     require(os.environ.get("SSH_ORIGINAL_COMMAND") == COMMAND, "server restricted command", "invalid_argument")
     remote = LocalEndpoint(path, map_size, receipt_ttl_seconds=receipt_ttl_seconds)
     source, output = sys.stdin.buffer, sys.stdout.buffer
+    features = ["has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete",
+                "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery"]
+    if allow_gc:
+        features.append("native_gc")
+    if allow_staging_cleanup:
+        features.append("staging_admin")
     negotiated = False
     while True:
         try:
             request = read_message(source, ADMIN_JSON_MAX,
                                    limit_for=lambda value: ADMIN_JSON_MAX if value.get("op") == "prune_receipt" else
-                                   ATOMIC_JSON_MAX if value.get("op") in ("select_batch", "publish_batch", "lookup_batch") else
+                                   ATOMIC_JSON_MAX if value.get("op") in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else
                                    BATCH_JSON_MAX if value.get("op") == "has_batch" else JSON_MAX)
             operation = request.get("op")
             if operation == "capabilities":
                 _fields(request, "profile")
                 require(request["profile"] == PROFILE, "SSH profile", "unsupported_profile")
-                result = {**remote.capabilities(), "features": ["has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch"], "batch_max": 256}
+                result = {**remote.capabilities(), "features": features, "batch_max": 256}
                 negotiated = True
             else:
                 require(negotiated, "SSH negotiation", "unsupported_profile")
@@ -87,6 +93,23 @@ def serve(path, map_size, *, receipt_ttl_seconds=0):
                     _fields(request, "manifest_sha256")
                     remote.inventory(checked_digest(request["manifest_sha256"]))
                     result = None
+                elif operation == "recover_select":
+                    _fields(request, "ref_kind", "ref", "root", "stream_sha256", "manifest_sha256", "updates")
+                    result = remote.recover_select(request["ref_kind"], request["ref"], request["root"],
+                        request["stream_sha256"], request["manifest_sha256"], updates=request["updates"])
+                elif operation in ("gc_inspect", "gc_collect"):
+                    _fields(request)
+                    require(allow_gc, "SSH native GC privilege", "unsupported_profile")
+                    result = getattr(remote, operation)()
+                elif operation == "staging_inspect":
+                    _fields(request)
+                    require(allow_staging_cleanup, "SSH staging privilege", "unsupported_profile")
+                    result = remote.staging_inspect()
+                elif operation == "staging_cleanup":
+                    _fields(request, "expected", "quiescent")
+                    require(allow_staging_cleanup, "SSH staging privilege", "unsupported_profile")
+                    require(type(request["quiescent"]) is bool, "SSH quiescence", "invalid_argument")
+                    result = remote.staging_cleanup(request["expected"], request["quiescent"])
                 elif operation == "select_batch":
                     _fields(request, "updates")
                     result = remote.select_batch(request["updates"])
@@ -105,10 +128,10 @@ def serve(path, map_size, *, receipt_ttl_seconds=0):
                     result = getattr(remote, operation)(request["ref"])
                 else:
                     raise SyncError("protocol_error", "SSH operation")
-            maximum = ADMIN_JSON_MAX if operation == "inspect_receipt" else ATOMIC_JSON_MAX if operation in ("select_batch", "publish_batch", "lookup_batch") else BATCH_JSON_MAX if operation == "has_batch" else JSON_MAX
+            maximum = ADMIN_JSON_MAX if operation in ("inspect_receipt", "staging_inspect") else ATOMIC_JSON_MAX if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else BATCH_JSON_MAX if operation == "has_batch" else JSON_MAX
             if operation in ("list_heads", "list_refs", "list_receipts"):
                 maximum = HEADS_JSON_MAX
-                require(len(encoded({"ok": result})) <= maximum, "SSH head list", "invalid_bounds")
+            require(len(encoded({"ok": result})) <= maximum, "SSH result bound", "invalid_bounds")
             write_message(output, {"ok": result}, maximum)
         except core.Error as error:
             write_message(output, {"error": error.args[0], "terminal": False})
@@ -133,11 +156,60 @@ class SSHEndpoint(FullEndpoint):
             self.batch_max = result.pop("batch_max", None)
             require(isinstance(self.features, list) and all(isinstance(item, str) for item in self.features)
                     and len(set(self.features)) == len(self.features)
-                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch"}
+                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"}
                     and type(self.batch_max) is int and 0 < self.batch_max <= 256,
                     "SSH optional capabilities", "unsupported_profile")
         self.typed_refs = isinstance(result, dict) and result.get("ref_kinds") == ["head", "tag"]
         return check_capabilities(result)
+
+    def recover_fetch(self, intent):
+        from ._incremental_sync import recover_remote_fetch
+        return recover_remote_fetch(self, intent)
+
+    def recover_select(self, ref_kind, ref, root, stream_sha256, manifest_sha256, updates=None):
+        require("reachable_recovery" in getattr(self, "features", ()),
+                "SSH reachable recovery", "unsupported_profile")
+        checked_digest(stream_sha256)
+        checked_digest(manifest_sha256)
+        try:
+            write_message(self.process.stdin, {"op": "recover_select", "ref_kind": ref_kind,
+                "ref": ref, "root": root, "stream_sha256": stream_sha256,
+                "manifest_sha256": manifest_sha256, "updates": updates}, ATOMIC_JSON_MAX)
+            return self._reply(ATOMIC_JSON_MAX)
+        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+            from ._sync_ssh import _RemoteError
+            if isinstance(error, _RemoteError):
+                raise
+            raise self._unknown(error) from error
+
+    def _maintenance(self, operation, feature, **fields):
+        from ._remote_admin import validate_result
+        require(feature in getattr(self, "features", ()), "SSH maintenance privilege", "unsupported_profile")
+        if operation in ("gc_collect", "staging_cleanup"):
+            self.publication_attempted = True
+        try:
+            result = self.request(operation, reply_max=ADMIN_JSON_MAX if operation == "staging_inspect" else JSON_MAX,
+                                  **fields)
+            return validate_result(operation, result)
+        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+            from ._sync_ssh import _RemoteError
+            if isinstance(error, _RemoteError):
+                raise
+            raise self._unknown(error) from error
+
+    def gc_inspect(self):
+        return self._maintenance("gc_inspect", "native_gc")
+
+    def gc_collect(self):
+        return self._maintenance("gc_collect", "native_gc")
+
+    def staging_inspect(self):
+        return self._maintenance("staging_inspect", "staging_admin")
+
+    def staging_cleanup(self, expected, quiescent=True):
+        checked_digest(expected)
+        require(quiescent is True, "staging requires quiescence", "invalid_argument")
+        return self._maintenance("staging_cleanup", "staging_admin", expected=expected, quiescent=quiescent)
 
     def _batch_request(self, operation, **fields):
         require("atomic_batch" in getattr(self, "features", ()), "SSH atomic batch", "unsupported_profile")

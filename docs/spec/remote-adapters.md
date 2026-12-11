@@ -45,8 +45,8 @@ noncanonical encodings, unknown statuses/fields, stdout noise, overlong headers,
 truncation and unexpected process exits reject. All request headers and replies
 are at most 4096 bytes (excluding newline), with only these exceptions:
 `has_batch`/`head_batch` requests and replies are at most 64 KiB;
-`select_batch`/`publish_batch`/`lookup_batch` requests and replies are at most
-256 KiB; `prune_receipt` requests, `inspect_receipt` replies and `list_page` replies are at most
+`select_batch`/`publish_batch`/`lookup_batch`/`recover_select` requests and replies are at most
+256 KiB; `prune_receipt` requests, `inspect_receipt`/`staging_inspect` replies and `list_page` replies are at most
 1 MiB; `list_heads`/`list_refs`/`list_receipts` replies are at most 10 MiB.
 Listing requests retain the 4096-byte bound.
 An overlong wire reply is a transport failure, not a framed rejection.
@@ -72,7 +72,7 @@ A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,
 EOF, timeout or nonzero exit reports `transport_error`. From the first attempted
-write of `publish`, `publish_batch`, `prune_receipt`, `prune_receipts_older_than`, `delete_head`, `delete_tag`, `delete_object` or `cas_metadata`, **any** protocol/transport/close/exit failure
+write of `publish`, `publish_batch`, `prune_receipt`, `prune_receipts_older_than`, `delete_head`, `delete_tag`, `delete_object`, `gc_collect`, `staging_cleanup` or `cas_metadata`, **any** protocol/transport/close/exit failure
 reports `outcome_unknown`, even after a plausible success or rejection reply.
 Recognized framed rejections are authoritative only after clean close. An
 unconfirmed/absent receipt does not establish that publication failed.
@@ -84,7 +84,7 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?, force_push?, receipt_expiry?, atomic_batch?],
+ features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?, force_push?, receipt_expiry?, atomic_batch?, reachable_recovery?, native_gc?, staging_admin?],
  ref_kinds?: [head, tag]}
 ```
 
@@ -120,6 +120,11 @@ implement these requests (field names are normative; braces below omit `op`):
 | `select_batch` (`atomic_batch`) | `updates` | `{roots,pointers,manifest_sha256,stream_sha256}` for one native union |
 | `publish_batch` (`atomic_batch`) | `intent` | `{heads:{name:ID},tags:{name:ID}}` for non-delete descriptors |
 | `lookup_batch` (`atomic_batch`) | `intent` | same exact historical batch result, or `not_found`/collision rejection |
+| `recover_select` (`reachable_recovery`) | `ref_kind, ref, root, stream_sha256, manifest_sha256, updates` | exact single selection or batch union/pointers |
+| `gc_inspect` (`native_gc`) | none | `{report,stats,clean}` |
+| `gc_collect` (`native_gc`) | none | `{removed}` after atomic native commit |
+| `staging_inspect` (`staging_admin`) | none | exact external staging report |
+| `staging_cleanup` (`staging_admin`) | `expected, quiescent` | `{path,removed_files,removed_directories,removed_bytes}` |
 | `list_receipts` (optional) | none | ordered receipt inspection array |
 | `inspect_receipt` (optional) | `operation_id` | receipt inspection record |
 | `prune_receipt` (optional) | `operation_id, token` | `null` after exact guarded commit |
@@ -160,6 +165,36 @@ otherwise return bounded `invalid_bounds` without partial results. Pruning MUST
 compare exact validated stored identity in the same atomic write as deletion,
 without head/object/staging/unrelated-receipt mutation. No automatic retry,
 tombstone or cancellation is implied; IDs remain permanently caller-unique.
+
+### Reachable recovery and native maintenance
+
+`recover_select` requires the separate `reachable_recovery` capability. Single
+requests use `ref_kind:head|tag`, the original valid `ref`, exact `root` and null
+`updates`. Batch requests use null `ref_kind`, `ref`, `root` and the saved typed
+`updates` array. Both include exact saved stream and manifest SHA-256 digests.
+The server MUST authorize **all distinct roots** from live head/tag ancestry and
+export in one read snapshot, never grant arbitrary historical-object access.
+The returned single pointer or batch `{roots,pointers,manifest_sha256,stream_sha256}`
+MUST match saved selection exactly. See the
+[reachable recovery contract](incremental-sync.md#reachable-only-wire-fetch-recovery).
+
+`native_gc` and `staging_admin` are independent, administrator-enabled grants,
+not routine-sync capabilities. Missing support returns `unsupported_profile`
+before mutation; servers MUST independently enforce the grants. Restricted SSH
+uses the same RPC fields and `serve --allow-gc` / `--allow-staging-cleanup` flags,
+both disabled by default. Filesystem endpoints need no wire grant.
+
+GC inspection validates exact native integrity/statistics fields and a consistent
+`clean` boolean. Collection returns only a nonnegative integer `removed`, after
+one integrity-checked native transaction. Native receipt records do not pin
+objects. Staging inspection uses a bounded 1-MiB reply; cleanup requires the
+exact 64-hex token and boolean `quiescent:true`. It uses the same sorted report,
+closed grammar and partial-failure/reinspection rules as
+[local sidecar administration](incremental-sync.md#external-staging-administration).
+The [native maintenance contract](incremental-sync.md#remote-native-maintenance)
+owns atomicity, open-handle guards and retention. Neither mutation creates a
+receipt or permits automatic retry after ambiguity. CAS mode rejects native
+maintenance/staging features and retains its separate guarded GC protocol.
 
 ### Guarded head deletion
 
@@ -451,7 +486,9 @@ Publication fails closed at capacity. Explicit
 and [guarded tag deletion](#guarded-tag-deletion) remove only selected metadata, not immutable objects. Separate explicit
 [guarded CAS GC](incremental-sync.md#explicit-cas-garbage-collection) can reclaim
 unreachable immutable keys under operator quiescence. There is no automatic GC,
-remote native/staging collection, untrusted-writer policy or execution service.
+untrusted-writer policy or execution service. Native repositories separately
+support [privilege-gated maintenance](incremental-sync.md#remote-native-maintenance);
+CAS sidecar administration is not supported.
 Atomic multi-ref publication is owned by the shared
 [batch engine](incremental-sync.md#atomic-typed-batches), using the existing
 conditional metadata IO; the S3 adapter needs no new low-level verb.

@@ -311,6 +311,25 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'remote-maintenance-transport', python,
+    args: ['-B', files('tests/test_remote_maintenance_transport.py')],
+    env: binding_env,
+    depends: [public_python_core, adapter_testnative, cli_ssh],
+    # Stable ancestor entries are part of the no-follow staging precondition.
+    # Do not let other test fixtures churn /tmp during these quiescent scans.
+    is_parallel: false,
+    timeout: replay_timeout,
+  )
+  test(
+    'remote-native-maintenance-workflow', python,
+    args: ['-B', files('tests/run_remote_native_maintenance.py'), quint.full_path(), lmdb_inventory,
+           files('spec/remote_native_maintenance_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    is_parallel: false,
+    timeout: replay_timeout,
+  )
+  test(
     'staging-admin-workflow', python,
     args: ['-B', files('tests/run_staging_workflow.py'), quint.full_path(), lmdb_inventory,
            files('spec/staging_workflow_rules.qnt'), '--ssh-exe', cli_ssh] + quint_args,
