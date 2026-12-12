@@ -92,9 +92,12 @@ class StreamGrammarTests(unittest.TestCase):
         intent = batch_operation("fetch", {"backend": "filesystem", "repository": str(self.directory / "remote")},
                                  [], {"pointers": [], "stream_sha256": "0" * 64, "manifest_sha256": "0" * 64},
                                  repository=self.directory / "local", label="origin")
-        with patch.object(sync, "load_state", return_value=intent), self.assertRaises(SyncError) as rejected:
-            batch.resume(self.directory, object(), lookup=True)
+        # Empty fetch is rejected by the native operation owner before any saved
+        # checkpoint exists; there is no partial intent to reinterpret as a push.
+        with self.assertRaises(SyncError) as rejected:
+            sync.save_state(self.directory, intent)
         self.assertEqual(rejected.exception.status, "invalid_argument")
+        self.assertFalse((self.directory / "intent.json").exists())
 
     def test_manifest_rejections(self):
         _, raw = vector([BASE], FRAMES[:2])

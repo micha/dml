@@ -263,7 +263,8 @@ substitute for that guard.
 ## Saved state and explicit resume
 
 A fresh state directory contains the complete canonical `intent.json`,
-`seal.json`, optional pre-execution `binding.json`, bounded lifecycle markers and
+`seal.json`, mandatory native-private `identity.json`, optional pre-execution
+`binding.json`, bounded lifecycle markers and
 verified `data/pieces`/`data/manifests` files. The
 [saved-operation contract](operation.md) owns their exact sole v1 schemas,
 including array descriptors, captured local guards and both digests. There are no
@@ -273,8 +274,10 @@ is not a supported operation change. Only complete capture plus intent/seal is a
 resumable checkpoint; incomplete initial capture may require fresh state and the
 original selected source.
 
-Filesystem/SSH identity hashes canonical repository path and `data.mdb`
-device/inode. It detects ordinary path replacement, not inode reuse or hostile
+Filesystem/SSH identity uses the [native platform-tagged opened-handle
+identity](operation.md#native-lifecycle-and-filesystem-identity), including the
+canonical repository path and actual POSIX device/inode or Windows volume/file
+ID. It detects ordinary path replacement, not identifier reuse or hostile
 administrators. CAS identity binds the canonical target, not a bucket/prefix
 incarnation. Credentials and SSH configuration stay external. These are trusted
 endpoints, not protection against authorized malicious writers.

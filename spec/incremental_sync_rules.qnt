@@ -25,6 +25,7 @@ module incremental_sync_rules {
     if (a.label != labels[i]) "wrong-request"
     else if (a.code != (if (reject) 1 else 0)) "code"
     else if (a.status != (if (Set("paused", "next-paused").contains(a.label)) "paused"
+      else if (a.label == "changed-intent") "integrity_error"
       else if (reject) "invalid_state" else "")) "status"
     else if (a.output != output) "output"
     else if (a.changed != changed) "atomicity"

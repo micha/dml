@@ -12,7 +12,7 @@ import subprocess
 from threading import Event, Timer
 
 from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, Files,
-                         SyncError, checked_digest, checked_id, checked_name,
+                         SyncError, checked_digest, checked_identity, checked_id, checked_name,
                          copy_bytes, decoded, encoded, require)
 
 PROTOCOL = "dml-remote-adapter-v1"
@@ -134,7 +134,7 @@ class AdapterSession:
         _fields(caps, names)
         require(caps["protocol"] == PROTOCOL and mode in ("repository", "cas-store"),
                 "adapter protocol/mode", "unsupported_profile")
-        checked_digest(caps["identity"])
+        checked_identity(caps["identity"])
         features = caps["features"]
         known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
         require(isinstance(features, list) and all(isinstance(item, str) for item in features)

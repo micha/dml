@@ -10,14 +10,14 @@ from ._porcelain_remotes import RemoteRef, _options
 from ._porcelain_errors import ConflictError, IntegrityError, InvalidArgumentError, InvalidStateError
 from ._porcelain_sync import (SyncOperation, _errors, _configuration, _target, _self_target,
     _fresh_state, _allocate, _identifier, _envelope, _load_envelope, _tracking, _arguments, _definition)
-from ._sync_files import Files, checked_id, read_json
+from ._sync_files import Files, checked_id
 
 
 class BatchSyncOperation(SyncOperation):
     @classmethod
     def load(cls, state, *, repository=None, **options):
         with _errors():
-            path = Path(os.fspath(state)).resolve()
+            path = Path(os.fspath(state)).absolute()
             intent = sync.load_state(path)
             operation = cls(path, _load_envelope(path, intent), repository, _options(b"{}", options))
             operation._restore(intent)
@@ -34,12 +34,11 @@ class BatchSyncOperation(SyncOperation):
                 _check_not_open(intent["target"]["repository"])
             with sync.endpoint(intent["target"], args) as endpoint:
                 caps = batch.check_endpoint(endpoint)
-                binding = self.state_path / "binding.json"
-                if binding.exists() and read_json(binding, codec.STATE_MAX) != codec.binding(intent, caps["identity"]):
-                    raise InvalidStateError("atomic receiver identity changed")
+                self._state.bind(caps["identity"], check=True)
                 result = endpoint.lookup_batch(intent)
                 if result != batch.result_for(intent["updates"]):
                     raise IntegrityError("atomic receipt selection changed")
+            self._state.info
             self._remote_acknowledged = True
             return {kind: {name: bytes.fromhex(identifier) for name, identifier in values.items()} for kind, values in result.items()}
 
@@ -56,7 +55,7 @@ class BatchSyncOperation(SyncOperation):
                 self._mark(intent, "attempt")
                 started = True
                 result = sync.resume(self.state_path, args, local_handle=repo._handle,
-                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None, batch_result=True)
+                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None, batch_result=True, saved=self._state)
                 if result != batch.result_for(intent["updates"]):
                     raise IntegrityError("atomic synchronization selection changed")
                 if intent["action"] == "push":
@@ -76,12 +75,8 @@ class BatchSyncOperation(SyncOperation):
                            for kind, values in result.items()}
                 self._cleanup()
                 return commits
-        except BaseException:
-            if intent is not None and not started and not self._attempted and not self.remote_acknowledged:
-                self._cleanup("pre_mutation_failed")
-            elif started and self.remote_acknowledged:
-                from ._state_admin import lifecycle
-                lifecycle(self.state_path, intent, "paused")
+        except BaseException as error:
+            self._failed(error, intent, started)
             raise
 
 

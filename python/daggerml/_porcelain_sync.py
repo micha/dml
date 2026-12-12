@@ -16,7 +16,7 @@ from ._porcelain_errors import (
     OutcomeUnknownError, PausedError, StorageError, UnsupportedProfileError, translate,
 )
 from ._porcelain_remotes import Remote, _from_definition, _options
-from ._sync_files import Files, MAP_SIZE, SyncError, checked_id, read_json, save_json
+from ._sync_files import Files, MAP_SIZE, SyncError, checked_id
 
 
 @contextmanager
@@ -40,6 +40,8 @@ def _errors(operation=None):
         else:
             result = StorageError("synchronization storage failure")
         result.operation = operation
+        if hasattr(error, "cleanup_error"):
+            result.cleanup_error = error.cleanup_error
         raise result from None
     except DmlError as error:
         if operation is not None:
@@ -109,7 +111,9 @@ def _fresh_state(state):
         path = Path(os.fspath(state))
         if os.path.lexists(path):
             raise InvalidStateError("state directory already exists")
-        return path.resolve()
+        path = path.absolute()
+        codec.directory_identity(path.parent)  # Preserve no-follow checks before capture/allocation.
+        return path
     except (TypeError, ValueError, OSError):
         raise InvalidArgumentError("state must be a fresh directory path") from None
 
@@ -148,19 +152,6 @@ def _load_envelope(path, intent):
     return value
 
 
-def _marker(intent, envelope, stage):
-    return codec.marker(intent, stage)
-
-
-def _validate_binding(path, intent, envelope):
-    binding = path / "binding.json"
-    if binding.exists():
-        value = codec.canonical("binding", read_json(binding, codec.STATE_MAX))
-        if value != codec.binding(intent, value["receiver_identity"],
-                envelope["repository_identity"] if intent["action"] == "fetch" else None):
-            raise IntegrityError("changed operation receiver binding")
-
-
 class SyncOperation:
     """One sealed selection; resume never refreshes a target, guard or credential."""
 
@@ -171,7 +162,8 @@ class SyncOperation:
         self._options_data = options_data
         self._attempted = False
         self._remote_acknowledged = False
-        self._operation_id = sync.load_state(state)["operation_id"]
+        self._state = codec.State(state)
+        self._operation_id = self._state.intent["operation_id"]
 
     @property
     def state_path(self):
@@ -192,7 +184,7 @@ class SyncOperation:
     def load(cls, state, *, repository=None, **options):
         with _errors():
             try:
-                path = Path(os.fspath(state)).resolve()
+                path = Path(os.fspath(state)).absolute()
             except (TypeError, ValueError):
                 raise InvalidArgumentError("state must be a directory path") from None
             intent = sync.load_state(path)
@@ -204,30 +196,21 @@ class SyncOperation:
             return operation
 
     def _loaded(self):
-        intent = sync.load_state(self.state_path)
+        intent = self._state.intent
         if _load_envelope(self.state_path, intent) != self._envelope or intent["operation_id"] != self.operation_id:
             raise IntegrityError("operation local envelope changed after load")
         self._restore(intent)
         return intent
 
     def _restore(self, intent):
-        from ._state_admin import lifecycle_class
-        try:
-            _validate_binding(self.state_path, intent, self._envelope)
-            lifecycle_class(self.state_path, intent)
-        except SyncError as error:
-            raise IntegrityError("changed saved operation evidence") from error
-        self._attempted = (self.state_path / "attempt.json").exists()
-        self._remote_acknowledged = (self.state_path / "acknowledged.json").exists()
+        self._state.check_intent(intent)
+        info = self._state.info
+        self._attempted = info["attempted"]
+        self._remote_acknowledged = info["acknowledged"]
 
     def _mark(self, intent, stage):
-        path = self.state_path / (stage + ".json")
-        value = codec.marker(intent, stage)
-        if path.exists():
-            if read_json(path, codec.STATE_MAX) != value:
-                raise IntegrityError("changed operation lifecycle marker")
-        else:
-            save_json(path, value, codec.STATE_MAX)
+        self._state.check_intent(intent)
+        self._state.mark(stage)
 
     def _bound(self, repository, intent):
         from ._porcelain import Repository
@@ -248,18 +231,33 @@ class SyncOperation:
         from ._state_admin import cleanup_state, inspect_state
         self._loaded()
         report = inspect_state(self.state_path)
+        # Release the retained handle before eligible cleanup, without closing
+        # it on an unresolved rejection that the caller may explicitly revisit.
+        if report.cleanup_allowed or allow_unresolved:
+            self._state.close()
         return cleanup_state(self.state_path, expected=report.token, include_unresolved=allow_unresolved)
 
     def _cleanup(self, classification="completed"):
-        from ._state_admin import cleanup_state, inspect_state, lifecycle
-        intent = sync.load_state(self.state_path)
-        lifecycle(self.state_path, intent, classification)
+        from ._state_admin import cleanup_state, inspect_state
+        self._state.mark(classification)
         ownership = self._envelope["owned_directory"]
         if ownership is not None and self.state_path.exists():
             if (str(self.state_path.resolve()) == ownership["path"]
                     and codec.directory_identity(self.state_path) == ownership["identity"]):
                 report = inspect_state(self.state_path)
+                self._state.close()
                 cleanup_state(self.state_path, expected=report.token)
+
+    def _failed(self, error, intent, started):
+        try:
+            if intent is not None and not started and not self._attempted and not self.remote_acknowledged:
+                self._cleanup("pre_mutation_failed")
+            elif started and self.remote_acknowledged and self._state.info["acknowledged"]:
+                self._state.mark("paused")
+        except BaseException as cleanup_error:
+            # Failure to persist/clean up cannot replace the original operation
+            # failure or turn known remote success into claimed rollback.
+            error.cleanup_error = cleanup_error
 
     def lookup(self, **options):
         with _errors(self):
@@ -272,13 +270,12 @@ class SyncOperation:
                 _check_not_open(intent["target"]["repository"])
             with sync.endpoint(intent["target"], args) as endpoint:
                 caps = sync.check_capabilities(endpoint.capabilities(), intent["updates"][0]["kind"])
-                binding = self.state_path / "binding.json"
-                if binding.exists() and read_json(binding, codec.STATE_MAX) != codec.binding(intent, caps["identity"]):
-                    raise ConflictError("operation receiver identity changed")
+                self._state.bind(caps["identity"], check=True)
                 result = endpoint.lookup(intent)
                 checked_id(result)
                 if result != intent["updates"][0]["target"]:
                     raise IntegrityError("receipt returned a different selection")
+            self._state.info
             self._remote_acknowledged = True
             return bytes.fromhex(result)
 
@@ -296,7 +293,7 @@ class SyncOperation:
                 self._mark(intent, "attempt")
                 started = True
                 result = sync.resume(self.state_path, args, local_handle=repo._handle,
-                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None)
+                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None, saved=self._state)
                 checked_id(result)
                 if result != row["target"]:
                     raise IntegrityError("synchronization returned a different selection")
@@ -315,11 +312,7 @@ class SyncOperation:
                 self._cleanup()
                 return commit
         except BaseException as error:
-            if intent is not None and not started and not self._attempted and not self.remote_acknowledged:
-                self._cleanup("pre_mutation_failed")
-            elif started and self.remote_acknowledged:
-                from ._state_admin import lifecycle
-                lifecycle(self.state_path, intent, "paused")
+            self._failed(error, intent, started)
             if isinstance(error, DmlError):
                 error.operation = self
             raise

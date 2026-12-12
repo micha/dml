@@ -1,7 +1,5 @@
-"""Host adapters for the native saved-operation identity codecs (no persistence)."""
+"""Thin value and owning-handle adapters for native saved operations."""
 
-import hashlib
-from pathlib import Path
 import uuid
 
 from . import core
@@ -46,10 +44,62 @@ def marker(value, stage):
                               "intent_sha256": digest(value), "stage": stage})
 
 
+def path_identity(path, repository=False):
+    return core.operation_path_identity(path, repository).decode("ascii")
+
+
 def directory_identity(path):
-    path = Path(path).resolve(strict=True)
-    info = path.stat()
-    return hashlib.sha256(encoded([str(path), info.st_dev, info.st_ino])).hexdigest()
+    return path_identity(path)
+
+
+class State:
+    """An owning native state handle; destroying it never discards saved files."""
+
+    def __init__(self, path, value=None):
+        self.handle = (core.operation_load(path) if value is None else
+                       core.operation_create(path, encoded(value, JSON_MAX)))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        core.operation_close(self.handle)
+
+    @property
+    def intent(self):
+        return decoded(core.operation_intent(self.handle), maximum=JSON_MAX)
+
+    @property
+    def info(self):
+        return core.operation_inspect(self.handle)
+
+    def check_intent(self, value):
+        if core.operation_intent(self.handle) != encoded(value, JSON_MAX):
+            raise SyncError("integrity_error", "changed operation intent")
+
+    def bind(self, receiver, destination=None, *, check=False):
+        method = core.operation_check_binding if check else core.operation_bind
+        method(self.handle, receiver.encode("ascii"), None if destination is None else destination.encode("ascii"))
+
+    def mark(self, stage):
+        methods = {"attempt": core.operation_attempt, "acknowledged": core.operation_acknowledge,
+                   "completed": core.operation_complete, "paused": core.operation_pause,
+                   "pre_mutation_failed": core.operation_pre_mutation_failed,
+                   "outcome_unknown": core.operation_unknown}
+        try:
+            method = methods[stage]
+        except KeyError:
+            raise SyncError("invalid_argument", "operation stage") from None
+        method(self.handle)
+
+
+def classify(value, documents):
+    names = ("binding.json", "attempt.json", "acknowledged.json", "completed.json", "lifecycle.json")
+    return core.operation_classify(encoded(value, JSON_MAX), *[
+        encoded(documents[name], STATE_MAX) if name in documents else None for name in names])
 
 
 def local(repository, repository_identity, remote_name, updates, *, definition=None,

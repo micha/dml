@@ -224,7 +224,7 @@ def capabilities(value, mode):
         fields.add("ref_kinds")
         equal(value["ref_kinds"], ["head", "tag"], "typed repository ref kinds")
     check(value.keys() == fields and value["protocol"] == PROTOCOL, "capability schema/protocol")
-    check(isinstance(value["identity"], str) and re.fullmatch(r"[0-9a-f]{64}", value["identity"]),
+    check(isinstance(value["identity"], str) and re.fullmatch(r"(?:(?:posix|windows):)?[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
     known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
@@ -462,7 +462,7 @@ class Runner:
                             {"root": "1" * 32, "stream_sha256": MISSING, "manifest_sha256": MISSING},
                             operation_id="conformance-large")
             intent["local"] = {"repository": os.path.abspath("local") + "/x" * 2200,
-                               "repository_identity": "0" * 64, "remote_name": None, "definition": None,
+                               "repository_identity": "posix:" + "0" * 64, "remote_name": None, "definition": None,
                                "tracking_expected": [{"kind": "head", "name": "conformance-absent", "expected": None}],
                                "owned_directory": None}
             check(len(encode({"op": "lookup", "intent": intent})) > JSON_MAX,

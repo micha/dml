@@ -1,13 +1,14 @@
-# Saved-operation identity
+# Saved-operation identity and lifecycle
 
 ## Authority boundary
 
 This document owns the native saved-operation v1 codec, canonical identity,
-local envelope, seals, bindings, lifecycle document shapes and CAS receipt-intent
-envelope. [Incremental sync](incremental-sync.md#saved-state-and-explicit-resume)
-owns execution and recovery policy; [Python synchronization](python.md#syncoperation-state-and-recovery)
-owns attachment and local integration. [Remote adapters](remote-adapters.md#shared-repository-authority)
-owns the CAS metadata envelope and publication. [Structured data](structured.md)
+local envelope, seals, bindings, durable lifecycle and CAS receipt-intent envelope.
+[Incremental sync](incremental-sync.md#saved-state-and-explicit-resume) owns
+transport execution and explicit recovery; [Python synchronization](python.md#syncoperation-state-and-recovery)
+owns attachment and local integration. [Native CAS](cas.md) owns the CAS metadata
+envelope and validation; [remote adapters](remote-adapters.md#shared-repository-authority)
+owns publication. [Structured data](structured.md)
 owns canonical ASCII JSON and remote-target validation; [transfer](transfer.md)
 owns normalized publication descriptors and DMLP v1 receipts.
 
@@ -21,12 +22,11 @@ Free it with `dml_buffer_free`. Input is borrowed. Outputs must initially be emp
 null, dirty and overlapping output/error/input storage rejects without modifying
 output. The digest output is unchanged on failure.
 
-The codec uses service-level diagnostics, not new `dml_status` values. It performs
-no repository, filesystem, persistence, lifecycle or network work. Host identities
-are opaque lowercase SHA-256 strings. The current Python host adapter computes
-repository identity from canonical path and `data.mdb` device/inode; automatic
-state-directory ownership uses canonical path and directory device/inode. This
-is not native portable-handle identity or an inode-reuse security guarantee.
+The codec uses service-level diagnostics, not new `dml_status` values. Pure codec
+calls perform no repository, filesystem, persistence, lifecycle or network work.
+The separate native lifecycle service owns opened state handles, checks their
+filesystem identity and persists evidence. Neither service opens a repository
+transaction or executes network or user code.
 
 `require_canonical=true` rejects any spelling or array order differing from the
 normalized result. Canonicalization sorts descriptors heads before tags, then
@@ -39,6 +39,78 @@ The public Python primitives are
 copied `bytes`, and `core.operation_digest(data)` returning 32 copied bytes.
 `kind` is `intent`, `seal`, `binding`, `state` or `receipt`. The binding has the
 same validation and bounds as the installed C service.
+
+## Native lifecycle and filesystem identity
+
+`dml_operation_create` seals a complete intent in an existing state directory;
+`dml_operation_load` opens an existing checkpoint without repair. Both return an
+owning `dml_operation_handle`, released with `dml_operation_destroy`. Creation
+rejects preexisting state artifacts. Interrupted creation is incomplete, not an
+invitation to regenerate missing files. `dml_operation_intent_copy` returns owned
+canonical bytes; `dml_operation_inspect` returns copied classification and
+binding/attempt/acknowledgment/completion flags.
+
+The explicit actions are `dml_operation_bind`, `dml_operation_attempt`,
+`dml_operation_acknowledge`, `dml_operation_complete`, `dml_operation_pause`,
+`dml_operation_pre_mutation_failed` and `dml_operation_unknown`.
+`dml_operation_check_binding` is read-only, including when no binding exists.
+A handle retains the opened directory and copied original intent and guards.
+Handles are not cross-process operation locks: hosts must serialize actions on
+one checkpoint, and inspection/cleanup retains its separate quiescence contract.
+Every action rechecks attachment and persisted evidence before writing. It never
+refreshes guards, retries publication or holds an LMDB transaction across host I/O.
+
+Lifecycle errors use native service categories: altered, incomplete or
+contradictory saved evidence is `integrity_error`; a well-shaped copied/replaced
+filesystem identity or changed supplied immutable binding is `conflict`.
+Oversized documents are `invalid_bounds`, unsupported intent profiles/versions
+are `unsupported_profile`, and allocation failures are `resource_error` with
+`DML_OUT_OF_MEMORY` preserved as the core cause. These distinctions replace the
+former host-level `invalid_state` classification for altered saved state.
+
+All checkpoints require a bounded native-private `identity.json`, at most 4096
+bytes, exactly `{identity,profile:"dml-operation-directory-v1",version:1}`.
+`identity` is the tagged native identity of the original state directory. This is
+not a user-editable operation document or a cleanup authorization token. Missing,
+copied, moved or replaced state rejects without regenerating identity. Existing
+intent/seal/binding/marker schemas remain unchanged. The additional ownership
+file applies equally to explicit caller-owned and automatically allocated state;
+only the latter is eligible for automatic cleanup.
+
+`dml_operation_path_identity(path, repository, ...)` opens a directory, or its
+`data.mdb` when `repository=true`, and returns owned ASCII bytes. Identity is
+`posix:SHA256` or `windows:SHA256`, where the digest covers canonical JSON
+`["posix", canonical_path, device, inode]` or
+`["windows", canonical_path, volume_serial, file_id]`. The numbers come from the
+opened OS handle, not a fabricated Windows inode. Path traversal rejects symlinks
+and Windows reparse points. State paths must be supplied without resolving away
+such components. These trusted-filesystem guards do not promise immunity to
+inode/file-ID reuse or malicious administrators. Local repository and owned-state
+identities require the platform tag; remote backend identities may remain opaque
+64-digit lowercase SHA-256 strings. Inspection rejects an existing replaced local
+repository. A missing local repository is permitted for offline load and receipt
+lookup; explicit resume still requires attachment to a live repository with the
+original native identity.
+
+Persistence uses fresh temporary files, file fsync and atomic installation or
+replacement, followed by POSIX directory fsync where supported. Immutable POSIX
+artifacts use no-replace `linkat` installation followed by temporary-name removal;
+the replaceable summary uses `renameat`. Windows uses `MoveFileExW`. Failures
+preserve the first error and do not claim rollback after an installed artifact.
+Temporary files are not completion evidence. Windows does not provide the POSIX directory-fsync/power-loss guarantee;
+Windows runtime identity and durability require separate platform evidence.
+
+`dml_operation_classify` validates canonical intent and optional evidence bytes
+without opening paths. The caller-state scanner uses this classifier for marker
+relationships and the lifecycle loader for filesystem attachment; its existing
+no-follow scan and exact-content cleanup token remain separate policy.
+
+Python exposes corresponding `core.operation_create`, `operation_load`,
+`operation_close`, `operation_intent`, `operation_inspect`, `operation_classify`,
+`operation_path_identity`, `operation_bind`, `operation_check_binding` and explicit
+stage methods. Handles are opaque owning capsules; close is idempotent and later
+use rejects. Results are copied bytes/dictionaries. Runtime options cannot enter
+these lifecycle methods. `SyncOperation` retains its capsule across endpoint I/O.
 
 ## Intent
 
@@ -106,19 +178,27 @@ attempt.json / acknowledged.json / completed.json / lifecycle.json:
 
 The binding destination is null for push and the captured local repository
 identity for fetch. Fixed marker filenames require their matching stage;
-`lifecycle.json` is the replaceable summary with stage `completed`,
-`pre_mutation_failed`, `paused` or `outcome_unknown`. The native codec validates
-allowed stages; the host validates filename/identity/ordering relationships.
+`lifecycle.json` is the optional replaceable summary with stage `completed`,
+`pre_mutation_failed`, `paused` or `outcome_unknown`. Creation writes a paused
+summary. A missing summary classifies from durable markers: completed, remotely
+acknowledged, unknown after attempt, otherwise paused. An acknowledged operation
+awaiting local integration is presented as paused in the caller-state report. The native lifecycle service validates filename, identity and ordering
+relationships; the pure codec only validates each document's shape.
 
 Attempt evidence precedes execution; push ACK evidence follows clean remote
 close; completion follows local integration. ACK requires an attempt and binding;
 completion requires those and, for push, ACK. A summary cannot invent ACK or
 completion, or classify an acknowledged operation as a pre-mutation failure.
 Completed evidence remains terminal even if a later explicit retry fails after
-receipt pruning; its summary cannot be downgraded. Changed seals, bindings, guards, pointers or stages reject before
+receipt pruning; its summary cannot be downgraded. Completion first durably
+removes the old summary, installs completion evidence, then writes the completed
+summary. Each interrupted prefix is conservatively classifiable without treating
+a contradictory old summary as completion. Changed seals, bindings, guards, pointers or stages reject before
 execution. Unsupported state is not rewritten or cleaned up as a fresh operation.
-Native lifecycle, durable state persistence and portable OS identity remain
-separate work; this codec does not claim that authority.
+Runtime options and credentials remain outside saved documents and seals.
+Loading unresolved or unknown state never creates a fresh operation or refreshes
+its captured guards. Filesystem cleanup remains a separately guarded operation;
+loading or destroying a lifecycle handle does not discard saved state.
 
 ## CAS receipt identity
 
@@ -135,5 +215,6 @@ receiver does not interpret another platform's sender-only repository paths.
 The M04 `dml-push-receipt-v1` inspection projection is unchanged. CAS tokens are
 lowercase hex of the complete canonical stored receipt JSON, not an invented
 DMLP wrapper or a digest. DMLP v1 remains the sole native repository receipt.
-CAS metadata stays Python-owned with disposable SQLite indexing; moving that
-authority into C must retain this version-1 envelope and receipt shape.
+The [native CAS service](cas.md) owns metadata validation and bounded closure
+planning while retaining this version-1 envelope and receipt shape. Publication
+and metadata administration remain host-owned.

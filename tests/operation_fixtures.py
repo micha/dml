@@ -1,7 +1,6 @@
 """Current-v1 fixture producers; no historical saved-state reader."""
 
-import hashlib
-import json
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,11 +14,10 @@ def local(path, label, updates):
     path = Path(path).resolve()
     # Pure recovery-validation fixtures need no receiving repository; real
     # transfer fixtures capture the existing destination's exact identity.
-    identity = "0" * 64
+    identity = ("windows:" if os.name == "nt" else "posix:") + "0" * 64
     if (path / "data.mdb").exists():
-        stat = (path / "data.mdb").stat()
-        identity = hashlib.sha256(json.dumps([str(path), stat.st_dev, stat.st_ino],
-            sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
+        from daggerml import core
+        identity = core.operation_path_identity(path, True).decode("ascii")
     return {"repository": str(path), "repository_identity": identity,
             "remote_name": label, "definition": None,
             "tracking_expected": [{key: row[key] for key in ("kind", "name", "expected")} for row in updates],

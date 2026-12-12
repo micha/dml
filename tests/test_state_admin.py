@@ -119,38 +119,25 @@ class StateAdminTests(unittest.TestCase):
         self.assertEqual(dml.inspect_state(failed.state_path).entries[0].classification, "pre_mutation_failed")
         failed.discard()
 
-    def test_lifecycle_write_fsync_and_rename_faults_preserve_old_state(self):
-        from contextlib import contextmanager
-        import tempfile
+    def test_lifecycle_adapter_preserves_native_failure_without_host_persistence(self):
+        from daggerml import core
         operation = self.prepare("atomic-marker")
         state = operation.state_path
         intent = sync.load_state(state)
-        original_factory = tempfile.NamedTemporaryFile
-        class WriteFault:
-            def __init__(self, stream):
-                self.stream = stream
-                self.name = stream.name
-            def write(self, data):
-                raise OSError("test-only lifecycle write fault")
-            def __getattr__(self, name):
-                return getattr(self.stream, name)
-        @contextmanager
-        def broken_write(*args, **kwargs):
-            with original_factory(*args, **kwargs) as stream:
-                yield WriteFault(stream)
         def snapshot():
             return {path.relative_to(state).as_posix(): path.read_bytes()
                     for path in state.rglob("*") if path.is_file()}
         before = snapshot()
-        faults = (patch.object(tempfile, "NamedTemporaryFile", broken_write),
-                  patch.object(admin.os, "fsync", side_effect=OSError("test-only lifecycle fsync fault")),
-                  patch.object(admin.os, "replace", side_effect=OSError("test-only lifecycle rename fault")))
-        for fault in faults:
-            with fault, self.assertRaises(OSError):
-                admin.lifecycle(state, intent, "pre_mutation_failed")
-            self.assertEqual(snapshot(), before)
-            self.assertEqual(list(state.glob(".lifecycle-*")), [])
+        # Native focused tests inject write/fsync/rename faults at the actual owner.
+        # This boundary check verifies the adapter does not substitute Python I/O.
+        with patch.object(core, "operation_pre_mutation_failed", side_effect=core.Error("storage_error")), \
+             patch.object(admin.os, "replace", side_effect=AssertionError("host persistence")), \
+             self.assertRaises(core.Error):
+            admin.lifecycle(state, intent, "pre_mutation_failed")
+        self.assertEqual(snapshot(), before)
         self.assertEqual(admin.lifecycle_class(state, intent), "paused")
+        admin.lifecycle(state, intent, "pre_mutation_failed")
+        self.assertEqual(admin.lifecycle_class(state, intent), "pre_mutation_failed")
 
     def test_foreign_and_corrupt_entries_block_entire_parent_without_reading_foreign(self):
         parent = self.path / "states"
@@ -221,8 +208,8 @@ class StateAdminTests(unittest.TestCase):
             else:
                 state = self.prepare("raw-single").state_path
             value = sync.load_state(state)
-            for name in ("intent.json", "seal.json"):
-                (state / name).unlink()
+            for metadata in state.glob("*.json"):
+                metadata.unlink()
             sync.save_state(state, {**value, "local": None})
             admin.lifecycle(state, sync.load_state(state), "paused")
             def run(*options):

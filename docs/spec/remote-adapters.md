@@ -70,7 +70,8 @@ The first request MUST be:
 ```
 
 The capability reply MUST have precisely the fields below, the exact protocol,
-a lowercase 64-hex stable `identity`, unique known feature names and all required
+a stable `identity` (opaque lowercase 64-hex, or a native `posix:`/`windows:`
+prefix followed by lowercase 64-hex), unique known feature names and all required
 limits. Repository limits MUST support at least the incremental profile's native
 piece/manifest/count/total bounds; CAS limits MUST support at least a 2-GiB object
 and 1-MiB metadata. `batch_max` is an integer 1–256. No staging or publication is

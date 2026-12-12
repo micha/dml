@@ -45,6 +45,8 @@ libdml = static_library(
     'src/structured.c',
     'src/operation.c',
     'src/cas_metadata.c',
+    'src/operation_state.c',
+    'src/fs_identity.c',
     'src/commit_graph.c',
     'src/history.c',
     'src/merge.c',
@@ -670,6 +672,18 @@ if get_option('quint_tests')
     dependencies: dml_dep,
   )
   test('native-operation', operation_test, timeout: 120)
+  operation_state_subject = static_library(
+    'operation_state_subject', 'src/operation_state.c', 'src/fs_identity.c',
+    include_directories: dml_inc,
+    dependencies: vendor_headers,
+    c_args: ['-DDML_OPERATION_STATE_TEST'],
+  )
+  operation_state_test = executable(
+    'operation_state', 'tests/operation_state.c',
+    objects: operation_state_subject.extract_all_objects(recursive: false),
+    dependencies: dml_dep,
+  )
+  test('native-operation-state', operation_state_test, timeout: 180)
 
   cas_subject = static_library(
     'cas_subject', 'src/cas_metadata.c',
