@@ -63,9 +63,9 @@ def workflow(directory, backend, args):
         if op is not None:
             # Sealed input is an observation of the caller's original request,
             # never a verdict or an inferred result of the attempted operation.
-            submitted = sync.load_state(op.state_path)["updates"]
-            envelope = read_json(op.state_path / "porcelain.json", 256 << 10)
-            tracking_guards = {(row["kind"], row["name"]): row["expected"] for row in envelope["tracking_expected"]}
+            saved = sync.load_state(op.state_path)
+            submitted = saved["updates"]
+            tracking_guards = {(row["kind"], row["name"]): row["expected"] for row in saved["local"]["tracking_expected"]}
         elif fetch:
             submitted = [{"kind": row["kind"], "name": row["name"], "op": "put",
                 "expected": guards.get((row["kind"], row["name"])), "target": row["id"]} for row in before_refs]
@@ -110,7 +110,24 @@ def workflow(directory, backend, args):
         observe("delete", repo, lambda: origin.update(delete=[origin.refs.heads["side"], origin.refs.tags["main"]], operation_id="delete"), delete=[origin.refs.heads["side"], origin.refs.tags["main"]])
         historical = dml.SyncOperation.load(initial_state, repository=repo)
         shutil.rmtree(initial_state / "data")
-        observe("historical", repo, lambda: historical.lookup(), op=historical)
+        def historical_lookup():
+            result = historical.lookup()
+            # Raw callers may supply any descriptor/pointer/guard order. The
+            # native identity normalizes arrays; order is not a collision.
+            original = sync.load_state(initial_state)
+            unordered = json.loads(encoded(original))
+            for key in ("updates", "roots", "pointers"):
+                unordered[key].reverse()
+            unordered["local"]["tracking_expected"].reverse()
+            with sync.endpoint(target, endpoint_args) as endpoint:
+                endpoint.capabilities()
+                expected = {namespace: {row["name"]: row["target"] for row in original["updates"]
+                                       if row["kind"] == kind and row["op"] != "delete"}
+                            for namespace, kind in (("heads", "head"), ("tags", "tag"))}
+                if endpoint.lookup_batch(unordered) != expected:
+                    raise AssertionError("normalized historical identity changed")
+            return result
+        observe("historical", repo, historical_lookup, op=historical)
         with dml.open(work / "consumer", create=True, map_size=MAP_SIZE) as consumer:
             consumer.remotes["origin"] = descriptor
             receiver = consumer.remotes["origin"].with_options(runtime_options=base_options)

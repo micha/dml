@@ -3,7 +3,9 @@
 DML currently provides a C library for content-addressed data and history in a local
 transactional repository, with [binary commit transfer](docs/spec/transfer.md)
 and an optional [Python core binding](docs/spec/python.md) with a
-[unified `dml` CLI](docs/spec/cli.md).
+[unified `dml` CLI](docs/spec/cli.md). The native
+[saved-operation v1 codec](docs/spec/operation.md) supplies one typed identity
+family for saved push/fetch state and CAS receipt intents.
 See the [as-built specification](docs/spec/README.md)
 for the implemented contracts and [architecture](docs/architecture.md) for the module
 boundaries.

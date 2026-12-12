@@ -12,7 +12,7 @@ import re
 import struct
 import sys
 
-from . import core, _incremental_sync as sync, _merge, remotes
+from . import core, _incremental_sync as sync, _operation as operation, _merge, remotes
 from ._porcelain_errors import DmlError
 from ._incremental_files import capture
 from ._sync_files import Files, SyncError, decoded, encoded, read_json
@@ -309,10 +309,9 @@ def _prepare(args, target):
     state.mkdir()  # Never reuse an old intent or overwrite another operation.
     manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size,
                        ref_kind=args.ref_kind)
-    intent = {**sync.ref_fields(args.ref_kind), 'action': 'push', 'target': target, 'ref': args.ref,
-              'expected': args.expected, 'root': manifest.root, 'stream_sha256': manifest.stream_hash,
-              'manifest_sha256': manifest.digest, 'operation_id': args.operation_id,
-              **({'force': True} if args.force else {})}
+    intent = operation.scalar('push', target, args.ref_kind, args.ref, args.expected,
+        {'root': manifest.root, 'stream_sha256': manifest.stream_hash, 'manifest_sha256': manifest.digest},
+        operation_id=args.operation_id, force=args.force)
     sync.save_state(state, intent)
     return manifest.root
 
@@ -326,14 +325,13 @@ def _lookup(args):
         raise UsageError('lookup requires a saved push intent')
     _cache_guard(intent['target'], args)
     with sync.endpoint(intent['target'], args) as remote:
-        caps = sync.check_capabilities(remote.capabilities(), intent.get('ref_kind', 'head'))
+        caps = sync.check_capabilities(remote.capabilities(), 'tag' if any(row['kind'] == 'tag' for row in intent['updates']) else 'head')
         binding = Path(args.state) / 'binding.json'
         if binding.exists():
-            expected = {'intent_sha256': hashlib.sha256(encoded(intent)).hexdigest(),
-                        'receiver_identity': caps['identity'], 'destination_identity': None}
-            if read_json(binding) != expected:
+            expected = operation.binding(intent, caps['identity'])
+            if read_json(binding, operation.STATE_MAX) != expected:
                 _failure('invalid_state', 'resume identity/intent')
-        if intent['profile'] == 'dml-atomic-sync-v1':
+        if len(intent['updates']) != 1 or intent['updates'][0]['op'] == 'delete':
             from ._atomic_sync import check_endpoint
             check_endpoint(remote)
             return remote.lookup_batch(intent)
@@ -357,27 +355,18 @@ def _sync(args):
         _cache_guard(intent['target'], args)
         if command == 'lookup':
             return _lookup(args)
-        if intent['profile'] == 'dml-atomic-sync-v1':
-            if any((Path(args.state) / name).exists() for name in ('porcelain.json', 'porcelain-seal.json')):
-                from ._porcelain import Repository
-                from ._porcelain_sync import SyncOperation
-                envelope = read_json(Path(args.state) / 'porcelain.json', 256 << 10)
-                with Repository(envelope['local_repository'], map_size=args.map_size) as repo:
-                    result = SyncOperation.load(args.state, repository=repo, **_sync_options(args)).resume()
-                    return {kind: {name: commit.id.hex() for name, commit in values.items()} for kind, values in result.items()}
-            return sync.resume(args.state, args)
-        if command == 'resume' and intent['action'] == 'fetch' and any(
-                (Path(args.state) / name).exists() for name in ('porcelain.json', 'porcelain-seal.json')):
-            from ._porcelain import Repository
-            from ._porcelain_sync import SyncOperation
-            # Pull state retains the porcelain's physical-repository and named-
-            # definition pin. Never downgrade its receive to an unguarded import.
-            with Repository(intent['local_repository'], map_size=args.map_size) as repo:
-                operation = SyncOperation.load(args.state, repository=repo, **_sync_options(args))
-                return {'id': operation.resume().id.hex()}
         if command == 'push' and intent['action'] != 'push':
             raise UsageError('push requires a saved push intent')
-        return {'id': sync.resume(args.state, args)}
+        if intent['local'] is not None and intent['local']['definition'] is not None:
+            from ._porcelain import Repository
+            from ._porcelain_sync import SyncOperation
+            with Repository(intent['local']['repository'], map_size=args.map_size) as repo:
+                result = SyncOperation.load(args.state, repository=repo, **_sync_options(args)).resume()
+                if isinstance(result, dict):
+                    return {kind: {name: commit.id.hex() for name, commit in values.items()} for kind, values in result.items()}
+                return {'id': result.id.hex()}
+        result = sync.resume(args.state, args)
+        return result if isinstance(result, dict) else {'id': result}
     target = _resolve(args)
     kind = args.ref_kind
     sync.validate_ref_target(target, 'tag' if kind in ('tag', 'all') else 'head')
@@ -406,17 +395,22 @@ def _sync(args):
         raise SyncError('invalid_state', 'fresh state directory')
     with sync.endpoint(target, args) as remote:
         caps = sync.check_capabilities(remote.capabilities(), kind)
-        state.mkdir()
         selection = (remote.select_tag if kind == 'tag' else remote.select)(args.ref, args.source_id)
         if selection['root'] != args.source_id:
             _failure('invalid_state', 'source selection changed')
-        intent = {**sync.ref_fields(kind), 'action': 'fetch', 'target': target, 'ref': args.ref,
-                  'expected': args.expected, **selection,
-                  'local_repository': str(Path(args.repo).resolve(strict=True)), 'remote_label': args.remote}
-        sync.save_state(state, intent)
-        local = sync.LocalEndpoint(intent['local_repository'], args.map_size)
-        sync.bind_state(state, intent, caps, local.capabilities()['identity'])
-    return {'id': sync.resume(args.state, args)}
+    receiving = str(Path(args.repo).resolve(strict=True))
+    guards = [{'kind': kind, 'name': args.ref, 'expected': args.expected}]
+    local = operation.local(receiving, sync.receiver_identity(receiving), args.remote, guards,
+        definition={'backend': target['backend'], 'target': {key: value for key, value in target.items() if key != 'backend'}})
+    intent = operation.scalar('fetch', target, kind, args.ref, args.expected, selection, local=local)
+    state.mkdir()
+    sync.save_state(state, intent)
+    sync.bind_state(state, intent, caps, local['repository_identity'])
+    from ._porcelain import Repository
+    from ._porcelain_sync import SyncOperation
+    with Repository(receiving, map_size=args.map_size) as repo:
+        result = SyncOperation.load(state, repository=repo, **_sync_options(args)).resume()
+    return {'id': result.id.hex()}
 
 
 def _push_batch(args):
@@ -435,10 +429,9 @@ def _push_batch(args):
             raise SyncError('unsupported_profile', 'guarded batch force')
     state.mkdir()
     selection = batch.capture_batch(args.repo, updates, Files(state / 'data'), args.map_size)
-    intent = {'profile': batch.PROFILE, 'action': 'push', 'target': target, 'updates': updates,
-              'operation_id': args.operation_id, **selection}
+    intent = operation.make('push', target, updates, selection, operation_id=args.operation_id)
     sync.save_state(state, intent)
-    return sync.resume(state, args)
+    return sync.resume(state, args, batch_result=True)
 
 
 def _delete_remote_ref(args):

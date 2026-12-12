@@ -12,13 +12,13 @@ from daggerml import core, remotes
 from daggerml import _incremental_sync as sync
 from daggerml._sync_files import encoded
 from fixture_streams import push_receipt, receipt_descriptors
+from operation_fixtures import receipt, alter_scalar
 from run_cli_workflow import DEFAULT_MAP_SIZE, Observer, seed, repo
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 
 def updates_for(intent):
-    return [{"kind": "head", "name": intent["ref"], "op": "put",
-             "expected": intent["expected"], "target": intent["root"]}]
+    return intent["updates"]
 
 
 def native_token(intent, created_at):
@@ -87,12 +87,11 @@ def workflow(o, backend):
         lifecycle, lifecycle_valid = "", True
         if state_watch:
             value = json.loads((state_watch / "lifecycle.json").read_bytes())
-            lifecycle = value.get("classification", "")
-            payload = {key: item for key, item in value.items() if key != "lifecycle_sha256"}
+            lifecycle = value.get("stage", "")
             saved_intent = json.loads((state_watch / "intent.json").read_bytes())
-            lifecycle_valid = (value.keys() == {"intent_sha256", "classification", "lifecycle_sha256"}
-                               and value["intent_sha256"] == hashlib.sha256(encoded(saved_intent)).hexdigest()
-                               and value["lifecycle_sha256"] == hashlib.sha256(encoded(payload)).hexdigest())
+            lifecycle_valid = (value.keys() == {"profile", "version", "intent_sha256", "stage"}
+                               and value["profile"] == "dml-operation-state-v1" and value["version"] == 1
+                               and value["intent_sha256"] == hashlib.sha256(encoded(saved_intent)).hexdigest())
         row.update(backend=backend, scenario=label,
                    statePathsChanged=sorted(key for key in saved_before.keys() | saved_after.keys()
                                             if saved_before.get(key) != saved_after.get(key)),
@@ -115,7 +114,7 @@ def workflow(o, backend):
             return int.from_bytes(value[8:16], "little")
         return json.loads(metadata.read_bytes())["receipts"][name]["created_at"]
     first_stamp = stamp("first")
-    token = native_token(intent, first_stamp) if native else encoded({**intent, "created_at": first_stamp}).hex()
+    token = native_token(intent, first_stamp) if native else encoded(receipt(intent, first_stamp)).hex()
     # Timestamp is an observation; all exact intent bytes are independently
     # reconstructed from the saved input, not trusted from CLI inspection.
     o.aliases = {token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base",
@@ -133,8 +132,8 @@ def workflow(o, backend):
     normalize_stamp(observe("inspect", ["inspect", "first", "--remote", "upstream"]))
     if native:
         normalize_stamp(observe("local-inspect", ["inspect", "first"], local=True))
-    wrong_intent = {**intent, "stream_sha256": "0" * 64}
-    wrong = native_token(wrong_intent, first_stamp) if native else encoded({**wrong_intent, "created_at": first_stamp}).hex()
+    wrong_intent = alter_scalar(intent, stream_sha256="0" * 64)
+    wrong = native_token(wrong_intent, first_stamp) if native else encoded(receipt(wrong_intent, first_stamp)).hex()
     observe("stale", ["prune", "first", "--remote", "upstream", "--expected", wrong])
     observe("unguarded", ["prune", "first", "--remote", "upstream"])
     observe("bad-token", ["prune", "first", "--remote", "upstream", "--expected", "zz"])
@@ -161,7 +160,7 @@ def workflow(o, backend):
     observe("retry", ["resume", "--state", state], state_watch=state)
     neighbor = sync.load_state(work / "neighbor-state")
     neighbor_stamp = stamp("neighbor")
-    neighbor_token = native_token(neighbor, neighbor_stamp) if native else encoded({**neighbor, "created_at": neighbor_stamp}).hex()
+    neighbor_token = native_token(neighbor, neighbor_stamp) if native else encoded(receipt(neighbor, neighbor_stamp)).hex()
     o.aliases = {neighbor_token: "token-neighbor", **o.aliases,
                  hashlib.sha256(receipt_descriptors(updates_for(neighbor))).hexdigest(): "updates-neighbor"}
     normalize_stamp(observe("neighbor", ["inspect", "neighbor", "--remote", "upstream"]))
@@ -169,11 +168,19 @@ def workflow(o, backend):
         # Exercise the real metadata ceiling, then reclaim enough capacity for
         # a same-tip publication. These are fixture-owned external setup rows.
         packed = json.loads(metadata.read_bytes())
-        for index in range((1 << 20) // len(encoded(intent)) + 1):
+        capacity_intent = alter_scalar(intent, expected=ids["base"].hex(), operation_id="capacity", local=None)
+        for index in range((1 << 20) // len(encoded(receipt(capacity_intent, first_stamp))) + 1):
             name = f"bulk{index:04d}"
-            packed["receipts"][name] = {**intent, "operation_id": name, "created_at": first_stamp}
+            packed["receipts"][name] = receipt({**capacity_intent, "operation_id": name}, first_stamp)
         while len(encoded(packed)) > (1 << 20):
             packed["receipts"].pop(next(reversed(packed["receipts"])))
+        # Match the prospective receipt size exactly (8-character ID and
+        # captured present guard). One exact prune therefore always frees
+        # enough capacity, independently of the remaining metadata slack.
+        candidate = receipt(capacity_intent, first_stamp)
+        full = {**packed, "receipts": {**packed["receipts"], "capacity": candidate}}
+        reclaimed = {**packed, "receipts": {name: value for name, value in full["receipts"].items() if name != "bulk0000"}}
+        assert len(encoded(full)) > (1 << 20) and len(encoded(reclaimed)) <= (1 << 20)
         metadata.write_bytes(encoded(packed))
         bulk_token = encoded(packed["receipts"]["bulk0000"]).hex()
         o.aliases = {bulk_token: "token-bulk", **o.aliases}
@@ -188,7 +195,7 @@ def workflow(o, backend):
         # Reset only our synthetic capacity fixture between independent cases.
         before["receipts"] = {name: value for name, value in before["receipts"].items()
                               if not name.startswith("bulk")}
-        historical = {**intent, "operation_id": "historical", "manifest_sha256": "1" * 64, "created_at": first_stamp}
+        historical = receipt(alter_scalar(intent, operation_id="historical", manifest_sha256="1" * 64), first_stamp)
         before["receipts"]["historical"] = historical
         metadata.write_bytes(encoded(before))
         historical_token = encoded(historical).hex()

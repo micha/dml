@@ -105,7 +105,7 @@ class Observer:
                "sent": sum(item["op"] == "put" and item["kind"] == "pieces" for item in transfers),
                "received": sum(item["op"] == "get" and item["kind"] == "pieces" for item in transfers),
                "stateExists": bool(state and state.exists()), "manifestRoots": manifest_roots,
-               "savedKind": saved.get("ref_kind", ""), "operations": operations,
+               "savedKind": saved["updates"][0].get("kind", "") if saved else "", "operations": operations,
                "stagingAllowed": value.get("cleanup_allowed", False) if isinstance(value, dict) else False,
                "stagingPieces": value.get("pieces", {}).get("count", 0) if isinstance(value, dict) else 0,
                "stagingManifests": value.get("manifests", {}).get("count", 0) if isinstance(value, dict) else 0,
@@ -190,9 +190,10 @@ def run(directory, args, backend):
     shutil.copytree(state, wrong_manifest)
     other_manifest = capture(observer.source, ids["base"], Files(wrong_manifest / "data"), MAP_SIZE)
     wrong_intent = json.loads((wrong_manifest / "intent.json").read_bytes())
-    wrong_intent.update(ref="wrong-kind", operation_id="wrong-kind", manifest_sha256=other_manifest.digest)
-    for filename in ("intent.json", "seal.json", "binding.json"):
-        (wrong_manifest / filename).unlink()
+    from operation_fixtures import alter_scalar
+    wrong_intent = alter_scalar(wrong_intent, ref="wrong-kind", operation_id="wrong-kind", manifest_sha256=other_manifest.digest)
+    for filename in ("intent.json", "seal.json", "binding.json", "attempt.json", "acknowledged.json", "completed.json", "lifecycle.json"):
+        (wrong_manifest / filename).unlink(missing_ok=True)
     app.save_state(wrong_manifest, wrong_intent)
     observer.observe("wrong-root-manifest-rejected", ["resume", wrong_manifest], state=wrong_manifest)
     push("future-push", "moving", "future", directory / "future", "future")
@@ -235,13 +236,17 @@ def run(directory, args, backend):
     # Invalid saved kind is rejected, not silently downgraded to a head.
     saved = state / "intent.json"
     original_intent = json.loads(saved.read_bytes())
-    for label, changes, missing in (("wrong-saved-kind", {"ref_kind": "head"}, False),
-                                    ("unknown-saved-kind", {"ref_kind": "unknown"}, False),
-                                    ("mixed-saved-profile", {"profile": app.PROFILE}, False),
-                                    ("missing-saved-kind", {}, True)):
-        raw = {**original_intent, **changes}
-        if missing:
-            del raw["ref_kind"]
+    for label, kind, profile in (("wrong-saved-kind", "head", None),
+                                  ("unknown-saved-kind", "unknown", None),
+                                  ("mixed-saved-profile", "tag", app.PROFILE),
+                                  ("missing-saved-kind", None, None)):
+        raw = json.loads(json.dumps(original_intent))
+        if kind is None:
+            del raw["updates"][0]["kind"]
+        else:
+            raw["updates"][0]["kind"] = kind
+        if profile is not None:
+            raw["profile"] = profile
         # Preserve canonical bytes so this isolates the invalid saved kind.
         saved.write_text(json.dumps(raw, sort_keys=True, separators=(",", ":"),
                                     ensure_ascii=True, allow_nan=False), encoding="ascii")

@@ -152,7 +152,7 @@ def observe(mode, directory):
             nonlocal manifest_probes
             if publishing is not None and kind == "manifests":
                 manifest_probes += 1
-                closure = "candidate" if manifest_probes == 1 else "old"
+                closure = "candidate" if digest == publishing["manifest_sha256"] else "old"
                 store.phase = f"publish-{publishing['operation_id']}-{closure}"
                 if publishing["operation_id"] == "changed" and mode.startswith(f"publish-{closure}-"):
                     # _load has already assembled BOTH streams from warm local
@@ -202,15 +202,15 @@ def observe(mode, directory):
         finally:
             store.phase = before_endpoint
 
+    from operation_fixtures import scalar, selection
+
     def state(name, selected, expected, operation, ref="review"):
         path = directory / name
         path.mkdir()
         files = Files(path / "data")
         manifest = capture(source, ids[selected], files, app.MAP_SIZE)
-        intent = {"profile": app.PROFILE, "action": "push", "target": target, "ref": ref,
-                  "expected": ids[expected].hex() if expected else None, "root": manifest.root,
-                  "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
-                  "operation_id": operation}
+        intent = scalar("push", target, "head", ref, ids[expected].hex() if expected else None,
+                        selection(manifest), operation_id=operation)
         app.save_state(path, intent)
         return path, manifest
 
@@ -263,10 +263,8 @@ def observe(mode, directory):
             native_before = file_hash(local / "data.mdb", 1 << 40)[0]
             changed = directory / "fresh-fetch"
             changed.mkdir()
-            app.save_state(changed, {"profile": app.PROFILE, "action": "fetch", "target": target,
-                "ref": "review", "expected": None, "root": old_manifest.root,
-                "stream_sha256": old_manifest.stream_hash, "manifest_sha256": old_manifest.digest,
-                "local_repository": str(local), "remote_label": "upstream"})
+            app.save_state(changed, scalar("fetch", target, "head", "review", None,
+                                          selection(old_manifest), repository=local))
         nested_status = ""
         if mode == "metadata-race":
             racer, _ = state("racer", "base", None, "racer", "unrelated")

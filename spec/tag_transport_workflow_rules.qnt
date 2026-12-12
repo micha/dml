@@ -25,7 +25,9 @@ module tag_transport_workflow_rules {
     else if (a.label == "unsupported-backend") "transport_error"
     else if (a.label == "old-capabilities") "unsupported_profile"
     else if (a.label == "lost-reply") "outcome_unknown"
-    else if (Set("nonabsent-tag-guard", "saved-kind-override-head", "saved-kind-override-tag", "wrong-saved-kind", "unknown-saved-kind", "mixed-saved-profile", "missing-saved-kind").contains(a.label)) "invalid_argument" else ""
+    else if (Set("wrong-saved-kind", "unknown-saved-kind", "missing-saved-kind").contains(a.label)) "integrity_error"
+    else if (a.label == "mixed-saved-profile") "unsupported_profile"
+    else if (Set("nonabsent-tag-guard", "saved-kind-override-head", "saved-kind-override-tag").contains(a.label)) "invalid_argument" else ""
   pure def verdict(a: Attempt): str = {
     val expected = status(a)
     if (not(first.concat(ssh).concat(last).indices().exists(i => first.concat(ssh).concat(last)[i] == a.label))) "unknown_case"

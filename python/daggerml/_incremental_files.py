@@ -6,7 +6,6 @@ from daggerml import core
 from ._sync_files import StreamManifest, SyncError, checked_digest, repository, require
 
 PROFILE = "dml-incremental-sync-v1"
-TAG_PROFILE = "dml-incremental-tags-v1"
 
 
 def native_manifest(call, *args):

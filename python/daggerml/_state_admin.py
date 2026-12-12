@@ -11,14 +11,14 @@ import os
 from pathlib import Path
 import stat
 
-from . import _staging_admin as staging
+from . import _staging_admin as staging, _operation as operation
 from ._sync_files import SyncError, decoded, encoded, require
 
 PROFILE = "dml-caller-state-admin-v1"
 CLASSES = frozenset({"completed", "pre_mutation_failed", "paused", "outcome_unknown"})
 SAFE = frozenset({"completed", "pre_mutation_failed"})
-_METADATA = frozenset({"intent.json", "seal.json", "binding.json", "porcelain.json",
-                       "porcelain-seal.json", "attempt.json", "acknowledged.json", "lifecycle.json"})
+_METADATA = frozenset({"intent.json", "seal.json", "binding.json", "attempt.json",
+                       "acknowledged.json", "completed.json", "lifecycle.json"})
 
 
 @dataclass(frozen=True)
@@ -54,10 +54,18 @@ def lifecycle(state, intent, classification):
     import tempfile
     from ._sync_files import sync_directory
     require(classification in CLASSES, "state lifecycle", "invalid_argument")
-    value = {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest(),
-             "classification": classification}
-    value["lifecycle_sha256"] = hashlib.sha256(encoded(value)).hexdigest()
+    value = operation.marker(intent, classification)
     path = Path(state)
+    if (path / "completed.json").exists() and classification != "completed":
+        lifecycle_class(state, intent)
+        return
+    if classification == "completed":
+        from ._sync_files import read_json, save_json
+        completed = path / "completed.json"
+        if completed.exists():
+            require(read_json(completed, operation.STATE_MAX) == value, "changed completed marker", "invalid_state")
+        else:
+            save_json(completed, value, operation.STATE_MAX)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(prefix=".lifecycle-", dir=path, delete=False) as out:
@@ -74,20 +82,42 @@ def lifecycle(state, intent, classification):
 
 def lifecycle_class(state, intent):
     from ._sync_files import read_json
-    path = Path(state) / "lifecycle.json"
-    if not path.exists():
-        return "paused"
-    return _lifecycle(read_json(path), intent)
+    documents = {name: read_json(Path(state) / name, operation.STATE_MAX)
+                 for name in ("binding.json", "attempt.json", "acknowledged.json", "completed.json", "lifecycle.json")
+                 if (Path(state) / name).exists()}
+    return _markers(documents, intent)
 
 
 def _lifecycle(value, intent):
-    require(type(value) is dict and value.keys() == {"intent_sha256", "classification", "lifecycle_sha256"}
-            and value["intent_sha256"] == hashlib.sha256(encoded(intent)).hexdigest()
-            and type(value["classification"]) is str and value["classification"] in CLASSES
-            and value["lifecycle_sha256"] == hashlib.sha256(encoded({
-                "intent_sha256": value["intent_sha256"], "classification": value["classification"]})).hexdigest(),
-            "state lifecycle")
-    return value["classification"]
+    value = operation.canonical("state", value)
+    require(value["stage"] in CLASSES and value == operation.marker(intent, value["stage"]), "state lifecycle")
+    return value["stage"]
+
+
+def _markers(documents, intent):
+    for stage in ("attempt", "acknowledged", "completed"):
+        name = stage + ".json"
+        if name in documents:
+            require(documents[name] == operation.marker(intent, stage), "state marker identity")
+    attempt = "attempt.json" in documents
+    acknowledged = "acknowledged.json" in documents
+    completed = "completed.json" in documents
+    binding = documents.get("binding.json")
+    if binding is not None:
+        value = operation.canonical("binding", binding)
+        expected = operation.binding(intent, value["receiver_identity"],
+            intent["local"]["repository_identity"] if intent["action"] == "fetch" else None)
+        require(value == expected, "state binding")
+    require(not acknowledged or attempt and binding is not None and intent["action"] == "push", "orphan acknowledgment")
+    require(not completed or attempt and binding is not None and (intent["action"] == "fetch" or acknowledged),
+            "completion without integration evidence")
+    classification = (_lifecycle(documents["lifecycle.json"], intent) if "lifecycle.json" in documents else
+                      "completed" if completed else "outcome_unknown" if attempt else "paused")
+    require(classification != "completed" or completed, "summary cannot invent completion")
+    require(classification != "pre_mutation_failed" or not acknowledged,
+            "pre-mutation failure contradicts acknowledgment")
+    require(not completed or classification == "completed", "contradictory completion")
+    return classification
 
 
 class _Scan(staging._Scan):
@@ -128,13 +158,14 @@ class _Scan(staging._Scan):
             raise
 
     def metadata(self, directory, name, relative, info):
-        if info.st_nlink != 1 or info.st_size > 256 << 10:
+        maximum = operation.JSON_MAX if name == "intent.json" else operation.STATE_MAX
+        if info.st_nlink != 1 or info.st_size > maximum:
             self.issue(relative, "hardlink" if info.st_nlink != 1 else "malformed")
             return
         with directory.file(name) as stream:
             require(staging._identity(staging._file_info(stream.fileno())) == staging._identity(info),
                     "state changed", "invalid_state")
-            data = stream.read((256 << 10) + 1)
+            data = stream.read(maximum + 1)
             require(len(data) == info.st_size and
                     staging._identity(staging._file_info(stream.fileno())) == staging._identity(info),
                     "state changed", "invalid_state")
@@ -172,31 +203,11 @@ class _Scan(staging._Scan):
             try:
                 from ._incremental_sync import validate_intent
                 intent = validate_intent(self.json["intent.json"])
-                digest = hashlib.sha256(encoded(intent)).hexdigest()
-                require(self.json["seal.json"] == {"intent_sha256": digest}, "state seal")
+                require(self.json["intent.json"] == intent, "non-normalized saved intent")
+                require(self.json["seal.json"] == operation.seal(intent), "state seal")
                 action, profile = intent["action"], intent["profile"]
-                operation_id = intent.get("operation_id")
-                binding = self.json.get("binding.json")
-                if binding is not None:
-                    from ._sync_files import checked_digest
-                    require(type(binding) is dict and binding.keys() == {
-                        "intent_sha256", "receiver_identity", "destination_identity"}
-                        and binding["intent_sha256"] == digest, "state binding")
-                    checked_digest(binding["receiver_identity"])
-                    if binding["destination_identity"] is not None:
-                        checked_digest(binding["destination_identity"])
-                porcelain = "porcelain.json" in self.json or "porcelain-seal.json" in self.json
-                if porcelain:
-                    # The same strict single/batch envelope and lifecycle validator
-                    # used by explicit operation loading, after no-follow scanning.
-                    from ._porcelain_sync import SyncOperation
-                    operation = SyncOperation.load(directory.path)
-                    operation_id = operation.operation_id
-                else:
-                    require(not ({"attempt.json", "acknowledged.json"} & self.json.keys()), "orphan state marker")
-                classification = (_lifecycle(self.json["lifecycle.json"], intent)
-                                  if "lifecycle.json" in self.json else
-                                  "outcome_unknown" if "attempt.json" in self.json else "paused")
+                operation_id = intent["operation_id"]
+                classification = _markers(self.json, intent)
             except (SyncError, KeyError, TypeError, ValueError, RuntimeError, OSError):
                 self.issue(relative, "invalid_state_envelope")
         require(staging._identity(before) == staging._identity(directory.stat(".")), "state changed", "invalid_state")

@@ -353,7 +353,8 @@ def sync_backend(o, backend):
     observe("retry", ["resume", state], directory / "missing", extra=endpoint_head)
     intent = state / "intent.json"
     saved = json.loads(intent.read_bytes())
-    saved["root"] = ids["base"].hex()
+    from operation_fixtures import alter_scalar
+    saved = alter_scalar(saved, root=ids["base"].hex())
     intent.write_text(json.dumps(saved, sort_keys=True, separators=(",", ":"),
                                  ensure_ascii=True, allow_nan=False), encoding="ascii")
     observe("changed-intent", ["resume", "--state", state], directory / "missing", extra=endpoint_head)

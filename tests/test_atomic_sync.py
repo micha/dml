@@ -211,6 +211,16 @@ class AtomicSyncTests(unittest.TestCase):
                     core.txn_get_object(tx, core.REC_COMMIT, self.main.id)
                 self.assertEqual(missing.exception.args[0], "not_found")
 
+    def test_single_row_batch_reload_uses_cardinality_presentation(self):
+        initial = self.origin.prepare([self.main], state=self.base / "single-batch", operation_id="single-batch")
+        result = initial.resume()
+        self.assertEqual(result["heads"]["main"].id, self.main.id)
+        self.assertEqual(result["tags"], {})
+        saved = self.origin.prepare([self.main], state=self.base / "single-reload", operation_id="single-reload")
+        loaded = dml.SyncOperation.load(saved.state_path, repository=self.repo)
+        self.assertEqual(loaded.resume().id, self.main.id)
+        self.assertEqual(loaded.lookup(), self.main.id)
+
     def test_empty_fetch_checks_definition_without_tracking_mutation(self):
         self.assertEqual(self.origin.fetch(), {"heads": {}, "tags": {}})
         self.assertEqual(self.tracking(), {"heads": {}, "tags": {}})

@@ -10,6 +10,7 @@ from daggerml._incremental_files import capture
 from daggerml._object_store import ObjectStoreEndpoint
 from daggerml._sync_files import Files, SyncError, encoded
 from run_cas_tags import DiskStore
+from operation_fixtures import scalar, selection, alter_scalar
 from run_cli_workflow import seed
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
@@ -24,9 +25,7 @@ def scenario(work, label):
         return ObjectStoreEndpoint(store, target, app.MAP_SIZE, files)
     manifest = capture(work / 'source', ids['base'], files, app.MAP_SIZE)
     def intent(name, expected=None):
-        return {**app.ref_fields('head'), 'action': 'push', 'target': target, 'ref': 'review',
-                'expected': expected, 'root': manifest.root, 'stream_sha256': manifest.stream_hash,
-                'manifest_sha256': manifest.digest, 'operation_id': name}
+        return scalar('push', target, 'head', 'review', expected, selection(manifest), operation_id=name)
     first = intent('first')
     neighbor = intent('neighbor', ids['base'].hex())
     def publish(value):
@@ -42,8 +41,7 @@ def scenario(work, label):
         endpoint().set_receipt_ttl(10)
     if label == 'cached-damaged-published':
         other_manifest = capture(work / 'source', ids['side'], files, app.MAP_SIZE)
-        other = {**intent('other'), 'ref': 'other', 'root': other_manifest.root,
-                 'stream_sha256': other_manifest.stream_hash, 'manifest_sha256': other_manifest.digest}
+        other = scalar('push', target, 'head', 'other', None, selection(other_manifest), operation_id='other')
         remote = endpoint()
         with patch('daggerml._object_store.time.time', return_value=15):
             remote.preflight(other)
@@ -62,7 +60,7 @@ def scenario(work, label):
             now = 20 if label == 'boundary' else 21
             value = intent('new', ids['base'].hex())
             if label == 'failed-guard':
-                value['expected'] = ids['side'].hex()
+                value = alter_scalar(value, expected=ids['side'].hex())
             if label == 'failed-cas':
                 def fail_once(expected, data):
                     store.events.append('cas')
@@ -86,7 +84,7 @@ def scenario(work, label):
                 endpoint().publish(neighbor)
         elif label in ('cached-force-collision', 'cached-retry-stamp'):
             remote = endpoint()
-            value = {**neighbor, **({'force': True} if label == 'cached-force-collision' else {})}
+            value = alter_scalar(neighbor, force=True) if label == 'cached-force-collision' else neighbor
             with patch('daggerml._object_store.time.time', return_value=30):
                 remote.preflight(value)
                 remote.publish(value)

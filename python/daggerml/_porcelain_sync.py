@@ -1,12 +1,6 @@
-"""Explicit typed synchronization and caller-visible sealed recovery state.
-
-The wire orchestrator owns transport/closure validation. This layer pins local
-identity, definitions and guards, borrows live handles, and never retries an
-uncertain publication or refreshes a saved guard.
-"""
+"""Typed synchronization with one native-validated, locally guarded identity."""
 
 from contextlib import contextmanager
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -14,7 +8,7 @@ from tempfile import mkdtemp
 from types import SimpleNamespace
 import uuid
 
-from . import core, _incremental_sync as sync, remotes
+from . import core, _incremental_sync as sync, _operation as codec, remotes
 from ._incremental_files import capture
 from ._porcelain import Commit, Head, _name, _same_commit
 from ._porcelain_errors import (
@@ -22,7 +16,7 @@ from ._porcelain_errors import (
     OutcomeUnknownError, PausedError, StorageError, UnsupportedProfileError, translate,
 )
 from ._porcelain_remotes import Remote, _from_definition, _options
-from ._sync_files import Files, MAP_SIZE, SyncError, checked_id, encoded, read_json, save_json
+from ._sync_files import Files, MAP_SIZE, SyncError, checked_id, read_json, save_json
 
 
 @contextmanager
@@ -57,8 +51,8 @@ def _arguments(options_data):
     import json
     options = json.loads(options_data)
     return SimpleNamespace(map_size=MAP_SIZE, timeout=options.get("timeout", 120.0),
-                           ssh_config=options.get("ssh_config"), manifest_cache=options.get("manifest_cache"),
-                           piece_budget=options.get("piece_budget"), runtime_options=options.get("runtime_options", {}))
+        ssh_config=options.get("ssh_config"), manifest_cache=options.get("manifest_cache"),
+        piece_budget=options.get("piece_budget"), runtime_options=options.get("runtime_options", {}))
 
 
 def _target(remote):
@@ -94,8 +88,7 @@ def _self_target(repo, target):
 
 
 def _tracking(tx, remote, kind, name):
-    identifier = core.txn_ref_read_raw(tx, core.REF_TAG if kind == "tag" else core.REF_HEAD,
-                                       _name(remote), _name(name))
+    identifier = core.txn_ref_read_raw(tx, core.REF_TAG if kind == "tag" else core.REF_HEAD, _name(remote), _name(name))
     return None if identifier is None else identifier.hex()
 
 
@@ -136,74 +129,40 @@ def _identifier(value):
 
 
 def _envelope(repo, remote, intent, expected, operation_id, owned, state_path):
+    """Capture local guards inside the sole intent, never a second state file."""
     repo._ensure_identity()
-    ownership = None
-    if owned:
-        directory = state_path.stat()
-        ownership = {"path": str(state_path.resolve()), "device": directory.st_dev, "inode": directory.st_ino}
-    return {"version": 1, "local_repository": str(repo._path), "local_identity": sync.receiver_identity(repo._path),
-            "remote_name": remote.name, "tracking_expected": expected, "operation_id": operation_id,
-            "owned": owned, "owned_directory": ownership, "intent_sha256": hashlib.sha256(encoded(intent)).hexdigest()}
-
-
-def _save_envelope(path, envelope):
-    save_json(path / "porcelain.json", envelope)
-    save_json(path / "porcelain-seal.json", {"porcelain_sha256": hashlib.sha256(encoded(envelope)).hexdigest()})
+    ownership = ({"path": str(state_path.resolve()), "identity": codec.directory_identity(state_path)} if owned else None)
+    updates = intent["updates"]
+    guards = (expected if type(expected) is list else [
+        {"kind": updates[0]["kind"], "name": updates[0]["name"], "expected": expected}])
+    target = intent["target"]
+    return codec.local(str(repo._path), sync.receiver_identity(repo._path), remote.name, updates,
+        definition={"backend": target["backend"], "target": {key: value for key, value in target.items() if key != "backend"}},
+        owned_directory=ownership, guards=sorted(guards, key=lambda row: (row["kind"], row["name"])))
 
 
 def _load_envelope(path, intent):
-    value = read_json(path / "porcelain.json")
-    seal = read_json(path / "porcelain-seal.json")
-    fields = {"version", "local_repository", "local_identity", "remote_name", "tracking_expected",
-              "operation_id", "owned", "owned_directory", "intent_sha256"}
-    if (type(value) is not dict or value.keys() != fields or type(value["version"]) is not int or value["version"] != 1
-            or type(value["owned"]) is not bool or type(value["local_repository"]) is not str
-            or not os.path.isabs(value["local_repository"])
-            or seal != {"porcelain_sha256": hashlib.sha256(encoded(value)).hexdigest()}
-            or value["intent_sha256"] != hashlib.sha256(encoded(intent)).hexdigest()):
-        raise IntegrityError("changed porcelain operation envelope")
-    ownership = value["owned_directory"]
-    if value["owned"]:
-        if (type(ownership) is not dict or ownership.keys() != {"path", "device", "inode"}
-                or type(ownership["path"]) is not str or not os.path.isabs(ownership["path"])
-                or any(type(ownership[field]) is not int or ownership[field] < 0 for field in ("device", "inode"))):
-            raise IntegrityError("invalid operation directory ownership")
-    elif ownership is not None:
-        raise IntegrityError("caller-owned operation has automatic directory ownership")
-    _name(value["remote_name"])
-    _name(value["operation_id"])
-    sync.checked_digest(value["local_identity"])
-    checked_id(value["tracking_expected"], absent=True)
-    if intent["action"] == "push":
-        if intent["operation_id"] != value["operation_id"]:
-            raise IntegrityError("operation identity differs from sealed push")
-        if intent.get("ref_kind") != "tag" and intent["expected"] != value["tracking_expected"]:
-            raise IntegrityError("operation tracking guard differs from sealed push")
-    elif (intent["local_repository"] != value["local_repository"] or intent["remote_label"] != value["remote_name"]
-          or intent["expected"] != value["tracking_expected"]):
-        raise IntegrityError("operation destination differs from sealed fetch")
+    value = intent["local"]
+    if value is None or value["definition"] is None or value["remote_name"] is None:
+        raise IntegrityError("operation has no captured local remote definition")
     return value
 
 
 def _marker(intent, envelope, stage):
-    return {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest(),
-            "porcelain_sha256": hashlib.sha256(encoded(envelope)).hexdigest(),
-            "root": intent["root"], "stage": stage}
+    return codec.marker(intent, stage)
 
 
 def _validate_binding(path, intent, envelope):
     binding = path / "binding.json"
     if binding.exists():
-        value = read_json(binding)
-        if (type(value) is not dict or value.keys() != {"intent_sha256", "receiver_identity", "destination_identity"}
-                or value["intent_sha256"] != envelope["intent_sha256"]
-                or value["destination_identity"] != (envelope["local_identity"] if intent["action"] == "fetch" else None)):
+        value = codec.canonical("binding", read_json(binding, codec.STATE_MAX))
+        if value != codec.binding(intent, value["receiver_identity"],
+                envelope["repository_identity"] if intent["action"] == "fetch" else None):
             raise IntegrityError("changed operation receiver binding")
-        sync.checked_digest(value["receiver_identity"])
 
 
 class SyncOperation:
-    """One sealed selection, never a refreshed target, guard or credential store."""
+    """One sealed selection; resume never refreshes a target, guard or credential."""
 
     def __init__(self, state, envelope, repository=None, options_data=b"{}"):
         self._state_path = Path(state)
@@ -212,6 +171,7 @@ class SyncOperation:
         self._options_data = options_data
         self._attempted = False
         self._remote_acknowledged = False
+        self._operation_id = sync.load_state(state)["operation_id"]
 
     @property
     def state_path(self):
@@ -219,7 +179,7 @@ class SyncOperation:
 
     @property
     def operation_id(self):
-        return self._envelope["operation_id"]
+        return self._operation_id
 
     @property
     def remote_acknowledged(self):
@@ -236,44 +196,38 @@ class SyncOperation:
             except (TypeError, ValueError):
                 raise InvalidArgumentError("state must be a directory path") from None
             intent = sync.load_state(path)
-            if intent["profile"] == "dml-atomic-sync-v1":
+            if len(intent["updates"]) != 1 or intent["updates"][0]["op"] == "delete":
                 from ._porcelain_batch import BatchSyncOperation
                 return BatchSyncOperation.load(path, repository=repository, **options)
-            envelope = _load_envelope(path, intent)
-            # Loading is offline: attachment is checked only when resuming.
-            operation = cls(path, envelope, repository, _options(b"{}", options))
+            operation = cls(path, _load_envelope(path, intent), repository, _options(b"{}", options))
             operation._restore(intent)
             return operation
 
     def _loaded(self):
         intent = sync.load_state(self.state_path)
-        if _load_envelope(self.state_path, intent) != self._envelope:
-            raise IntegrityError("operation envelope changed after load")
+        if _load_envelope(self.state_path, intent) != self._envelope or intent["operation_id"] != self.operation_id:
+            raise IntegrityError("operation local envelope changed after load")
         self._restore(intent)
         return intent
 
     def _restore(self, intent):
-        _validate_binding(self.state_path, intent, self._envelope)
-        for name, stage in (("attempt.json", "attempt"), ("acknowledged.json", "acknowledged")):
-            path = self.state_path / name
-            if path.exists():
-                if read_json(path) != _marker(intent, self._envelope, stage):
-                    raise IntegrityError("changed operation lifecycle marker")
-                if stage == "attempt":
-                    self._attempted = True
-                else:
-                    if not self._attempted or intent["action"] != "push":
-                        raise IntegrityError("acknowledgment without a push attempt")
-                    self._remote_acknowledged = True
+        from ._state_admin import lifecycle_class
+        try:
+            _validate_binding(self.state_path, intent, self._envelope)
+            lifecycle_class(self.state_path, intent)
+        except SyncError as error:
+            raise IntegrityError("changed saved operation evidence") from error
+        self._attempted = (self.state_path / "attempt.json").exists()
+        self._remote_acknowledged = (self.state_path / "acknowledged.json").exists()
 
     def _mark(self, intent, stage):
-        path = self.state_path / ("attempt.json" if stage == "attempt" else "acknowledged.json")
-        value = _marker(intent, self._envelope, stage)
+        path = self.state_path / (stage + ".json")
+        value = codec.marker(intent, stage)
         if path.exists():
-            if read_json(path) != value:
+            if read_json(path, codec.STATE_MAX) != value:
                 raise IntegrityError("changed operation lifecycle marker")
         else:
-            save_json(path, value)
+            save_json(path, value, codec.STATE_MAX)
 
     def _bound(self, repository, intent):
         from ._porcelain import Repository
@@ -281,7 +235,7 @@ class SyncOperation:
         if not isinstance(repo, Repository):
             raise InvalidStateError("resume requires an explicit open Repository")
         repo._ensure_writable()
-        if sync.receiver_identity(repo._path) != self._envelope["local_identity"]:
+        if sync.receiver_identity(repo._path) != self._envelope["repository_identity"]:
             raise ConflictError("operation repository identity changed")
         backend, data = _definition(intent)
         remote = Remote(repo, self._envelope["remote_name"], _from_definition(backend, data))
@@ -301,12 +255,9 @@ class SyncOperation:
         intent = sync.load_state(self.state_path)
         lifecycle(self.state_path, intent, classification)
         ownership = self._envelope["owned_directory"]
-        if self._envelope["owned"] and self.state_path.exists():
-            directory = self.state_path.stat()
-            # An auto-state copied/moved into caller-owned storage is still a
-            # usable operation, but its inherited flag cannot authorize deletion.
+        if ownership is not None and self.state_path.exists():
             if (str(self.state_path.resolve()) == ownership["path"]
-                    and (directory.st_dev, directory.st_ino) == (ownership["device"], ownership["inode"])):
+                    and codec.directory_identity(self.state_path) == ownership["identity"]):
                 report = inspect_state(self.state_path)
                 cleanup_state(self.state_path, expected=report.token)
 
@@ -320,25 +271,24 @@ class SyncOperation:
                 from ._porcelain import _check_not_open
                 _check_not_open(intent["target"]["repository"])
             with sync.endpoint(intent["target"], args) as endpoint:
-                caps = sync.check_capabilities(endpoint.capabilities(), intent.get("ref_kind", "head"))
+                caps = sync.check_capabilities(endpoint.capabilities(), intent["updates"][0]["kind"])
                 binding = self.state_path / "binding.json"
-                if binding.exists():
-                    expected = {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest(),
-                                "receiver_identity": caps["identity"], "destination_identity": None}
-                    if read_json(binding) != expected:
-                        raise ConflictError("operation receiver identity changed")
+                if binding.exists() and read_json(binding, codec.STATE_MAX) != codec.binding(intent, caps["identity"]):
+                    raise ConflictError("operation receiver identity changed")
                 result = endpoint.lookup(intent)
                 checked_id(result)
-                if result != intent["root"]:
+                if result != intent["updates"][0]["target"]:
                     raise IntegrityError("receipt returned a different selection")
             self._remote_acknowledged = True
             return bytes.fromhex(result)
 
     def resume(self, *, repository=None, **options):
         started = False
+        intent = None
         try:
             with _errors(self):
                 intent = self._loaded()
+                row = intent["updates"][0]
                 repo, remote = self._bound(repository, intent)
                 args = _arguments(_options(self._options_data, options))
                 args.map_size = repo._map_size
@@ -346,32 +296,26 @@ class SyncOperation:
                 self._mark(intent, "attempt")
                 started = True
                 result = sync.resume(self.state_path, args, local_handle=repo._handle,
-                                     expected_remote=_definition(intent) if intent["action"] == "fetch" else None)
+                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None)
                 checked_id(result)
-                if result != intent["root"]:
+                if result != row["target"]:
                     raise IntegrityError("synchronization returned a different selection")
                 if intent["action"] == "push":
-                    # This point is after the endpoint context's successful close.
                     self._remote_acknowledged = True
                     self._mark(intent, "acknowledged")
                     try:
                         with repo._transaction(write=True) as tx:
                             core.txn_remote_apply_expected(tx, _name(remote.name), _definition(intent),
-                                core.REMOTE_KEEP, None, [
-                                    (core.REF_TAG if intent.get("ref_kind") == "tag" else core.REF_HEAD,
-                                     _name(intent["ref"]),
-                                     checked_id(self._envelope["tracking_expected"], absent=True),
-                                     core.TRACKING_PUT, bytes.fromhex(result))])
+                                core.REMOTE_KEEP, None, [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
+                                    _name(row["name"]), checked_id(self._envelope["tracking_expected"][0]["expected"], absent=True),
+                                    core.TRACKING_PUT, bytes.fromhex(result))])
                     except InvalidStateError as error:
                         raise ConflictError(error.detail, status=error.status, native_code=error.native_code) from error
                 commit = Commit(repo, bytes.fromhex(result))
                 self._cleanup()
                 return commit
         except BaseException as error:
-            # Before external execution we can prove there was no mutation. Once
-            # execution starts, retain conservatively on every failure, not only
-            # errors whose status happens to describe uncertainty.
-            if not started and not self._attempted and not self.remote_acknowledged:
+            if intent is not None and not started and not self._attempted and not self.remote_acknowledged:
                 self._cleanup("pre_mutation_failed")
             elif started and self.remote_acknowledged:
                 from ._state_admin import lifecycle
@@ -412,15 +356,13 @@ def prepare(remote, source, *, state=None, operation_id=None, force=False, **opt
         sync.prepare_capabilities(target, args, kind, force)
         path, owned = _allocate(state)
         try:
-            manifest = capture(repo._path, commit.id, Files(path / "data"), args.map_size,
-                               ref_kind=kind, repo_handle=repo._handle)
-            intent = {**sync.ref_fields(kind), "action": "push", "target": target, "ref": name,
-                      "expected": None if kind == "tag" else expected, "root": manifest.root,
-                      "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
-                      "operation_id": operation_id, **({"force": True} if force else {})}
-            sync.save_state(path, intent)
+            manifest = capture(repo._path, commit.id, Files(path / "data"), args.map_size, ref_kind=kind, repo_handle=repo._handle)
+            intent = codec.scalar("push", target, kind, name, None if kind == "tag" else expected,
+                {"root": manifest.root, "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest},
+                operation_id=operation_id, force=force)
             envelope = _envelope(repo, remote, intent, expected, operation_id, owned, path)
-            _save_envelope(path, envelope)
+            intent = codec.intent({**intent, "local": envelope})
+            sync.save_state(path, intent)
             return SyncOperation(path, envelope, repo, data)
         except BaseException:
             if owned:
@@ -448,13 +390,9 @@ def fetch(selector, commit=None, *, state=None, operation_id=None, **options):
         target = _target(remote)
         _self_target(repo, target)
         expected = _initial(remote, kind, name)
-        # Source selection has no local publication. Complete and clean-close it
-        # before installing the resumable checkpoint; failures here need fresh
-        # selection, not an incompletely sealed operation.
         with sync.endpoint(target, args) as endpoint:
             caps = sync.check_capabilities(endpoint.capabilities(), kind)
-            selected = ((endpoint.tip_tag if kind == "tag" else endpoint.tip)(name)
-                        if commit is None else commit.hex())
+            selected = ((endpoint.tip_tag if kind == "tag" else endpoint.tip)(name) if commit is None else commit.hex())
             checked_id(selected)
             selection = (endpoint.select_tag if kind == "tag" else endpoint.select)(name, selected)
             if (type(selection) is not dict or selection.keys() != {"root", "stream_sha256", "manifest_sha256"}
@@ -462,12 +400,12 @@ def fetch(selector, commit=None, *, state=None, operation_id=None, **options):
                 raise IntegrityError("remote selection differs from requested commit")
         path, owned = _allocate(state)
         try:
-            intent = {**sync.ref_fields(kind), "action": "fetch", "target": target, "ref": name,
-                      "expected": expected, **selection, "local_repository": str(repo._path), "remote_label": remote.name}
+            row = {"kind": kind, "name": name, "op": "put", "expected": expected, "target": selected}
+            shell = {"updates": [row], "target": target}
+            envelope = _envelope(repo, remote, shell, expected, operation_id, owned, path)
+            intent = codec.scalar("fetch", target, kind, name, expected, selection, operation_id=operation_id, local=envelope)
             sync.save_state(path, intent)
-            envelope = _envelope(repo, remote, intent, expected, operation_id, owned, path)
-            _save_envelope(path, envelope)
-            sync.bind_state(path, intent, caps, envelope["local_identity"])
+            sync.bind_state(path, intent, caps, envelope["repository_identity"])
             operation = SyncOperation(path, envelope, repo, data)
         except BaseException:
             if owned:
@@ -495,9 +433,6 @@ def delete_ref(selector, **options):
             raise InvalidStateError("remote deletion requires an existing local tracking ref")
         with sync.endpoint(target, args) as endpoint:
             sync.check_capabilities(endpoint.capabilities(), selector.kind)
-            delete = endpoint.delete_tag if selector.kind == "tag" else endpoint.delete_head
-            delete(selector.name, expected)
-        # Original-target deletion may finish while metadata is retargeted. Do
-        # not publish or prune any local row; report the stale pin explicitly.
+            (endpoint.delete_tag if selector.kind == "tag" else endpoint.delete_head)(selector.name, expected)
         with remote._repo._transaction() as tx:
             remote._check_current(tx)

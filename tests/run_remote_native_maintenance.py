@@ -146,16 +146,17 @@ def workflow(o, work):
         core.txn_ref_create(txn, b"live", ids["merge"])
     o.observe("all-batch-roots", source, recover_batch, saved)
     clear(endpoint)
-    batch_intent = {"profile": batch.PROFILE, "action": "fetch", "target": {"backend": "ssh", "host": "fixture"},
-                    "updates": updates, **saved, "local_repository": str(work / "local"), "remote_label": "origin"}
+    from operation_fixtures import scalar, batch as batch_operation
+    batch_intent = batch_operation("fetch", {"backend": "ssh", "host": "fixture"}, updates, saved,
+                                   repository=work / "local", label="origin")
     o.observe("batch-helper-recovery", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), batch_intent))
     clear(endpoint)
     o.observe("bad-stream", source, lambda: endpoint.recover_select("head", "review", base["root"], "0" * 64, base["manifest_sha256"]))
     clear(endpoint)
     o.observe("bad-manifest", source, lambda: endpoint.recover_select("head", "review", base["root"], base["stream_sha256"], "0" * 64))
     clear(endpoint)
-    intent = {"profile": sync.PROFILE, "action": "fetch", "target": {"backend": "ssh", "host": "fixture"},
-              "ref": "review", "expected": None, **base, "local_repository": str(work / "local"), "remote_label": "origin"}
+    intent = scalar("fetch", {"backend": "ssh", "host": "fixture"}, "head", "review", None, base,
+                    repository=work / "local", label="origin")
     o.observe("missing-recovery-capability", source, lambda: sync.recover_remote_fetch(WireSource(endpoint, ()), intent))
     o.observe("helper-recovery", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), intent))
     o.observe("helper-complete", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), intent))

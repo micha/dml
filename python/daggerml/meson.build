@@ -1,12 +1,12 @@
 package_sources = []
-foreach name : ['__init__', '_state_admin', '_porcelain_maintenance', '_atomic_sync', '_porcelain_batch', '_merge', '_porcelain', '_porcelain_remotes', '_porcelain_sync', '_porcelain_errors', '_porcelain_datums', '_porcelain_nodes', '_porcelain_builder', '_porcelain_profiles', '_porcelain_tracking',
+foreach name : ['__init__', '_operation', '_state_admin', '_porcelain_maintenance', '_atomic_sync', '_porcelain_batch', '_merge', '_porcelain', '_porcelain_remotes', '_porcelain_sync', '_porcelain_errors', '_porcelain_datums', '_porcelain_nodes', '_porcelain_builder', '_porcelain_profiles', '_porcelain_tracking',
                 'builtin', 'calls', 'remotes', 'cli', '__main__',
                 '_sync_files', '_sync_ssh', '_record_stream', '_incremental_sync',
                 '_incremental_files', '_incremental_ssh', '_object_store', '_push_receipts', '_staging_admin', '_remote_admin', 'remote_adapter']
   package_sources += configure_file(input: name + '.py', output: name + '.py', copy: true)
 endforeach
 public_python_core = python.extension_module(
-  'core', '../dml_core.c', '../core_services.c', '../core_author_wip.c', '../core_builtin.c', '../core_structured.c', '../core_calls.c', '../core_transfer.c', '../core_manifest.c',
+  'core', '../dml_core.c', '../core_services.c', '../core_author_wip.c', '../core_builtin.c', '../core_structured.c', '../core_operation.c', '../core_calls.c', '../core_transfer.c', '../core_manifest.c',
   dependencies: [python_dep, dml_dep],
   subdir: 'daggerml',
   install: get_option('python_bindings'),

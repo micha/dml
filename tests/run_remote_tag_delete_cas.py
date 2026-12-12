@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from daggerml import remote_adapter as transport
-from daggerml._incremental_sync import ref_fields
+from operation_fixtures import scalar, receipt
 from daggerml._sync_files import SyncError, encoded
 from run_remote_head_delete_cas import OLD, NEW, OTHER, immutable_snapshot, snapshot_controls
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command, read_histories
@@ -29,13 +29,12 @@ def observe(directory, scenario):
     (objects / "sentinel").write_bytes(b"must survive remote tag deletion\n")
     target = {"backend": "testcas", "directory": str(directory)}
     pointer = {"root": OLD, "stream_sha256": "a" * 64, "manifest_sha256": "b" * 64}
-    intent = {**ref_fields("tag"), "action": "push", "target": target, "ref": "review", "expected": None,
-              **pointer, "operation_id": "first", "created_at": 100}
-    state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+    intent = scalar("push", target, "tag", "review", None, pointer, operation_id="first")
+    state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 1,
              "heads": {"review": {"ref_kind": "head", **pointer, "root": OTHER}},
              "tags": {"review": {"ref_kind": "tag", **pointer},
                       "other": {"ref_kind": "tag", **pointer, "root": OTHER}},
-             "receipts": {"first": intent, "neighbor": {**intent, "operation_id": "neighbor"}}}
+             "receipts": {"first": receipt(intent, 100), "neighbor": receipt({**intent, "operation_id": "neighbor"}, 100)}}
     if scenario == "missing":
         del state["tags"]["review"]
     if scenario == "last":

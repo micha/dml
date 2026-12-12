@@ -36,8 +36,9 @@ def manifest_selection_controls(work):
         files = Files(state / "data")
         historical = capture(producer, ids["base"], files, MAP_SIZE)
         selected = capture(producer, ids["side"], files, MAP_SIZE)
-        intent = {"root": selected.root, "manifest_sha256": selected.digest,
-                  "stream_sha256": selected.stream_hash}
+        from operation_fixtures import scalar, selection, alter_scalar
+        intent = scalar("push", {"backend": "plugin", "label": "observer"}, "head", "review",
+                        None, selection(selected), operation_id="observer")
         (state / "intent.json").write_bytes(encoded(intent))
         assert historical.digest != selected.digest and historical.root != selected.root
         # Both orderings are explicit, including the historical-first ordering
@@ -55,7 +56,7 @@ def manifest_selection_controls(work):
         else:
             raise AssertionError("observer accepted wrong bytes under the selected manifest digest")
         selected.path.write_bytes(original)
-        (state / "intent.json").write_bytes(encoded({**intent, "root": historical.root}))
+        (state / "intent.json").write_bytes(encoded(alter_scalar(intent, root=historical.root)))
         try:
             selected_manifest(state)
         except SyncError as error:

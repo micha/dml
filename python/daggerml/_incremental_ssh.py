@@ -29,7 +29,7 @@ def serve(path, map_size, *, receipt_ttl_seconds=0, allow_gc=False, allow_stagin
         try:
             request = read_message(source, ADMIN_JSON_MAX,
                                    limit_for=lambda value: ADMIN_JSON_MAX if value.get("op") == "prune_receipt" else
-                                   ATOMIC_JSON_MAX if value.get("op") in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else
+                                   ATOMIC_JSON_MAX if value.get("op") in ("select_batch", "publish_batch", "lookup_batch", "recover_select", "publish", "lookup") else
                                    BATCH_JSON_MAX if value.get("op") == "has_batch" else JSON_MAX)
             operation = request.get("op")
             if operation == "capabilities":
@@ -213,6 +213,8 @@ class SSHEndpoint(FullEndpoint):
 
     def _batch_request(self, operation, **fields):
         require("atomic_batch" in getattr(self, "features", ()), "SSH atomic batch", "unsupported_profile")
+        if "intent" in fields:
+            fields = {**fields, "intent": {**validate_intent(fields["intent"]), "local": None}}
         if operation == "publish_batch":
             self.publication_attempted = True
         try:
@@ -391,18 +393,34 @@ class SSHEndpoint(FullEndpoint):
 
     def preflight(self, intent):
         validate_intent(intent)
-        require(intent.get("ref_kind") != "tag" or getattr(self, "typed_refs", False),
+        require(not any(row["kind"] == "tag" for row in intent["updates"]) or getattr(self, "typed_refs", False),
                 "SSH tag support", "unsupported_profile")
-        require(not intent.get("force", False) or "force_push" in getattr(self, "features", []),
+        require(not any(row["op"] == "force_put" for row in intent["updates"]) or "force_push" in getattr(self, "features", []),
                 "SSH force push", "unsupported_profile")
 
-    def lookup(self, intent):
+    def _publication(self, verb, intent):
+        intent = validate_intent(intent)
         self.preflight(intent)
-        return super().lookup(intent)
+        require(len(intent["updates"]) == 1, "scalar publication", "invalid_argument")
+        if verb == "publish":
+            self.publication_attempted = True
+        try:
+            write_message(self.process.stdin, {"op": verb, "intent": {**intent, "local": None}}, ATOMIC_JSON_MAX)
+            result = self._reply()
+            if result != intent["updates"][0]["target"]:
+                raise self._unknown(None)
+            return result
+        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+            from ._sync_ssh import _RemoteError
+            if isinstance(error, _RemoteError):
+                raise
+            raise self._unknown(error) from error
+
+    def lookup(self, intent):
+        return self._publication("lookup", intent)
 
     def publish(self, intent):
-        self.preflight(intent)
-        return super().publish(intent)
+        return self._publication("publish", intent)
 
     def inventory(self, digest):
         require(self.request("inventory", manifest_sha256=checked_digest(digest)) is None,

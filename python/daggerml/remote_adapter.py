@@ -154,7 +154,7 @@ class AdapterSession:
 
     def _write(self, operation, fields):
         data = _encoded({"op": operation, **fields})
-        limit = (1 << 20) if operation == "prune_receipt" else (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
+        limit = (1 << 20) if operation == "prune_receipt" else (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select", "publish", "lookup") else BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
         require(len(data) <= limit, "adapter header", "protocol_error")
         # Conservative at the first write: a partial publication header is also
         # ambiguous. The flag is sticky through close/EOF/exit validation.
@@ -297,8 +297,10 @@ class SubprocessRepoEndpoint:
     def _batch(self, operation, intent):
         from ._atomic_sync import result_for
         self.preflight_batch(intent)
+        from ._incremental_sync import validate_intent
+        intent = validate_intent(intent)
         with self.session.guard():
-            result = self.session.request(operation, intent=intent)
+            result = self.session.request(operation, intent={**intent, "local": None})
             require(result == result_for(intent["updates"]), "adapter batch result", "protocol_error")
             return result
 
@@ -315,9 +317,9 @@ class SubprocessRepoEndpoint:
     def _intent(self, intent):
         from ._incremental_sync import validate_intent
         validate_intent(intent)
-        if intent.get("ref_kind") == "tag":
+        if any(row["kind"] == "tag" for row in intent["updates"]):
             self._typed()
-        require(not intent.get("force", False) or "force_push" in self.features,
+        require(not any(row["op"] == "force_put" for row in intent["updates"]) or "force_push" in self.features,
                 "adapter force push", "unsupported_profile")
 
     def set_scope(self, digest):
@@ -459,9 +461,12 @@ class SubprocessRepoEndpoint:
 
     def _publication(self, operation, intent):
         self._intent(intent)
+        from ._incremental_sync import validate_intent
+        intent = validate_intent(intent)
         with self.session.guard():
-            result = self.session.request(operation, intent=intent)
-            require(result == intent["root"], "adapter publication root", "protocol_error")
+            result = self.session.request(operation, intent={**intent, "local": None})
+            require(len(intent["updates"]) == 1 and result == intent["updates"][0]["target"],
+                    "adapter publication root", "protocol_error")
             return result
 
     def publish(self, intent):

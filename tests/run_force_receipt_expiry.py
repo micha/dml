@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from daggerml import _incremental_sync as sync
 from daggerml._sync_files import encoded
+from operation_fixtures import alter_scalar
 from run_cli_workflow import Observer, repo, seed, DEFAULT_MAP_SIZE
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
@@ -61,7 +62,7 @@ def workflow(o, backend):
     alternate = work / 'alternate'
     alternate.mkdir()
     intent = sync.load_state(work / 'forced')
-    sync.save_state(alternate, {key: value for key, value in intent.items() if key != 'force'})
+    sync.save_state(alternate, alter_scalar(intent, force=False))
     call('force-collision', ['lookup', '--state', alternate])
     call('tag-force', ['prepare', 'origin', 'review', '--ref-kind', 'tag', '--force', '--expected', ids['side'].hex(),
                        '--source-id', ids['base'].hex(), '--operation-id', 'badtag', '--state', work / 'badtag'])

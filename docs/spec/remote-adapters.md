@@ -4,7 +4,8 @@
 
 This document owns the installed `daggerml.remote_adapter` executable protocol,
 subprocess lifecycle, shared CAS-store validator, and standalone `dml-remote-s3`
-IO adapter. [Incremental sync](incremental-sync.md) owns manifests, saved intents,
+IO adapter. [Saved-operation identity](operation.md) owns intent/seal/binding/state
+codecs and receipt-intent identity. [Incremental sync](incremental-sync.md) owns manifests,
 selection and native publication. [Repository metadata](repository.md#named-remotes)
 owns saved named remotes; [native structured data](structured.md) owns canonical
 JSON and offline target schemas. The unified [`dml` CLI](cli.md) is the public sync entry point.
@@ -50,7 +51,9 @@ truncation and unexpected process exits reject. All request headers and replies
 are at most 4096 bytes (excluding newline), with only these exceptions:
 `has_batch`/`head_batch` requests and replies are at most 64 KiB;
 `select_batch`/`publish_batch`/`lookup_batch`/`recover_select` requests and replies are at most
-256 KiB; `prune_receipt` requests, `inspect_receipt`/`staging_inspect` replies and `list_page` replies are at most
+256 KiB; scalar `publish`/`lookup` requests also allow 256 KiB for the same
+saved-operation identity (their replies remain at most 4096 bytes);
+`prune_receipt` requests, `inspect_receipt`/`staging_inspect` replies and `list_page` replies are at most
 1 MiB; `list_heads`/`list_refs`/`list_receipts` replies are at most 10 MiB.
 Listing requests retain the 4096-byte bound.
 An overlong wire reply is a transport failure, not a framed rejection.
@@ -95,7 +98,8 @@ Capabilities:
 The optional `ref_kinds` field MUST be exactly `["head","tag"]`. Its presence
 explicitly authorizes typed tag publication/lookup and `tip_tag`, `select_tag`
 and `list_refs`; absence authorizes heads only. Unknown/mixed capabilities reject.
-A tag intent MUST retain the explicit tag profile/kind and absent-only guard;
+A tag intent MUST retain explicit `kind:"tag"` descriptors, typed pointers and
+absent-only put guards;
 head intents and RPCs remain head-only. Equal names never alias. The server MUST
 implement the native create-only tag and guarded tracking boundaries, not route
 tags through head publication. An adapter without this contract MUST omit the field.
@@ -316,23 +320,24 @@ not an atomic sweep. Missing replies, malformed responses and failed close remai
 `_object_store.ObjectStoreEndpoint` owns the incremental metadata profile, strict
 JSON/ETag validation, target-bound exact typed receipts and separate head/tag
 selection. Its only accepted metadata layout has profile
-`dml-cas-typed-refs-v1`, integer version **2**, inventory scope `typed-sha256`,
-and `profile, inventory_scope, version, heads, tags, receipts`, with optional
-`receipt_ttl_seconds` (positive uint64 integer or null; omitted/null disables TTL).
-Both ref
-maps contain exact `{ref_kind,root,manifest_sha256,stream_sha256}` pointers;
-`ref_kind` MUST match the containing map (`head` or `tag`) and manifest kind.
-A missing metadata object is initialized by successful publication or explicit
-CAS receipt-TTL policy configuration. Each receipt is the complete saved single-ref or atomic-batch push
-intent plus required `created_at` uint64 UTC epoch seconds. Batch intents include
-per-kind/root ordinary manifest pointers; every such pointer, not an invented
-single batch root, participates in preflight and full-closure GC retention.
-Previous CAS version-1 layouts, unknown fields/profiles and mixed kinds reject
-before staging without migration, upgrade or metadata mutation. Malformed retained
-receipt fields or foreign-target identity are `integrity_error`; invalid caller
-intents remain `invalid_argument`. Head saved intents remain head-only; tag
-intents retain explicit typed operation/pointer identity. Both require the sole
-[DMLM v1 grammar](incremental-sync.md#manifest-and-bounded-inventory). Older clients cannot
+`dml-cas-typed-refs-v1`, integer version **1**, inventory scope `typed-sha256`,
+and exactly `profile, inventory_scope, version, heads, tags, receipts`, plus
+optional positive uint64 `receipt_ttl_seconds`. Omission disables TTL; JSON null
+is not a stored policy. Metadata is canonical ASCII JSON, at most 1 MiB.
+Both ref maps contain exact `{ref_kind,root,manifest_sha256,stream_sha256}`
+pointers; `ref_kind` MUST match the containing map (`head` or `tag`). Manifests
+are ref-kind agnostic. A missing metadata object is initialized by successful
+publication or explicit CAS receipt-TTL policy configuration.
+
+Each receipt is exactly `{intent,created_at}` under its matching operation-ID
+key; the native [receipt-intent codec](operation.md#cas-receipt-identity) validates
+a complete push intent with `local:null` and an unsigned 64-bit timestamp.
+Every per-kind/root pointer participates in preflight and full-closure GC
+retention. Previous layouts (including metadata version 2), unknown fields,
+omitted kinds and mixed identities reject before staging without migration,
+upgrade or mutation. Malformed retained receipt fields or foreign-target identity
+are `integrity_error`; invalid caller intents remain `invalid_argument`. Every
+operation requires the sole [DMLM v1 grammar](manifest.md). Older clients cannot
 interpret or overwrite this layout through a conforming shared engine.
 
 Before any staging PUT it checks **all** published heads, tags and every retained

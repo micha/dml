@@ -68,6 +68,9 @@ def snapshot(directory):
             for file in objects.rglob("*") if file.is_file()} if objects.exists() else {}
 
 
+from operation_fixtures import scalar, selection, alter_scalar
+
+
 def observe(backend, mode, directory):
     source, local, remote = (directory / name for name in ("source", "local", "remote"))
     ids, base = seed(source)
@@ -82,10 +85,8 @@ def observe(backend, mode, directory):
         path = directory / name
         path.mkdir()
         manifest = capture(source, ids[selected], Files(path / "data"), app.MAP_SIZE)
-        intent = {"profile": app.PROFILE, "action": "push", "target": target, "ref": "review",
-                  "expected": ids[expected].hex() if expected else None, "root": manifest.root,
-                  "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
-                  "operation_id": operation}
+        intent = scalar("push", target, "head", "review", ids[expected].hex() if expected else None,
+                        selection(manifest), operation_id=operation)
         app.save_state(path, intent)
         return path, manifest, intent
 
@@ -149,14 +150,12 @@ def observe(backend, mode, directory):
             lookup_trace = trace(remote)[lookup_start:]
             wrong = directory / "collision"
             wrong.mkdir()
-            app.save_state(wrong, {**intent, "stream_sha256": "0" * 64})
+            app.save_state(wrong, alter_scalar(intent, stream_sha256="0" * 64))
             collision, _ = invoke(lambda: app.resume(wrong, args, lookup=True))
             fetch_state = directory / "fetch"
             fetch_state.mkdir()
-            app.save_state(fetch_state, {"profile": app.PROFILE, "action": "fetch", "target": target,
-                "ref": "review", "expected": None, "root": later_manifest.root,
-                "stream_sha256": later_manifest.stream_hash, "manifest_sha256": later_manifest.digest,
-                "local_repository": str(local), "remote_label": "upstream"})
+            app.save_state(fetch_state, scalar("fetch", target, "head", "review", None,
+                                               selection(later_manifest), repository=local))
             fetch_status, _ = invoke(lambda: app.resume(fetch_state, args))
             if fetch_status != "ok":
                 setup = fetch_status
@@ -172,10 +171,8 @@ def observe(backend, mode, directory):
             args.runtime_options = options
             fetched = directory / "bad-fetch"
             fetched.mkdir()
-            app.save_state(fetched, {"profile": app.PROFILE, "action": "fetch", "target": target,
-                "ref": "review", "expected": None, "root": manifest.root,
-                "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
-                "local_repository": str(local), "remote_label": "upstream"})
+            app.save_state(fetched, scalar("fetch", target, "head", "review", None,
+                                           selection(manifest), repository=local))
             status, result = invoke(lambda: app.resume(fetched, args))
             lookup_trace = []
         elif mode.startswith("list-heads"):

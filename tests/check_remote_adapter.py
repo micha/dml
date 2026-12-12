@@ -30,7 +30,7 @@ BATCH_JSON_MAX = 64 << 10
 HEADS_JSON_MAX = 10 << 20
 LIST_JSON_MAX = 1 << 20
 EMPTY = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256",
-         "version": 2, "heads": {}, "tags": {}, "receipts": {}}
+         "version": 1, "heads": {}, "tags": {}, "receipts": {}}
 BINARY = b'\n\r\x00{"ok":"not a frame"}\n' + bytes(range(128, 256)) + bytes(range(128))
 DIGEST = sha256(BINARY).hexdigest()
 MISSING = sha256(b"missing conformance object").hexdigest()
@@ -103,7 +103,8 @@ class Wire:
 
     def call(self, op, payload=None, **fields):
         frame = encode({"op": op, **fields})
-        limit = BATCH_JSON_MAX if op in ("has_batch", "head_batch") else JSON_MAX
+        limit = ((256 << 10) if op in ("publish", "lookup", "publish_batch", "lookup_batch", "select_batch", "recover_select")
+                 else BATCH_JSON_MAX if op in ("has_batch", "head_batch") else JSON_MAX)
         check(len(frame) <= limit, "test request exceeds frame bound")
         self.process.stdin.write(frame + b"\n")
         if payload is not None:
@@ -111,7 +112,9 @@ class Wire:
                 self.process.stdin.write(payload[start:start + 65536])
         self.process.stdin.flush()
         reply_limit = (LIST_JSON_MAX if op == "list_page" else
-                       HEADS_JSON_MAX if op in ("list_heads", "list_receipts") else limit)
+                       HEADS_JSON_MAX if op in ("list_heads", "list_receipts") else
+                       (256 << 10) if op in ("publish_batch", "lookup_batch", "select_batch", "recover_select") else
+                       BATCH_JSON_MAX if op in ("has_batch", "head_batch") else JSON_MAX)
         line = self.process.stdout.readline(reply_limit + 2)
         check(line.endswith(b"\n") and len(line) <= reply_limit + 1, "truncated/oversized reply")
         value = decode(line[:-1])
@@ -442,14 +445,31 @@ class Runner:
                                ("select", {"ref": "conformance-absent", "root": "0" * 32})):
                 with self.wire() as wire:
                     wire.error("not_found", op, **fields)
-            intent = {"profile": "dml-incremental-sync-v1", "action": "push", "target": {"backend": self.args.backend, **self.wire_target},
-                          "ref": "conformance-absent", "expected": "0" * 32, "root": "1" * 32,
-                          "stream_sha256": MISSING, "manifest_sha256": MISSING, "operation_id": "conformance-missing"}
+            from operation_fixtures import scalar
+            intent = scalar("push", {"backend": self.args.backend, **self.wire_target}, "head",
+                            "conformance-absent", "0" * 32,
+                            {"root": "1" * 32, "stream_sha256": MISSING, "manifest_sha256": MISSING},
+                            operation_id="conformance-missing")
             with self.wire() as wire:
                 wire.error("not_found", "lookup", intent=intent)
             with self.wire() as wire:
                 wire.error("invalid_state", "publish", intent=intent)
         self.case("wire.repository.absence-and-stale-publish", absence)
+        def large_current_intent():
+            from operation_fixtures import scalar
+            intent = scalar("push", {"backend": self.args.backend, **self.wire_target}, "head",
+                            "conformance-absent", None,
+                            {"root": "1" * 32, "stream_sha256": MISSING, "manifest_sha256": MISSING},
+                            operation_id="conformance-large")
+            intent["local"] = {"repository": os.path.abspath("local") + "/x" * 2200,
+                               "repository_identity": "0" * 64, "remote_name": None, "definition": None,
+                               "tracking_expected": [{"kind": "head", "name": "conformance-absent", "expected": None}],
+                               "owned_directory": None}
+            check(len(encode({"op": "lookup", "intent": intent})) > JSON_MAX,
+                  "large current scalar intent fixture must exceed old 4096-byte header")
+            with self.wire() as wire:
+                wire.error("not_found", "lookup", intent=intent)
+        self.case("wire.repository.current-operation-large-intent", large_current_intent)
         for kind in ("head", "tag"):
             if kind + "_delete" not in self.caps["features"]:
                 continue
@@ -548,10 +568,9 @@ class Runner:
         def state(path, label, expected, operation, ref="review", ref_kind="head"):
             path.mkdir()
             manifest = capture(source, ids[label], Files(path / "data"), app.MAP_SIZE, ref_kind=ref_kind)
-            intent = {**app.ref_fields(ref_kind), "action": "push", "target": target, "ref": ref,
-                      "expected": ids[expected].hex() if expected else None, "root": manifest.root,
-                      "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
-                      "operation_id": operation}
+            from operation_fixtures import scalar, selection
+            intent = scalar("push", target, ref_kind, ref, ids[expected].hex() if expected else None,
+                            selection(manifest), operation_id=operation)
             app.save_state(path, intent)
             return intent
         original = state(initial, "base", None, "conformance-initial")
@@ -689,7 +708,8 @@ class Runner:
             equal(self.worker("lookup", state=str(initial), no_payload=True), ids["base"].hex(), "historical lookup without payload")
             collision = self.work / "collision"
             collision.mkdir()
-            app.save_state(collision, {**original, "stream_sha256": "0" * 64})
+            from operation_fixtures import alter_scalar
+            app.save_state(collision, alter_scalar(original, stream_sha256="0" * 64))
             self.worker("lookup", "invalid_state", state=str(collision), no_payload=True)
             unknown = self.work / "unknown"
             unknown.mkdir()
@@ -950,9 +970,9 @@ def worker(request):
                 ref_kind = request.get("ref_kind", "head")
                 caps = app.check_capabilities(endpoint.capabilities(), ref_kind)
                 selected = (endpoint.select_tag if ref_kind == "tag" else endpoint.select)("review", request["root"])
-                intent = {**app.ref_fields(ref_kind), "action": "fetch", "target": {"backend": request["backend"], **request["target"]},
-                          "ref": "review", "expected": request["expected"], **selected,
-                          "local_repository": request["local"], "remote_label": "upstream"}
+                from operation_fixtures import scalar
+                intent = scalar("fetch", {"backend": request["backend"], **request["target"]}, ref_kind,
+                                "review", request["expected"], selected, repository=request["local"])
                 app.save_state(path, intent)
                 local = app.LocalEndpoint(request["local"], args.map_size)
                 app.bind_state(path, intent, caps, local.capabilities()["identity"])

@@ -139,7 +139,7 @@ def run(directory, scanner):
     observe("historical-lookup", ["lookup", state])
     observe("historical-retry", ["resume", state])
     intent = json.loads((state / "intent.json").read_bytes())
-    intent["ref"] = "changed"
+    intent["updates"][0]["name"] = "changed"
     (state / "intent.json").write_text(json.dumps(intent, sort_keys=True, separators=(",", ":"),
                                                  ensure_ascii=True, allow_nan=False))
     observe("changed-intent", ["resume", state])

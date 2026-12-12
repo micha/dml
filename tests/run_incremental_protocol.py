@@ -219,11 +219,11 @@ def observe(mode, directory, scanner):
                         "unchanged": child.returncode == 1 and not child.stdout and not state.exists(), "batch": [], "heads": []}
             data = Files(directory / "capture")
             manifest = capture(source, ids["side"] if mode == "divergent" else ids["merge"], data, app.MAP_SIZE)
-            intent = {"profile": app.PROFILE, "action": "push", "target": {"backend": "filesystem", "repository": str(dest)},
-                      "ref": "review", "expected": None, "root": manifest.root, "stream_sha256": manifest.stream_hash,
-                      "manifest_sha256": manifest.digest, "operation_id": "op"}
+            from operation_fixtures import scalar, selection, alter_scalar
+            intent = scalar("push", {"backend": "filesystem", "repository": str(dest)}, "head", "review",
+                            None, selection(manifest), operation_id="op")
             if mode in ("second-parent", "divergent"):
-                intent.update(ref="private", expected=ids["base"].hex())
+                intent = alter_scalar(intent, ref="private", expected=ids["base"].hex())
             if mode in ("typed-row", "thin-native", "m1-manifest"):
                 rows = manifest.path.read_bytes().splitlines(keepends=True)
                 if mode == "typed-row":
@@ -246,7 +246,7 @@ def observe(mode, directory, scanner):
                 from io import BytesIO
                 data.put("manifests", digest, len(raw), BytesIO(raw))
                 manifest = Manifest(data.path("manifests", digest), digest)
-                intent.update(manifest_sha256=digest, stream_sha256=manifest.stream_hash)
+                intent = alter_scalar(intent, manifest_sha256=digest, stream_sha256=manifest.stream_hash)
             remote = app.LocalEndpoint(dest)
             if mode == "lying-inventory":
                 original_has = remote.has

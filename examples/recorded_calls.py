@@ -38,7 +38,7 @@ from typing import NamedTuple
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from daggerml import core, _incremental_sync as sync
+from daggerml import core, _incremental_sync as sync, _operation as operation
 from daggerml._record_stream import export_stream
 from daggerml._sync_files import Files, SyncError, timeout
 
@@ -880,11 +880,10 @@ def _push_scale_request(args, ssh_command):
     with TemporaryDirectory(prefix="dml-scale-push-") as directory:
         state = Path(directory)
         manifest = sync.capture(args.repo, request, Files(state / "data"), MAP_SIZE)
-        sync.save_state(state, {"profile": sync.PROFILE, "action": "push", "target": _sync_target(args),
-                               "ref": args.staging_head.decode("ascii"),
-                               "expected": args.expected.hex() if args.expected is not None else None,
-                               "root": manifest.root, "stream_sha256": manifest.stream_hash,
-                               "manifest_sha256": manifest.digest, "operation_id": str(uuid4())})
+        sync.save_state(state, operation.scalar("push", _sync_target(args), "head", args.staging_head.decode("ascii"),
+            args.expected.hex() if args.expected is not None else None,
+            {"root": manifest.root, "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest},
+            operation_id=str(uuid4())))
         return bytes.fromhex(sync.resume(state, _sync_options(args, ssh_command)))
 
 
@@ -904,11 +903,11 @@ def _fetch_scale_result(args, ssh_command):
         # Validate an existing destination only after the exact source selection.
         with _repository(args.repo, create=False):
             pass
-        sync.save_state(state, {"profile": sync.PROFILE, "action": "fetch", "target": target,
-                               "ref": args.result_head.decode("ascii"), **selection,
-                               "expected": args.expected.hex() if args.expected is not None else None,
-                               "local_repository": str(Path(args.repo).resolve(strict=True)),
-                               "remote_label": args.remote_label.decode("ascii")})
+        receiving = str(Path(args.repo).resolve(strict=True))
+        expected = args.expected.hex() if args.expected is not None else None
+        row = {"kind": "head", "name": args.result_head.decode("ascii"), "expected": expected}
+        local = operation.local(receiving, sync.receiver_identity(receiving), args.remote_label.decode("ascii"), [row])
+        sync.save_state(state, operation.scalar("fetch", target, "head", row["name"], expected, selection, local=local))
         return bytes.fromhex(sync.resume(state, options))
 
 

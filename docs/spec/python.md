@@ -390,18 +390,24 @@ copied, external to all sealed state and omitted from repr/diagnostics.
 ### SyncOperation state and recovery
 
 Every stateful single-ref or batch path has a public unique `operation_id`: an explicit
-native-name string or an auto-generated UUID, including fetch (whose wire intent
-remains unchanged). `operation.state_path` exposes the state directory.
-`SyncOperation.load(state, *, repository=None, **options)` validates both the
-low-level intent seal and the separate porcelain envelope seal **offline**, without
+native-name string or an auto-generated UUID, including fetch (whose ID is not a
+remote receipt). `operation.state_path` exposes the state directory.
+`SyncOperation.load(state, *, repository=None, **options)` validates the single
+[native saved-operation v1 intent and seal](operation.md) **offline**, without
 opening a repository/endpoint, requiring captured payload or persisting options.
-The envelope binds the exact original named definition, typed selection, original
-tracking expectation, local repository physical identity, operation ID and state
-ownership; it is not a credential store or new LMDB entity.
+Its `local` member binds the exact original named definition, typed selection,
+original tracking expectations, local repository physical identity and state
+ownership. There are no separate porcelain files or scalar/batch envelope
+versions; the intent is not a credential store or new LMDB entity.
 
 `operation.lookup(**options)` returns the historical 16-byte push ID for a scalar
-operation, or kind/name-to-ID maps for a batch, after exact receipt lookup and clean close. It needs no local/source repository or payload,
-never publishes tracking and does not infer failure from `not_found`.
+operation, or kind/name-to-ID maps for an explicitly prepared batch, after exact
+receipt lookup and clean close. Lookup needs no local/source repository or
+payload, never publishes tracking and does not infer failure from `not_found`.
+Because saved identity has no presentation flag, `SyncOperation.load` selects
+scalar presentation for one non-delete update and maps for multiple updates or
+deletion, even if the one-row state originally came from a batch call. The same
+rule selects `Commit` versus maps of `Commit` for loaded `resume`.
 `operation.resume(*, repository=None, **options)` requires its still-open original
 Repository or explicit attachment of a newly opened Repository for the same
 saved canonical-path/device/inode identity. Ordinary symlink path aliases resolve
@@ -416,13 +422,13 @@ original guard; no idempotent guard widening or rollback of newer tracking occur
 
 Default state is an owned temporary directory. Definite complete success or proven
 never-attempted pre-external failure removes only that owned directory. A durable
-intent/envelope-bound attempt marker precedes execution; an independent ACK marker
+intent-bound attempt marker precedes execution; an independent ACK marker
 follows clean push acknowledgement and precedes local publication. Offline load
 validates/restores both markers. Later failed prechecks cannot discard an earlier
 attempt's unknown/paused state. Lookup itself remains state-read-only. Unknown/paused outcomes
-and any post-ACK local failure retain recovery state. Ownership survives load at the original temporary directory: the sealed envelope
-binds `owned_directory` (canonical path plus directory device/inode), or `None` for
-explicit state. Cleanup requires that exact path and physical directory identity.
+and any post-ACK local failure retain recovery state. Ownership survives load at
+the original temporary directory: `local.owned_directory` binds canonical path
+and the host directory-identity digest, or is null for explicit state. Cleanup requires that exact path and physical directory identity.
 Copied, moved or replaced state remains usable but is treated as caller-owned for
 cleanup; explicit caller-owned `state=` is never silently deleted. Errors expose
 `error.operation`; confirmed remote ACK remains separately observable as
@@ -436,13 +442,14 @@ rolled back remotely, or reported as discarded recovery state.
 or a parent containing saved-state directories. It returns frozen `StateReport`
 with `profile`, absolute `path`, immutable `entries`, exact scan `token`, and
 `cleanup_allowed`. Each entry exposes `path`, `classification`, optional `action`,
-wire `profile`, `operation_id`, and immutable path/reason `issues`. Unknown files
+operation `profile`, `operation_id`, and immutable path/reason `issues`. Unknown files
 and directories are opaque; links, reparse points, hardlinks, malformed data,
-invalid intent seals/envelopes/lifecycle markers are `corrupt_or_foreign`. Both
-single-ref and atomic batch envelopes and canonical DMLM v1 data are validated. Any foreign or
+invalid intents, seals or lifecycle markers are `corrupt_or_foreign`. Unified
+typed operation intents and canonical DMLM v1 data are validated. Any foreign or
 corrupt entry blocks the **entire** cleanup and suppresses the token.
 
-Runtime lifecycle evidence is intent-bound and checksummed. Classification is:
+Runtime lifecycle evidence is intent-bound; its schemas and marker relationships
+are validated. Classification is:
 
 - `completed`: confirmed operation completion, including porcelain tracking CAS.
 - `pre_mutation_failed`: the latest explicit execution failed before final ref
@@ -1103,8 +1110,9 @@ normalizing single and batch publication to complete descriptors. Other formats,
 including v5/v6, reject; there is no fallback. The binding copies native validated
 view/cursor results before releasing bytes; inspections survive transaction and
 repository closure. Python does not decode receipt offsets or reconstruct their
-descriptor digest. CAS inspection validates the unchanged stored JSON intent and
-uses native descriptor validation/digest/roots; its token is canonical stored JSON,
+descriptor digest. CAS inspection validates the native
+[receipt-intent envelope](operation.md#cas-receipt-identity) and uses native
+descriptor validation/digest/roots; its token is canonical stored JSON,
 not a synthetic native envelope. These thin native calls themselves perform
 no network IO; the explicit porcelain composes them as described above.
 
