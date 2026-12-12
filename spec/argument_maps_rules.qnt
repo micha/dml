@@ -32,10 +32,10 @@ module argument_maps_rules {
   }
   pure def hitRead(a: Attempt, original: Attempt, upstream: Attempt, decision: str, table: str): str = {
     if (a.commit != decision or a.table != table or a.outcome != "reuse") "wrong_decision"
-    else if (a.request == "" or a.request == original.producingRequest or a.implementation != "double@2"
+    else if (a.request == "" or a.request == original.producingRequest or a.implementation != "double.add@1"
       or a.construction == "" or a.construction == original.producingConstruction
       or a.sources != List(upstream.attempt) or a.input != original.producingInput) "wrong_requested_construction"
-    else if (a.producingRequest != original.producingRequest or a.producingImplementation != "double@1"
+    else if (a.producingRequest != original.producingRequest or a.producingImplementation != "double.multiply@1"
       or a.producingConstruction != original.producingConstruction or a.producingInput != original.producingInput)
       "wrong_producing_request"
     else if (a.attempt != original.attempt or a.result != original.result or a.value != 84
@@ -74,7 +74,7 @@ module argument_maps_rules {
     } else if (a.op == "update_table") {
       if (ref(a, "selected") == a.commit and ref(a, "empty") == rows[3].commit) "ok" else "wrong_table_update"
     } else if (i == 2) {
-      if (workRead(a, rows[1].commit, ref(rows[0], "p1"), "double@1", 84, List("x"), List(""))) "ok" else "wrong_literal_attempt"
+      if (workRead(a, rows[1].commit, ref(rows[0], "p1"), "double.multiply@1", 84, List("x"), List(""))) "ok" else "wrong_literal_attempt"
     } else if (i == 8) {
       if (workRead(a, rows[7].commit, ref(rows[6], "p2"), "add@1", 42, List("a", "b"), List("", ""))) "ok" else "wrong_42_attempt"
     } else if (i == 11) hitRead(a, rows[2], rows[8], rows[10].commit, rows[4].commit)
@@ -85,7 +85,7 @@ module argument_maps_rules {
         and a.table == rows[4].commit and a.sources == List(rows[16].commit) and a.input != rows[11].input
         and a.attempt == "" and a.producingRequest == "" and a.gets == List()) "ok" else "wrong_value_miss"
     } else if (i == 21) {
-      if (workRead(a, rows[20].commit, rows[19].request, "double@2", 86, List("x"), List(rows[16].commit))
+      if (workRead(a, rows[20].commit, rows[19].request, "double.add@1", 86, List("x"), List(rows[16].commit))
         and a.producingInput == rows[19].input and a.producingConstruction == rows[19].construction) "ok" else "wrong_fresh_attempt"
     } else if (i == 22) {
       if (a.commit == rows[10].commit and a.refs == List({ name: "snapshot", target: a.commit })) "ok" else "wrong_replica"
@@ -118,7 +118,7 @@ module argument_maps_rules {
 
   pure def editedHit(a: Attempt, decision: str, table: str, producer: Attempt): bool = all {
     a.commit == decision, a.outcome == "reuse", a.table == table,
-    a.request != "", a.request != producer.producingRequest, a.implementation == "double@1",
+    a.request != "", a.request != producer.producingRequest, a.implementation == "double.multiply@1",
     a.sources == List(""), a.construction != "", a.construction != producer.producingConstruction,
     a.input == producer.producingInput, a.producingInput == producer.producingInput,
     a.producingConstruction == producer.producingConstruction, a.producingRequest == producer.producingRequest,
@@ -163,7 +163,7 @@ module argument_maps_rules {
       if (ref(a, a.args[1]) == "" and ref(a, a.args[2]) == a.commit and ref(a, "main") == producer.result and
         sameOtherRefs(a, before, Set(a.args[2], "main"))) "ok" else "wrong_edited_hit_refs"
     } else if (i == 2) {
-      if (workRead(a, edits[1].commit, ref(edits[0], "p6"), "double@2", 84, List("x"), List(prior[8].attempt)) and
+      if (workRead(a, edits[1].commit, ref(edits[0], "p6"), "double.add@1", 84, List("x"), List(prior[8].attempt)) and
         a.producingInput == key and a.producingConstruction == prior[11].construction and
         a.producingRequest != first.producingRequest and a.attempt != first.attempt and a.result != first.result)
         "ok" else "wrong_replacement_provenance"
@@ -270,12 +270,12 @@ module argument_maps_rules {
         (a.producingInput == original.producingInput) != sibling) "wrong_pin_comparator"
       else "ok"
     } else if (i == 8) {
-      if (a.request != a.commit or a.implementation != "double@1" or a.input == "" or a.construction == "" or
+      if (a.request != a.commit or a.implementation != "double.multiply@1" or a.input == "" or a.construction == "" or
         a.keyHex != List("707265666978", "78") or a.sources != List("", original.attempt)) "wrong_pinned_source"
       else "ok"
     } else if (i == 10) {
       val pending = rows[8]
-      if (workRead(a, before.commit, pending.request, "double@1", 84, List("x"), List(original.attempt)) and
+      if (workRead(a, before.commit, pending.request, "double.multiply@1", 84, List("x"), List(original.attempt)) and
         a.producingInput == pending.input and a.producingConstruction == pending.construction) "ok" else "wrong_pinned_getter"
     } else "unchecked_step"
   }
@@ -309,7 +309,7 @@ module argument_maps_rules {
     else {
       val pending = rows[i - 2]
       val request = ref(pending, pending.args[1])
-      if (workRead(a, before.commit, request, "double@1", 2 * (1000 + i / 3), List("x"), List(""))) "ok"
+      if (workRead(a, before.commit, request, "double.multiply@1", 2 * (1000 + i / 3), List("x"), List(""))) "ok"
       else "wrong_capacity_producer"
     }
   }
@@ -358,12 +358,19 @@ module argument_maps_rules {
     else capacityBoundaryVerdict(before, a, rows, i - boundaryStart)
   }
 
+  pure def retiredImplementationVerdict(before: Attempt, a: Attempt, i: int): str =
+    if (a.op != identityCutover[i].op or a.args != identityCutover[i].args) "wrong_step"
+    else if (a.code != 1 or not(a.diagnosed) or a.commit != "" or
+      a.error != "request: unknown argument-map implementation") "obsolete_implementation_executed"
+    else if (not(a.unchanged) or a.refs != before.refs or nativeCounts(a) != nativeCounts(before)) "storage_changed"
+    else "ok"
+
   pure def historyVerdicts(row: Observation): List[str] = {
     val start = story.length() + tableEdits.length()
     val keyStart = start + workFailures.length()
     val keyRows = row.attempts.slice(keyStart, pinStart)
     val pinRows = row.attempts.slice(pinStart, arityStart)
-    val capacityRows = row.attempts.slice(capacityStart, fullStory.length())
+    val capacityRows = row.attempts.slice(capacityStart, identityStart)
     val prior = row.attempts.slice(0, story.length())
     val edits = row.attempts.slice(story.length(), start)
     if (row.scenario != 0 or row.attempts.length() != fullStory.length()) List("missing_steps")
@@ -379,6 +386,8 @@ module argument_maps_rules {
         out.append(argumentLimitVerdict(row.attempts[arityStart + i - 1], row.attempts[arityStart + i], i))))
       .concat(range(0, tableCapacity.length()).foldl(List(), (out, i) =>
         out.append(capacityVerdict(row.attempts[capacityStart + i - 1], capacityRows, i))))
+      .concat(range(0, identityCutover.length()).foldl(List(), (out, i) =>
+        out.append(retiredImplementationVerdict(row.attempts[identityStart + i - 1], row.attempts[identityStart + i], i))))
   }
   pure def verdictAccepted(verdict: str): bool = verdict == "ok"
   pure def coveragePass(evidence: List[Observation], verdicts: List[List[str]]): bool =
@@ -397,14 +406,16 @@ module argument_maps_rules {
       .foldl(List(), (codes, a) => codes.append(a.code)) == List(0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0) and
     evidence[0].attempts.slice(arityStart, capacityStart)
       .foldl(List(), (codes, a) => codes.append(a.code)) == List(0, 0, 1) and
-    evidence[0].attempts.slice(fullStory.length() - capacityBoundary.length(), fullStory.length())
-      .foldl(List(), (codes, a) => codes.append(a.code)) == List(0, 1, 0, 0, 0, 0, 0)
+    evidence[0].attempts.slice(identityStart - capacityBoundary.length(), identityStart)
+      .foldl(List(), (codes, a) => codes.append(a.code)) == List(0, 1, 0, 0, 0, 0, 0) and
+    evidence[0].attempts.slice(identityStart, fullStory.length())
+      .foldl(List(), (codes, a) => codes.append(a.code)) == List(1, 1, 1, 1)
 
   pure val fixture: Attempt = { op: "", args: List(), code: 0, quiet: true, diagnosed: false, error: "", commit: "d",
     unchanged: true, refs: List(), requests: 0, executions: 0, results: 0, accesses: 0, request: "q-new", input: "map",
-    construction: "from-result", implementation: "double@2", sources: List("upstream"), keyHex: List("78"),
+    construction: "from-result", implementation: "double.add@1", sources: List("upstream"), keyHex: List("78"),
     producingRequest: "q-old",
-    producingInput: "map", producingConstruction: "from-literal", producingImplementation: "double@1",
+    producingInput: "map", producingConstruction: "from-literal", producingImplementation: "double.multiply@1",
     attempt: "t-old", result: "r-old", value: 84, gets: List("x"), getSources: List(""), outcome: "reuse", table: "table",
     intent: "", entries: List(), reportDigest: "" }
   pure val controlsPass = hitRead(fixture, fixture, { ...fixture, attempt: "upstream" }, "d", "table") == "ok" and

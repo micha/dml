@@ -33,7 +33,7 @@ from workflow_python import evidence_text, observe_call
 
 
 PYTHON_API = frozenset(("stage_reused_scale", "publish_reused_scale", "adopt_scale_attempt", "inspect",
-                        "work_scale_attempt", "abandon_scale_request", "publish_requested_scale", "publish_scale"))
+                        "work_scale_attempt", "abandon_scale_request", "publish_requested_scale", "publish_scale", "request_scale"))
 
 
 def id_evidence(value):
@@ -123,7 +123,7 @@ def evidence(op, args, *, code, stderr, unchanged, bundle_present=False, bundle_
                                     "selection": "", "result": ""},
             "occurrence": {"id": "", "commit": "", "result": "", "historicalRef": ""},
             "policy": {"defaultMode": "", "previous": ""}, "expectedPolicy": "",
-            "intent": {"implementation": "", "defaultMode": "", "v1Selection": "", "v2Selection": "", "previous": ""},
+            "intent": {"implementation": "", "defaultMode": "", "directSelection": "", "decomposedSelection": "", "previous": ""},
             "expectedIntent": "", "expectedEvidence": "", "definitionAdvisory": False,
             "expectedTable": "", "tableRef": "", "tableCommit": "",
             "reuseTable": {"intent": "", "implementation": "", "previous": "", "entries": []},
@@ -419,7 +419,7 @@ class ProcessHistory:
         args = (role, producer_ref, producer_receipt, policy_ref, policy_receipt, plan_ref, decision_ref,
                 factor, override, *selection)
         operands = [producer_ref, producer, policy_ref, policy, plan_ref, decision_ref, factor,
-                    "--implementation", "example.scale@2"]
+                    "--implementation", "example.scale.decomposed@1"]
         if override != "default":
             operands.extend(("--override", override))
         expected_selection = ""
@@ -439,8 +439,9 @@ class ProcessHistory:
             expected = self.receipt_id(receipt, self.intent_receipts)
             operands.extend(("--basis-ref", basis_ref, "--basis-commit", expected))
         else:
-            reuse, v1_slot, v2_slot = definition
-            operands.extend(("--reuse-default", reuse, "--v1-selection", v1_slot, "--v2-selection", v2_slot))
+            reuse, direct_slot, decomposed_slot = definition
+            operands.extend(("--reuse-default", reuse, "--direct-selection", direct_slot,
+                             "--decomposed-selection", decomposed_slot))
         row = self.write("define_scale_intent", (role, intent_ref, implementation, *definition), operands=operands)
         if row["commit"]:
             self.intent_receipts[intent_ref] = row["commit"]
@@ -736,8 +737,8 @@ class ProcessHistory:
             elif "default_implementation" in report:
                 previous = report["previous_intent_commit"]
                 row["intent"] = {"implementation": report["default_implementation"],
-                                 "defaultMode": report["policy_default"], "v1Selection": report["v1_selection_ref"],
-                                 "v2Selection": report["v2_selection_ref"],
+                                 "defaultMode": report["policy_default"], "directSelection": report["direct_selection_ref"],
+                                 "decomposedSelection": report["decomposed_selection_ref"],
                                  "previous": "" if previous is None else id_evidence(previous)}
             elif "policy_default" in report:
                 row["policy"] = {"defaultMode": report["policy_default"], "previous":

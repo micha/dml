@@ -1,6 +1,7 @@
 // Bounded design: five constructions (two equal, one value change, one
-// type change, one key change), up to two active rows, two bindings of double
-// and one other intent. One update followed by a request and optional offline
+// type change, one key change), up to two active rows, two current double
+// implementations (1=multiply, 2=add; both v1) and one other intent.
+// One update followed by a request and optional offline
 // inspection. IDs stand for native records; framing, arithmetic and transfer
 // implementation are outside this model. A failed write rolls back the batch.
 module recorded_argument_maps_design {

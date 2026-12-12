@@ -17,6 +17,7 @@ module recorded_supersession_design {
   type View = { intent: int, relation: str, notice: Notice }
   type Inspection = { historical: View, knowledge: View }
 
+  // These symbols represent direct/decomposed current implementations, both v1.
   pure val v1: Fields = { implementation: 1, mode: "reuse-by-default", slots: (1, 2) }
   pure val v2 = { ...v1, implementation: 2 }
   pure val noFields: Fields = { implementation: 0, mode: "", slots: (0, 0) }
@@ -191,8 +192,8 @@ module recorded_supersession_design {
       nondet i = Set(0, 1, 2).oneOf()
       inspect({ ...repo, basis: 3, evidence: 0, output: 0, promoted: 0 }, i, k)
     },
-    // A compatible v2 result is selected independently of declaring or
-    // promoting. It does not replace or consume v1's selected result.
+    // A compatible decomposed result is selected independently of declaring or
+    // choosing a default. It does not replace or consume direct's selected result.
     progress({ ...repo, slotB: 201 }, repo, "selected-successor", command, request, noQuery, noInspection, true)
   } else if (phase == "selected-successor")
     route({ ...defaultRequest, selected: 21, expected: 21, selection: 201 }, "successor-reuse")

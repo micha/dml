@@ -14,7 +14,7 @@ module argument_map_returned_source_histories {
     .concat(producer("p-other", "@p-other", "d-other", "t-other", "a=i64:12", "b=i64:30",
       "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000102"))
     .concat(List(
-      source("request", List("p-consumer", "d-consumer", "double@1", "--arg", "x=from:t-exact:@t-exact",
+      source("request", List("p-consumer", "d-consumer", "double.multiply@1", "--arg", "x=from:t-exact:@t-exact",
         "--invocation", "00000000-0000-4000-8000-000000000003")),
       inspect("p-consumer"),
       source("record_returned_source", List("substituted", "@p-consumer", "@t-other")),

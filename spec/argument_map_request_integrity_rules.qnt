@@ -30,7 +30,7 @@ module argument_map_request_integrity_rules {
     val shape = a.native
     // Native datum tags: MAP = 10, STRING = 6, I64 = 3 (`include/dml/record.h`).
     accepts(a) and reads(before, a) and a.commit == ref(before, a.args[1]) and a.request == a.commit and
-      a.implementation == "double@1" and a.reportDigest != "" and a.input == shape.root.datum and
+      a.implementation == "double.multiply@1" and a.reportDigest != "" and a.input == shape.root.datum and
       a.construction == shape.construction and shape.dag != "" and shape.role == "argument-map-request-v1" and
       shape.entries == 1 and shape.fields == 3 and shape.parents == List() and shape.bindings.length() == 3 and
       shape.construction != "" and shape.root.node != "" and shape.root.datum != "" and shape.root.literal and

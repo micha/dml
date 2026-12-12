@@ -8,7 +8,7 @@ module builtins_profile_histories {
   pure val emptyUri = "dml://source/builtin/map/empty/v1"
   pure val insertUri = "dml://source/builtin/map/insert/v1"
   pure val get1Uri = "dml://source/builtin/map/get/v1"
-  pure val get2Uri = "dml://source/builtin/map/get/v2"
+  pure val obsoleteUri = "dml://source/builtin/map/get/v2"
   pure val listUri = "dml://source/builtin/list/get/v1"
   pure val unknownUri = "dml://source/builtin/map/get/v99"
   pure val start = List(req("rec_new", List("snapshot", "rec")), req("rec_enter", List("rec")))
@@ -31,7 +31,7 @@ module builtins_profile_histories {
     { dag: "empty-dag", func: emptyFunc, binding: "empty-binding", source: emptyUri, args: "none-dag", entries: [] },
     insertOperation("map-left-dag", "insert-left-dag", "left-source-dag"),
     insertOperation("map-right-dag", "insert-right-dag", "right-source-dag"),
-    getOperation("get1-dag", "get1-binding", get1Uri), getOperation("get2-dag", "get2-binding", get2Uri),
+    getOperation("get1-dag", "get1-binding", get1Uri), getOperation("get2-dag", "get2-binding", get1Uri),
     { dag: "answer-dag", func: listFunc, binding: "list-binding", source: listUri, args: "list-input-dag",
       entries: List(("696e646578", "index-dag"), ("6c697374", "get2-dag")) })
   pure val graphEdges = List(
@@ -53,7 +53,7 @@ module builtins_profile_histories {
     ("answer-dag", "binding", "list-binding"))
 
   pure val graph = writer.concat(List(binding(emptyUri, "empty-binding"), binding(insertUri, "insert-binding"),
-      binding(get1Uri, "get1-binding"), binding(get2Uri, "get2-binding"), binding(listUri, "list-binding")))
+      binding(get1Uri, "get1-binding"), binding(get1Uri, "get2-binding"), binding(listUri, "list-binding")))
     .concat(putDatum("i64", List("42"), "answer-datum"))
     .concat(literal("list", List("answer-datum"), "list-node"))
     .concat(putObject("dag", List("list-node", "item", "list-node", "left", "list-node"), "left"))
@@ -142,5 +142,5 @@ module builtins_profile_histories {
       .append(lookup(l._4, "value", "forged-value")).append(inspect("node", l._4))))
     .concat(close("txn_abort")).append(compare)
 
-  pure val profileHistories: List[List[Request]] = List(graph, pairing(unknownUri), pairing(listUri), malformed, falseRecords)
+  pure val profileHistories: List[List[Request]] = List(graph, pairing(unknownUri), pairing(listUri), malformed, falseRecords, pairing(obsoleteUri))
 }

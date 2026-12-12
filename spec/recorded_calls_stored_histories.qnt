@@ -6,7 +6,7 @@ module recorded_calls_stored_histories {
   pure val storedResultId = "native:stored-scale-commit"
 
   pure def scaleGraph(input: str): List[Request] =
-    putLiteral("string", "example.scale@1", "stored-scale-implementation-datum", "stored-scale-implementation")
+    putLiteral("string", "example.scale.direct@1", "stored-scale-implementation-datum", "stored-scale-implementation")
       .concat(putLiteral("i64", "6", "stored-factor-datum", "stored-factor"))
       .concat(putLiteral("i64", "-98", "stored-scale-root-datum", "stored-scale-root"))
       .concat(putObject("dag", List("stored-scale-root", "implementation", "stored-scale-implementation",

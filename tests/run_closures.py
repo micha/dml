@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from daggerml import core
+from daggerml import builtin, core
 from native_stream_helpers import export_commit, import_staged
 
 from replay_core import WORKFLOW_NATIVE_DEFAULTS, WorkflowNative
@@ -266,8 +266,9 @@ def graft_decision(txn, kind, decision):
         env = target(txn, descriptor, field)
         old_env = target(txn, old_descriptor, field)
         replaced = {"source": b"scale", "binding": b"map-get"}[kind]
-        wrong = replacement_dag(txn, env, ENV_FIELDS, replaced,
-                                core.txn_lookup_node(txn, old_env, replaced))
+        replacement = (link(txn, builtin.put_binding(txn, b"dml://source/builtin/map/get/v2"))
+                       if kind == "binding" else core.txn_lookup_node(txn, old_env, replaced))
+        wrong = replacement_dag(txn, env, ENV_FIELDS, replaced, replacement)
     bad_descriptor = replacement_dag(txn, descriptor, CAPTURE_FIELDS, field, link(txn, wrong))
     wrong_closure = snapshot(txn, requested, bad_descriptor, defaults)
     wrong_q = repin(txn, q, Q_FIELDS, b"closure", wrong_closure, wrong_closure)

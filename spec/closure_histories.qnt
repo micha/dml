@@ -16,8 +16,8 @@ module closure_histories {
     "7" -> "12345678-abcd-4abc-8abc-123456789ab7", "8" -> "12345678-abcd-4abc-8abc-123456789ab8")
   pure def pin(ref: str): str = pins.get(ref)
   pure def uuid(n: str): str = ids.get(n)
-  pure def defaults(ref: str, version: str, scale: str, origin: str, expected: str): Request =
-    source("defaults", List(ref, version, scale, origin)
+  pure def defaults(ref: str, scale: str, origin: str, expected: str): Request =
+    source("defaults", List(ref, scale, origin)
       .concat(if (expected == "") List() else List("--expected", expected)))
   pure def capture(defaultsRef: str, expected: str, output: str): Request =
     source("capture", List(defaultsRef, expected, output))
@@ -42,13 +42,13 @@ module closure_histories {
   // first six requests yield four attempts and eight trace positions.
   // The two final requests are left pending by overflow.
   pure val story: List[Request] = List(
-    defaults("defaults", "1", "2", "origin-a", ""),                             // 0
+    defaults("defaults", "2", "origin-a", ""),                             // 0
     capture("defaults", "@defaults", "c1"),                                      // 1
     fresh("c1", "q1", "d1", "1"),                                                // 2
     inspect("source", "d1"),                                                      // 3
     work("q1", "t1", "1"),                                                        // 4
     inspect("source", "t1"),                                                      // 5
-    defaults("defaults", "2", "3", "origin-c", "@defaults"),                    // 6
+    defaults("defaults", "3", "origin-c", "@defaults"),                    // 6
     capture("defaults", "@initial-defaults", "stale-c"),                          // 7 stale defaults
     capture("defaults", "@defaults", "c3"),                                      // 8
     require("c1", "unused2", "d2", "2"),                                        // 9
@@ -56,7 +56,7 @@ module closure_histories {
     fresh("c1", "q3", "d3", "3"),                                                // 11
     work("q3", "t3", "3"),                                                        // 12
     inspect("source", "t3"),                                                      // 13
-    defaults("equivalent", "2", "2", "origin-b", ""),                           // 14
+    defaults("equivalent", "2", "origin-b", ""),                           // 14
     capture("equivalent", "@equivalent", "c1"),                                   // 15 late capture
     capture("equivalent", "@equivalent", "c2"),                                   // 16
     request("c2", "@c1", "bad-q", "bad-d", "13", "29", "7", List()),              // 17 stale closure
@@ -145,8 +145,8 @@ module closure_histories {
     .concat(n::readDatum("stored-scale-value", "stored-scale-value-bytes"))
     .concat(n::close("txn_abort"))
 
-  // Copy the valid v2 trace into the v1 return. The request / closure, inputs,
-  // returned literal and attempt identity still come from the original v1 run.
+  // Copy a valid trace for swapped arguments into the original return. The
+  // returned literal, owned inputs and attempt identity remain the originals.
   pure val getterBuild = n::open("write")
     .append(n::readRef("t1", "old-t"))
     .append(n::readRef("t6", "alternate-t"))
@@ -184,7 +184,8 @@ module closure_histories {
   pure val getterReject = overrideReject + 4 + getterBuild.length() + getterRead.length()
   pure val forgeryStory = story.slice(0, 9).concat(overrideBuild).concat(overrideRead)
     .append(source("work", List("override-q", "native:stored-override-q", "bad-attempt", "--attempt-id", uuid("2"))))
-    .append(story[29]).append(story[31]).append(story[32])
+    .append(request("c3", "@c3", "q6", "d6", "29", "13", "6",
+      selectionArgs("try-selected", "t1", "@t1"))).append(story[31]).append(story[32])
     .concat(getterBuild).concat(getterRead)
     .append(request("c3", "@c3", "miss-q", "miss-d", "13", "29", "2",
       selectionArgs("try-selected", "getter-poison", "native:stored-grafted-attempt")))
@@ -198,7 +199,7 @@ module closure_histories {
 
   pure val typedInputs = List("bool:true", "float:2.0", "int:9223372036854775808")
   pure val typedStory = typedInputs.foldl(story.slice(0, 2), (out, value) => out
-    .append(source("python_call", List("defaults", "bytes:new-defaults", "int:1", value, "bytes:invalid")))
+    .append(source("python_call", List("defaults", "bytes:new-defaults", value, "bytes:invalid")))
     .append(source("python_call", List("request", "bytes:c1", "id:c1", "bytes:pending", "bytes:decision", value,
       "int:29", "bytes:90000000-0000-4000-8000-000000000001"))))
 

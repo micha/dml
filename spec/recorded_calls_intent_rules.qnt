@@ -114,7 +114,7 @@ module recorded_calls_intent_rules {
     } else if (op == "define_scale_intent") r::scaleWriteVerdict(a, req, ids(s.value))
     else if (op == "request_intent_scale") r::implementationIntentVerdict(a, req, ids("producer"), ids(args[4]), ids(args[10]), true)
     else if (op == "inspect" and args[1] == "right") r::intentReadVerdict(a, req, ids("right"),
-      { implementation: h::v2, defaultMode: h::reuse, v1Selection: "chosen", v2Selection: "chosen-b", previous: ids("basis") })
+      { implementation: h::v2, defaultMode: h::reuse, directSelection: "chosen", decomposedSelection: "chosen-b", previous: ids("basis") })
     else if (op == "inspect") decisionRead(a, req, ids)
     else "unknown_step"
   }

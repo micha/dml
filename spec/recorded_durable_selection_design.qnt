@@ -1,4 +1,5 @@
 // Record a result selection now; use it with an exact plan in a separate transaction.
+// V1/V2 symbols distinguish current direct/decomposed scale, both v1, not versions.
 module recorded_durable_selection_design {
   // One ref per role, with disjoint fixed names. Values model content IDs or
   // exact immutable fields, not packed objects. Imports/other writers can move
@@ -13,8 +14,8 @@ module recorded_durable_selection_design {
   pure val resultV1 = 20
   pure val resultV2 = 21
   pure val otherResultV2 = 22 // Another structurally valid result for the exact request.
-  pure val wrongImplementation = 23 // Exact @2 parent, but records @1.
-  pure val wrongRequest = 24 // @2 with the same output, but a different request parent.
+  pure val wrongImplementation = 23 // Exact decomposed parent, but records direct.
+  pure val wrongRequest = 24 // Decomposed, same output, different request parent.
   pure val candidates = Set(resultV1, resultV2, otherResultV2, wrongImplementation, wrongRequest)
 
   pure def version(request: int): int = if (request == requestV1) 1 else 2

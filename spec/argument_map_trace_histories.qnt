@@ -23,11 +23,11 @@ module argument_map_trace_histories {
     native("txn_put_object", List("txn", "commit", alias, alias)))
 
   pure val graftSetup = List(
-    request("p-literal", "d-literal", "double@1", List("--arg", "x=i64:42")),
+    request("p-literal", "d-literal", "double.multiply@1", List("--arg", "x=i64:42")),
     work("p-literal", "@p-literal", "t-literal"), inspect("t-literal"),
     request("p-upstream", "d-upstream", "add@1", List("--arg", "a=i64:13", "--arg", "b=i64:29")),
     work("p-upstream", "@p-upstream", "t-upstream"), inspect("t-upstream"),
-    request("p-returned", "d-returned", "double@1", List("--arg", "x=from:t-upstream:@t-upstream")),
+    request("p-returned", "d-returned", "double.multiply@1", List("--arg", "x=from:t-upstream:@t-upstream")),
     work("p-returned", "@p-returned", "t-returned"), inspect("t-returned")
   )
   // Keep the literal attempt and result bodies; replace only the producing request and the result's parent.
@@ -101,7 +101,7 @@ module argument_map_trace_histories {
   pure def buildLink(i: int): List[Request] = {
     val link = links[i]
     val arg = if (i == 0) "x=i64:0" else links[i - 1]._5
-    List(request(link._1, link._2, "double@1", List("--arg", arg)), work(link._1, link._4, link._3))
+    List(request(link._1, link._2, "double.multiply@1", List("--arg", arg)), work(link._1, link._4, link._3))
   }
   pure def readLink(i: int): List[Request] = {
     val link = links[i]

@@ -36,7 +36,7 @@ module argument_map_budget_histories {
       leaf("t-b56", "k=from:t-b56:@t-b56"), leaf("t-b57", "l=from:t-b57:@t-b57"),
       leaf("t-b58", "m=from:t-b58:@t-b58"), leaf("t-b59", "n=from:t-b59:@t-b59"))
   )
-  pure val budgetBase = budgetLeaves.foldl(List(source("request", List("p-leaf", "d-leaf", "double@1", "--arg", "x=i64:0"))),
+  pure val budgetBase = budgetLeaves.foldl(List(source("request", List("p-leaf", "d-leaf", "double.multiply@1", "--arg", "x=i64:0"))),
     (steps, group) => group.foldl(steps, (out, row) =>
       out.append(source("work", List("p-leaf", "@p-leaf", row.attempt)))))
 
@@ -62,7 +62,7 @@ module argument_map_budget_histories {
     source("inspect", List("t-b-sibling")))
   // Direct and multi-source walks both reach 64 attempts, leaving no slot for new work.
   pure val budgetRejections = List(
-    source("request", List("p-budget-next", "d-budget-next", "double@1",
+    source("request", List("p-budget-next", "d-budget-next", "double.multiply@1",
       "--arg", "prefix=i64:1731", "--arg", "x=from:t-budget-full:@t-budget-full")),
     source("request", List("p-budget-union", "d-budget-union", "add@1").concat(
       cliArguments(List("prefix=i64:1732").concat(budgetRoots.replaceAt(1, "b=from:t-b-sibling:@t-b-sibling"))))))

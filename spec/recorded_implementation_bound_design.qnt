@@ -1,5 +1,5 @@
 // Iteration 25 routing/provenance design: one retained A success and one new
-// invocation, two immutable implementations, three full MAP values, two source
+// invocation, two immutable capture origins of the current implementation, three full MAP values, two source
 // ledgers and two fixed leaf positions. IDs denote independently validated,
 // retained native graph links. Atomic publication and a verified success record
 // are premises; this does not model record encoding, bounds or execution faults.
@@ -48,9 +48,9 @@ module recorded_implementation_bound_design {
     nondet innerControl = controls.oneOf()
     nondet mapId = Set(1, 2, 3).oneOf()
     nondet sourceId = Set(1, 2).oneOf()
-    nondet version = Set(1, 2).oneOf()
+    nondet origin = Set(1, 2).oneOf()
     all {
-      state' = { ...empty, defaultImpl: version }, before' = empty,
+      state' = { ...empty, defaultImpl: origin }, before' = empty,
       outer' = out, inner' = innerControl, input' = mapId, source' = sourceId,
       inspectSubstitution' = false, acceptedRead' = false,
     }
@@ -58,10 +58,10 @@ module recorded_implementation_bound_design {
   action step = if (state.phase == "capture")
       record({ ...state, phase: "promote", captured: state.defaultImpl }, false, false)
     else if (state.phase == "promote") {
-      nondet version = Set(1, 2).oneOf()
+      nondet origin = Set(1, 2).oneOf()
       nondet outSlot = Set("absent", "old", "poison").oneOf()
       nondet inSlot = Set("absent", "old", "poison").oneOf()
-      record({ ...state, phase: "pinned", defaultImpl: version, outerSlot: outSlot, doubleSlot: inSlot }, false, false)
+      record({ ...state, phase: "pinned", defaultImpl: origin, outerSlot: outSlot, doubleSlot: inSlot }, false, false)
     } else if (state.phase == "pinned") {
       val hit = selected(outer, sameOuterMap(input))
       val err = if (not(validPin(outer, state.outerSlot) and validPin(inner, state.doubleSlot))) "pin"

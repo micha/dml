@@ -8,7 +8,7 @@ module argument_map_poison_histories {
     "00000000-0000-4000-8000-000000000007", "00000000-0000-4000-8000-000000000008",
     "00000000-0000-4000-8000-000000000009")
   pure def request(pending, decision, arg, n, route) = source("request",
-    List(pending, decision, "double@1", "--arg", arg, "--invocation", ids[n - 1]).concat(route))
+    List(pending, decision, "double.multiply@1", "--arg", arg, "--invocation", ids[n - 1]).concat(route))
   pure def work(pending, pin, attempt, n) = source("work", List(pending, pin, attempt, "--attempt-id", ids[n - 1]))
   pure def inspect(ref) = source("inspect", List(ref))
   pure def route(mode, table, pin) = List("--mode", mode, "--table-ref", table, "--table-commit", pin)

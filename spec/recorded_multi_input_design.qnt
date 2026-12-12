@@ -1,5 +1,6 @@
-// Multi-input reuse for recorded scale. Two implementation versions, two
-// intent lineages, three v1 requests and one v2 request. The table cap is two
+// Multi-input reuse for recorded scale. Two current implementations, two
+// intent lineages, three direct requests and one decomposed request (both v1).
+// Implementation numbers 1/2 mean direct/decomposed. The table cap is two
 // in this model (sixteen in the example). IDs abstract content identity;
 // framing, transfer, collection and worker execution are outside this model.
 module recorded_multi_input_design {
@@ -20,7 +21,7 @@ module recorded_multi_input_design {
     4 -> { genesis: 4, implementation: 1, reuse: false })
   // 101 and 102 are distinct attempts for the same request and result.
   // 105 is another way to select the SAME attempt as 101. 106 has no attempt.
-  // Different v1 input tuples may have the same result value (here 11/12).
+  // Different direct input tuples may have the same result value (here 11/12).
   pure val selections: int -> Selection = Map(
     101 -> { key: 11, implementation: 1, attempt: 201, result: 301 },
     102 -> { key: 11, implementation: 1, attempt: 202, result: 301 },

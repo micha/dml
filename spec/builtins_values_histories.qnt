@@ -14,7 +14,7 @@ module builtins_values_histories {
   pure val emptyBinding = putBinding("dml://source/builtin/map/empty/v1", "empty")
   pure val insertBinding = putBinding("dml://source/builtin/map/insert/v1", "insert")
   pure val get1Binding = putBinding("dml://source/builtin/map/get/v1", "get1")
-  pure val get2Binding = putBinding("dml://source/builtin/map/get/v2", "get2")
+  pure val keyedBinding = putBinding("dml://source/builtin/map/get/v1", "keyed")
   pure val indexBinding = putBinding("dml://source/builtin/list/get/v1", "index")
   pure val mapEmpty = "dml://builtin/map/empty"
   pure val mapInsert = "dml://builtin/map/insert"
@@ -70,10 +70,10 @@ module builtins_values_histories {
   pure def mapShape(kind: str, typed: str, detail: str): List[ValueStep] =
     setup(operationBindings).concat(start).concat(List(ops, lit(kind, typed, "container"),
       denied(mapGet("container", "text:absent", "bad"), detail))).concat(caughtAbort).append(close)
-  pure def get2Shape(keyKind: str, key: str, detail: str): List[ValueStep] =
-    setup(List(get2Binding)).concat(start).concat(List(lit("map", "ids:", "container"),
+  pure def keyedShape(keyKind: str, key: str, detail: str): List[ValueStep] =
+    setup(List(keyedBinding)).concat(start).concat(List(lit("map", "ids:", "container"),
       lit(keyKind, key, "key"), args("args", List("text:map", "container", "text:key", "key")),
-      denied(call(mapSelect, "get2", "args", "bad"), detail))).concat(caughtAbort).append(close)
+      denied(call(mapSelect, "keyed", "args", "bad"), detail))).concat(caughtAbort).append(close)
   pure def badIndex(index: str, detail: str): List[ValueStep] =
     setup(operationBindings.concat(storeI64("setup", "5", "member"))).concat(start).concat(List(
       lit("list", "ids:member", "container"), ops, denied(listGet("container", index, "bad"), detail)))
@@ -183,8 +183,8 @@ module builtins_values_histories {
     .concat(caughtAbort).append(compare).append(readStart).append(missingDag("literal")).concat(readEnd)
 
   pure val valueCases: List[List[ValueStep]] = List(
-    wrongNames, mapShape("map", "ids:", "missing MAP key"), get2Shape("string", "text:absent", "missing MAP key"),
-    mapShape("i64", "int:0", "expected a MAP container"), get2Shape("i64", "int:0", "builtin key must be STRING"),
+    wrongNames, mapShape("map", "ids:", "missing MAP key"), keyedShape("string", "text:absent", "missing MAP key"),
+    mapShape("i64", "int:0", "expected a MAP container"), keyedShape("i64", "int:0", "builtin key must be STRING"),
     badIndex("int:-1", "LIST index out of range"), badIndex("int:1", "LIST index out of range"),
     badIndex("bool:true", "I64 literal requires an integer, not coercion"),
     badIndex("float:0.0", "I64 literal requires an integer, not coercion"),

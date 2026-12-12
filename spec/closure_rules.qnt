@@ -25,7 +25,7 @@ module closure_rules {
   pure val mapGet = "dml://builtin/map/get"
   pure val listGet = "dml://builtin/list/get"
   pure val mapV1 = "dml://source/builtin/map/get/v1"
-  pure val mapV2 = "dml://source/builtin/map/get/v2"
+  pure val obsoleteGetter = "dml://source/builtin/map/get/v2"
   pure val listV1 = "dml://source/builtin/list/get/v1"
   pure val noCapture: Capture = { closure: "", descriptor: "", defaults: "", environment: "", captureKey: "",
     func: "", implementation: "", mapBinding: "", mapSource: "", listBinding: "", listSource: "",
@@ -68,7 +68,7 @@ module closure_rules {
   }
   pure def equalKeyDifferentCapture(c: Capture, old: Capture): bool = c.captureKey == old.captureKey
     and c.closure != old.closure and c.descriptor != old.descriptor and c.environment != old.environment
-    and c.mapBinding != old.mapBinding and c.mapSource == mapV2 and old.mapSource == mapV1
+    and c.mapBinding == old.mapBinding and c.mapSource == mapV1 and old.mapSource == mapV1
     and c.listBinding == old.listBinding and c.scale == old.scale
     and c.scaleOrigin != old.scaleOrigin and c.scaleSource != old.scaleSource
 
@@ -100,7 +100,8 @@ module closure_rules {
     val captured = record(c, "closure").capture
     a.created.length() == 2 and native(r, List(q.id)) and native(t, List(q.id, r.id))
       and t.id == a.commit and r.value == value and r.inputs == q.inputs
-      and r.trace.length() == 2 and r.traceKeys == List("a", "b") and r.traceValues == List(13, 29)
+      and r.trace.length() == 2 and r.traceKeys == List("a", "b")
+      and r.traceValues == q.args.foldl(List(), (values, arg) => values.append(arg.value))
       and r.traceBindings == List(captured.mapBinding, captured.mapBinding)
       and r.trace.foldl(true, (ok, call) => ok and call.operation != "" and call.datum != ""
         and call.inputs != "" and call.func == mapGet and call.binding == captured.mapSource
@@ -161,15 +162,17 @@ module closure_rules {
     val expected = if (kind == "source") { ...changed, environment: c.capture.environment,
       scaleSource: old.scaleSource, scaleOrigin: old.scaleOrigin }
       else if (kind == "binding") { ...changed, environment: c.capture.environment,
-        mapBinding: old.mapBinding, mapSource: old.mapSource }
+        mapBinding: c.capture.mapBinding, mapSource: obsoleteGetter }
       else { ...changed, captureKey: c.capture.captureKey }
     a.created.length() == 3 and native(c, List(requested.defaults)) and c.capture == expected
       and c.id != requested.closure and c.dag != requested.descriptor and c.keyFuncs == List(mapGet, listGet)
       and (if (kind == "key") c.keyScale == 3 and c.capture.captureKey != requested.captureKey
            else c.keyScale == 2 and c.capture.environment != requested.environment)
+      and (kind != "binding" or (c.capture.mapBinding != requested.mapBinding and c.capture.mapBinding != ""))
       and qSpine(q, c.id, standardInputs) and q.map == hit.requested.map and q.inputs == hit.requested.inputs
       and dSpine(d, q.id, "require-selected", hit.attempt, true) and d.id == a.commit
-      and a.refs == List(newRef(a.args[4], a.commit)) and a.profiles == List()
+      and a.refs == List(newRef(a.args[4], a.commit))
+      and a.profiles == (if (kind == "binding") List("builtin-binding-v1") else List())
   }
 
   pure val rejected = Map(
@@ -204,7 +207,7 @@ module closure_rules {
     else if (i == 3) pendingRead(a, rows[2], rows[1])
     else if (i == 4) workRow(a, rows[2], rows[1], previous, 84)
     else if (i == 5) attemptRead(a, rows[4], rows[2], rows[1])
-    else if (i == 6) defaultsRow(a, rows[0].commit, "origin-c", mapV2, 3) and a.main == previous
+    else if (i == 6) defaultsRow(a, rows[0].commit, "origin-c", mapV1, 3) and a.main == previous
     else if (i == 8) captureRow(a, rows[6]) and capC.captureKey != capA.captureKey
     else if (i == 9)
       decisionRow(a, rows[1], standardInputs, "require-selected", first.attempt, true, previous, first.result)
@@ -214,7 +217,7 @@ module closure_rules {
     else if (i == 13) attemptRead(a, rows[12], rows[11], rows[1])
       and a.producing.capture == first.producing.capture and a.producing.request != first.producing.request
       and a.result != first.result and a.outer == first.outer and a.trace == first.trace
-    else if (i == 14) defaultsRow(a, "", "origin-b", mapV2, 2)
+    else if (i == 14) defaultsRow(a, "", "origin-b", mapV1, 2)
     else if (i == 16) captureRow(a, rows[14]) and equalKeyDifferentCapture(capB, capA)
       and capB.mapBinding == capC.mapBinding and capB.listBinding == capC.listBinding
     else if (i == 22)
@@ -224,7 +227,7 @@ module closure_rules {
     else if (i == 24) decisionRow(a, rows[16], standardInputs, "fresh", "", false, previous, "")
     else if (i == 26) workRow(a, rows[24], rows[16], previous, 84)
     else if (i == 27) attemptRead(a, rows[26], rows[24], rows[16])
-      and a.producing.map == first.producing.map and a.outer != first.outer and a.trace != first.trace
+      and a.producing.map == first.producing.map and a.outer == first.outer and a.trace == first.trace
     else if (i == 29) decisionRow(a, rows[8], standardInputs, "try-selected", first.attempt, false, previous, "")
     else if (i == 30) pendingRead(a, rows[29], rows[8]) and a.requested.map == first.producing.map
       and a.requested.capture.captureKey != first.producing.capture.captureKey
@@ -249,7 +252,10 @@ module closure_rules {
     else if (i == 50) {
       val d = record(a, "decision")
       val t = record(a, "attempt")
-      originalGraft(a, first, capB) and a.created.length() == 5 and a.profiles == List()
+      // The source graft already stored this closure: sole-getter captures
+      // can share the descriptor after replacing the scale-source origin.
+      val proof = { ...a, created: a.created.append(record(rows[44], "closure")) }
+      originalGraft(proof, first, capB) and a.created.length() == 4 and a.profiles == List()
         and t.id == rows[33].commit and dSpine(d, hit.requested.request, "require-selected", t.id, true)
         and a.commit == d.id and a.refs == List(newRef("original-graft", d.id))
     } else false
@@ -316,16 +322,17 @@ module closure_rules {
         and value("object_view_parent", "getter-result-owner") == original.producing.request
         and graftedResult == value("txn_put_object", "grafted-result") and graftedResult != original.result
         and value("object_decode", "stored-result-inputs") == original.producing.inputs
-        and original.producing.inputs == alternate.producing.inputs
+        and original.producing.inputs != alternate.producing.inputs
+        and original.producing.map != alternate.producing.map
         and original.producing.capture.captureKey != alternate.producing.capture.captureKey
         and original.producing.capture.scale == 2 and alternate.producing.capture.scale == 3
         and value("txn_lookup_node", "stored-trace-node") == value("txn_lookup_node", "v2-trace-node")
-        and r.trace == alternate.trace and r.traceKeys == List("a", "b") and r.traceValues == List(13, 29)
+        and r.trace == alternate.trace and r.traceKeys == List("a", "b") and r.traceValues == List(29, 13)
         and value("object_decode", "stored-v2-a") == r.trace[0].operation
         and value("object_decode", "stored-v2-b") == r.trace[1].operation
         and value("object_decode", "stored-v2-binding-a") == alternate.producing.capture.mapBinding
         and value("object_decode", "stored-v2-binding-b") == alternate.producing.capture.mapBinding
-        and alternate.producing.capture.mapBinding != original.producing.capture.mapBinding
+        and alternate.producing.capture.mapBinding == original.producing.capture.mapBinding
         and output("datum_decode", "original-scale-result").nativeCount == 3
         and value("datum_decode", "original-scale-result") == "5400000000000000"
       if (not(fixture)) "wrong_getter_fixture"
@@ -334,12 +341,12 @@ module closure_rules {
     } else if (a.code != 0 or a.error != "" or a.commit == "" or not(a.preserved)) "unexpected_failure"
     else if (i == overrideReject + 1 or i == getterReject + 1) {
       val previous = if (i == getterReject + 1) rows[overrideReject + 3].result else rows[5].result
-      if (not(a.unchanged) and decisionRow(a, rows[8], standardInputs, "try-selected", rows[5].attempt,
-          false, previous, "")) "ok" else "wrong_valid_miss"
+      if (not(a.unchanged) and decisionRow(a, rows[8], if (i == overrideReject + 1) inputPair(29, 13) else standardInputs,
+          "try-selected", rows[5].attempt, false, previous, "")) "ok" else "wrong_valid_miss"
     } else if (i == overrideReject + 2) {
-      if (not(a.unchanged) and workRow(a, rows[i - 1], rows[8], rows[5].result, 126)) "ok" else "wrong_v2_work"
+      if (not(a.unchanged) and workRow(a, rows[i - 1], rows[8], rows[5].result, 126)) "ok" else "wrong_alternate_work"
     } else if (i == overrideReject + 3) {
-      if (a.unchanged and attemptRead(a, rows[i - 1], rows[i - 2], rows[8])) "ok" else "wrong_v2_report"
+      if (a.unchanged and attemptRead(a, rows[i - 1], rows[i - 2], rows[8])) "ok" else "wrong_alternate_report"
     } else "unknown_forgery_step"
   }
 
@@ -400,10 +407,10 @@ module closure_rules {
   pure val original = { ...noCapture, closure: "original", descriptor: "original-c", environment: "original-e",
     captureKey: "k2", scale: 2, scaleSource: "origin-a", scaleOrigin: "a", mapBinding: "v1", mapSource: mapV1 }
   pure val equivalent = { ...original, closure: "equivalent", descriptor: "equivalent-c", environment: "equivalent-e",
-    scaleSource: "origin-b", scaleOrigin: "b", mapBinding: "v2", mapSource: mapV2 }
+    scaleSource: "origin-b", scaleOrigin: "b", mapBinding: "v1", mapSource: mapV1 }
   pure val controlsPass = equalKeyDifferentCapture(equivalent, original)
     and not(equalKeyDifferentCapture({ ...equivalent, captureKey: "k3" }, original))
-    and not(equalKeyDifferentCapture({ ...equivalent, mapBinding: "v1" }, original))
+    and not(equalKeyDifferentCapture({ ...equivalent, mapBinding: "obsolete" }, original))
     and not(equalKeyDifferentCapture({ ...equivalent, scaleSource: "origin-a" }, original))
     and not(qRead({ ...noQ, capture: equivalent }, original, noNative))
 }

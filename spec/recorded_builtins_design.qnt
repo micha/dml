@@ -1,5 +1,5 @@
-// Iteration 21 design, not an implementation test. Bounded to one choice
-// promotion, one direct internal call OR one new ordinary request, one
+// Current keyed builtin design, not an implementation test. Bounded to one
+// immutable choice, one direct internal call OR one new ordinary request, one
 // historical selection and at most one fresh execution. IDs abstract immutable
 // native records. Argument ordering, types and arithmetic are fixture constants;
 // TLC checks routing, exact source links and publication, not native encoding.
@@ -13,7 +13,7 @@ module recorded_builtins_design {
     produced: Attempt, executions: int }
 
   // Input 2 is equal by value but has a different exact source edge. Input 3
-  // changes the collection value. map/get versions 1 and 2 deliberately agree.
+  // changes the collection value. Only binding 1 executes map/get.
   pure val inputs = Map(1 -> { mapValue: 41, containerValue: 71, source: 11 },
     2 -> { mapValue: 41, containerValue: 71, source: 12 },
     3 -> { mapValue: 42, containerValue: 72, source: 13 })
@@ -27,9 +27,9 @@ module recorded_builtins_design {
   pure val initial: Repo = { live: 1, direct: noCall, decision: noDecision, pending: false,
     main: 0, produced: noAttempt, executions: 1 }
 
-  // Builtin func/source table: 1/2 are exact map/get versions, 3 is list/get,
-  // 4 map/empty, 5 map/insert. A binding for another func is not a fallback.
-  pure def backend(f: int, b: int): bool = if (f == 1) Set(1, 2).contains(b)
+  // Binding 1 is map/get, 2 is obsolete, 3 list/get, 4 map/empty, 5 map/insert.
+  // Obsolete and unknown bindings never select an execution fallback.
+  pure def backend(f: int, b: int): bool = if (f == 1) b == 1
     else b == f + 1 and Set(2, 3, 4).contains(f)
   pure def call(f: int, b: int, i: int): Call = {
     val input = inputs.get(i)
@@ -73,8 +73,7 @@ module recorded_builtins_design {
     selection' = 0, offered' = noCall, fault' = "", report' = noAttempt
   }
   action step = if (phase == "ready") {
-    nondet promote = Bool.oneOf()
-    advance({ ...repo, live: if (promote) 2 else 1 }, "choose", true, noRequest, 0, noCall, "", noAttempt)
+    advance(repo, "choose", true, noRequest, 0, noCall, "", noAttempt)
   } else if (phase == "choose") any {
     {
       nondet f = Set(1, 2, 3, 4).oneOf()
@@ -109,14 +108,14 @@ module recorded_builtins_design {
     advance(if (f == "") { ...repo, pending: false, produced: a, main: a.result,
       executions: repo.executions + 1 } else repo, "worked", f == "", asked, selection, noCall, f, noAttempt)
   } else if ((phase == "routed" and accepted and not(repo.pending)) or (phase == "worked" and accepted)) {
-    nondet f = Set("", "graft", "binding", "prior-version-graft").oneOf()
+    nondet f = Set("", "graft", "binding", "nested-source-graft").oneOf()
     val owner = if (repo.decision.attempt == 1) old else repo.produced
     val first = owner.trace[0]
     val second = owner.trace[1]
     val candidate = if (f == "graft") { ...owner, trace: [
       { ...first, source: if (first.source == 11) 12 else 11 }, second] }
       else if (f == "binding") { ...owner, binding: 3 - owner.binding }
-      else if (f == "prior-version-graft") { ...owner, trace: [first,
+      else if (f == "nested-source-graft") { ...owner, trace: [first,
         { ...second, source: 1000 * (3 - first.binding) + first.args }] } else owner
     val expected = if (repo.decision.attempt == 1) old else attempt(repo.decision.request)
     val ok = expected == candidate
@@ -128,7 +127,7 @@ module recorded_builtins_design {
   invariant internalCall = phase != "direct" or {
     val f = offered.func
     val i = offered.args % 100
-    val ok = (if (f == 1) offered.binding == 1 or offered.binding == 2 else offered.binding == f + 1)
+    val ok = (if (f == 1) offered.binding == 1 else offered.binding == f + 1)
       and fault != "late" and fault != "invalid-arguments" and (fault != "graft" or f == 3)
     (accepted iff ok) and repo == { ...before,
       direct: if (ok) { func: f, binding: offered.binding, args: offered.args,
@@ -139,7 +138,7 @@ module recorded_builtins_design {
     val b = if (asked.override == 0) asked.choice else asked.override
     val consult = asked.mode != "fresh"
     val reused = consult and selection == 1 and asked.input != 3
-    val ok = b <= 2 and fault != "late" and (not(consult) or (selection == asked.pin and selection != 2))
+    val ok = b == 1 and fault != "late" and (not(consult) or (selection == asked.pin and selection != 2))
       and (asked.mode != "require-selected" or reused)
     (accepted iff ok) and repo == { ...before, main: if (ok and reused) 42 else 0,
       pending: ok and not(reused), decision: if (ok) { attempt: if (reused) 1 else 0,
@@ -161,17 +160,15 @@ module recorded_builtins_design {
       and report == (if (not(accepted)) noAttempt else if (reused) old else repo.produced)
   }
 
-  observation oldBindingAfterPromotion = phase == "direct" and accepted and repo.live == 2
-    and repo.direct.func == 1 and repo.direct.binding == 1
-  observation newBindingAfterPromotion = phase == "direct" and accepted and repo.live == 2
-    and repo.direct.func == 1 and repo.direct.binding == 2
-  observation defaultPinnedAcrossPromotion = phase == "worked" and accepted and repo.live == 2
+  observation keyedGetter = phase == "direct" and accepted and repo.direct.func == 1 and repo.direct.binding == 1
+  observation obsoleteGetter = phase == "direct" and not(accepted) and offered.func == 1 and offered.binding == 2 and fault == ""
+  observation defaultPinned = phase == "worked" and accepted
     and asked.choice == 1 and asked.override == 0 and repo.produced.binding == 1
   observation unsupported = phase == "direct" and not(accepted) and offered.binding == 99 and fault == ""
   observation wrongFunc = phase == "direct" and not(accepted) and offered.func == 1 and offered.binding == 3 and fault == ""
   observation equalSourceGraft = phase == "direct" and not(accepted) and offered.func == 1 and offered.binding == 1 and fault == "graft"
   observation reusedOldTrace = phase == "offline" and accepted and report == old and repo.executions == 1
-    and repo.decision.request.input == 2 and repo.decision.request.binding == 2
+    and repo.decision.request.input == 2 and repo.decision.request.binding == 1
   observation valueMiss = phase == "worked" and accepted and asked.input == 3 and asked.mode == "try-selected"
     and selection == 1 and repo.main == 43
   observation invalidSelectionOnMiss = phase == "routed" and not(accepted) and asked.input == 3
@@ -181,5 +178,5 @@ module recorded_builtins_design {
   observation caughtError = phase == "worked" and not(accepted) and fault == "caught-error" and repo.pending
   observation lateWork = phase == "worked" and not(accepted) and fault == "late" and repo.pending
   observation offlineGraft = phase == "offline" and not(accepted) and fault == "graft" and repo.decision.attempt == 1
-  observation priorVersionGraft = phase == "offline" and not(accepted) and fault == "prior-version-graft"
+  observation nestedSourceGraft = phase == "offline" and not(accepted) and fault == "nested-source-graft"
 }

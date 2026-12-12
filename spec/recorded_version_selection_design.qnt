@@ -1,4 +1,6 @@
-// Exact version selection for portable scale requests and all three ways to use a result.
+// Exact current-implementation selection for portable scale requests and result use.
+// The retained v1/v2 symbolic names denote direct/decomposed implementations,
+// both current v1 identities; they do not model historical executable versions.
 module recorded_version_selection_design {
   // One source plan, local result pin, staging pin, reuse record ref and receipt
   // key, with disjoint fixed names. A call carries the selected immutable IDs.
@@ -7,7 +9,7 @@ module recorded_version_selection_design {
   // and bundles are abstracted by immutable IDs. No GC, native faults or fairness.
   // All result fixtures have the exact selected sum input, factor and numeric
   // value. In particular, wrongParent deliberately attaches this otherwise
-  // matching call to a different same-version request (with different arguments).
+  // matching call to a different same-implementation request (different arguments).
   pure val absent = 0
   pure val oldMain = 1
   pure val movedMain = 2
@@ -21,8 +23,8 @@ module recorded_version_selection_design {
   pure val good2 = 21
   pure val wrongParent1 = 22
   pure val wrongParent2 = 23
-  pure val wrongVersion1 = 24 // Exact @1 request parent, @2 implementation.
-  pure val wrongVersion2 = 25 // Exact @2 request parent, @1 implementation.
+  pure val wrongVersion1 = 24 // Exact direct request parent, decomposed implementation.
+  pure val wrongVersion2 = 25 // Exact decomposed request parent, direct implementation.
   pure val legacy = 26
   pure val results = Set(good1, good2, wrongParent1, wrongParent2, wrongVersion1, wrongVersion2, legacy)
   pure val omitted = 0

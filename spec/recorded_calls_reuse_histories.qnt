@@ -75,8 +75,8 @@ module recorded_calls_reuse_histories {
     .concat(viewSubdag("candidate-dag", "candidate-input", "candidate-producer-dag"))
     .concat(viewLiteral("candidate-root", "candidate-result-value"))
 
-  pure val scale1 = "example.scale@1"
-  pure val scale2 = "example.scale@2"
+  pure val scale1 = "example.scale.direct@1"
+  pure val scale2 = "example.scale.decomposed@1"
   pure val oldBody = resultBody(scale1, "sum-dag", "3", "36")
   pure val overflowBody = resultBody(scale1, "sum-dag", "3", "-98")
   pure val implementationCase = List(producer, sum("main", "12", "0", "prior"),
@@ -87,15 +87,15 @@ module recorded_calls_reuse_histories {
     .concat(readNative(native(readResult("candidate", true).concat(readResult("matching", true)))))
     .append(inspect("matching", "matching-result"))
     .concat(List(
-      reject("inspect", List("candidate"), "inspect: expected recorded implementation example.scale@2"),
+      reject("inspect", List("candidate"), "inspect: expected recorded implementation example.scale.decomposed@1"),
       reject("export_scale", List("candidate", "native:candidate", "candidate.dmll"),
-        "export-scale: expected recorded implementation example.scale@2"),
+        "export-scale: expected recorded implementation example.scale.decomposed@1"),
       reject("publish_requested_scale", List("plan", "plan", "candidate", "native:candidate", "ack"),
-        "publish-requested-scale: expected recorded implementation example.scale@2"),
+        "publish-requested-scale: expected recorded implementation example.scale.decomposed@1"),
       reject("stage_reused_scale", List("plan", "plan", "candidate", "native:candidate", "returned"),
-        "stage-reused-scale: expected recorded implementation example.scale@2"),
+        "stage-reused-scale: expected recorded implementation example.scale.decomposed@1"),
       reject("publish_reused_scale", List("plan", "plan", "candidate", "native:candidate", "proof"),
-        "publish-reused-scale: expected recorded implementation example.scale@2")))
+        "publish-reused-scale: expected recorded implementation example.scale.decomposed@1")))
     .concat(readNative(refs(List(("main", "prior"), ("plan", "plan"), ("candidate", "native:candidate"),
       ("ack", ""), ("returned", ""), ("proof", "")))))
 

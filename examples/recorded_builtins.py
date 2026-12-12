@@ -1,4 +1,4 @@
-"""Pin internal builtin versions and reuse a selected ordinary result by MAP value."""
+"""Pin current builtin bindings and reuse a selected ordinary result by MAP value."""
 
 import argparse
 import json
@@ -16,13 +16,10 @@ REQUEST = b"builtin-example-request-v1"
 RESULT = b"builtin-example-result-v1"
 ATTEMPT = b"builtin-example-attempt-v1"
 DECISION = b"builtin-example-decision-v1"
-COMPAT = b"builtin-example-compat-v1"
 SOURCES = {
-    b"v1": b"dml://source/builtin/map/get/v1",
-    b"v2": b"dml://source/builtin/map/get/v2",
+    b"map": b"dml://source/builtin/map/get/v1",
     b"list": b"dml://source/builtin/list/get/v1",
 }
-VERSIONS = (b"v1", b"v2")
 FRESH, TRY, REQUIRE = b"fresh", b"try-selected", b"require-selected"
 PENDING, REUSE = b"pending", b"reuse"
 
@@ -88,20 +85,16 @@ def _read_choice_fields(txn, inspect, dag):
     default = _string(txn, _shape(txn, dag, len(SOURCES)))
     bindings = {key: inspect.binding(_target(txn, dag, key)) for key in SOURCES}
     if any(binding.source_uri != SOURCES[key] for key, binding in bindings.items()):
-        raise ValueError("choice does not retain its exact versioned bindings")
+        raise ValueError("choice does not retain its exact current bindings")
     return default, bindings
 
 
 def _read_choice(txn, inspect, commit):
     dag, parents = _snapshot(txn, commit, CHOICE)
     default, bindings = _read_choice_fields(txn, inspect, dag)
-    if default == b"v1" and not parents:
-        return default, bindings
-    if default == b"v2" and len(parents) == 1:
-        basis, previous = _snapshot(txn, parents[0], CHOICE)
-        if not previous and _read_choice_fields(txn, inspect, basis) == (b"v1", bindings):
-            return default, bindings
-    raise ValueError("choice must begin on v1 and may promote only once without changing bindings")
+    if default != b"map" or parents:
+        raise ValueError("choice must pin the current keyed getter without ancestry")
+    return default, bindings
 
 
 def _publish_choice(txn, ref, default, binds, *parents):
@@ -113,23 +106,13 @@ def _publish_choice(txn, ref, default, binds, *parents):
 def define_choice(path, ref):
     records._check_intent_refs(("choice", ref))
     with records._write_transaction(path, create=True) as txn:
-        return _publish_choice(txn, ref, b"v1", {key: builtin.put_binding(txn, uri) for key, uri in SOURCES.items()})
-
-
-def promote(path, basis_ref, basis, ref):
-    records._check_intent_refs(("basis choice", basis_ref), ("promoted choice", ref))
-    with records._write_transaction(path, create=False) as txn:
-        _pin(txn, basis_ref, basis, "basis choice")
-        default, bindings = _read_choice(txn, builtin.Inspector(txn), basis)
-        if default != b"v1":
-            raise ValueError("only a v1 choice can be promoted")
-        return _publish_choice(txn, ref, b"v2", {key: binding.dag for key, binding in bindings.items()}, basis)
+        return _publish_choice(txn, ref, b"map", {key: builtin.put_binding(txn, uri) for key, uri in SOURCES.items()})
 
 
 def _resolve(default, bindings, override):
     label = default if override == b"" else override
-    if label not in VERSIONS:
-        raise ValueError("unsupported map/get version")
+    if label != b"map":
+        raise ValueError("unsupported map/get choice")
     return bindings[label]
 
 
@@ -260,32 +243,6 @@ def work(path, pending_ref, pending, attempt_ref, attempt_id):
         return records._publish(txn, attempt_ref, ATTEMPT, attempt, pending, result)
 
 
-def _compat_inputs(recorder, txn):
-    empty_binding = builtin.put_binding(txn, b"dml://source/builtin/map/empty/v1")
-    insert_binding = builtin.put_binding(txn, b"dml://source/builtin/map/insert/v1")
-    empty = recorder.call(builtin.MAP_EMPTY, empty_binding, recorder.arguments(()))
-    key = recorder.literal(core.DATUM_STRING, b"items")
-    value = recorder.literal(core.DATUM_I64, 42)
-    inserted = recorder.call(builtin.MAP_INSERT, insert_binding, recorder.arguments(
-        ((b"map", empty), (b"key", key), (b"value", value))))
-    return recorder.arguments(((b"map", inserted), (b"key", key)))
-
-
-def compatibility(path, choice_ref, choice, output_ref):
-    records._check_intent_refs(("choice", choice_ref), ("compatibility output", output_ref))
-    with records._write_transaction(path, create=False) as txn:
-        _pin(txn, choice_ref, choice, "choice")
-        default, bindings = _read_choice(txn, builtin.Inspector(txn), choice)
-        if default != b"v2":
-            raise ValueError("compatibility controls require the promoted choice")
-        with builtin.Recorder(txn) as recorder:
-            args = _compat_inputs(recorder, txn)
-            calls = {v: _link(txn, recorder.dag(recorder.call(builtin.MAP_GET, bindings[v].dag, args)))
-                     for v in VERSIONS}
-        root = records._put_literal(txn, core.DATUM_STRING, b"map/get compatibility")
-        return records._publish(txn, output_ref, COMPAT, _put_dag(txn, root, calls), choice)
-
-
 def _request_report(commit, binding, args):
     return {"request": commit.hex(), "binding": binding.source_uri.decode("ascii"),
             "inputs": args.dag.hex(), "argument_map": args.datum.hex(), "source": args.entries[0][1].dag.hex()}
@@ -325,25 +282,6 @@ def _decision_report(txn, inspector, commit):
     return report
 
 
-def _compat_report(txn, inspector, commit):
-    dag, parents = _snapshot(txn, commit, COMPAT)
-    if (len(parents) != 1 or _string(txn, _shape(txn, dag, len(VERSIONS))) != b"map/get compatibility"):
-        raise ValueError("invalid compatibility record")
-    default, bindings = _read_choice(txn, inspector, parents[0])
-    v1, v2 = (inspector.operation(_target(txn, dag, label)) for label in VERSIONS)
-    if (default != b"v2" or v1.func_uri != builtin.MAP_GET or v2.func_uri != builtin.MAP_GET
-            or (v1.binding, v2.binding) != (bindings[b"v1"], bindings[b"v2"])
-            or v1.arguments.dag != v2.arguments.dag or v1.datum != v2.datum):
-        raise ValueError("compatibility calls do not retain the same arguments and exact versions")
-    inserted = inspector.operation(dict(v1.arguments.entries)[b"map"].dag)
-    if inserted.func_uri != builtin.MAP_INSERT:
-        raise ValueError("compatibility map must come from map/insert")
-    empty = inspector.operation(dict(inserted.arguments.entries)[b"map"].dag)
-    if empty.func_uri != builtin.MAP_EMPTY:
-        raise ValueError("compatibility insertion must start from map/empty")
-    return {"value": v1.value.as_i64(), "trace": [_operation_report(op) for op in (empty, inserted, v1, v2)]}
-
-
 def inspect(path, ref):
     with records._repository(path, create=False) as repo, records._read_transaction(repo) as txn:
         commit = core.txn_ref_get(txn, ref)
@@ -353,10 +291,8 @@ def inspect(path, ref):
             report = _decision_report(txn, inspector, commit)
         elif entry == ATTEMPT:
             report = _attempt_report(commit, _read_attempt(txn, inspector, commit))
-        elif entry == COMPAT:
-            report = _compat_report(txn, inspector, commit)
         else:
-            raise ValueError("inspect expects a builtin decision, attempt or compatibility ref")
+            raise ValueError("inspect expects a builtin decision or attempt ref")
         return {"commit": commit.hex(), **report}
 
 
@@ -377,8 +313,6 @@ def _parser():
     subcommands = parser.add_subparsers(dest="command", required=True)
     for name, handler, fields in (
         ("define-choice", define_choice, ("ref",)),
-        ("promote", promote, ("basis_ref", "basis", "ref")),
-        ("compatibility", compatibility, ("choice_ref", "choice", "output_ref")),
         ("request", request, ("choice_ref", "choice", "pending_ref", "decision_ref", "value")),
         ("work", work, ("pending_ref", "pending", "attempt_ref")),
         ("inspect", inspect, ("ref",)),
@@ -391,7 +325,7 @@ def _parser():
             sub.add_argument(field, type=converters.get(field, str.encode))
         if name == "request":
             sub.add_argument("--source", type=str.encode, choices=(b"literal", b"named"), default=b"literal")
-            sub.add_argument("--version", dest="override", type=str.encode, default=b"")
+            sub.add_argument("--getter", dest="override", type=str.encode, default=b"")
             sub.add_argument("--mode", type=str.encode, choices=(FRESH, TRY, REQUIRE), default=FRESH)
             sub.add_argument("--selected-ref", type=str.encode)
             sub.add_argument("--selected", type=_commit_id)

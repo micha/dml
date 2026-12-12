@@ -1,6 +1,7 @@
 // Save an execution occurrence without changing the deterministic requested result.
 module recorded_attempt_design {
-  // Two supported request versions, two valid UUIDv4 symbols, two worker outputs,
+  // Two current implementations (1=direct, 2=decomposed; both v1),
+  // two valid UUIDv4 symbols, two worker outputs,
   // and one origin ref per role plus a bystander attempt. Structural values stand
   // for content IDs: record fields stand for ordered parents and fixed DAG values.
   // Names are fixed and distinct; packing, UUID syntax, arithmetic, native faults,
@@ -11,12 +12,12 @@ module recorded_attempt_design {
   pure val movedMain = 2
   pure val req1 = 10
   pure val req2 = 11
-  pure val otherReq = 12 // A distinct @2 request, not selectable for req2.
+  pure val otherReq = 12 // A distinct decomposed request, not selectable for req2.
   pure val unknownReq = 13
   pure val result1 = 20
   pure val result2 = 21
-  pure val otherResult = 22 // @2, same output, wrong request parent.
-  pure val wrongImpl = 23 // Exact req2 parent, but records @1.
+  pure val otherResult = 22 // Decomposed, same output, wrong request parent.
+  pure val wrongImpl = 23 // Exact req2 parent, but records direct.
   pure val uuidA = "A"
   pure val uuidB = "B"
   pure val invalidUuid = "invalid"

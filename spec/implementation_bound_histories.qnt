@@ -15,19 +15,20 @@ module implementation_bound_histories {
   }
 
   pure val storyBound: List[Request] = List(
-    sourceStep("defaults", List("defaults", "1", "--implementation-bound")),                    // 0
+    sourceStep("defaults", List("defaults", "origin-a", "--implementation-bound")),                    // 0
     sourceStep("capture", List("defaults", "@defaults", "capture-a")),                           // 1
     observed("capture-a", "first", "13", "29", List()),                                         // 2
     inspect("source", "first", "@first"),                                                       // 3
     sourceStep("select_double", List("first", "@first", "old-double")),                           // 4
-    sourceStep("defaults", List("defaults", "2", "--expected", "@defaults")),                    // 5
+    sourceStep("defaults", List("defaults", "origin-b", "--expected", "@defaults")),                    // 5
     sourceStep("capture", List("defaults", "@defaults", "capture-b")),                          // 6
     observed("capture-b", "outer-hit", "13", "29", outer("require-selected", "first", "@first")
       .append("--named-inputs")),                                                                 // 7
     inspect("source", "outer-hit", "@outer-hit"),                                                // 8
     observed("capture-b", "b-fresh", "13", "29", List("--named-inputs")),                                       // 9
     inspect("source", "b-fresh", "@b-fresh"),                                                    // 10
-    observed("capture-b", "inner-hit", "13", "29", inner("require-selected", "old-double", "@old-double")), // 11
+    observed("capture-b", "inner-hit", "29", "13", inner("require-selected", "old-double", "@old-double")
+      .append("--named-inputs")), // 11
     inspect("source", "inner-hit", "@inner-hit"),                                                // 12
     observed("capture-a", "still-a", "13", "30", outer("try-selected", "first", "@first")),    // 13
     inspect("source", "still-a", "@still-a"),                                                    // 14

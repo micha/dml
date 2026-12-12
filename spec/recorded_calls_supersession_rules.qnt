@@ -117,10 +117,10 @@ module recorded_calls_supersession_rules {
     else if (op == "inspect") {
       val name = args[1]
       val annotated = name == "noted"
-      val expected: r::Intent = { implementation: h::v2, defaultMode: h::reuse, v1Selection: "slot-v1",
-        v2Selection: "slot-v2", previous: if (annotated) ids("basis") else "" }
-      val definitionKeys = List(List("commit", "default_implementation", "policy_default", "previous_intent_commit", "supersession",
-        "v1_selection_ref", "v2_selection_ref")).concat(if (annotated) List(declarationFields) else List())
+      val expected: r::Intent = { implementation: h::v2, defaultMode: h::reuse, directSelection: "slot-v1",
+        decomposedSelection: "slot-v2", previous: if (annotated) ids("basis") else "" }
+      val definitionKeys = List(List("commit", "decomposed_selection_ref", "default_implementation", "direct_selection_ref",
+        "policy_default", "previous_intent_commit", "supersession")).concat(if (annotated) List(declarationFields) else List())
       if (a.reportFields != definitionKeys) "wrong_definition_fields"
       else r::advisoryDefinitionVerdict(a, req, ids(name), expected,
         if (annotated) declaration(ids, name, false) else r::noDeclaration)

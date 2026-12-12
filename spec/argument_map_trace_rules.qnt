@@ -36,9 +36,9 @@ module argument_map_trace_rules {
     val producer = rows[5]
     val returned = rows[8]
     and {
-      attemptRead(literal, rows[1].commit, pending(rows[0]), "double@1", 84),
+      attemptRead(literal, rows[1].commit, pending(rows[0]), "double.multiply@1", 84),
       attemptRead(producer, rows[4].commit, pending(rows[3]), "add@1", 42),
-      attemptRead(returned, rows[7].commit, pending(rows[6]), "double@1", 84),
+      attemptRead(returned, rows[7].commit, pending(rows[6]), "double.multiply@1", 84),
       literal.producingInput == returned.producingInput,
       literal.producingConstruction != returned.producingConstruction,
       literal.producingRequest != returned.producingRequest,
@@ -108,7 +108,7 @@ module argument_map_trace_rules {
     val reject = graft.length() - 3
     if (a.op == "request" and not(writesRequest(a))) "wrong_request_publication"
     else if (a.op == "work" and not(writesAttempt(a))) "wrong_attempt_publication"
-    else if (i == 2 and not(attemptRead(a, rows[1].commit, pending(rows[0]), "double@1", 84))) "wrong_literal_read"
+    else if (i == 2 and not(attemptRead(a, rows[1].commit, pending(rows[0]), "double.multiply@1", 84))) "wrong_literal_read"
     else if (i == 5 and not(attemptRead(a, rows[4].commit, pending(rows[3]), "add@1", 42))) "wrong_producer_read"
     else if (i == 8 and not(validPair(rows))) "wrong_equal_inputs"
     else if (i == reject - 1 and not(graftLayout(rows))) "wrong_persisted_getter_graft"
@@ -145,7 +145,7 @@ module argument_map_trace_rules {
     } else if (i == deep.length() - 1) {
       val last = links.length() - 1
       val attemptIds = range(0, links.length()).foldl(Set(), (ids, j) => ids.union(Set(rows[2 * j + 1].commit)))
-      if (attemptIds.size() == 64 and attemptRead(a, rows[2 * last + 1].commit, pending(rows[2 * last]), "double@1", 0) and
+      if (attemptIds.size() == 64 and attemptRead(a, rows[2 * last + 1].commit, pending(rows[2 * last]), "double.multiply@1", 0) and
         a.result == rows[nextRead + (last - 1) * readWidth + 4].nativeValue and
         a.gets == List("x") and a.getSources == List(rows[2 * last - 1].commit)) "ok"
       else "wrong_64_deep_tip"

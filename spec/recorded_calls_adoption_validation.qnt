@@ -24,8 +24,8 @@ module recorded_calls_adoption_validation {
   pure val initial = "scale-attempt-selection-v1"
   pure val legacy = "scale-result-selection-v1"
   pure val result = "requested-scale-v1"
-  pure val v1 = "example.scale@1"
-  pure val v2 = "example.scale@2"
+  pure val v1 = "example.scale.direct@1"
+  pure val v2 = "example.scale.decomposed@1"
   pure val wrongRequest = "adopt-scale-attempt: attempt does not retain the expected request commit"
 
   type Shape = { name: str, role: str, parents: List[str], field: str, text: str }

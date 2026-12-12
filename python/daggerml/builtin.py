@@ -219,15 +219,7 @@ def _map_insert(tx, args):
     return core.datum_encode(core.DATUM_MAP, tuple(pairs.items()))
 
 
-def _map_get_v1(tx, args):
-    key = _key(args[b"key"])
-    for stored, value in _map_members(tx, args[b"map"]):
-        if stored == key:
-            return core.txn_get_datum(tx, value)
-    raise BuiltinError("missing MAP key")
-
-
-def _map_get_v2(tx, args):
+def _map_get(tx, args):
     key = _key(args[b"key"])
     value = dict(_map_members(tx, args[b"map"])).get(key)
     if value is None:
@@ -252,9 +244,7 @@ def _handler(func, source):
     if (func, source) == (MAP_INSERT, b"dml://source/builtin/map/insert/v1"):
         return (b"key", b"map", b"value"), _map_insert
     if (func, source) == (MAP_GET, b"dml://source/builtin/map/get/v1"):
-        return (b"key", b"map"), _map_get_v1
-    if (func, source) == (MAP_GET, b"dml://source/builtin/map/get/v2"):
-        return (b"key", b"map"), _map_get_v2
+        return (b"key", b"map"), _map_get
     if (func, source) == (LIST_GET, b"dml://source/builtin/list/get/v1"):
         return (b"index", b"list"), _list_get
     raise BuiltinError("unsupported builtin func/source pairing")

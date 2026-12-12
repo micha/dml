@@ -62,7 +62,7 @@ def _read_config(txn, inspector, commit):
     map_binding = inspector.binding(layout._target(txn, dag, b"map-get"))
     list_binding = inspector.binding(layout._target(txn, dag, b"list-get"))
     if (map_binding.source_uri, list_binding.source_uri) != (MAP_SOURCE, LIST_SOURCE):
-        raise ValueError("configuration must pin the exact supported getter versions")
+        raise ValueError("configuration must pin the exact current getter bindings")
     return map_binding, list_binding
 
 
