@@ -9,7 +9,7 @@ import os
 
 from . import core, remotes
 from ._porcelain import _name, _same_commit
-from ._porcelain_errors import ConflictError, IntegrityError, InvalidArgumentError
+from ._porcelain_errors import ConflictError, IntegrityError, InvalidArgumentError, InvalidStateError
 from ._sync_files import SyncError, encoded
 
 
@@ -107,6 +107,8 @@ def _tracking(repo, values):
         raise InvalidArgumentError("expected tracking snapshot pairs") from None
     result, seen = [], set()
     for pair in rows:
+        if len(result) >= core.TRACKING_UPDATE_MAX:
+            raise InvalidArgumentError("tracking prune plan exceeds 256 rows", status="invalid_bounds")
         if type(pair) not in (tuple, list) or len(pair) != 2:
             raise InvalidArgumentError("expected tracking snapshot pair")
         name, snapshot = pair
@@ -270,10 +272,14 @@ class Remote:
     def _replace(self, replacement, heads, tags):
         self._repo._ensure_open()
         heads, tags = _tracking(self._repo, heads), _tracking(self._repo, tags)
-        with self._repo._transaction(write=True) as tx:
-            self._check_current(tx)
-            remotes._replace_in_transaction(tx, _name(self.name), self.target.backend.encode("ascii"),
-                                            self.target._data, replacement, heads, tags)
+        if len(heads) + len(tags) > core.TRACKING_UPDATE_MAX:
+            raise InvalidArgumentError("tracking prune plan exceeds 256 rows", status="invalid_bounds")
+        try:
+            with self._repo._transaction(write=True) as tx:
+                remotes._replace_in_transaction(tx, _name(self.name), self.target.backend.encode("ascii"),
+                                                self.target._data, replacement, heads, tags)
+        except InvalidStateError as error:
+            raise ConflictError(error.detail, status=error.status, native_code=error.native_code) from error
 
     def delete(self, *, expected_tracking=(), expected_tracking_tags=()):
         self._replace(None, expected_tracking, expected_tracking_tags)

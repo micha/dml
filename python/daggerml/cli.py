@@ -675,14 +675,8 @@ def _execute(args):
                 else:
                     identifier = args.id
                     if args.ref_command == 'update':
-                        # Enumerate raw tips so an explicitly guarded dangling head
-                        # can be repaired; txn_ref_get would dereference its damage.
-                        tips = dict(core.txn_ref_list(txn))
-                        if name not in tips:
-                            _failure('not_found', 'head')
-                        if tips[name] != _raw(args.expected):
-                            _failure('invalid_state', 'head expectation')
-                        core.txn_ref_update(txn, name, _raw(identifier))
+                        core.txn_ref_update_expected(txn, core.REF_HEAD, name,
+                                                     _raw(identifier), _raw(args.expected))
                     else:
                         core.txn_ref_create(txn, name, _raw(identifier))
                 return {'name': args.name, 'id': identifier}, 0

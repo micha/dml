@@ -21,6 +21,40 @@ typedef enum {
   DML_TXN_WRITE = 2
 } dml_txn_mode;
 
+/* Typed raw guards compare IDs, not generations (ABA is not detected). */
+typedef enum {
+  DML_REF_HEAD = 0,
+  DML_REF_TAG = 1,
+  DML_REF_INDEX = 2
+} dml_ref_kind;
+typedef struct {
+  bool present;
+  dml_object_id id; /* Ignored when present is false. */
+} dml_ref_expected;
+
+typedef enum {
+  DML_TRACKING_KEEP = 0,
+  DML_TRACKING_PUT = 1,
+  DML_TRACKING_DELETE = 2
+} dml_tracking_action;
+typedef struct {
+  dml_ref_kind kind; /* HEAD or TAG, never INDEX. */
+  dml_bytes name;
+  dml_ref_expected expected;
+  dml_tracking_action action;
+  dml_object_id target; /* Used only by PUT. */
+} dml_tracking_update;
+typedef struct {
+  bool present;
+  dml_bytes backend, target; /* Ignored when present is false. */
+} dml_remote_expected;
+typedef enum {
+  DML_REMOTE_KEEP = 0,
+  DML_REMOTE_REPLACE = 1,
+  DML_REMOTE_DELETE = 2
+} dml_remote_action;
+#define DML_TRACKING_UPDATE_MAX 256u
+
 typedef struct {
   size_t refs;
   size_t broken_refs;                /* Malformed refs or invalid/missing commit targets. */
@@ -118,6 +152,49 @@ dml_status dml_txn_get_object(dml_txn *txn, dml_record_type type,
 /* Exact DAG scope only. Failed lookup is a read failure and does not poison writes. */
 dml_status dml_txn_lookup_node(dml_txn *txn, const dml_object_id *dag,
                                dml_bytes name, dml_object_id *out, dml_error *error);
+/* Raw selected-row reads never dereference the stored target. A null remote
+ * selects local HEAD/TAG/INDEX; a remote selects typed tracking HEAD/TAG only.
+ * Names, database flags and stored row widths are checked; tracking reads also
+ * validate the complete selected remote namespace, including the other kind.
+ * Both outputs are required and are cleared on entry: absence succeeds with
+ * false and a zero ID; errors leave both empty. IDs are copied. Read failures
+ * never poison a writer. */
+dml_status dml_txn_ref_read_raw(dml_txn *txn, dml_ref_kind kind,
+    const dml_bytes *remote, dml_bytes name, bool *present, dml_object_id *id,
+    dml_error *error);
+/* Read-only raw guard check, with the same selection and validation rules.
+ * Missing/present mismatch or a stale ID returns INVALID_STATE. Neither this
+ * operation nor raw reads validate objects or poison writers on failure. */
+dml_status dml_txn_ref_check_expected(dml_txn *txn, dml_ref_kind kind,
+    const dml_bytes *remote, dml_bytes name, const dml_ref_expected *expected,
+    dml_error *error);
+/* Guarded local HEAD/INDEX set or delete in the caller's writer. NULL target
+ * deletes (including an absent/absent no-op); a nonnull target creates/updates.
+ * Order: all operands, stored guard shape, original expectation, proposed commit
+ * and direct references, then write. Same-tip PUT still validates the target.
+ * All failures poison a writable transaction. No retry, commit or guard refresh. */
+dml_status dml_txn_ref_update_expected(dml_txn *txn, dml_ref_kind kind,
+    dml_bytes name, const dml_object_id *target, const dml_ref_expected *expected,
+    dml_error *error);
+/* Atomic named-definition plus selected ALL-tracking guard/update service in
+ * the caller's writer. Inputs borrow only this call. Rows have unique typed
+ * names; count is 0..DML_TRACKING_UPDATE_MAX, with NULL rows allowed only at zero.
+ * KEEP definition requires NULL replacement and permits a selected subset of
+ * tracking rows (including zero). REPLACE requires a present replacement;
+ * DELETE requires NULL replacement. Definition changes/removal require DELETE
+ * rows and complete namespace coverage: any unlisted tracking row conflicts.
+ * Absent DELETE rows are no-ops if their absent guards match. KEEP rows validate
+ * their guard only; PUT validates the proposed local commit/direct references.
+ * All local operand shapes, all stored guard shapes, all original expectations,
+ * all PUT targets, then writes are checked in that order. Malformed stored rows
+ * return INTEGRITY_ERROR; stale guards return INVALID_STATE. Every failure
+ * poisons a writable transaction, so failed/aborted commit rolls back all rows
+ * and definition operations. No nested writer, IO, commit, retry or guard refresh. */
+dml_status dml_txn_remote_apply_expected(dml_txn *txn, dml_bytes name,
+    const dml_remote_expected *expected, dml_remote_action action,
+    const dml_remote_expected *replacement, const dml_tracking_update *rows,
+    size_t count, dml_error *error);
+
 /* Head names use dml_name_validate(). Create never overwrites; update requires
  * an existing ref. Targets must resolve to commits in this transaction. */
 dml_status dml_txn_ref_create(dml_txn *txn, dml_bytes name, const dml_object_id *target,

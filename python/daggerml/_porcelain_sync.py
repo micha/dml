@@ -94,13 +94,9 @@ def _self_target(repo, target):
 
 
 def _tracking(tx, remote, kind, name):
-    # Lists compare raw guarded values while validating the entire selected typed
-    # namespace. A dangling old ID must not silently become an absent guard.
-    getter = core.txn_tracking_tag_list if kind == "tag" else core.txn_tracking_ref_list
-    for _, label, identifier in getter(tx, _name(remote)):
-        if label == _name(name):
-            return identifier.hex()
-    return None
+    identifier = core.txn_ref_read_raw(tx, core.REF_TAG if kind == "tag" else core.REF_HEAD,
+                                       _name(remote), _name(name))
+    return None if identifier is None else identifier.hex()
 
 
 def _initial(remote, kind, name):
@@ -360,11 +356,12 @@ class SyncOperation:
                     self._mark(intent, "acknowledged")
                     try:
                         with repo._transaction(write=True) as tx:
-                            remote._check_current(tx)
-                            advance = (core.txn_tracking_tag_advance_expected if intent.get("ref_kind") == "tag"
-                                       else core.txn_tracking_ref_advance_expected)
-                            advance(tx, _name(remote.name), _name(intent["ref"]), bytes.fromhex(result),
-                                    checked_id(self._envelope["tracking_expected"], absent=True))
+                            core.txn_remote_apply_expected(tx, _name(remote.name), _definition(intent),
+                                core.REMOTE_KEEP, None, [
+                                    (core.REF_TAG if intent.get("ref_kind") == "tag" else core.REF_HEAD,
+                                     _name(intent["ref"]),
+                                     checked_id(self._envelope["tracking_expected"], absent=True),
+                                     core.TRACKING_PUT, bytes.fromhex(result))])
                     except InvalidStateError as error:
                         raise ConflictError(error.detail, status=error.status, native_code=error.native_code) from error
                 commit = Commit(repo, bytes.fromhex(result))

@@ -84,13 +84,11 @@ class DagBuilder(Mapping):
 
     def _guard_index(self, tx):
         try:
-            actual = core.txn_index_get(tx, _name(self.index_name))
+            core.txn_ref_check_expected(tx, core.REF_INDEX, None, _name(self.index_name), self._wip_id)
         except core.Error as error:
-            if error.args[0] == "not_found":
-                raise ConflictError("DAG index was deleted or moved") from error
+            if error.args[0] == "invalid_state":
+                raise ConflictError("DAG index was deleted or moved", native_code=error.args[1]) from error
             raise
-        if actual != self._wip_id:
-            raise ConflictError("DAG index was deleted or moved")
 
     def _adopt(self, node):
         """Validate lazy edges before the write; native sources are rechecked in it."""
@@ -225,7 +223,7 @@ class DagBuilder(Mapping):
             if binding is not None:
                 fields[binding] = identifier
             wip = self._write_wip(tx, fields, pins)
-            core.txn_index_update(tx, _name(self.index_name), wip)
+            core.txn_ref_update_expected(tx, core.REF_INDEX, _name(self.index_name), wip, self._wip_id)
         self._promote(written)
         self._pins, self._wip_id = pins, wip
         if binding is not None:
@@ -267,7 +265,7 @@ class DagBuilder(Mapping):
             entries = self._base._tree(tx)
             entries[self._name] = dag
             new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries), self._base.id)
-            core.txn_ref_update(tx, _name(self._head.name), new_id)
+            core.txn_ref_update_expected(tx, core.REF_HEAD, _name(self._head.name), new_id, self._base.id)
         self._promote(written)
         self._head._commit = Commit(self._repo, new_id)
         self._active = False
@@ -304,7 +302,7 @@ class DagBuilder(Mapping):
             pins = self._pins.union(written.values())
             fields = {name: node._id for name, node in self._bindings.items()}
             wip = self._write_wip(tx, fields, pins, identifier)
-            core.txn_index_update(tx, _name(self.index_name), wip)
+            core.txn_ref_update_expected(tx, core.REF_INDEX, _name(self.index_name), wip, self._wip_id)
         self._pins, self._wip_id = pins, wip
 
     def abort(self):

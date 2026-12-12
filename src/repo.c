@@ -1507,6 +1507,247 @@ dml_status dml_txn_tracking_tag_get(dml_txn *txn, dml_bytes remote, dml_bytes na
   return get_ref(txn, &remote, true, name, out, error);
 }
 
+/* Guarded services deliberately do not use the legacy target-first writers. */
+static dml_status guarded_ref_key(dml_ref_kind kind, const dml_bytes *remote,
+    dml_bytes name, char bytes[REF_KEY_MAX], MDB_val *key, dml_error *error) {
+  if ((kind != DML_REF_HEAD && kind != DML_REF_TAG && kind != DML_REF_INDEX) ||
+      (remote != NULL && kind == DML_REF_INDEX))
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid guarded ref kind");
+  local_ref_kind local = kind == DML_REF_INDEX ? LOCAL_INDEX :
+                         kind == DML_REF_TAG ? LOCAL_TAG : LOCAL_HEAD;
+  return ref_key(remote, local, name, bytes, key, error);
+}
+
+static dml_status guarded_database_flags(dml_txn *txn, dml_error *error) {
+  unsigned flags;
+  int code = mdb_dbi_flags(txn->native, txn->repo->dbi, &flags);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "reading guarded ref database flags");
+  if (flags != 0) return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "unsupported guarded ref database flags");
+  return DML_OK;
+}
+
+static dml_status read_optional_ref(dml_txn *txn, MDB_val *key, bool *present,
+    dml_object_id *id, dml_error *error) {
+  dml_status status = read_ref_id(txn, key, id, error);
+  *present = status == DML_OK;
+  return status == DML_NOT_FOUND ? DML_OK : status;
+}
+
+static bool ref_matches(bool present, const dml_object_id *id,
+    const dml_ref_expected *expected) {
+  return present == expected->present &&
+         (!present || memcmp(id->bytes, expected->id.bytes, DML_OBJECT_ID_SIZE) == 0);
+}
+
+dml_status dml_txn_ref_read_raw(dml_txn *txn, dml_ref_kind kind,
+    const dml_bytes *remote, dml_bytes name, bool *present, dml_object_id *id,
+    dml_error *error) {
+  if (present != NULL) *present = false;
+  if (id != NULL) memset(id, 0, sizeof(*id));
+  if (txn == NULL || present == NULL || id == NULL)
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "raw ref read requires transaction and outputs");
+  char bytes[REF_KEY_MAX]; MDB_val key;
+  dml_status status = guarded_ref_key(kind, remote, name, bytes, &key, error);
+  if (status == DML_OK) status = guarded_database_flags(txn, error);
+  if (status == DML_OK && remote != NULL) status = validate_tracking_namespace(txn, *remote, error);
+  bool found = false; dml_object_id actual = {{0}};
+  if (status == DML_OK) status = read_optional_ref(txn, &key, &found, &actual, error);
+  if (status == DML_OK) {
+    *present = found;
+    *id = actual;
+    dml_error_clear(error);
+  }
+  return status;
+}
+
+dml_status dml_txn_ref_check_expected(dml_txn *txn, dml_ref_kind kind,
+    const dml_bytes *remote, dml_bytes name, const dml_ref_expected *expected,
+    dml_error *error) {
+  if (expected == NULL)
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected ref guard is null");
+  bool present; dml_object_id actual;
+  dml_status status = dml_txn_ref_read_raw(txn, kind, remote, name, &present, &actual, error);
+  if (status == DML_OK && !ref_matches(present, &actual, expected))
+    status = dml_set_error(error, DML_INVALID_STATE, 0, "ref differs from original expected ID or absence");
+  return status;
+}
+
+dml_status dml_txn_ref_update_expected(dml_txn *txn, dml_ref_kind kind,
+    dml_bytes name, const dml_object_id *target, const dml_ref_expected *expected,
+    dml_error *error) {
+  if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned)
+    return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
+  dml_status status = DML_OK;
+  if ((kind != DML_REF_HEAD && kind != DML_REF_INDEX) || expected == NULL)
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "guarded update requires head/index and expected guard");
+  char bytes[REF_KEY_MAX]; MDB_val key;
+  if (status == DML_OK) status = guarded_ref_key(kind, NULL, name, bytes, &key, error);
+  if (status == DML_OK) status = guarded_database_flags(txn, error);
+  bool present = false; dml_object_id actual = {{0}};
+  if (status == DML_OK) status = read_optional_ref(txn, &key, &present, &actual, error);
+  if (status == DML_OK && !ref_matches(present, &actual, expected))
+    status = dml_set_error(error, DML_INVALID_STATE, 0, "ref differs from original expected ID or absence");
+  if (status == DML_OK && target != NULL) status = dml_txn_validate_ref_target(txn, target, error);
+  if (status == DML_OK && target == NULL && present) {
+    int code = mdb_del(txn->native, txn->repo->dbi, &key, NULL);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "deleting guarded ref");
+  } else if (status == DML_OK && target != NULL &&
+      (!present || memcmp(actual.bytes, target->bytes, DML_OBJECT_ID_SIZE) != 0)) {
+    MDB_val value = {DML_OBJECT_ID_SIZE, (void *)target->bytes};
+    int code = mdb_put(txn->native, txn->repo->dbi, &key, &value, present ? 0 : MDB_NOOVERWRITE);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "updating guarded ref");
+  }
+  if (status != DML_OK) txn->poisoned = 1;
+  else dml_error_clear(error);
+  return status;
+}
+
+static dml_status validate_remote_expected(const dml_remote_expected *expected, dml_error *error) {
+  if (expected == NULL) return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "expected definition is null");
+  if (!expected->present) return DML_OK;
+  dml_status status = dml_name_validate(expected->backend, error);
+  return status == DML_OK ? dml_validate_remote_target(expected->target, error) : status;
+}
+
+/* The namespace was already shape-checked. Keep this second pass streaming;
+ * no visitor bytes, LMDB pages or enumeration-sized allocation escapes it. */
+static dml_status require_tracking_coverage(dml_txn *txn, dml_bytes remote,
+    const dml_tracking_update *rows, size_t count, dml_error *error) {
+  char prefix[REF_KEY_MAX];
+  size_t len = sizeof(tracking_prefix) - 1;
+  memcpy(prefix, tracking_prefix, len);
+  memcpy(prefix + len, remote.data, remote.len); len += remote.len;
+  prefix[len++] = '/';
+  MDB_cursor *cursor = NULL;
+  int code = mdb_cursor_open(txn->native, txn->repo->dbi, &cursor);
+  if (code != MDB_SUCCESS) return storage_error(error, code, "opening tracking coverage cursor");
+  MDB_val key = {len, prefix}, value;
+  dml_status status = DML_OK;
+  for (code = mdb_cursor_get(cursor, &key, &value, MDB_SET_RANGE); code == MDB_SUCCESS;
+       code = mdb_cursor_get(cursor, &key, &value, MDB_NEXT)) {
+    if (key.mv_size < len || memcmp(key.mv_data, prefix, len) != 0) break;
+    dml_bytes found_remote, found_name; bool tag;
+    const size_t base = sizeof(tracking_prefix) - 1;
+    if (!parse_tracking_suffix((dml_bytes){(const uint8_t *)key.mv_data + base, key.mv_size - base},
+          &found_remote, &tag, &found_name) || value.mv_size != DML_OBJECT_ID_SIZE) {
+      status = dml_set_error(error, DML_INTEGRITY_ERROR, 0, "invalid tracking coverage row");
+      break;
+    }
+    bool found = false;
+    for (size_t i = 0; i < count; i++)
+      if (rows[i].kind == (tag ? DML_REF_TAG : DML_REF_HEAD) &&
+          rows[i].name.len == found_name.len &&
+          memcmp(rows[i].name.data, found_name.data, found_name.len) == 0) {
+        found = true;
+        break;
+      }
+    if (!found) {
+      status = dml_set_error(error, DML_INVALID_STATE, 0, "unlisted tracking ref blocks definition change");
+      break;
+    }
+  }
+  if (status == DML_OK && code != MDB_SUCCESS && code != MDB_NOTFOUND)
+    status = storage_error(error, code, "checking complete tracking coverage");
+  mdb_cursor_close(cursor);
+  return status;
+}
+
+dml_status dml_txn_remote_apply_expected(dml_txn *txn, dml_bytes name,
+    const dml_remote_expected *expected, dml_remote_action action,
+    const dml_remote_expected *replacement, const dml_tracking_update *rows,
+    size_t count, dml_error *error) {
+  if (txn == NULL || txn->mode != DML_TXN_WRITE || txn->poisoned)
+    return dml_set_error(error, DML_INVALID_STATE, 0, "transaction is not writable");
+  dml_status status = dml_name_validate(name, error);
+  if (status == DML_OK && count > DML_TRACKING_UPDATE_MAX)
+    status = dml_set_error(error, DML_INVALID_BOUNDS, 0, "tracking update count exceeds 256");
+  if (status == DML_OK && count != 0 && rows == NULL)
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "tracking update rows are null");
+  if (status == DML_OK && (action != DML_REMOTE_KEEP && action != DML_REMOTE_REPLACE && action != DML_REMOTE_DELETE))
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid definition action");
+  if (status == DML_OK) status = validate_remote_expected(expected, error);
+  if (status == DML_OK && (action == DML_REMOTE_REPLACE ?
+      replacement == NULL || !replacement->present : replacement != NULL))
+    status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid replacement definition");
+  if (status == DML_OK && action == DML_REMOTE_REPLACE) status = validate_remote_expected(replacement, error);
+  for (size_t i = 0; status == DML_OK && i < count; i++) {
+    const dml_tracking_update *row = &rows[i];
+    if ((row->kind != DML_REF_HEAD && row->kind != DML_REF_TAG) ||
+        (row->action != DML_TRACKING_KEEP && row->action != DML_TRACKING_PUT && row->action != DML_TRACKING_DELETE) ||
+        (action != DML_REMOTE_KEEP && row->action != DML_TRACKING_DELETE)) {
+      status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid typed tracking update");
+      break;
+    }
+    status = dml_name_validate(row->name, error);
+    for (size_t j = 0; status == DML_OK && j < i; j++)
+      if (row->kind == rows[j].kind && row->name.len == rows[j].name.len &&
+          memcmp(row->name.data, rows[j].name.data, row->name.len) == 0)
+        status = dml_set_error(error, DML_INVALID_ARGUMENT, 0, "duplicate typed tracking update");
+  }
+  if (status == DML_OK) status = guarded_database_flags(txn, error);
+  uint8_t definition_key_data[REMOTE_KEY_MAX]; MDB_val definition_key;
+  dml_bytes backend = {0}, target = {0}; bool definition_present = false;
+  if (status == DML_OK) {
+    definition_key = remote_key(name, definition_key_data);
+    status = read_remote(txn, &definition_key, &backend, &target, error);
+    definition_present = status == DML_OK;
+    if (status == DML_NOT_FOUND) status = DML_OK;
+  }
+  if (status == DML_OK) status = validate_tracking_namespace(txn, name, error);
+  bool present[DML_TRACKING_UPDATE_MAX] = {0};
+  dml_object_id actual[DML_TRACKING_UPDATE_MAX] = {{{0}}};
+  for (size_t i = 0; status == DML_OK && i < count; i++) {
+    char key_data[REF_KEY_MAX]; MDB_val key;
+    status = guarded_ref_key(rows[i].kind, &name, rows[i].name, key_data, &key, error);
+    if (status == DML_OK) status = read_optional_ref(txn, &key, &present[i], &actual[i], error);
+  }
+  if (status == DML_OK && (definition_present != expected->present || (definition_present &&
+      (backend.len != expected->backend.len || target.len != expected->target.len ||
+       memcmp(backend.data, expected->backend.data, backend.len) != 0 ||
+       memcmp(target.data, expected->target.data, target.len) != 0))))
+    status = dml_set_error(error, DML_INVALID_STATE, 0, "remote differs from original expected definition");
+  for (size_t i = 0; status == DML_OK && i < count; i++)
+    if (!ref_matches(present[i], &actual[i], &rows[i].expected))
+      status = dml_set_error(error, DML_INVALID_STATE, 0, "tracking ref differs from original expected ID or absence");
+  if (status == DML_OK && action != DML_REMOTE_KEEP)
+    status = require_tracking_coverage(txn, name, rows, count, error);
+  for (size_t i = 0; status == DML_OK && i < count; i++)
+    if (rows[i].action == DML_TRACKING_PUT)
+      status = dml_txn_validate_ref_target(txn, &rows[i].target, error);
+  /* No database write occurs before every original guard and target passes. */
+  for (size_t i = 0; status == DML_OK && i < count; i++) {
+    const dml_tracking_update *row = &rows[i];
+    char key_data[REF_KEY_MAX]; MDB_val key;
+    status = guarded_ref_key(row->kind, &name, row->name, key_data, &key, error);
+    if (status != DML_OK) break;
+    int code = MDB_SUCCESS;
+    if (row->action == DML_TRACKING_DELETE && present[i])
+      code = mdb_del(txn->native, txn->repo->dbi, &key, NULL);
+    else if (row->action == DML_TRACKING_PUT && (!present[i] ||
+        memcmp(actual[i].bytes, row->target.bytes, DML_OBJECT_ID_SIZE) != 0)) {
+      MDB_val value = {DML_OBJECT_ID_SIZE, (void *)row->target.bytes};
+      code = mdb_put(txn->native, txn->repo->dbi, &key, &value, present[i] ? 0 : MDB_NOOVERWRITE);
+    }
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "applying guarded tracking update");
+  }
+  if (status == DML_OK && action == DML_REMOTE_DELETE && definition_present) {
+    int code = mdb_del(txn->native, txn->repo->dbi, &definition_key, NULL);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "deleting guarded definition");
+  } else if (status == DML_OK && action == DML_REMOTE_REPLACE) {
+    uint8_t data[REMOTE_VALUE_MAX];
+    memcpy(data, "DMLR", 4); data[4] = 1; data[5] = (uint8_t)replacement->backend.len;
+    data[6] = (uint8_t)replacement->target.len; data[7] = (uint8_t)(replacement->target.len >> 8);
+    memcpy(data + 8, replacement->backend.data, replacement->backend.len);
+    memcpy(data + 8 + replacement->backend.len, replacement->target.data, replacement->target.len);
+    MDB_val value = {8 + replacement->backend.len + replacement->target.len, data};
+    int code = mdb_put(txn->native, txn->repo->dbi, &definition_key, &value, definition_present ? 0 : MDB_NOOVERWRITE);
+    if (code != MDB_SUCCESS) status = storage_error(error, code, "replacing guarded definition");
+  }
+  if (status != DML_OK) txn->poisoned = 1;
+  else dml_error_clear(error);
+  return status;
+}
+
 static dml_status list_refs(dml_txn *txn, bool tracking, local_ref_kind tag, const dml_bytes *remote_filter,
                               dml_ref_visitor head_visitor, dml_tracking_ref_visitor tracking_visitor,
                               void *context, dml_error *error) {

@@ -163,6 +163,8 @@ def _tracking_pairs(expected_tracking):
     rows = []
     seen = set()
     for row in iterator:
+        if len(rows) >= core.TRACKING_UPDATE_MAX:
+            _reject("tracking prune plan exceeds 256 rows", "invalid_bounds")
         if not isinstance(row, (list, tuple)) or len(row) != 2:
             _reject("expected tracking pair")
         name, tip = row
@@ -182,16 +184,13 @@ def _replace_in_transaction(txn, name, expected_backend, expected_data,
     never opens a nested transaction, refreshes expected bytes, or prunes a row
     not explicitly listed by kind and ID.
     """
-    for tracking_name, tip in heads:
-        core.txn_tracking_ref_delete_expected(txn, name, tracking_name, tip)
-    for tracking_name, tip in tags:
-        core.txn_tracking_tag_delete_expected(txn, name, tracking_name, tip)
-    # Any remaining row, including a malformed/dangling or newly fetched one,
-    # blocks the exact-prefix native guard and rolls back every earlier prune.
-    core.txn_remote_delete_expected(txn, name, expected_backend, expected_data)
-    if replacement is not None:
-        backend, data = replacement
-        core.txn_remote_create(txn, name, backend, data)
+    if len(heads) + len(tags) > core.TRACKING_UPDATE_MAX:
+        _reject("tracking prune plan exceeds 256 rows", "invalid_bounds")
+    rows = [(kind, tracking_name, tip, core.TRACKING_DELETE, None)
+            for kind, pairs in ((core.REF_HEAD, heads), (core.REF_TAG, tags))
+            for tracking_name, tip in pairs]
+    core.txn_remote_apply_expected(txn, name, (expected_backend, expected_data),
+        core.REMOTE_DELETE if replacement is None else core.REMOTE_REPLACE, replacement, rows)
 
 
 def _replace(repo, name, expected_backend, expected_target, replacement,
@@ -200,6 +199,8 @@ def _replace(repo, name, expected_backend, expected_target, replacement,
     previous = canonical_target(expected_backend, expected_target)
     heads = _tracking_pairs(expected_tracking)
     tags = _tracking_pairs(expected_tracking_tags)
+    if len(heads) + len(tags) > core.TRACKING_UPDATE_MAX:
+        _reject("tracking prune plan exceeds 256 rows", "invalid_bounds")
     with _transaction(repo, core.TXN_WRITE) as txn:
         _replace_in_transaction(txn, name, expected_backend, previous,
                                 replacement, heads, tags)

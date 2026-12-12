@@ -483,6 +483,71 @@ A storage transaction can publish an entire snapshot and its ref target atomical
 Moving or deleting a ref does not change historical object bytes or IDs. Update does
 not impose ancestry/fast-forward policy or compare-and-swap semantics.
 
+### Selected raw reads and guarded updates
+
+`dml_txn_ref_read_raw()` selects one `dml_ref_kind` (`DML_REF_HEAD`,
+`DML_REF_TAG` or `DML_REF_INDEX`) and name. A null remote selects a local ref;
+a non-null remote selects typed tracking heads/tags (never index). It validates
+the selected stored row's shape, copies its ID, and reports absence explicitly
+through `present=false` with a zero ID. It does **not** read the target object or
+materialize a ref list. Tracking reads also validate the selected remote's typed
+namespace. Both output slots are cleared before validation and stay empty on
+failure. Read failures do not poison a writer.
+
+`dml_ref_expected` contains an explicit presence flag and a copied ID; the ID is
+ignored for an absent expectation. `dml_txn_ref_check_expected()` compares this
+original expectation against the same raw selection without dereferencing its
+target. It accepts read or write transactions and does not poison a writer.
+Malformed stored bytes return `integrity_error`; a well-formed presence/ID
+mismatch returns `invalid_state`, including a missing expected row.
+
+`dml_txn_ref_update_expected()` creates, replaces or deletes only a local head or
+index ref in the caller's writer. A null target requests deletion, including an
+absent/absent no-op. Its order is: validate arguments and transaction mode;
+validate stored guard shape; compare the original expectation; validate a
+non-null proposed commit and its direct references; then write. An identical
+target is still validated before succeeding without a write. It does not enforce
+ancestry or refresh guards, retry, open another writer or commit. Every native
+mutation failure poisons the writer, so commit rolls back all prior work.
+
+These additive services are guards-first. Existing unguarded create/update and
+[tracking advance](#tracking-refs) retain their target-first contracts. Guards
+compare values, not generations, and do not detect ABA.
+
+### Atomic definition and tracking plans
+
+`dml_txn_remote_apply_expected()` compares a `dml_remote_expected` (presence plus
+exact backend/opaque target bytes) and a bounded array of `dml_tracking_update`
+rows in one caller-owned write transaction. Each row identifies a tracking head
+or tag name, its original `dml_ref_expected`, and one action:
+`DML_TRACKING_KEEP` checks only the guard; `DML_TRACKING_PUT` validates and stores
+the proposed commit; `DML_TRACKING_DELETE` removes a matching present row (or
+leaves matching absence unchanged). Equal head/tag names are distinct; duplicate
+typed destinations are invalid. `DML_TRACKING_UPDATE_MAX` is 256, including
+explicit prune plans. Empty plans are allowed.
+
+The definition action `DML_REMOTE_KEEP` requires no replacement and leaves its
+bytes unchanged; it permits a selected subset of tracking rows. This is the
+native post-ACK publication primitive: the caller establishes remote
+acknowledgment **before** opening this writer. It performs no network operation
+and cannot make remote publication and local tracking one transaction.
+`DML_REMOTE_REPLACE` supplies a present replacement, including absent-only
+creation; `DML_REMOTE_DELETE` supplies none. Replacement/deletion require only
+tracking-delete rows and complete coverage of the existing exact remote
+namespace. An unlisted row rejects the operation, rather than silently pruning
+it. Replacement target bytes remain opaque, following [named remotes](#named-remotes).
+
+All operand shapes and mode are checked first, followed by all stored definition
+and tracking shapes, all original expectations, all proposed tracking targets,
+and finally writes. Malformed stored data is `integrity_error`; a stale or
+missing expected definition/ref or unlisted well-formed row is `invalid_state`.
+No proposed target is dereferenced before every guard matches. Any native
+failure poisons the writer: a stale final row, allocation failure, put/delete
+failure or failed commit publishes **no** tracking row or definition operation,
+including prior writes in that transaction. Inputs are borrowed only for the
+call; the implementation copies guard IDs and streams namespace validation
+without allocating a full enumeration. Callers retain ownership of commit/abort.
+
 ### Local tags
 
 `dml_txn_tag_create/get/list/delete_expected()` address only `refs/tags/<name>`;

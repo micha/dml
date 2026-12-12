@@ -68,7 +68,7 @@ class MergeTests(unittest.TestCase):
         current = self.head.commit
         for target, strict in product((current, self.head, root), (False, True)):
             before = stats(self.repo)
-            with patch.object(core, "txn_ref_update", wraps=core.txn_ref_update) as update:
+            with patch.object(core, "txn_ref_update_expected", wraps=core.txn_ref_update_expected) as update:
                 self.assertIs(self.head.merge(target, strict=strict), current)
                 update.assert_not_called()
             after = stats(self.repo)
@@ -449,13 +449,15 @@ class MergeTests(unittest.TestCase):
             self.assertEqual(stats(self.repo), before)
 
     def test_merge_guard_distinguishes_deleted_or_moved_ref_from_damaged_target(self):
-        # Valid native puts cannot produce damaged refs; simulate just the get
-        # failure and inspect the real raw ref row through the exception path.
+        # Native guard checks do not dereference targets or enumerate Python rows.
+        # Matching raw guards authorize graph validation; stale guards reject first.
         statuses = ("not_found", "invalid_header", "invalid_bounds", "invalid_kind",
                     "invalid_payload", "invalid_utf8", "unsupported_schema", "integrity_error")
         for status in statuses:
             error = core.Error(status, 31, "test-only malformed commit")
-            with self.subTest(unchanged=status), patch.object(core, "txn_ref_get", side_effect=error):
+            with self.subTest(unchanged=status), patch.object(core, "txn_get_object", side_effect=error), \
+                 patch.object(core, "txn_ref_get", side_effect=AssertionError("dereferencing guard")), \
+                 patch.object(core, "txn_ref_list", side_effect=AssertionError("full-list guard")):
                 with self.assertRaises(dml.IntegrityError) as raised:
                     self.head.merge(self.head)
                 self.assertEqual((raised.exception.status, raised.exception.native_code, raised.exception.detail),
@@ -463,24 +465,22 @@ class MergeTests(unittest.TestCase):
         stale = self.repo.refs.heads["main"]
         put(self.head, "winner", 1)
         for status in statuses:
-            with self.subTest(moved=status), patch.object(core, "txn_ref_get",
-                    side_effect=core.Error(status, 31, "test-only malformed commit")):
+            with self.subTest(moved=status), patch.object(core, "txn_get_object",
+                    side_effect=core.Error(status, 31, "test-only malformed commit")) as read:
                 with self.assertRaises(dml.ConflictError):
                     stale.merge(stale)
+                read.assert_not_called()
         del self.repo.refs.heads["main"]
-        for status in statuses:
-            with self.subTest(deleted=status), patch.object(core, "txn_ref_get",
-                    side_effect=core.Error(status, 31, "test-only malformed commit")):
-                with self.assertRaises(dml.ConflictError):
-                    self.head.merge(self.head)
-        # If raw enumeration itself is unreadable, no safe comparison can be
-        # inferred; propagate its integrity diagnostics rather than guessing.
-        with patch.object(core, "txn_ref_get", side_effect=core.Error("not_found", 31, "missing")), \
-             patch.object(core, "txn_ref_list", side_effect=core.Error("invalid_header", 32, "bad namespace")):
+        with patch.object(core, "txn_get_object", side_effect=AssertionError("target before guard")):
+            with self.assertRaises(dml.ConflictError):
+                self.head.merge(self.head)
+        # Stored shape damage is a native guard failure, never a stale guess.
+        with patch.object(core, "txn_ref_check_expected",
+                side_effect=core.Error("integrity_error", 32, "bad stored guard")):
             with self.assertRaises(dml.IntegrityError) as raised:
                 self.head.merge(self.head)
         self.assertEqual((raised.exception.status, raised.exception.native_code, raised.exception.detail),
-                         ("invalid_header", 32, "bad namespace"))
+                         ("integrity_error", 32, "bad stored guard"))
 
     def test_transaction_commit_failure_never_advances_python_head(self):
         other = self.fork()
@@ -501,11 +501,11 @@ class MergeTests(unittest.TestCase):
         tip = put(other, "theirs", 2)
         ours = self.head.commit
         before = stats(self.repo)
-        update = core.txn_ref_update
-        def fail_after_update(tx, name, target):
-            update(tx, name, target)
+        update = core.txn_ref_update_expected
+        def fail_after_update(tx, kind, name, target, expected):
+            update(tx, kind, name, target, expected)
             raise core.Error("storage_error", 43, "FF post-update fault")
-        for operation, failure in (("txn_ref_update", fail_after_update),
+        for operation, failure in (("txn_ref_update_expected", fail_after_update),
                                    ("txn_commit", core.Error("storage_error", 44, "FF commit fault"))):
             kwargs = {"side_effect": failure} if isinstance(failure, Exception) else {"new": failure}
             with self.subTest(operation=operation), patch.object(core, operation, **kwargs):
@@ -521,11 +521,11 @@ class MergeTests(unittest.TestCase):
         ours = put(self.head, "ours", 1)
         put(other, "theirs", 2)
         before = stats(self.repo)
-        update = core.txn_ref_update
-        def fail_after_real_update(tx, name, target):
-            update(tx, name, target)
+        update = core.txn_ref_update_expected
+        def fail_after_real_update(tx, kind, name, target, expected):
+            update(tx, kind, name, target, expected)
             raise core.Error("storage_error", 73, "test-only post-update fault")
-        with patch.object(core, "txn_ref_update", fail_after_real_update):
+        with patch.object(core, "txn_ref_update_expected", fail_after_real_update):
             with self.assertRaises(dml.StorageError) as raised:
                 self.head.merge(other)
         self.assertEqual((raised.exception.native_code, raised.exception.detail),
@@ -542,9 +542,9 @@ class MergeTests(unittest.TestCase):
         root = self.head.commit
         base_a = native_commit(self.repo, {"x": a}, (root,))
         base_b = native_commit(self.repo, {"x": b}, (root,))
-        update = core.txn_ref_update
-        def fail_after_update(tx, name, target):
-            update(tx, name, target)
+        update = core.txn_ref_update_expected
+        def fail_after_update(tx, kind, name, target, expected):
+            update(tx, kind, name, target, expected)
             raise core.Error("storage_error", 74, "default merge post-update fault")
         for label, left_parents, right_parents in (
                 ("conflict", (root,), (root,)), ("unrelated", (), ()),
@@ -554,7 +554,7 @@ class MergeTests(unittest.TestCase):
                 theirs = native_commit(self.repo, {"x": b}, right_parents)
                 head = self.repo.refs.heads["main"]
                 before = stats(self.repo)
-                with patch.object(core, "txn_ref_update", fail_after_update), \
+                with patch.object(core, "txn_ref_update_expected", fail_after_update), \
                      self.assertRaises(dml.StorageError):
                     head.merge(theirs)
                 self.assertEqual(head.commit, ours)

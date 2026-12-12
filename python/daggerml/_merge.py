@@ -30,17 +30,11 @@ def _merge_integrity(error):
 
 def _guard(tx, name, expected):
     try:
-        actual = core.txn_ref_get(tx, name)
+        core.txn_ref_check_expected(tx, core.REF_HEAD, None, name, expected)
     except core.Error as error:
-        if error.args[0] in _MERGE_GRAPH_ERRORS:
-            # Get dereferences the tip. Raw rows distinguish stale/deleted refs
-            # even after a rival moves to damage; unreadable namespaces fail closed.
-            if dict(core.txn_ref_list(tx)).get(name) != expected:
-                raise ConflictError("branch was deleted or moved") from error
-            raise _merge_integrity(error) from error
+        if error.args[0] == "invalid_state":
+            raise ConflictError("branch was deleted or moved", native_code=error.args[1]) from error
         raise
-    if actual != expected:
-        raise ConflictError("branch moved since it was observed")
 
 
 def _commit_graph(tx, roots):
@@ -144,7 +138,7 @@ def merge(tx, name, ours, theirs, *, ff_only=False, strict=False):
         if theirs in _ancestor_ids(graph, ours):
             return MergeResult("noop", ours, ours, graph[ours])
         if ours in _ancestor_ids(graph, theirs):
-            core.txn_ref_update(tx, name, theirs)
+            core.txn_ref_update_expected(tx, core.REF_HEAD, name, theirs, ours)
             return MergeResult("fast_forward", ours, theirs, graph[theirs])
         if ff_only:
             raise MergeConflictError("diverged history cannot fast-forward")
@@ -157,7 +151,7 @@ def merge(tx, name, ours, theirs, *, ff_only=False, strict=False):
             *(field for entry, dag in entries.items() for field in (entry.encode("ascii"), dag))))
         new = core.txn_put_object(tx, core.REC_COMMIT,
                                  core.object_encode(core.REC_COMMIT, tree, ours, theirs))
-        core.txn_ref_update(tx, name, new)
+        core.txn_ref_update_expected(tx, core.REF_HEAD, name, new, ours)
         return MergeResult("merged", ours, new, (ours, theirs))
     except core.Error as error:
         if error.args[0] in _MERGE_GRAPH_ERRORS:

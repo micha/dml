@@ -154,13 +154,13 @@ class BatchSyncOperation(SyncOperation):
                     # One definition/ALL-tracking-CAS writer, only after clean ACK.
                     try:
                         with repo._transaction(write=True) as tx:
-                            remote._check_current(tx)
-                            for row, guard in zip(intent["updates"], self._envelope["tracking_expected"]):
-                                if row["op"] == "delete":
-                                    continue
-                                advance = core.txn_tracking_tag_advance_expected if row["kind"] == "tag" else core.txn_tracking_ref_advance_expected
-                                advance(tx, _name(remote.name), _name(row["name"]), checked_id(row["target"]),
-                                        checked_id(guard["expected"], absent=True))
+                            rows = [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
+                                     _name(row["name"]), checked_id(guard["expected"], absent=True),
+                                     core.TRACKING_PUT, checked_id(row["target"]))
+                                    for row, guard in zip(intent["updates"], self._envelope["tracking_expected"])
+                                    if row["op"] != "delete"]
+                            core.txn_remote_apply_expected(tx, _name(remote.name), _definition(intent),
+                                                           core.REMOTE_KEEP, None, rows)
                     except InvalidStateError as error:
                         raise ConflictError(error.detail, status=error.status, native_code=error.native_code) from error
                 commits = {kind: {name: Commit(repo, bytes.fromhex(identifier)) for name, identifier in values.items()}
