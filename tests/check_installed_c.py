@@ -15,10 +15,10 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADERS = ("author.h", "builtin.h", "calls.h", "dml.h", "error.h", "history.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "transfer.h")
+HEADERS = ("author.h", "builtin.h", "calls.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "transfer.h")
 SOURCES = ("tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
-           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_calls.c",
+           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_calls.c", "tests/installed_manifest.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
            "examples/handoff_request.h", "examples/transfer_stream.h",
            "examples/transfer_example.h", "examples/lineage.h")
@@ -45,6 +45,7 @@ executable('installed_author', 'tests/installed_author.c', dependencies: dml)
 executable('installed_builtin', 'tests/installed_builtin.c', dependencies: dml)
 executable('installed_structured', 'tests/installed_structured.c', dependencies: dml)
 executable('installed_calls', 'tests/installed_calls.c', dependencies: dml)
+executable('installed_manifest', 'tests/installed_manifest.c', dependencies: dml)
 executable('provenance_handoff', 'examples/provenance_handoff.c', dependencies: dml)
 executable('handoff_fixture', 'tests/handoff_fixture.c', dependencies: dml)
 """
@@ -193,6 +194,7 @@ def run(args, work):
     commands.run("installed-builtin", [executable("installed_builtin"), work / "builtin"], env=env)
     commands.run("installed-structured", [executable("installed_structured")], env=env)
     commands.run("installed-calls", [executable("installed_calls"), work / "calls"], env=env)
+    commands.run("installed-manifest", [executable("installed_manifest"), work / "manifest"], env=env)
     maintenance = work / "maintenance"
     maintenance.mkdir()
     commands.run("installed-maintenance", [executable("installed_maintenance"), maintenance], env=env)
@@ -204,7 +206,7 @@ def run(args, work):
     report = {"ok": True, "platform": sys.platform, "version": os.fsdecode(version),
               "installed": sorted(installed), "checks": commands.rows}
     (args.log_dir / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, calls, maintenance and Quint process handoff passed.", flush=True)
+    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, calls, manifest, maintenance and Quint process handoff passed.", flush=True)
 
 
 def main():

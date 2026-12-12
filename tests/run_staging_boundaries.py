@@ -18,10 +18,13 @@ from daggerml._sync_files import FRAME, HEADER
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 SIDECAR = ".dml-incremental-sync-v1"
-PIECE = FRAME.pack(2, 0, 1, bytes(16)) + b"\0"
+# Independent valid empty-Tree record and frozen native ID, not a production codec.
+TREE_ID = bytes.fromhex("3d59a6a9e972e506439764c073478164")
+PACKED_TREE = bytes.fromhex("444d4c310100050018000000000000000000000000000000")
+PIECE = FRAME.pack(5, 0, len(PACKED_TREE), TREE_ID) + PACKED_TREE
 PIECE_HASH = hashlib.sha256(PIECE).hexdigest()
 MANIFEST = (f"DMLM 1 1 1 {HEADER.size + 16 + len(PIECE)} {'0' * 64}\nroot {'0' * 32}\n"
-            f"2 {'0' * 32} {PIECE_HASH} {len(PIECE)}\n").encode()
+            f"5 {TREE_ID.hex()} {PIECE_HASH} {len(PIECE)}\n").encode()
 MANIFEST_HASH = hashlib.sha256(MANIFEST).hexdigest()
 
 
@@ -137,7 +140,7 @@ def workflow(o):
     (empty / SIDECAR).mkdir()
     report = o.observe("empty", empty, ["inspect"])
     o.observe("empty-cleanup", empty, ["cleanup", "--expected", report["token"], "--quiescent"])
-    cases = ("bad-frame-tag", "bad-frame-reserved", "bad-frame-length", "bad-manifest-header",
+    cases = ("bad-frame-tag", "bad-frame-reserved", "bad-frame-length", "bad-frame-id", "bad-manifest-header",
              "bad-manifest-row", "bad-manifest-total", "uppercase", "short-name", "digest-directory",
              "pieces-file", "bad-temp-suffix", "opaque-foreign", "pieces-link", "manifests-link",
              "entry-link", "nested-link", "temporary-file-link")
@@ -147,9 +150,12 @@ def workflow(o):
         if label.startswith("bad-frame"):
             original = sidecar / "pieces" / PIECE_HASH
             original.unlink()
-            tag, reserved, length = {"bad-frame-tag": (1, 0, 1), "bad-frame-reserved": (2, 1, 1),
-                                     "bad-frame-length": (2, 0, 2)}[label]
-            data = FRAME.pack(tag, reserved, length, bytes(16)) + b"\0"
+            if label == "bad-frame-id":
+                data = FRAME.pack(5, 0, len(PACKED_TREE), bytes(16)) + PACKED_TREE
+            else:
+                tag, reserved, length = {"bad-frame-tag": (1, 0, 1), "bad-frame-reserved": (2, 1, 1),
+                                         "bad-frame-length": (2, 0, 2)}[label]
+                data = FRAME.pack(tag, reserved, length, bytes(16)) + b"\0"
             digest = hashlib.sha256(data).hexdigest()
             o.aliases[digest] = "BAD"
             (original.parent / digest).write_bytes(data)
@@ -157,8 +163,8 @@ def workflow(o):
             original = sidecar / "manifests" / MANIFEST_HASH
             original.unlink()
             data = {"bad-manifest-header": MANIFEST.replace(b"DMLM 1", b"DMLM 2"),
-                    "bad-manifest-row": MANIFEST.replace(b"\n2 ", b"\n1 "),
-                    "bad-manifest-total": MANIFEST.replace(b" 65 ", b" 66 ")}[label]
+                    "bad-manifest-row": MANIFEST.replace(b"\n5 ", b"\n1 "),
+                    "bad-manifest-total": MANIFEST.replace(b" 88 ", b" 89 ")}[label]
             digest = hashlib.sha256(data).hexdigest()
             o.aliases[digest] = "BAD"
             (original.parent / digest).write_bytes(data)

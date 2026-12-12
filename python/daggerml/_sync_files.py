@@ -254,20 +254,3 @@ class StreamManifest:
                     and all(row.get("op") == "delete" for row in updates), "empty delete-only manifest")
         require(self.roots == roots and self.stream_hash == intent.get("stream_sha256")
                 and self.digest == intent.get("manifest_sha256"), "manifest intent")
-
-    def assemble(self, files, path):
-        digest = hashlib.sha256()
-        with open(path, "xb") as out:
-            header = (HEADER.pack(b"DMLL", 1, len(self.roots), 0, self.count)
-                      + b"".join(bytes.fromhex(root) for root in self.roots))
-            out.write(header)
-            digest.update(header)
-            for piece, size in self.rows():
-                require(files.has("pieces", piece, size), "missing piece")
-                with files.path("pieces", piece).open("rb") as source:
-                    piece_hash = hashlib.sha256()
-                    copy_bytes(source, out, size, digest, piece_hash)
-                    require(not source.read(1) and piece_hash.hexdigest() == piece, "piece changed")
-            require(digest.hexdigest() == self.stream_hash, "stream digest")
-            out.flush()
-            os.fsync(out.fileno())

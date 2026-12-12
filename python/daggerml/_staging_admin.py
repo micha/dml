@@ -12,16 +12,17 @@ from pathlib import Path
 import re
 import stat
 
-from ._sync_files import (BLOCK, COUNT_MAX, DECIMAL, FRAME, HEADER, HEX, ID,
-                         MANIFEST_MAX, PIECE_MAX, TOTAL_MAX, SyncError, encoded,
-                         require)
+from . import core
+from ._sync_files import (BLOCK, HEX, MANIFEST_MAX, PIECE_MAX, TOTAL_MAX,
+                         SyncError, encoded, require)
+from ._incremental_files import native_manifest
 
 PROFILE = "dml-external-staging-admin-v1"
 SIDECAR = ".dml-incremental-sync-v1"
 _SUFFIX = r"[a-z0-9_]{8}"
 _ROOT_TEMP = re.compile(r"\.(capture|inventory|publish|receive|manifest)-" + _SUFFIX)
-_INCOMING = re.compile(r"\.incoming-" + _SUFFIX)
 _EXPORT_SUFFIX = r"(?:[A-Za-z0-9]{6}|[0-9]{1,10}-[0-9]{1,10}-[0-9]{1,10})"
+_INCOMING = re.compile(r"\.incoming-(?:" + _SUFFIX + "|" + _EXPORT_SUFFIX + ")")
 _NESTED = ((re.compile(r"dml-inventory-" + _SUFFIX), "split"),
            (re.compile(r"\.dml-export-" + _EXPORT_SUFFIX), "export"))
 _CHILDREN = {"capture": {"capture.dmll", "manifest"}, "inventory": {"frame"},
@@ -260,39 +261,13 @@ class _Scan:
     @staticmethod
     def validate(stream, kind, size):
         if kind == "pieces":
-            require(FRAME.size < size <= PIECE_MAX, "staged frame")
-            tag, reserved, length, _ = FRAME.unpack(stream.read(FRAME.size))
-            require(2 <= tag <= 6 and reserved == 0 and length == size - FRAME.size, "staged frame")
+            require(24 < size <= PIECE_MAX, "staged frame")
+            row = native_manifest(core.manifest_validate_piece_reader, stream)
+            require(row[3] == size, "staged frame size")
         else:
             require(0 < size <= MANIFEST_MAX, "staged manifest")
-            line = stream.readline(257)
-            fields = line.removesuffix(b"\n").split(b" ")
-            require(line.endswith(b"\n") and len(line) <= 256 and len(fields) == 6
-                    and fields[:2] == [b"DMLM", b"1"]
-                    and HEX.fullmatch(fields[5].decode("ascii"))
-                    and all(DECIMAL.fullmatch(part) for part in fields[2:5]), "staged manifest")
-            roots, count, total = map(int, fields[2:5])
-            actual = HEADER.size + 16 * roots
-            require(roots <= 256 and count <= COUNT_MAX and actual <= total <= TOTAL_MAX
-                    and ((roots == 0) == (count == 0)), "staged manifest")
-            previous = b""
-            for _ in range(roots):
-                root = stream.readline(257)
-                require(len(root) == 38 and root.startswith(b"root ") and root.endswith(b"\n")
-                        and ID.fullmatch(root[5:-1].decode("ascii")) and root > previous,
-                        "staged manifest root")
-                previous = root
-            for _ in range(count):
-                line = stream.readline(257)
-                row = line.removesuffix(b"\n").split(b" ")
-                require(line.endswith(b"\n") and len(line) <= 256 and len(row) == 4
-                        and row[0] in (b"2", b"3", b"4", b"5", b"6")
-                        and ID.fullmatch(row[1].decode("ascii")) and HEX.fullmatch(row[2].decode("ascii"))
-                        and DECIMAL.fullmatch(row[3]), "staged manifest row")
-                length = int(row[3])
-                require(FRAME.size < length <= PIECE_MAX, "staged manifest row")
-                actual += length
-            require(not stream.read(1) and actual == total, "staged manifest total")
+            info = native_manifest(core.manifest_validate_reader, stream)
+            require(info["manifest_bytes"] == size, "staged manifest size")
 
     def scan_file(self, directory, name, relative, info, kind):
         if info.st_nlink != 1:

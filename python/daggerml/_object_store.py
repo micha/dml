@@ -9,9 +9,9 @@ import time
 from tempfile import TemporaryDirectory
 
 from daggerml import core
-from ._sync_files import (FRAME, Files, SyncError, checked_digest, checked_id,
+from ._sync_files import (Files, SyncError, checked_digest, checked_id,
                          decoded, encoded, repository, require)
-from ._incremental_files import Manifest
+from ._incremental_files import Manifest, native_manifest
 from ._incremental_sync import capabilities, native_capability, validate_intent, validate_target
 
 METADATA_MAX = 1 << 20
@@ -20,6 +20,16 @@ GC_PROFILE = "dml-cas-gc-v1"
 GC_LIST_MAX = 128
 GC_FOREIGN_MAX = 128
 GC_KEY = re.compile(r"(pieces|manifests)/([0-9a-f]{64})")
+
+
+def _assemble_published(manifest, files, path):
+    """Published closure damage stays integrity failure at the earlier C boundary."""
+    try:
+        manifest.assemble(files, path)
+    except SyncError as error:
+        if error.status == "invalid_payload":
+            raise SyncError("integrity_error", "published native closure") from error
+        raise
 
 
 class ObjectStoreEndpoint:
@@ -266,10 +276,8 @@ class ObjectStoreEndpoint:
                             path.parent.mkdir(parents=True, exist_ok=True)
                             with path.open("xb") as out:
                                 self.get("pieces", digest, out, size)
-                            with path.open("rb") as source:
-                                header = source.read(FRAME.size)
-                            require(len(header) == FRAME.size and FRAME.unpack(header)
-                                    == (kind, 0, size - FRAME.size, identifier), "GC typed piece header")
+                            native_manifest(core.manifest_check_piece, path, kind, identifier,
+                                            bytes.fromhex(digest), size)
                             index.execute("UPDATE objects SET live=1 WHERE key=?", (key,))
                     # Hashing individual objects is not a closure verdict: also
                     # reconstruct the declared ordered stream and independently
@@ -279,7 +287,7 @@ class ObjectStoreEndpoint:
                             manifest = Manifest(files.path("manifests", digest), digest)
                             with TemporaryDirectory(prefix="closure-", dir=tmp) as closure:
                                 stream = Path(closure) / "live.dmll"
-                                manifest.assemble(files, stream)
+                                _assemble_published(manifest, files, stream)
                                 with repository(Path(closure) / "repo", self.map_size, create=True) as repo:
                                     try:
                                         actual = core.repo_import_file_expected(repo, stream, Path(closure) / "index", b"gc", None)
@@ -574,12 +582,15 @@ class ObjectStoreEndpoint:
         require((old["root"] if old else None) == intent["expected"], "S3 typed ref guard", "invalid_state")
         return old
 
-    def _load(self, pointer, files, work, label):
+    def _load(self, pointer, files, work, label, *, published=False):
         from ._incremental_sync import _copy_fetch
         manifest = self._manifest(pointer, files)
         _copy_fetch(self, files, manifest)
         path = Path(work) / f"{label}.dmll"
-        manifest.assemble(files, path)
+        if published:
+            _assemble_published(manifest, files, path)
+        else:
+            manifest.assemble(files, path)
         return path
 
     def publish(self, intent):
@@ -609,7 +620,7 @@ class ObjectStoreEndpoint:
         with TemporaryDirectory(prefix="dml-full-s3-") as tmp:
             files = self.cache if self.cache is not None else Files(Path(tmp) / "data")
             files.directory.mkdir(parents=True, exist_ok=True)
-            old_path = self._load(old, files, tmp, "old") if old is not None else None
+            old_path = self._load(old, files, tmp, "old", published=True) if old is not None else None
             path = self._load(intent, files, tmp, "new")
             # Ensure that every referenced REMOTE immutable file still exists
             # with its full-object checksum, even if its payload was cached.

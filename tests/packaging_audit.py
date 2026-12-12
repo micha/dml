@@ -14,6 +14,10 @@ CORE_RECORD_CONSTANTS = {"REC_DATUM": 2, "REC_NODE": 3, "REC_DAG": 4,
                          "REC_TREE": 5, "REC_COMMIT": 6}
 # The history boundary is shared by installed Python and CLI consumers.
 CORE_HISTORY_METHODS = ("history_open", "history_next", "history_close")
+CORE_MANIFEST_METHODS = ("manifest_open", "manifest_info", "manifest_next", "manifest_close",
+                         "manifest_split", "manifest_assemble", "manifest_inventory",
+                         "manifest_capture", "manifest_union", "manifest_validate_reader", "manifest_check_piece",
+                         "manifest_validate_piece_reader")
 CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_plan_close")
 CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "profile_operation",
                         "profile_select", "profile_provenance", "profile_datums")
@@ -35,6 +39,7 @@ CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/calls.py", "daggerml/_merge.py",
                  "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py",
                  "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py",
+                 "daggerml/_incremental_files.py", "daggerml/_atomic_sync.py",
                  "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",
                  "daggerml/_porcelain_batch.py", "daggerml/_porcelain_tracking.py",
                  "daggerml/_push_receipts.py", "daggerml/_porcelain_profiles.py",
