@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 from . import core
 from ._porcelain import Commit, _name, _same_commit
+from ._porcelain_errors import NotFoundError
 
 
 class TrackingRemotes:
@@ -42,6 +43,7 @@ class TrackingRefs(Mapping):
 
     def __init__(self, repo, remote, *, tag):
         self._repo, self._remote = repo, _name(remote)
+        self._kind = core.REF_TAG if tag else core.REF_HEAD
         self._get = core.txn_tracking_tag_get if tag else core.txn_tracking_ref_get
         self._list = core.txn_tracking_tag_list if tag else core.txn_tracking_ref_list
         self._delete = (core.txn_tracking_tag_delete_expected if tag else
@@ -71,12 +73,11 @@ class TrackingRefs(Mapping):
             raise TypeError(f"pop expected at most 2 arguments, got {len(default) + 1}")
         encoded = _name(name)
         with self._repo._transaction(write=True) as tx:
-            try:
-                tip = self._get(tx, self._remote, encoded)
-            except core.Error as error:
-                if error.args[0] == "not_found" and default:
+            tip = core.txn_ref_read_raw(tx, self._kind, self._remote, encoded)
+            if tip is None:
+                if default:
                     return default[0]
-                raise
+                raise NotFoundError(f"tracking ref {name!r} was not found")
             self._delete(tx, self._remote, encoded, tip)
         return Commit(self._repo, tip)
 

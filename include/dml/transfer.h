@@ -4,7 +4,6 @@
 #include "dml/repo.h"
 
 #define DML_REF_BATCH_MAX 256u
-typedef enum { DML_REF_HEAD = 0, DML_REF_TAG = 1 } dml_ref_kind;
 typedef enum { DML_REF_PUT = 0, DML_REF_FORCE_PUT = 1, DML_REF_DELETE = 2 } dml_ref_update_op;
 typedef struct {
   dml_ref_kind kind;

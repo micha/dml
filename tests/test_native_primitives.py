@@ -218,6 +218,69 @@ class NativePrimitivesTest(unittest.TestCase):
                         builtin.inspect_binding(tx, malformed)
 
 
+class GuardedBindingConversionTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.repo = core.repo_open(str(Path(self.directory.name) / "repo"), True)
+        self.addCleanup(core.repo_close, self.repo)
+        tx = core.txn_begin(self.repo, core.TXN_WRITE)
+        tree = core.txn_put_object(tx, core.REC_TREE, record(5, struct.pack("<I", 0)))
+        self.root = core.txn_put_object(tx, core.REC_COMMIT, record(6, tree + struct.pack("<I", 0)))
+        core.txn_remote_create(tx, b"origin", b"filesystem", b"A")
+        core.txn_commit(tx)
+        self.tx = core.txn_begin(self.repo, core.TXN_WRITE)
+        self.addCleanup(core.txn_abort, self.tx)
+
+    def apply(self, rows):
+        core.txn_remote_apply_expected(self.tx, b"origin", (b"filesystem", b"A"),
+                                       core.REMOTE_KEEP, None, rows)
+
+    def test_integer_conversion_cannot_invalidate_owned_rows(self):
+        rows = []
+        class Shrink:
+            def __index__(inner):
+                rows.clear()
+                return core.REF_HEAD
+        rows.extend([(Shrink(), b"first", None, core.TRACKING_PUT, self.root),
+                     (core.REF_TAG, b"second", None, core.TRACKING_PUT, self.root)])
+        self.apply(rows)
+        self.assertEqual(rows, [])
+        self.assertEqual(core.txn_ref_read_raw(self.tx, core.REF_HEAD, b"origin", b"first"), self.root)
+        self.assertEqual(core.txn_ref_read_raw(self.tx, core.REF_TAG, b"origin", b"second"), self.root)
+
+    def test_integer_conversion_can_end_transaction_without_dangling_access(self):
+        class Abort:
+            def __index__(inner):
+                core.txn_abort(self.tx)
+                return core.REF_HEAD
+        with self.assertRaises(core.Error) as caught:
+            self.apply([(Abort(), b"first", None, core.TRACKING_PUT, self.root)])
+        self.assertEqual(caught.exception.args[0], "invalid_state")
+        tx = core.txn_begin(self.repo, core.TXN_READ)
+        try:
+            self.assertIsNone(core.txn_ref_read_raw(tx, core.REF_HEAD, b"origin", b"first"))
+        finally:
+            core.txn_abort(tx)
+
+    def test_prune_conversion_is_bounded_before_opening_writer(self):
+        consumed = []
+        def pairs():
+            for number in range(258):
+                consumed.append(number)
+                yield ("n%03d" % number).encode(), self.root
+        with self.assertRaises(_sync_files.SyncError) as caught:
+            remotes._tracking_pairs(pairs())
+        self.assertEqual(caught.exception.status, "invalid_bounds")
+        self.assertEqual(len(consumed), 257)
+        heads = [(('n%03d' % number).encode(), self.root) for number in range(256)]
+        with patch.object(remotes, "canonical_target", return_value=b"A"), \
+             patch.object(remotes, "_transaction", side_effect=AssertionError("opened writer")):
+            with self.assertRaises(_sync_files.SyncError) as caught:
+                remotes._replace(None, b"origin", b"filesystem", {}, None, heads, [(b"tag", self.root)])
+        self.assertEqual(caught.exception.status, "invalid_bounds")
+
+
 def allocation_faults():
     """Opt-in CPython test-allocator sweep; no test-only hooks enter the binding."""
     import _testcapi
@@ -240,6 +303,38 @@ def allocation_faults():
         assert core.record_dependencies(packed) == expected
     assert failures > 0
     print(f"Binding allocation cleanup: {failures} injected failures, recovery passed")
+    with tempfile.TemporaryDirectory() as directory:
+        repo = core.repo_open(str(Path(directory) / "repo"), True)
+        tx = core.txn_begin(repo, core.TXN_WRITE)
+        try:
+            rows = [(core.REF_HEAD, ("n%03d" % number).encode(), None, core.TRACKING_KEEP, None)
+                    for number in range(64)]
+            operands = (tx, b"origin", None, core.REMOTE_KEEP, None, rows)
+            baseline = core.txn_stats(tx)
+            failures = 0
+            for position in range(64):
+                failed = False
+                _testcapi.set_nomemory(position, position + 1)
+                try:
+                    result = core.txn_remote_apply_expected(*operands)
+                except MemoryError:
+                    failed = True
+                finally:
+                    _testcapi.remove_mem_hooks()
+                if failed:
+                    failures += 1
+                else:
+                    assert result is None
+                assert core.txn_stats(tx) == baseline
+                # Conversion failure must leave all borrowed owners usable and
+                # the untouched caller writer available for a clean retry.
+                assert core.txn_remote_apply_expected(*operands) is None
+                assert core.txn_ref_read_raw(tx, core.REF_HEAD, b"origin", b"n063") is None
+            assert failures > 0
+            print(f"Guarded batch allocation cleanup: {failures} injected failures, unchanged writer/recovery passed")
+        finally:
+            core.txn_abort(tx)
+            core.repo_close(repo)
 
 
 if __name__ == "__main__":

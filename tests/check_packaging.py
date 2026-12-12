@@ -121,6 +121,8 @@ if sys.argv[3] == 'core':
         if hasattr(core, name):
             raise RuntimeError(f'removed native API unexpectedly installed: {name}')
     for name in ('name_validate', 'record_dependencies', 'txn_lookup_node',
+                 'txn_ref_read_raw', 'txn_ref_check_expected', 'txn_ref_update_expected',
+                 'txn_remote_apply_expected',
                  'repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
                  'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt',
                  'repo_import_file_tracking_tag', 'repo_import_incremental_file_tag_receipt',
@@ -137,6 +139,27 @@ if sys.argv[3] == 'core':
     core.name_validate(b'packaging.valid-name_1')
     if core.record_dependencies(core.datum_encode(core.DATUM_NULL, None)) != ():
         raise RuntimeError('scalar record has unexpected dependencies')
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(prefix='dml-installed-refs-') as directory:
+        repo = core.repo_open(str(Path(directory) / 'repo'), True)
+        tx = core.txn_begin(repo, core.TXN_WRITE)
+        tree = core.txn_put_object(tx, core.REC_TREE, core.object_encode(core.REC_TREE))
+        root = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree))
+        core.txn_ref_update_expected(tx, core.REF_HEAD, b'main', root, None)
+        core.txn_ref_check_expected(tx, core.REF_HEAD, None, b'main', root)
+        core.txn_remote_create(tx, b'origin', b'filesystem', b'A')
+        core.txn_remote_apply_expected(tx, b'origin', (b'filesystem', b'A'), core.REMOTE_KEEP, None,
+            [(core.REF_HEAD, b'main', None, core.TRACKING_PUT, root),
+             (core.REF_TAG, b'main', None, core.TRACKING_PUT, root)])
+        core.txn_commit(tx)
+        tx = core.txn_begin(repo, core.TXN_READ)
+        if core.txn_ref_read_raw(tx, core.REF_HEAD, None, b'absent') is not None:
+            raise RuntimeError('raw absent ref returned an ID')
+        if core.txn_ref_read_raw(tx, core.REF_TAG, b'origin', b'main') != root:
+            raise RuntimeError('installed atomic typed tracking update missing')
+        core.txn_abort(tx)
+        core.repo_close(repo)
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
 '''
@@ -255,6 +278,8 @@ def installed_checks(checks, args, wheels):
                ROOT / "spec/python_binding_histories.qnt", ROOT / "spec/python_binding_rules.qnt",
                "--python-boundary", "--quint-module", ROOT / "spec/python_binding_fixture.qnt",
                "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
+    checks.run("installed-guarded-refs", [core_python, "-EB", ROOT / "tests/run_guarded_refs.py",
+               *quint, ROOT / "spec/guarded_refs_rules.qnt", *extra])
     checks.run("installed-native-index-error", [core_python, "-EB", ROOT / "tests/run_histories.py",
                *quint, "daggerml.core", helper["lmdb_inventory"],
                ROOT / "spec/native_index_error_histories.qnt", ROOT / "spec/native_index_error_rules.qnt", "--index-error-fixture",

@@ -916,6 +916,24 @@ records. `native-dependencies` additionally injects allocation failures into a
 test-only copy of `object.c` and checks constant cursor state/allocation-free
 iteration. Python binding/consumer checks run in `test_native_primitives`.
 
+[`installed_guarded_refs.c`](installed_guarded_refs.c) verifies the additive
+[guarded-ref services](../docs/spec/repository.md#selected-raw-reads-and-guarded-updates)
+through public-only installed headers and pkg-config: explicit raw absence,
+head/index guards, same-name typed isolation, atomic definition/tracking plans,
+poisoned-writer rollback and cleared error outputs. `native-guarded-refs` adds
+stored-row/proposed-target damage, original-guard precedence, allocation and
+storage/cursor/commit faults, complete rollback and allocation-free 256-row
+namespace inspection. `quint-guarded-refs` uses
+[`run_guarded_refs.py`](run_guarded_refs.py) for one-native-call-per-step live
+observations and [independent Quint verdicts](../spec/guarded_refs_rules.qnt);
+packaging repeats it against the installed wheel. The bounded
+[TLC model](../spec/guarded_refs_design.qnt) abstracts two typed rows, one
+serialized caller writer and definition, with each write/commit fault; it is a
+design check, not an implementation or transport proof. Binding tests additionally
+exercise reentrant integer conversion and bounded host iterable conversion;
+`test_native_primitives.py --allocation-faults` sweeps test-only CPython allocator
+failures through dependency results and the new batch operand conversion.
+
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit
 include both automatically. Packaging repeats the installed-C runner and requires

@@ -419,13 +419,11 @@ class Head(Mapping):
     def _guard(self, tx, expected=None):
         expected = self.id if expected is None else expected
         try:
-            actual = core.txn_ref_get(tx, _name(self.name))
+            core.txn_ref_check_expected(tx, core.REF_HEAD, None, _name(self.name), expected)
         except core.Error as error:
-            if error.args[0] == "not_found":
-                raise ConflictError("branch was deleted or moved") from error
+            if error.args[0] == "invalid_state":
+                raise ConflictError("branch was deleted or moved", native_code=error.args[1]) from error
             raise
-        if actual != expected:
-            raise ConflictError("branch moved since this Head was observed")
 
     def dag(self, name):
         from ._porcelain_builder import DagBuilder
@@ -438,7 +436,7 @@ class Head(Mapping):
             entries = base._tree(tx)
             entries[name] = writer(tx)
             new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries), base.id)
-            core.txn_ref_update(tx, _name(self.name), new_id)
+            core.txn_ref_update_expected(tx, core.REF_HEAD, _name(self.name), new_id, base.id)
         self._commit = Commit(self._repo, new_id)
         return self.commit
 
@@ -452,7 +450,7 @@ class Head(Mapping):
                 raise NotFoundError(f"DAG {name!r} was not found")
             del entries[name]
             new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries), base.id)
-            core.txn_ref_update(tx, _name(self.name), new_id)
+            core.txn_ref_update_expected(tx, core.REF_HEAD, _name(self.name), new_id, base.id)
         self._commit = Commit(self._repo, new_id)
 
     def merge(self, other, *, ff_only=False, strict=False):

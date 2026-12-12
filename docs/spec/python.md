@@ -155,7 +155,9 @@ Tracking mappings have no assignment/update operation. Native guarded advancemen
 is plumbing for explicitly confirmed synchronization, not an arbitrary public
 porcelain setter. `del`/`pop` read and expected-delete within one write transaction;
 `pop` returns an ordinary `Commit` and supports missing-key defaults as local refs
-do. `delete_expected(name, snapshot)` instead compares with an explicitly supplied
+do. Its selected raw-ID read distinguishes a missing row from a dangling target;
+explicit release can remove the latter without dereferencing it. Ordinary snapshot
+lookup still validates the target. `delete_expected(name, snapshot)` instead compares with an explicitly supplied
 same-Repository `Commit` (or pinned `Head` snapshot); it never refreshes that guard.
 A stale ID rejects and rolls back. These are value guards, not generation/ABA
 checks. No operation changes local heads or tags or implicitly collects objects.
@@ -262,8 +264,9 @@ All expectations come solely from one local tracking snapshot; no guard override
 or remote-tip substitution exists. `atomic_batch` is negotiated before capture.
 
 One batch has one resumable operation/receipt. Only after clean confirmed ACK does
-one local writer check the original definition and **all** non-delete tracking
-guards, advancing those refs together or none. Delete descriptors preserve their
+one local writer invoke the native atomic definition/tracking plan to check the
+original definition and **all** non-delete tracking guards, advancing those refs
+together or none. Delete descriptors preserve their
 local tracking observations, including delete-only batches; the definition is
 still checked. Return maps omit deleted refs. A stale final tracking guard leaves
 every earlier tracking advance rolled back while `remote_acknowledged` remains
@@ -847,6 +850,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_collect_garbage(txn)` | Number of objects removed by [collection](repository.md#explicit-garbage-collection) in the caller's write transaction. The caller still needs to commit. |
 | `txn_stats(txn)` | Owned `dict[str, int]` containing exactly the 25 [repository statistics fields](repository.md#repository-statistics). Accepts a live read or write transaction, including uncommitted writes; does not end, mutate, or poison it. Key counts do not validate values or graph integrity. |
 | `txn_check_integrity(txn[, include_unreachable])` | [Integrity findings](#integrity-results) in a live read transaction; omitted `include_unreachable` defaults to `False` and otherwise MUST be a `bool`. |
+| `txn_ref_read_raw(txn, kind, remote, name)` | Selected raw ID or `None` for absence, with no target dereference or full-list allocation. `kind` is `REF_HEAD`, `REF_TAG` or `REF_INDEX`; `remote=None` selects local refs, otherwise tracking heads/tags. See [guarded refs](repository.md#selected-raw-reads-and-guarded-updates). |
+| `txn_ref_check_expected(txn, kind, remote, name, expected)` | Nonmutating raw presence/ID guard; `expected=None` requires absence. Native failure does not poison the writer. |
+| `txn_ref_update_expected(txn, kind, name, target, expected)` | Guards-first create/replace/delete of a local head/index; `target=None` deletes, `expected=None` requires absence. Returns `None`; native failures poison the writer. |
+| `txn_remote_apply_expected(txn, name, expected, action, replacement, updates)` | One [atomic definition/tracking plan](repository.md#atomic-definition-and-tracking-plans); returns `None`. Definitions are `None` for absence or `(backend_bytes, target_bytes)` tuples. `action` is `REMOTE_KEEP`, `REMOTE_REPLACE` or `REMOTE_DELETE`. Updates are a list/tuple of at most `TRACKING_UPDATE_MAX` (256) five-item tuples `(kind, name_bytes, expected_id_or_None, action, target_id_or_None)`, with `TRACKING_KEEP`, `TRACKING_PUT` or `TRACKING_DELETE`; only put accepts a non-`None` target. Bytes stay owned for the call, guard IDs are copied, and no callback view escapes. |
 | `txn_ref_create(txn, name, target)`, `txn_ref_update(txn, name, target)`, `txn_ref_delete_expected(txn, name, expected)` | Mutate a ref under the [C ref contract](repository.md#refs). |
 | `txn_index_create(txn, name, target)`, `txn_index_update(txn, name, target)`, `txn_index_delete_expected(txn, name, expected)` | Local staging refs under the [index-ref contract](repository.md#index-refs), independent of heads/tags/tracking; the porcelain [index mapping](#repository-and-snapshots) exposes inspection and guarded deletion. |
 | `txn_index_get(txn, name)` | Validated local index commit ID. |
@@ -1034,6 +1041,10 @@ canonical target validation before sealing intents or opening an adapter.
 | `list_remotes(repo)` | `[(name_bytes, backend_bytes, target_dict), ...]` in key order |
 | `remove_remote(repo, name, expected_backend, expected_target, *, expected_tracking=(), expected_tracking_tags=())` | Atomically prune selected tracking heads/tags and delete the expected definition; returns `None`. |
 | `retarget_remote(repo, name, expected_backend, expected_target, backend, target, *, expected_tracking=(), expected_tracking_tags=())` | Atomically prune both explicit lists, delete the expected definition, and create its replacement; returns `None`. |
+
+The combined explicit head/tag prune plan is bounded to 256 rows. The helper
+converts inputs and invokes one native definition/tracking plan; it does not
+implement guard comparison or prune ordering in Python.
 
 `expected_tracking` remains an iterable of unique head
 `(tracking_name_bytes, expected_id_bytes)` pairs; `expected_tracking_tags` is a

@@ -137,14 +137,15 @@ class PorcelainTrackingTests(unittest.TestCase):
     def test_pop_reads_and_deletes_in_one_write_transaction(self):
         self.advance("tags", "v0", self.root)
         calls = []
-        get, delete = core.txn_tracking_tag_get, core.txn_tracking_tag_delete_expected
-        def observed_get(tx, remote, name):
+        get, delete = core.txn_ref_read_raw, core.txn_tracking_tag_delete_expected
+        def observed_get(tx, kind, remote, name):
             calls.append(("get", tx))
-            return get(tx, remote, name)
+            self.assertEqual(kind, core.REF_TAG)
+            return get(tx, kind, remote, name)
         def observed_delete(tx, remote, name, expected):
             calls.append(("delete", tx))
             return delete(tx, remote, name, expected)
-        with patch.object(core, "txn_tracking_tag_get", observed_get), patch.object(
+        with patch.object(core, "txn_ref_read_raw", observed_get), patch.object(
                 core, "txn_tracking_tag_delete_expected", observed_delete):
             removed = self.repo.refs.remotes["origin"].tags.pop("v0")
         self.assertEqual([c[0] for c in calls], ["get", "delete"])

@@ -160,6 +160,14 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'quint-guarded-refs', python,
+    args: ['-B', files('tests/run_guarded_refs.py'), quint.full_path(),
+           files('spec/guarded_refs_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'quint-local-tags', python,
     args: ['-B', trace_interpreter, quint.full_path(), 'daggerml.core', lmdb_inventory,
            files('spec/local_tags_histories.qnt', 'spec/local_tags_rules.qnt'),
@@ -679,6 +687,39 @@ import tempfile
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.argv[1], Path(tmp)], check=True)
 ''', typed_tracking],
+  )
+
+  guarded_refs_header = meson.current_source_dir() / 'tests/guarded_refs_faults.h'
+  guarded_refs_force_header = ['-include', guarded_refs_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    guarded_refs_force_header = ['/FI' + guarded_refs_header]
+  endif
+  guarded_refs_subject = static_library(
+    'guarded_refs_subject', 'src/repo.c', 'src/object.c',
+    include_directories: dml_inc,
+    dependencies: vendor_headers,
+    c_args: ['-Dmalloc=dml_guard_malloc', '-Dcalloc=dml_guard_calloc',
+             '-Drealloc=dml_guard_realloc', '-Dmdb_put=dml_guard_put',
+             '-Dmdb_del=dml_guard_del', '-Dmdb_txn_commit=dml_guard_commit',
+             '-Dmdb_cursor_open=dml_guard_cursor_open',
+             '-Dmdb_cursor_get=dml_guard_cursor_get', '-Dmdb_dbi_flags=dml_guard_flags'] + guarded_refs_force_header,
+  )
+  guarded_refs = executable(
+    'guarded_refs', 'tests/guarded_refs.c',
+    objects: guarded_refs_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+  )
+  test(
+    'native-guarded-refs', python,
+    args: ['-c', '''
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run([sys.argv[1], Path(tmp)], check=True)
+''', guarded_refs],
+    timeout: 120,
   )
 
   repo_check_fault_subject = static_library(

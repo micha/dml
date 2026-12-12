@@ -619,6 +619,142 @@ static PyObject *txn_get_object(PyObject *self, PyObject *args) {
   return status == DML_OK ? take_buffer(&packed) : raise_status(self, status, &error);
 }
 
+static int read_ref_expected(PyObject *obj, dml_ref_expected *out) {
+  *out = (dml_ref_expected){0};
+  out->present = obj != Py_None;
+  return !out->present || read_id(obj, &out->id);
+}
+
+static PyObject *txn_ref_read_raw(PyObject *self, PyObject *args) {
+  PyObject *capsule, *remote_obj, *name_obj;
+  int kind;
+  if (!PyArg_ParseTuple(args, "OiOO:txn_ref_read_raw", &capsule, &kind, &remote_obj, &name_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes remote, name;
+  if (handle == NULL || !read_bytes(name_obj, &name) ||
+      (remote_obj != Py_None && !read_bytes(remote_obj, &remote))) return NULL;
+  bool present = false;
+  dml_object_id id = {0};
+  dml_error error = {0};
+  dml_status status = dml_txn_ref_read_raw(handle->txn, (dml_ref_kind)kind,
+    remote_obj == Py_None ? NULL : &remote, name, &present, &id, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  if (!present) Py_RETURN_NONE;
+  return id_bytes(&id);
+}
+
+static PyObject *txn_ref_check_expected(PyObject *self, PyObject *args) {
+  PyObject *capsule, *remote_obj, *name_obj, *expected_obj;
+  int kind;
+  if (!PyArg_ParseTuple(args, "OiOOO:txn_ref_check_expected", &capsule, &kind,
+                       &remote_obj, &name_obj, &expected_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes remote, name;
+  dml_ref_expected expected;
+  if (handle == NULL || !read_bytes(name_obj, &name) ||
+      (remote_obj != Py_None && !read_bytes(remote_obj, &remote)) ||
+      !read_ref_expected(expected_obj, &expected)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_ref_check_expected(handle->txn, (dml_ref_kind)kind,
+    remote_obj == Py_None ? NULL : &remote, name, &expected, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
+static PyObject *txn_ref_update_expected(PyObject *self, PyObject *args) {
+  PyObject *capsule, *name_obj, *target_obj, *expected_obj;
+  int kind;
+  if (!PyArg_ParseTuple(args, "OiOOO:txn_ref_update_expected", &capsule, &kind,
+                       &name_obj, &target_obj, &expected_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes name;
+  dml_object_id target;
+  dml_ref_expected expected;
+  if (handle == NULL || !read_bytes(name_obj, &name) ||
+      (target_obj != Py_None && !read_id(target_obj, &target)) ||
+      !read_ref_expected(expected_obj, &expected)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_ref_update_expected(handle->txn, (dml_ref_kind)kind,
+    name, target_obj == Py_None ? NULL : &target, &expected, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
+static int read_remote_expected(PyObject *obj, dml_remote_expected *out) {
+  *out = (dml_remote_expected){0};
+  if (obj == Py_None) return 1;
+  if (!PyTuple_Check(obj) || PyTuple_GET_SIZE(obj) != 2) {
+    PyErr_SetString(PyExc_TypeError, "definition must be None or a (backend, target) tuple");
+    return 0;
+  }
+  out->present = true;
+  return read_bytes(PyTuple_GET_ITEM(obj, 0), &out->backend) &&
+         read_bytes(PyTuple_GET_ITEM(obj, 1), &out->target);
+}
+
+static PyObject *txn_remote_apply_expected(PyObject *self, PyObject *args) {
+  PyObject *capsule, *name_obj, *expected_obj, *replacement_obj, *rows_obj;
+  int action;
+  if (!PyArg_ParseTuple(args, "OOOiOO:txn_remote_apply_expected", &capsule, &name_obj,
+                       &expected_obj, &action, &replacement_obj, &rows_obj)) return NULL;
+  txn_handle *handle = get_txn(capsule);
+  dml_bytes name;
+  dml_remote_expected expected, replacement;
+  if (handle == NULL || !read_bytes(name_obj, &name) ||
+      !read_remote_expected(expected_obj, &expected) ||
+      !read_remote_expected(replacement_obj, &replacement)) return NULL;
+  /* Require a finite sequence before allocating the bounded native operand array.
+   * The sequence owns all borrowed bytes until the single native call returns. */
+  if (!PyList_Check(rows_obj) && !PyTuple_Check(rows_obj)) {
+    PyErr_SetString(PyExc_TypeError, "tracking updates must be a list or tuple");
+    return NULL;
+  }
+  Py_ssize_t count = PyList_Check(rows_obj) ? PyList_GET_SIZE(rows_obj) : PyTuple_GET_SIZE(rows_obj);
+  if (count > DML_TRACKING_UPDATE_MAX) {
+    PyErr_SetString(PyExc_ValueError, "tracking update count exceeds 256");
+    return NULL;
+  }
+  /* Integer conversion may invoke __index__. Snapshot mutable lists before
+   * converting any row so callbacks cannot invalidate subsequent item access. */
+  PyObject *rows = PyList_Check(rows_obj) ? PyList_AsTuple(rows_obj) : Py_NewRef(rows_obj);
+  if (rows == NULL) return NULL;
+  dml_tracking_update *updates = count == 0 ? NULL : PyMem_Calloc((size_t)count, sizeof(*updates));
+  if (count != 0 && updates == NULL) {
+    Py_DECREF(rows);
+    return PyErr_NoMemory();
+  }
+  for (Py_ssize_t i = 0; i < count; ++i) {
+    PyObject *row = PyTuple_GET_ITEM(rows, i);
+    PyObject *row_name, *row_expected, *row_target;
+    int kind, row_action;
+    if (!PyTuple_Check(row) || !PyArg_ParseTuple(row, "iOOiO:tracking update", &kind,
+         &row_name, &row_expected, &row_action, &row_target)) goto conversion_failed;
+    updates[i].kind = (dml_ref_kind)kind;
+    updates[i].action = (dml_tracking_action)row_action;
+    if (!read_bytes(row_name, &updates[i].name) ||
+        !read_ref_expected(row_expected, &updates[i].expected)) goto conversion_failed;
+    if (row_action == DML_TRACKING_PUT) {
+      if (!read_id(row_target, &updates[i].target)) goto conversion_failed;
+    } else if (row_target != Py_None) {
+      PyErr_SetString(PyExc_ValueError, "non-put tracking update target must be None");
+      goto conversion_failed;
+    }
+  }
+  dml_error error = {0};
+  dml_status status = dml_txn_remote_apply_expected(handle->txn, name, &expected,
+    (dml_remote_action)action, replacement_obj == Py_None ? NULL : &replacement,
+    updates, (size_t)count, &error);
+  PyMem_Free(updates);
+  Py_DECREF(rows);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+conversion_failed:
+  if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "tracking update must be a five-item tuple");
+  PyMem_Free(updates);
+  Py_DECREF(rows);
+  return NULL;
+}
+
 typedef dml_status (*ref_write_fn)(dml_txn *, dml_bytes, const dml_object_id *, dml_error *);
 
 static PyObject *ref_write(PyObject *self, PyObject *args, ref_write_fn write) {
@@ -1565,6 +1701,10 @@ static PyMethodDef methods[] = {
   {"txn_tag_get", txn_tag_get, METH_VARARGS, NULL},
   {"txn_tag_list", txn_tag_list, METH_O, NULL},
   {"txn_tag_delete_expected", txn_tag_delete_expected, METH_VARARGS, NULL},
+  {"txn_ref_read_raw", txn_ref_read_raw, METH_VARARGS, NULL},
+  {"txn_ref_check_expected", txn_ref_check_expected, METH_VARARGS, NULL},
+  {"txn_ref_update_expected", txn_ref_update_expected, METH_VARARGS, NULL},
+  {"txn_remote_apply_expected", txn_remote_apply_expected, METH_VARARGS, NULL},
   {"txn_ref_create", txn_ref_create, METH_VARARGS, NULL},
   {"txn_ref_update", txn_ref_update, METH_VARARGS, NULL},
   {"txn_ref_get", txn_ref_get, METH_VARARGS, NULL},
@@ -1660,6 +1800,16 @@ PyMODINIT_FUNC MODULE_INIT(void) {
   if (state->error == NULL || PyModule_AddObjectRef(self, "Error", state->error) < 0 ||
       PyModule_AddStringConstant(self, "VERSION", dml_version()) < 0 ||
       PyModule_AddIntConstant(self, "REMOTE_TARGET_MAX_SIZE", DML_REMOTE_TARGET_MAX_SIZE) < 0 ||
+      PyModule_AddIntConstant(self, "REF_HEAD", DML_REF_HEAD) < 0 ||
+      PyModule_AddIntConstant(self, "REF_TAG", DML_REF_TAG) < 0 ||
+      PyModule_AddIntConstant(self, "REF_INDEX", DML_REF_INDEX) < 0 ||
+      PyModule_AddIntConstant(self, "TRACKING_KEEP", DML_TRACKING_KEEP) < 0 ||
+      PyModule_AddIntConstant(self, "TRACKING_PUT", DML_TRACKING_PUT) < 0 ||
+      PyModule_AddIntConstant(self, "TRACKING_DELETE", DML_TRACKING_DELETE) < 0 ||
+      PyModule_AddIntConstant(self, "TRACKING_UPDATE_MAX", DML_TRACKING_UPDATE_MAX) < 0 ||
+      PyModule_AddIntConstant(self, "REMOTE_KEEP", DML_REMOTE_KEEP) < 0 ||
+      PyModule_AddIntConstant(self, "REMOTE_REPLACE", DML_REMOTE_REPLACE) < 0 ||
+      PyModule_AddIntConstant(self, "REMOTE_DELETE", DML_REMOTE_DELETE) < 0 ||
       PyModule_AddIntConstant(self, "TXN_READ", DML_TXN_READ) < 0 ||
       PyModule_AddIntConstant(self, "TXN_WRITE", DML_TXN_WRITE) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_NULL", DML_DATUM_NULL) < 0 ||

@@ -219,11 +219,11 @@ class PorcelainRemoteTests(unittest.TestCase):
             self.assertEqual(self.repo.remotes["origin"].target, origin.target)
             self.assertEqual(self.repo.refs.remotes["origin"].heads["same"].id, self.root.id)
             self.assertEqual(self.repo.refs.remotes["origin"].tags["same"].id, self.root.id)
-        create = core.txn_remote_create
-        def fail_after_create(*args):
-            create(*args)
+        apply = core.txn_remote_apply_expected
+        def fail_after_apply(*args):
+            apply(*args)
             raise core.Error("map_full", 0, "test-only late failure")
-        with patch.object(core, "txn_remote_create", fail_after_create):
+        with patch.object(core, "txn_remote_apply_expected", fail_after_apply):
             with self.assertRaises(dml.MapFullError):
                 origin.retarget(dml.SshRemote(host="new"), expected_tracking=expected, expected_tracking_tags=expected)
         self.assertEqual(self.repo.remotes["origin"].target, origin.target)
@@ -234,6 +234,35 @@ class PorcelainRemoteTests(unittest.TestCase):
         self.assertEqual(self.repo.refs.remotes["origin2"].tags["same"].id, self.root.id)
         moved.delete()
         self.assertEqual(list(self.repo.remotes), ["origin2"])
+
+    def test_native_plan_owns_stored_shape_precedence_before_stale_definition(self):
+        origin = self.origin()
+        origin.retarget(dml.SshRemote(host="changed"))
+        # Native damage wins even for an old pinned definition. A Python
+        # definition precheck must not bypass the combined native guard service.
+        with patch.object(core, "txn_remote_apply_expected",
+                side_effect=core.Error("integrity_error", 51, "damaged tracking guard")) as apply:
+            with self.assertRaises(dml.IntegrityError) as caught:
+                origin.delete()
+        apply.assert_called_once()
+        self.assertEqual((caught.exception.status, caught.exception.native_code), ("integrity_error", 51))
+
+    def test_pruning_host_iteration_and_combined_plan_are_bounded(self):
+        origin = self.origin()
+        consumed = []
+        def pairs():
+            for number in range(258):
+                consumed.append(number)
+                yield "n%03d" % number, self.root
+        with patch.object(self.repo, "_transaction", side_effect=AssertionError("opened writer")):
+            with self.assertRaises(dml.InvalidArgumentError) as caught:
+                origin.delete(expected_tracking=pairs())
+            self.assertEqual(caught.exception.status, "invalid_bounds")
+            self.assertEqual(len(consumed), 257)
+            with self.assertRaises(dml.InvalidArgumentError) as caught:
+                origin.delete(expected_tracking=[("n%03d" % number, self.root) for number in range(256)],
+                              expected_tracking_tags=[("tag", self.root)])
+            self.assertEqual(caught.exception.status, "invalid_bounds")
 
     def test_pruning_inputs_require_unique_typed_same_repository_snapshots(self):
         origin = self.origin()
