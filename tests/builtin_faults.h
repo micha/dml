@@ -1,0 +1,14 @@
+#ifndef DML_BUILTIN_FAULTS_H
+#define DML_BUILTIN_FAULTS_H
+#include <stddef.h>
+#include <lmdb.h>
+#include "dml/repo.h"
+void *dml_builtin_malloc(size_t);
+void *dml_builtin_calloc(size_t,size_t);
+dml_status dml_builtin_datum_encode(const dml_datum_input *,dml_buffer *,dml_error *);
+dml_status dml_builtin_object_encode(const dml_object_input *,dml_buffer *,dml_error *);
+int dml_builtin_get(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *);
+int dml_builtin_put(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *,unsigned);
+int dml_builtin_commit(MDB_txn *);
+int dml_builtin_rmdir(const char *);
+#endif

@@ -35,7 +35,7 @@ module builtins_profile_rules {
   pure def graphStep(rows: List[Attempt], i: int): str = {
     val a = rows[i]
     if (a.op == "rec_call_observed") {
-      if (exactEntry(a.events, "_map_get")) "ok" else "wrong_handler_entry"
+      if (exactEntry(a.events, "builtin_evaluate")) "ok" else "missing_native_evaluation"
     } else if (a.op == "inspect_offline") {
       val expected = story::graphOperations.foldl(List(), (calls, o) => calls.append(expectedCall(rows, o)))
       if (not(graphReturn(rows, a))) "wrong_stored_return_graph"
@@ -115,6 +115,7 @@ module builtins_profile_rules {
     else range(0, rows.length()).foldl(List(), (out, i) => out.append(profileStep(scenario, rows, i)))
 
   pure val profileControls = exactEdge("aa", "aa") and not(exactEdge("", "")) and not(exactEdge("aa", "bb"))
-    and exactEntry(List("_map_get"), "_map_get") and not(exactEntry(List("obsolete"), "_map_get"))
-    and not(exactEntry(List("_map_get", "_map_get"), "_map_get"))
+    and exactEntry(List("builtin_evaluate"), "builtin_evaluate")
+    and not(exactEntry(List("obsolete"), "builtin_evaluate"))
+    and not(exactEntry(List("builtin_evaluate", "builtin_evaluate"), "builtin_evaluate"))
 }

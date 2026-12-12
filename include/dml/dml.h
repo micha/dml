@@ -4,6 +4,7 @@
 #define DML_VERSION "0.1.0"
 
 #include "dml/author.h"
+#include "dml/builtin.h"
 #include "dml/error.h"
 #include "dml/history.h"
 #include "dml/merge.h"

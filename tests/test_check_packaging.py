@@ -30,7 +30,7 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
     }
     if kind == "core":
         result.update({f"daggerml/{name}.py": "# test wheel\n" for name in
-                       ("__init__", "__main__", "cli", "_merge", "_state_admin", "_porcelain_maintenance",
+                       ("__init__", "__main__", "cli", "builtin", "_merge", "_state_admin", "_porcelain_maintenance",
                         "_record_stream", "_sync_files", "remotes", "_porcelain_builder",
                         "_porcelain_sync", "_porcelain_batch", "_porcelain_tracking", "_push_receipts",
                         "_porcelain_profiles", "_porcelain_nodes", "_porcelain_datums")})
@@ -75,7 +75,7 @@ class WheelAuditTests(unittest.TestCase):
         self.audit(contents)
 
     def test_missing_required_core_source_rejected(self):
-        for missing in ("daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",
+        for missing in ("daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/_merge.py",
                         "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py",
                         "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py",
                         "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",

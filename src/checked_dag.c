@@ -72,7 +72,8 @@ const dml_checked_row *dml_checked_dag_order(dml_checked_dag *g, size_t index) {
 }
 static dml_service_code enter(dml_checked_dag *g, dml_record_type type,
     const dml_object_id *id, bool reachable, frame *out, dml_service_error *e) {
-  if (g->count >= DML_PROFILE_VISIT_LIMIT) return bounds(e, "typed object visit ceiling exceeded");
+  size_t limit = g->visit_limit && g->visit_limit < DML_PROFILE_VISIT_LIMIT ? g->visit_limit : DML_PROFILE_VISIT_LIMIT;
+  if (g->count >= limit) return bounds(e, "typed object visit ceiling exceeded");
   dml_bytes packed = {0}; dml_error cause = {0};
   dml_status status = dml_txn_borrow_object(g->txn, type, id, DML_PROFILE_RECORD_LIMIT, &packed, &cause);
   if (status != DML_OK) {

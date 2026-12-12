@@ -975,6 +975,25 @@ ceilings and owned temporary-directory cleanup. These hooks are not installed.
 Porcelain tests additionally compare native copied rows with public Python IDs
 and subprocess CLI output; the CLI workflow checks zero without root access.
 
+[`installed_builtin.c`](installed_builtin.c) independently constructs every
+builtin profile through the installed generic codecs and exercises all four
+fixed handlers, strict graph inspection, named source identity, repeated trace
+positions, copied lifetimes, reduced profile limits, recomputation and poisoned
+unsupported execution. The [native builtin contract](../docs/spec/builtin.md)
+owns limits and diagnostics; recorder and closure authoring remain separate.
+`native-builtin` adds test-only allocation/codec/scratch/write faults, corrupt
+normal/ERROR dependencies, computation-versus-profile diagnostics, all five
+budget classes and poisoned-writer rollback. `test_builtin_binding` checks raw
+C/Python-description parity for every handler; `builtin-allocation-sweep` injects
+CPython output-allocation failures and verifies copied inspection recovery and
+uncommittable evaluate/recompute writers. `builtin-memory-sweep` separately
+measures live Python-managed bytes with `tracemalloc`: each raw-inspect,
+hydration, evaluate and recompute case warms up 16 times, then runs four batches
+of 64 with results released and garbage collected between samples. It permits
+at most 32 KiB total live growth and a late-half slope of 32 bytes per iteration.
+This complements native Valgrind; it is not an interpreter-wide Memcheck result.
+Packaging repeats the binding tests against the isolated installed wheel.
+
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit
 include both automatically. Packaging repeats the installed-C runner and requires
@@ -2343,6 +2362,8 @@ requests Recorder, NodeOperations and Inspector calls on the public Python
 binding. It checks sole keyed-handler entry, rejection of `map/get/v2` and
 unknown executable pairs while preserving inspectable URI data, exact stored and reported
 edges, and independent profile forgeries written by single-call native steps.
+The handler-entry observation now records the native `builtin_evaluate` boundary;
+offline inspection forbids evaluate/recompute and Python authoring calls.
 Other histories check typed argument rejection, canonical keys and NaN bytes,
 transaction rollback, and distinct profile IDs versus repeated call positions.
 The separate [live scope replay](../spec/live_scope_histories.qnt) uses the same

@@ -938,6 +938,10 @@ bool dml_txn_is_read(const dml_txn *txn) {
   return txn != NULL && txn->mode == DML_TXN_READ;
 }
 
+void dml_txn_poison(dml_txn *txn) {
+  if (txn != NULL && txn->mode == DML_TXN_WRITE) txn->poisoned = 1;
+}
+
 dml_status dml_repo_transfer_ready(dml_repo *repo, dml_error *error) {
   if (repo == NULL) return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "repository is null");
   if (repo->active_txns != 0) {
