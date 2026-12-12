@@ -17,6 +17,8 @@ CORE_HISTORY_METHODS = ("history_open", "history_next", "history_close")
 CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_plan_close")
 CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "profile_operation",
                         "profile_select", "profile_provenance", "profile_datums")
+CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "author_profile",
+                       "author_error", "author_roles", "author_source_names")
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",

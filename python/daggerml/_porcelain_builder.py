@@ -6,11 +6,11 @@ import time
 
 from . import core
 from ._porcelain import Commit, _name, _put, _write_tree
-from ._porcelain_datums import Error, _collection, _encode, _freeze, _scalar, _write_datum
+from ._porcelain_datums import Error, _collection, _encode, _freeze, _packed, _scalar, _write_datum
 from ._porcelain_errors import (ConflictError, DagExecutionError, IntegrityError,
                                 InvalidArgumentError, InvalidStateError, NotFoundError)
 from ._porcelain_nodes import Node, _ACTIVE_BUILDER
-from ._porcelain_profiles import COLLECTION_ROLES, WIP_ROLE, _is_wip_root
+from ._porcelain_profiles import COLLECTION_ROLES, ROLE_IDS, WIP_ROLE, _is_wip_root, _source_names
 
 
 class DagBuilder(Mapping):
@@ -124,30 +124,33 @@ class DagBuilder(Mapping):
             datum = _scalar(current)
             return datum, Node._staged(self, datum), False
 
-        def collection(kind, children):
+        def collection(kind, children, diagnostics=None):
             children = tuple(children)
             flat = tuple(part for pair in children for part in pair) if kind == core.DATUM_MAP else children
             members = (tuple((key[0], item[0]) for key, item in children)
                        if kind == core.DATUM_MAP else tuple(child[0] for child in children))
-            datum = _collection(kind, members)
+            datum = _collection(kind, members, diagnostics)
             mixed = any(child[2] for child in flat)
             if kind == core.DATUM_ERROR:
                 return datum, Node._staged(self, datum), False
             op = None
             if mixed:
-                if kind == core.DATUM_MAP:
-                    links = tuple(link for index, (key, item) in enumerate(children)
-                                  for link in ((f"key.{index}", key[1]), (f"item.{index}", item[1])))
-                else:
-                    links = tuple((f"member.{index}", child[1]) for index, child in enumerate(children))
-                op = COLLECTION_ROLES[kind], links
+                role = COLLECTION_ROLES[kind]
+                links = tuple(zip(_source_names(role, len(flat)), (child[1] for child in flat)))
+                op = role, links
             return datum, Node._staged(self, datum, op), mixed
 
         # Python collection traversal, copying and validation never hold a writer.
-        return _freeze(value, scalar, collection)[1]
+        node = _freeze(value, scalar, collection)[1]
+        _packed(node._datum)
+        return node
 
     def _write_node(self, tx, node):
         written, datums = {}, {}
+        if node._datum is not None:
+            # Publish one native recursive plan, not one re-encoded suffix per
+            # staged member. The native graph already includes every datum.
+            _write_datum(tx, node._datum, datums)
         pending, active = [(node, False)], set()
         while pending:
             current, leaving = pending.pop()
@@ -170,20 +173,14 @@ class DagBuilder(Mapping):
                     pending.append((current, True))
                     pending.extend((child, False) for _, child in reversed(current._op[1]))
                     continue
-            literal = _put(tx, core.REC_NODE, current._kind,
-                           _write_datum(tx, current._datum, datums))
+            datum_id = _write_datum(tx, current._datum, datums)
             if current._op is None:
-                written[current] = literal
+                written[current] = _put(tx, core.REC_NODE, current._kind, datum_id)
                 continue
             role, links = current._op
-            role_node = _put(tx, core.REC_NODE, core.NODE_LITERAL,
-                             _write_datum(tx, _scalar(role), datums))
-            fields = [("role", role_node), ("value", literal)]
-            fields.extend((name, written[child]) for name, child in links)
-            dag_id = _put(tx, core.REC_DAG, literal,
-                          *(part for name, identifier in fields
-                            for part in (name.encode("ascii"), identifier)))
-            written[current] = _put(tx, core.REC_NODE, core.NODE_SUBDAG, dag_id)
+            result = core.author_profile(tx, ROLE_IDS[role], current._kind, datum_id,
+                                         tuple(written[child] for _, child in links))
+            written[current] = result["node_id"]
             active.remove(current)
         return written[node], written
 
@@ -195,16 +192,14 @@ class DagBuilder(Mapping):
             node._owner = node._datum = node._op = node._source = None
 
     def _write_wip(self, tx, bindings, pins, error_id=None):
-        datums = {}
-        role = _put(tx, core.REC_NODE, core.NODE_LITERAL,
-                    _write_datum(tx, _scalar(WIP_ROLE), datums))
-        value = error_id if error_id is not None else _put(
-            tx, core.REC_NODE, core.NODE_LITERAL, _write_datum(tx, _scalar(None), datums))
-        fields = [(b"role", role), (b"value", value)]
-        fields.extend((f"pin.{index}".encode("ascii"), identifier)
-                      for index, identifier in enumerate(sorted(pins)))
-        envelope = _put(tx, core.REC_DAG, value, *(part for pair in fields for part in pair))
-        root = _put(tx, core.REC_NODE, core.NODE_SUBDAG, envelope)
+        if error_id is None:
+            value = _write_datum(tx, _scalar(None), {})
+        else:
+            _, value, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, error_id))
+        envelope = core.author_profile(tx, ROLE_IDS[WIP_ROLE],
+                                       core.NODE_LITERAL if error_id is None else core.NODE_ERROR,
+                                       value, tuple(sorted(pins)))
+        root = envelope["node_id"]
         dag = _put(tx, core.REC_DAG, root,
                    *(part for name, identifier in bindings.items()
                      for part in (_name(name), identifier)))

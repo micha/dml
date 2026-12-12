@@ -4,18 +4,15 @@ from . import core
 from ._porcelain_errors import InvalidStateError
 
 
-COLLECTION_ROLES = {
-    core.DATUM_LIST: "dml-porcelain-list-v1",
-    core.DATUM_SET: "dml-porcelain-set-v1",
-    core.DATUM_MAP: "dml-porcelain-map-v1",
-}
-PROJECTION_ROLES = {
-    core.DATUM_LIST: "dml-porcelain-list-get-v1",
-    core.DATUM_SET: "dml-porcelain-set-get-v1",
-    core.DATUM_MAP: "dml-porcelain-map-get-v1",
-}
-MAP_KEY_ROLE = "dml-porcelain-map-key-v1"
-WIP_ROLE = "dml-porcelain-wip-v1"
+_ROLES = core.author_roles()
+ROLE_IDS = {role: index for index, role in enumerate(_ROLES)}
+COLLECTION_ROLES = dict(zip((core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP), _ROLES[1:4]))
+PROJECTION_ROLES = dict(zip((core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP), _ROLES[4:7]))
+MAP_KEY_ROLE, WIP_ROLE = _ROLES[7:9]
+
+
+def _source_names(role, count):
+    return core.author_source_names(ROLE_IDS[role], count)
 
 
 def _query(tx, identifier, dag_id=None):

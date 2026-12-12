@@ -1,7 +1,6 @@
 """Strict, dependency-free datum input and decoding for the local porcelain."""
 
 from dataclasses import dataclass, field
-from itertools import zip_longest
 import struct
 import traceback as _traceback
 
@@ -83,14 +82,8 @@ class Error:
 
     @property
     def payload(self):
-        if self._raw is not None:
-            return _decode(self._raw, lossless=True)
-        payload = {"type": self.type, "message": self.message, "traceback": self.traceback}
-        if self.cause is not None:
-            payload["cause"] = self.cause
-        if self.context is not None:
-            payload["context"] = self.context
-        return payload
+        datum = self._raw if self._raw is not None else _encode(self).members[0]
+        return _decode(datum, lossless=True)
 
     @classmethod
     def from_exception(cls, exc):
@@ -148,72 +141,23 @@ class Error:
 
 
 @dataclass(frozen=True, eq=False)
-class _Key:
-    """Canonical structural identity with iterative equality and ordering.
-
-    Scalar packed bytes are already native-canonical. Collection keys are only
-    an in-memory validation/cache aid: native IDs and SET/MAP storage ordering
-    are still computed exclusively by the core during publication.
-    """
-
-    kind: int
-    packed: bytes | None
-    children: tuple = ()
-
-    def __post_init__(self):
-        object.__setattr__(self, "_hash", hash((self.kind, self.packed,
-                                              tuple(hash(child) for child in self.children))))
-
-    def __hash__(self):
-        return self._hash
-
-    def __eq__(self, other):
-        if not isinstance(other, _Key):
-            return False
-        pending, seen = [(self, other)], set()
-        while pending:
-            left, right = pending.pop()
-            if left is right or (id(left), id(right)) in seen:
-                continue
-            if (left._hash != right._hash or left.kind != right.kind or left.packed != right.packed or
-                    len(left.children) != len(right.children)):
-                return False
-            seen.add((id(left), id(right)))
-            pending.extend(zip(left.children, right.children))
-        return True
-
-    def _tokens(self):
-        pending = [self]
-        while pending:
-            key = pending.pop()
-            if key is None:
-                yield (2, 0)
-            else:
-                yield (0, key.kind)
-                if key.packed is not None:
-                    yield (1, key.packed)
-                else:
-                    pending.append(None)
-                    pending.extend(reversed(key.children))
-
-    def __lt__(self, other):
-        if self._hash != other._hash:
-            return self._hash < other._hash
-        for left, right in zip_longest(self._tokens(), other._tokens()):
-            if left != right:
-                return left is None or (right is not None and left < right)
-        return False
-
-
-@dataclass(frozen=True, eq=False)
 class _Datum:
+    """Frozen host operands plus immutable native copies, never a codec."""
+
     kind: int
     packed: bytes | None
     members: tuple = ()
-    key: _Key | None = None
+    diagnostics: tuple | None = None
+
+    @property
+    def key(self):
+        _packed(self)
+        return self._native_id
 
 
 def _scalar(value):
+    if type(value) is _Datum:
+        return value
     kind = {
         type(None): core.DATUM_NULL,
         bool: core.DATUM_BOOL,
@@ -238,31 +182,18 @@ def _scalar(value):
         packed = core.datum_encode(kind, value)
     except core.Error as error:
         raise translate(error) from error
-    return _Datum(kind, packed, key=_Key(kind, packed))
+    return _Datum(kind, packed)
 
 
-def _collection(kind, members):
-    members = tuple(members)
-    if kind == core.DATUM_MAP:
-        keys = [key.key for key, _ in members]
-        if len(set(keys)) != len(keys):
-            raise InvalidArgumentError("duplicate canonical MAP key")
-        ordered = sorted((key.key, value.key) for key, value in members)
-        signature = tuple(part for pair in ordered for part in pair)
-    else:
-        keys = tuple(member.key for member in members)
-        if kind == core.DATUM_SET:
-            if len(set(keys)) != len(keys):
-                raise InvalidArgumentError("duplicate canonical SET member")
-            signature = tuple(sorted(keys))
-        else:
-            signature = keys
-    return _Datum(kind, None, members, _Key(kind, None, signature))
+def _collection(kind, members, diagnostics=None):
+    return _Datum(kind, None, tuple(members), diagnostics)
 
 
 def _encode(value):
-    """Freeze exact literal types without a repository or storage transaction."""
-    return _freeze(value, _scalar, _collection)
+    """Freeze host values, then let native authoring validate and encode."""
+    datum = _freeze(value, _scalar, _collection)
+    _packed(datum)
+    return datum
 
 
 def _freeze(value, scalar, collection):
@@ -278,17 +209,20 @@ def _freeze(value, scalar, collection):
         current, frame = pending.pop()
         identity = id(current)
         if frame is not None:
-            kind, count = frame
+            kind, count, diagnostics = frame
             children = values[-count:] if count else []
             if count:
                 del values[-count:]
             members = tuple(zip(children[::2], children[1::2])) if kind == core.DATUM_MAP else children
-            datum = collection(kind, members)
+            datum = collection(kind, members, diagnostics)
             # Retain generated Error payload maps as well as caller containers:
             # their identities must not be reused during this traversal.
             cache[identity] = current, datum
             active.remove(identity)
             values.append(datum)
+            continue
+        if type(current) is _Datum:
+            values.append(scalar(current))
             continue
         kind = kinds.get(type(current))
         if kind is None:
@@ -299,8 +233,14 @@ def _freeze(value, scalar, collection):
             continue
         if identity in active:
             raise InvalidArgumentError("cycle in Python datum collection")
+        diagnostics = None
         if type(current) is Error:
-            children = (current.payload,)
+            if current._raw is not None:
+                children = (current._raw,)
+            else:
+                diagnostics = (current.type, current.message, current.traceback,
+                               current.cause is not None, current.context is not None)
+                children = tuple(child for child in (current.cause, current.context) if child is not None)
         elif type(current) is Map:
             children = tuple(part for pair in current.pairs for part in pair)
         elif type(current) is dict:
@@ -310,32 +250,17 @@ def _freeze(value, scalar, collection):
         else:
             children = tuple(current)
         active.add(identity)
-        pending.append((current, (kind, len(children))))
+        pending.append((current, (kind, len(children), diagnostics)))
         pending.extend((child, None) for child in reversed(children))
     return values[0]
 
 
 def _write_datum(tx, datum, cache):
-    """Publish a validated datum graph dependency-first in the caller's txn."""
-    pending = [(datum, False)]
-    while pending:
-        current, leaving = pending.pop()
-        if current.key in cache:
-            continue
-        if current.packed is not None:
-            packed = current.packed
-        elif not leaving:
-            pending.append((current, True))
-            pending.extend((item, False) for item in reversed(_children(current)))
-            continue
-        elif current.kind == core.DATUM_ERROR:
-            packed = core.datum_encode(current.kind, cache[current.members[0].key])
-        elif current.kind == core.DATUM_MAP:
-            packed = core.datum_encode(current.kind, tuple((cache[key.key], cache[value.key])
-                                                          for key, value in current.members))
-        else:
-            packed = core.datum_encode(current.kind, tuple(cache[item.key] for item in current.members))
-        cache[current.key] = core.txn_put_datum(tx, packed)
+    """Native publication of a frozen plan in the caller's transaction."""
+    if datum.key not in cache:
+        plan = getattr(datum, "_native_plan", None) or _prepare_native(datum)
+        cache[datum.key] = core.author_plan_write(tx, plan)
+        cache.update((identifier, identifier) for identifier in datum._native_ids)
     return cache[datum.key]
 
 
@@ -345,64 +270,83 @@ def _children(datum):
     return datum.members
 
 
-def _read_datum(tx, identifier):
-    """Wrap native-checked dependency-first copies; no host graph validation."""
+def _from_graph(rows):
+    """Wrap native dependency-first copies; schema classification stays native."""
     cache = {}
-    for current, packed in core.profile_datums(tx, identifier):
+    for current, packed in rows:
         _, kind = core.datum_decode(packed)
         if kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP, core.DATUM_ERROR):
             ids = core.datum_members(packed)
             members = (tuple((cache[key], cache[value]) for key, value in ids)
                        if kind == core.DATUM_MAP else tuple(cache[item] for item in ids))
             value = _collection(kind, members)
+            if kind == core.DATUM_ERROR:
+                object.__setattr__(value, "_native_error", core.author_error(rows, current))
         else:
-            value = _Datum(kind, packed, key=_Key(kind, packed))
+            value = _Datum(kind, packed)
         object.__setattr__(value, "_native_packed", packed)
         object.__setattr__(value, "_native_id", current)
         cache[current] = value
-    return cache[identifier]
+    return cache
+
+
+def _read_datum(tx, identifier):
+    return _from_graph(core.profile_datums(tx, identifier))[identifier]
+
+
+def _prepare_native(datum):
+    """Convert frozen host operands to native indexed values, without a txn."""
+    pending, originals, indices = [datum], [], {}
+    while pending:
+        current = pending.pop()
+        if id(current) in indices:
+            continue
+        indices[id(current)] = len(originals)
+        originals.append(current)
+        pending.extend(reversed(_children(current)))
+    rows = []
+    kinds = {core.DATUM_LIST: core.AUTHOR_LIST, core.DATUM_SET: core.AUTHOR_SET,
+             core.DATUM_MAP: core.AUTHOR_MAP}
+    try:
+        for current in originals:
+            children = tuple(indices[id(child)] for child in _children(current))
+            if current.packed is not None:
+                row = (core.AUTHOR_SCALAR, current.packed)
+            elif current.kind == core.DATUM_ERROR:
+                if current.diagnostics is None:
+                    row = (core.AUTHOR_RAW_ERROR, children[0])
+                else:
+                    kind, message, trace, cause, context = current.diagnostics
+                    row = (core.AUTHOR_ERROR, kind.encode("utf-8"), message.encode("utf-8"),
+                           trace.encode("utf-8"), children[0] if cause else None,
+                           children[-1] if context else None)
+            else:
+                row = (kinds[current.kind], children)
+            rows.append(row)
+        plan = core.author_plan(tuple(rows), indices[id(datum)])
+        inputs, graph = core.author_plan_info(plan)
+        wrapped = _from_graph(graph) if any(value.kind == core.DATUM_ERROR for value in originals) else {}
+    except UnicodeError as error:
+        raise InvalidArgumentError("Error diagnostic is not valid UTF-8") from error
+    except core.Error as error:
+        raise translate(error) from error
+    for current, (identifier, packed) in zip(originals, inputs):
+        object.__setattr__(current, "_native_packed", packed)
+        object.__setattr__(current, "_native_id", identifier)
+        if current.kind == core.DATUM_ERROR:
+            native = wrapped[identifier]
+            object.__setattr__(current, "members", native.members)
+            object.__setattr__(current, "diagnostics", None)
+            object.__setattr__(current, "_native_error", native._native_error)
+    object.__setattr__(datum, "_native_plan", plan)
+    object.__setattr__(datum, "_native_ids", tuple(identifier for identifier, _ in graph))
+    return plan
 
 
 def _packed(datum):
-    """Freeze a host datum plan through generic codecs, without publication.
-
-    Native encoding and hashing determine identities. This transient adapter
-    supplies selectors/containers to read-only queries; authoring stays separate.
-    """
-    pending, copied, visits, total = [(datum, False, 0)], {}, 0, 0
-    while pending:
-        current, leaving, depth = pending.pop()
-        identity = id(current)
-        if identity in copied:
-            continue
-        if depth > core.PROFILE_MAX_DEPTH:
-            raise InvalidArgumentError("profile input nesting exceeds the native depth budget",
-                                       status="invalid_bounds")
-        packed = getattr(current, "_native_packed", current.packed)
-        if packed is None and not leaving:
-            pending.append((current, True, depth))
-            pending.extend((child, False, depth + 1) for child in reversed(_children(current)))
-            continue
-        if packed is None:
-            if current.kind == core.DATUM_MAP:
-                value = tuple((copied[id(key)][0], copied[id(item)][0])
-                              for key, item in current.members)
-            elif current.kind == core.DATUM_ERROR:
-                value = copied[id(current.members[0])][0]
-            else:
-                value = tuple(copied[id(child)][0] for child in current.members)
-            packed = core.datum_encode(current.kind, value)
-        visits += 1
-        total += len(packed)
-        if visits > core.PROFILE_MAX_VISITS or total > core.PROFILE_MAX_BYTES:
-            raise InvalidArgumentError("profile input exceeds the native query budget", status="invalid_bounds")
-        native_id = getattr(current, "_native_id", None)
-        if native_id is None:
-            native_id = core.datum_id(packed)
-        copied[identity] = native_id, packed
-        object.__setattr__(current, "_native_packed", packed)
-        object.__setattr__(current, "_native_id", native_id)
-    return copied[id(datum)][1]
+    if not hasattr(datum, "_native_packed"):
+        _prepare_native(datum)
+    return datum._native_packed
 
 
 def _decode_scalar(datum):
@@ -427,11 +371,14 @@ def _decode_scalar(datum):
 
 def _decode(datum, *, lossless=False):
     """Return fresh containers; raw error payloads use lossless Map/Set wrappers."""
-    pending, values = [(datum, False, lossless)], []
+    _packed(datum)
+    pending, values, decoded = [(datum, False, lossless)], [], {}
     while pending:
         current, leaving, raw = pending.pop()
         if current.packed is not None:
-            values.append(_decode_scalar(current))
+            value = _decode_scalar(current)
+            decoded[current.key] = value
+            values.append(value)
             continue
         if not leaving:
             pending.append((current, True, raw))
@@ -443,13 +390,12 @@ def _decode(datum, *, lossless=False):
         if count:
             del values[-count:]
         if current.kind == core.DATUM_ERROR:
-            payload = children[0]
-            required = {"type", "message", "traceback"}
-            optional = {"cause", "context"}
-            if (type(payload) is dict and required <= payload.keys() <= required | optional
-                    and all(type(payload[name]) is str for name in required)
-                    and all(type(payload[name]) is Error for name in optional & payload.keys())):
-                value = Error(**payload)
+            fields = current._native_error
+            if fields is not None:
+                kind, message, trace, cause, context = fields
+                value = Error(kind.decode("utf-8"), message.decode("utf-8"), trace.decode("utf-8"),
+                              decoded[cause] if cause is not None else None,
+                              decoded[context] if context is not None else None)
             else:
                 value = Error.__new__(Error)
                 for name, item in (("type", None), ("message", None), ("traceback", ""),
@@ -482,5 +428,6 @@ def _decode(datum, *, lossless=False):
                     if not raw:
                         raise ValueError("DML MAP keys collapse under Python equality")
                     value = Map(pairs)
+        decoded[current.key] = value
         values.append(value)
     return values[0]

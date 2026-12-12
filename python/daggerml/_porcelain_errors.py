@@ -77,6 +77,7 @@ class PausedError(DmlError):
 
 def translate(error):
     status, native_code, detail = error.args
+    category = getattr(error, "cause", status) if status in ("resource_error", "core_error") else status
     cls = {
         "not_found": NotFoundError,
         "invalid_argument": InvalidArgumentError,
@@ -90,7 +91,7 @@ def translate(error):
         "integrity_error": IntegrityError,
         "map_full": MapFullError,
         "storage_error": StorageError,
-    }.get(status, DmlError)
+    }.get(category, DmlError)
     result = cls(detail, status=status, native_code=native_code)
     if hasattr(error, "cause"):
         result.cause, result.stage = error.cause, error.stage

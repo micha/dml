@@ -6,7 +6,9 @@ This document owns the local `daggerml` porcelain, the public `daggerml.core`
 module's Python arguments, results, errors and handle lifetime, and the installed
 `daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
 own repository and encoding semantics; [native profiles](profile.md) own exact
-porcelain recognition, resolution, selection and provenance. The [unified CLI](cli.md) owns the
+porcelain recognition, resolution, selection and provenance, and
+[native authoring](author.md) owns frozen datum plans, profile construction and
+the canonical porcelain Error payload. The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
@@ -668,9 +670,9 @@ be authored even when its `.value` projection refuses a lossy Python container.
 
 `Error` is distinct from a dict and has exact string `type`, `message` and
 `traceback` fields; `cause` and `context` accept only exact `Error` or `None`.
-There is no coercion. Its canonical payload is a MAP containing STRING keys
-`type`, `message`, `traceback` and STRING values, with `cause`/`context` included
-only when present as nested ERROR datums. Equality and hashing use canonical
+There is no coercion. The [native Error contract](author.md#canonical-porcelain-error)
+owns payload construction and canonical/noncanonical classification; Python does
+not repeat its field-map schema. Equality and hashing use canonical
 native datum structure, including NFC normalization; Error values participate in
 canonical SET/MAP duplicate checks. `.payload` returns a fresh decoded payload.
 
@@ -766,8 +768,38 @@ Recognition hides `.dag` only for complete, value-consistent
 DAGs; structural damage still propagates. The private Python adapters delegate
 persisted recognition, root/operation lookup, datum closure reads and source
 provenance to the native service. Host freezing and wrapper assembly remain
-Python responsibilities. Read-only host selectors use generic native encoding
-and hashing, never repository writes.
+Python responsibilities. Frozen host selectors and authored values use native
+indexed datum plans for recursive encoding, canonical duplicate checks and Error
+schema handling; read-only selection never writes the repository. Collection,
+projection, map-key and WIP envelopes are constructed by the native author service,
+not by a second Python profile schema. Python still owns captured bases, pin
+selection, short-transaction WIP append and terminal publication workflows.
+
+### Direct native author binding
+
+`core.author_plan(rows, root)` accepts an exact tuple of frozen operand tuples and
+returns a thread-affine, owning native plan capsule. Row tags are
+`AUTHOR_SCALAR` (packed scalar bytes), `AUTHOR_ID` (16-byte datum ID),
+`AUTHOR_LIST`/`AUTHOR_SET`/`AUTHOR_MAP` (tuple of child indices),
+`AUTHOR_RAW_ERROR` (one child index), and `AUTHOR_ERROR` (UTF-8 diagnostic bytes
+for type/message/traceback and optional cause/context indices, with `None` for
+absence). MAP operands alternate key/value. Indices are exact nonnegative ints.
+`core.author_plan_info(plan)` returns `(inputs, graph)`, each a tuple of copied
+`(id, packed)` rows; inputs follow operand order, graph is native-deduplicated and
+dependency-first. External-only input IDs have empty packed bytes.
+`core.author_plan_write(writer, plan)` returns the copied root ID and never
+commits. All Python result allocations precede native mutation.
+
+`core.author_roles()` returns native role names in enum order.
+`core.author_source_names(role, count)` returns copied native source labels.
+`core.author_profile(writer, role, node_kind, datum_id, sources)` accepts an exact
+source-ID tuple and returns copied `node_id`/`dag_id` entries. Its result storage
+is allocated before mutation. `core.author_error(graph, error_id)` returns
+`None` for a valid noncanonical payload, or `(type, message, traceback, cause,
+context)` with owned UTF-8 diagnostic bytes and optional copied IDs. The graph
+is an exact tuple of `(id, packed)` rows. Plans retain no repository or writer;
+release them by dropping the capsule. Write failures preserve the native
+[poisoned rollback contract](author.md#ownership-failures-and-bounds).
 
 ### Typed errors
 
