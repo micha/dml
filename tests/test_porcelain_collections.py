@@ -548,6 +548,35 @@ class CollectionTests(unittest.TestCase):
             with self.subTest(invalid=identifier):
                 self.assertIsInstance(dml.Node(self.repo, identifier).dag, dml.Dag)
 
+    def test_exact_profile_with_unfinished_member_is_not_an_ordinary_dag(self):
+        builder = self.head.dag("unfinished")
+        try:
+            unfinished = self.repo.refs.index[builder.index_name]["unfinished"]
+            with self.repo._transaction(write=True) as tx:
+                null = datum(tx, core.DATUM_NULL, None)
+                root = literal(tx, core.DATUM_LIST, (null,))
+                role = literal(tx, core.DATUM_STRING, b"dml-porcelain-list-v1")
+                member = put(tx, core.REC_NODE, core.NODE_SUBDAG, unfinished.dag._id)
+                profile = put(tx, core.REC_DAG, root, b"role", role, b"value", root,
+                              b"member.0", member)
+                source = dml.Node(self.repo, put(tx, core.REC_NODE, core.NODE_SUBDAG, profile))
+            for query in (lambda: source.dag, source._operation, lambda: source[0]):
+                with self.assertRaisesRegex(dml.InvalidStateError, "in progress"):
+                    query()
+        finally:
+            builder.abort()
+
+    def test_selection_resource_bounds_are_not_reported_as_index_errors(self):
+        from daggerml._porcelain_datums import _encode
+        from daggerml._porcelain_nodes import _select
+        error = core.Error("invalid_bounds", 0, "selection packed record ceiling exceeded")
+        error.stage, error.cause = "profile.bounds", "invalid_bounds"
+        with patch.object(core, "profile_select", side_effect=error):
+            with self.assertRaises(dml.InvalidArgumentError) as caught:
+                _select(_encode([1]), _encode(0))
+        self.assertEqual(caught.exception.status, "invalid_bounds")
+        self.assertEqual(caught.exception.stage, "profile.bounds")
+
     def test_deep_mixed_publication_and_read_only_projection_chain_are_iterative(self):
         depth = 1301
         with self.head.dag("deep") as dag:

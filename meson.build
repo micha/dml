@@ -44,6 +44,8 @@ libdml = static_library(
     'src/commit_graph.c',
     'src/history.c',
     'src/merge.c',
+    'src/checked_dag.c',
+    'src/profile.c',
     'src/object.c',
     'src/object_id.c',
     'src/record.c',
@@ -69,6 +71,7 @@ install_headers(
   'include/dml/service.h',
   'include/dml/history.h',
   'include/dml/merge.h',
+  'include/dml/profile.h',
   'include/dml/object.h',
   'include/dml/record.h',
   'include/dml/repo.h',
@@ -730,6 +733,59 @@ if get_option('quint_tests')
   endforeach
   test('native-merge', python,
     args: ['-B', files('tests/run_merge_native.py')] + merge_binaries, timeout: 180)
+
+  profile_fault_header = meson.current_source_dir() / 'tests/profile_faults.h'
+  profile_force_header = ['-include', profile_fault_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    profile_force_header = ['/FI' + profile_fault_header]
+  endif
+  profile_binaries = []
+  foreach variant : ['full', 'visits', 'edges', 'depth', 'bytes', 'record', 'steps', 'provenance', 'map']
+    profile_args = []
+    profile_test_source = 'tests/profile_bounds.c'
+    if variant == 'full'
+      profile_test_source = 'tests/profile.c'
+      profile_args = ['-Dmalloc=dml_profile_malloc', '-Dcalloc=dml_profile_calloc',
+        '-Dmdb_env_create=dml_profile_env_create', '-Dmdb_env_open=dml_profile_env_open',
+        '-Dmdb_env_set_mapsize=dml_profile_set_mapsize', '-Dmdb_txn_begin=dml_profile_txn_begin',
+        '-Dmdb_dbi_open=dml_profile_dbi_open', '-Dmdb_get=dml_profile_get',
+        '-Dmdb_put=dml_profile_put', '-Dmdb_txn_commit=dml_profile_commit',
+        '-Ddml_txn_borrow_object=dml_profile_borrow'] + profile_force_header
+    elif variant == 'visits'
+      profile_args = ['-DDML_PROFILE_VISIT_LIMIT=32']
+    elif variant == 'edges'
+      profile_args = ['-DDML_PROFILE_EDGE_LIMIT=32']
+    elif variant == 'depth'
+      profile_args = ['-DDML_PROFILE_DEPTH_LIMIT=32']
+    elif variant == 'bytes'
+      profile_args = ['-DDML_PROFILE_BYTE_LIMIT=128']
+    elif variant == 'record'
+      profile_args = ['-DDML_PROFILE_RECORD_LIMIT=32']
+    elif variant == 'steps'
+      profile_args = ['-DDML_PROFILE_STEP_LIMIT=32']
+    elif variant == 'provenance'
+      profile_args = ['-DDML_PROFILE_PROVENANCE_LIMIT=32']
+    elif variant == 'map'
+      profile_args = ['-DDML_GRAPH_MAP_SIZE=16384']
+    endif
+    profile_subject = static_library('profile_subject_' + variant,
+      'src/profile.c', 'src/checked_dag.c', 'src/commit_graph.c',
+      include_directories: dml_inc, dependencies: vendor_headers,
+      c_args: ['-D_POSIX_C_SOURCE=200809L'] + profile_args)
+    profile_test_args = []
+    if variant == 'map'
+      profile_test_args = ['-DDML_PROFILE_TEST_MAP']
+    elif variant == 'provenance'
+      profile_test_args = ['-DDML_PROFILE_TEST_PROVENANCE']
+    endif
+    profile_binary = executable('profile_' + variant, profile_test_source,
+      objects: profile_subject.extract_all_objects(recursive: false),
+      c_args: profile_test_args,
+      dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+    profile_binaries += profile_binary
+  endforeach
+  test('native-profile', python,
+    args: ['-B', files('tests/run_profile_native.py')] + profile_binaries, timeout: 180)
 
   receipts_test = executable('receipts', 'tests/installed_receipts.c', dependencies: dml_dep)
   test('native-receipts', receipts_test, timeout: 120)

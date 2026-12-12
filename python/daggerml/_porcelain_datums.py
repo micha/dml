@@ -346,33 +346,63 @@ def _children(datum):
 
 
 def _read_datum(tx, identifier):
-    """Copy one native value graph without using Python's recursion stack."""
-    cache, active, pending = {}, {}, [(identifier, False)]
-    while pending:
-        current, leaving = pending.pop()
-        if current in cache:
-            continue
-        if leaving:
-            kind, ids = active.pop(current)
-            if kind == core.DATUM_MAP:
-                members = tuple((cache[key], cache[value]) for key, value in ids)
-            else:
-                members = tuple(cache[item] for item in ids)
-            cache[current] = _collection(kind, members)
-            continue
-        if current in active:
-            raise IntegrityError("cycle in datum collection graph")
-        packed = core.txn_get_datum(tx, current)
+    """Wrap native-checked dependency-first copies; no host graph validation."""
+    cache = {}
+    for current, packed in core.profile_datums(tx, identifier):
         _, kind = core.datum_decode(packed)
         if kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP, core.DATUM_ERROR):
             ids = core.datum_members(packed)
-            active[current] = (kind, ids)
-            children = tuple(part for pair in ids for part in pair) if kind == core.DATUM_MAP else ids
-            pending.append((current, True))
-            pending.extend((item, False) for item in reversed(children))
+            members = (tuple((cache[key], cache[value]) for key, value in ids)
+                       if kind == core.DATUM_MAP else tuple(cache[item] for item in ids))
+            value = _collection(kind, members)
         else:
-            cache[current] = _Datum(kind, packed, key=_Key(kind, packed))
+            value = _Datum(kind, packed, key=_Key(kind, packed))
+        object.__setattr__(value, "_native_packed", packed)
+        object.__setattr__(value, "_native_id", current)
+        cache[current] = value
     return cache[identifier]
+
+
+def _packed(datum):
+    """Freeze a host datum plan through generic codecs, without publication.
+
+    Native encoding and hashing determine identities. This transient adapter
+    supplies selectors/containers to read-only queries; authoring stays separate.
+    """
+    pending, copied, visits, total = [(datum, False, 0)], {}, 0, 0
+    while pending:
+        current, leaving, depth = pending.pop()
+        identity = id(current)
+        if identity in copied:
+            continue
+        if depth > core.PROFILE_MAX_DEPTH:
+            raise InvalidArgumentError("profile input nesting exceeds the native depth budget",
+                                       status="invalid_bounds")
+        packed = getattr(current, "_native_packed", current.packed)
+        if packed is None and not leaving:
+            pending.append((current, True, depth))
+            pending.extend((child, False, depth + 1) for child in reversed(_children(current)))
+            continue
+        if packed is None:
+            if current.kind == core.DATUM_MAP:
+                value = tuple((copied[id(key)][0], copied[id(item)][0])
+                              for key, item in current.members)
+            elif current.kind == core.DATUM_ERROR:
+                value = copied[id(current.members[0])][0]
+            else:
+                value = tuple(copied[id(child)][0] for child in current.members)
+            packed = core.datum_encode(current.kind, value)
+        visits += 1
+        total += len(packed)
+        if visits > core.PROFILE_MAX_VISITS or total > core.PROFILE_MAX_BYTES:
+            raise InvalidArgumentError("profile input exceeds the native query budget", status="invalid_bounds")
+        native_id = getattr(current, "_native_id", None)
+        if native_id is None:
+            native_id = core.datum_id(packed)
+        copied[identity] = native_id, packed
+        object.__setattr__(current, "_native_packed", packed)
+        object.__setattr__(current, "_native_id", native_id)
+    return copied[id(datum)][1]
 
 
 def _decode_scalar(datum):

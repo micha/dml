@@ -157,17 +157,17 @@ class PorcelainNodesTest(unittest.TestCase):
         with self.assertRaises(dml.InvalidStateError):
             _ = node.error
 
-    def test_subdag_root_cycle_detection(self):
+    def test_root_resolution_delegates_cycle_diagnostics_to_native(self):
+        # Real corrupt-cycle fixtures live in the native profile boundary suite.
+        # This check only verifies that the wrapper preserves native diagnostics.
         from daggerml._porcelain_profiles import _resolve_node
-        # Valid content-addressed writes cannot construct root cycles.
         identifier = b"n" * 16
-        with patch("daggerml._porcelain_profiles._node", return_value=(core.NODE_SUBDAG, b"d" * 16)), \
-                patch.object(core, "txn_get_object", return_value=b""), \
-                patch.object(core, "object_decode", return_value=(None, identifier, 0)):
-            with self.assertRaises(dml.IntegrityError):
-                _resolve_node(None, identifier)
-            with self.assertRaises(dml.IntegrityError):
-                _resolve_node(None, None, b"d" * 16)
+        with self.repo._transaction() as tx, patch.object(core, "profile_resolve",
+                side_effect=core.Error("integrity_error", 0, "native dependency cycle")) as query:
+            with self.assertRaises(core.Error) as caught:
+                _resolve_node(tx, identifier)
+            self.assertEqual(caught.exception.args, ("integrity_error", 0, "native dependency cycle"))
+            query.assert_called_once_with(tx, core.REC_NODE, identifier)
 
     def test_deep_native_error_root_chain(self):
         with self.repo._transaction(write=True) as tx:

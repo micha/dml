@@ -1776,6 +1776,15 @@ static PyObject *record_dependencies(PyObject *self, PyObject *record) {
   return result;
 }
 
+static PyObject *datum_id(PyObject *self, PyObject *record) {
+  dml_bytes packed;
+  if (!read_bytes(record, &packed)) return NULL;
+  dml_object_id id;
+  dml_error error = {0};
+  dml_status status = dml_datum_id(packed.data, packed.len, &id, &error);
+  return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
+}
+
 static PyObject *datum_decode(PyObject *self, PyObject *record) {
   dml_bytes packed;
   if (!read_bytes(record, &packed)) return NULL;
@@ -2010,6 +2019,7 @@ static PyMethodDef methods[] = {
   {"txn_get_datum", txn_get_datum, METH_VARARGS, NULL},
   {"datum_decode", datum_decode, METH_O, NULL},
   {"datum_members", datum_members, METH_O, NULL},
+  {"datum_id", datum_id, METH_O, NULL},
   {"name_validate", name_validate, METH_O, NULL},
   {"record_dependencies", record_dependencies, METH_O, NULL},
   {"txn_lookup_node", txn_lookup_node, METH_VARARGS, NULL},
