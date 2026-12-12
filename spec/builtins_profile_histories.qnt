@@ -97,7 +97,7 @@ module builtins_profile_histories {
     ("bad-interpreter", "bind-role", "interpreter", "text-node", "wrong datum kind in builtin profile"),
     ("bad-timeout", "bind-role", "timeout-ms", "text-node", "wrong datum kind in builtin profile"),
     ("bad-source", "bind-role", "source", "text-node", "wrong datum kind in builtin profile"),
-    ("bad-role", "other-role", "role", "other-role", "not a builtin binding role"),
+    ("bad-role", "other-role", "role", "other-role", "unsupported builtin node role"),
     ("extra-field", "bind-role", "extra", "text-node", "builtin profile has wrong binding count"))
   pure def bindingDag(root: str, replaced: str, node: str, alias: str): List[Request] = {
     val orig = List(("role", "bind-role"), ("adapter", "absent"), ("interpreter", "absent"),

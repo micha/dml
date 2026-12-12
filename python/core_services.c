@@ -558,7 +558,7 @@ static PyMethodDef methods[] = {
 };
 
 int dml_python_register_services(PyObject *module) {
-  if (dml_python_register_author_wip(module) < 0 ||
+  if (dml_python_register_builtin(module) < 0 || dml_python_register_author_wip(module) < 0 ||
       PyModule_AddFunctions(module, methods) < 0 ||
       PyModule_AddIntConstant(module, "PROFILE_MAX_DEPTH", DML_PROFILE_MAX_DEPTH) < 0 ||
       PyModule_AddIntConstant(module, "PROFILE_MAX_VISITS", DML_PROFILE_MAX_VISITS) < 0 ||

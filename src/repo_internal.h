@@ -19,6 +19,8 @@ dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes 
 dml_status dml_txn_read_typed_ref_id(dml_txn *txn, const dml_bytes *remote, bool tag,
                                      dml_bytes name, dml_object_id *out, dml_error *error);
 bool dml_txn_is_read(const dml_txn *txn);
+/* Binding result-allocation failure after native mutation must not be committable. */
+void dml_txn_poison(dml_txn *txn);
 dml_status dml_txn_validate_ref_target(dml_txn *txn, const dml_object_id *id, dml_error *error);
 dml_status dml_txn_write_ref(dml_txn *txn, const dml_bytes *remote, dml_bytes name,
                               const dml_object_id *target, bool create, dml_error *error);

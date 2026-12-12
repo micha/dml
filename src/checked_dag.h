@@ -21,6 +21,7 @@ typedef struct {
   dml_checked_row cache[8];
   unsigned next_cache;
   size_t count, order_count;
+  size_t visit_limit; /* Zero selects the shared ceiling; policy may reduce it. */
   uint64_t edges, bytes;
   bool opened;
   dml_service_error failure;

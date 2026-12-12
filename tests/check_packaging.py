@@ -15,7 +15,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 from packaging_audit import (
-    CORE_AUTHOR_METHODS, CORE_HISTORY_METHODS, CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel,
+    CORE_AUTHOR_METHODS, CORE_BUILTIN_METHODS, CORE_HISTORY_METHODS, CORE_MERGE_METHODS,
+    CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,6 +155,9 @@ if sys.argv[3] == 'core':
     for name in __AUTHOR_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native author API missing: {name}')
+    for name in __BUILTIN_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native builtin API missing: {name}')
     core.name_validate(b'packaging.valid-name_1')
     if core.record_dependencies(core.datum_encode(core.DATUM_NULL, None)) != ():
         raise RuntimeError('scalar record has unexpected dependencies')
@@ -181,6 +185,18 @@ if sys.argv[3] == 'core':
         error_inputs, error_graph = core.author_plan_info(error_plan)
         if core.author_error(error_graph, error_inputs[0][0]) != (b'Type', b'message', b'', None, None):
             raise RuntimeError('installed native Error schema differs')
+        from daggerml import builtin
+        empty_func = b'dml://builtin/map/empty'
+        empty_source = b'dml://source/builtin/map/empty/v1'
+        core.builtin_supports(empty_func, empty_source)
+        empty_binding = builtin.put_binding(tx, empty_source)
+        with builtin.Recorder(tx) as recorder:
+            empty_arguments = recorder.arguments()
+            empty_operation = recorder.call(empty_func, empty_binding, empty_arguments)
+            empty_dag = recorder.dag(empty_operation)
+        recomputed = core.builtin_recompute(tx, empty_dag)
+        if recomputed['packed'] != core.datum_encode(core.DATUM_MAP, ()):
+            raise RuntimeError('installed native builtin recomputation differs')
         core.txn_ref_update_expected(tx, core.REF_HEAD, b'main', root, None)
         core.txn_ref_check_expected(tx, core.REF_HEAD, None, b'main', root)
         descendant = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree, root))
@@ -194,6 +210,11 @@ if sys.argv[3] == 'core':
             raise RuntimeError('raw absent ref returned an ID')
         if core.txn_ref_read_raw(tx, core.REF_TAG, b'origin', b'main') != root:
             raise RuntimeError('installed atomic typed tracking update missing')
+        inspected_builtin = core.builtin_inspect(tx, empty_dag)
+        if builtin.Inspector(tx).operation(empty_dag).value.kind != core.DATUM_MAP:
+            raise RuntimeError('installed native builtin profile hydration differs')
+        if inspected_builtin['root'] != empty_dag or empty_dag not in inspected_builtin['reached']:
+            raise RuntimeError('installed native builtin copied graph differs')
         if core.profile_recognize(tx, author_profile['dag_id'])['classification'] != 'valid':
             raise RuntimeError('installed native authored profile is not recognized')
         profile = core.profile_resolve(tx, core.REC_NODE, literal)
@@ -267,6 +288,8 @@ if sys.argv[3] == 'core':
         core.repo_close(repo)
         if core.author_capture_info(terminal) != terminal_info or not core.author_capture_terminal(terminal):
             raise RuntimeError('installed author terminal outcome borrowed a live repository')
+        if inspected_builtin['root'] != empty_dag or recomputed['node_kind'] != core.NODE_LITERAL:
+            raise RuntimeError('installed builtin result retained a transaction')
         if core.author_plan_info(authored) != (author_inputs, author_graph):
             raise RuntimeError('installed native author plan retained a transaction')
         if planned != expected_merge:
@@ -277,7 +300,7 @@ if sys.argv[3] == 'core':
             raise RuntimeError('installed profile result was not copied')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS))
 
 
 def protocol(checks, executable):
@@ -353,7 +376,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_author_binding.py", "test_author_wip_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_porcelain_nodes.py",
+    for suite in ("test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):

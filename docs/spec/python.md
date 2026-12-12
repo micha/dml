@@ -974,6 +974,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | `profile_select(container, selector, map_key)` | Pure packed-datum selection; return `(datum_id, member_index)`. |
 | `profile_provenance(txn, type, id, selector, map_key)` | Copy the exact selected source association and its resolved value. |
 | `profile_datums(txn, id)` | Return dependency-first copied `(id, packed)` datum rows. |
+| `builtin_supports(func_uri, source_uri)` | Check the [fixed builtin func/source pair](builtin.md#services); return `None`. |
+| `builtin_inspect(txn, dag, seen=(), limits=None)` | Strictly inspect/recompute without writes; return copied `root`, `profiles` and `reached`. |
+| `builtin_evaluate(writer, func_uri, binding, arguments, limits=None)` | Store the fixed result datum/literal and return copied `packed`, `datum`, `node`, `node_kind`. |
+| `builtin_recompute(writer, dag, limits=None)` | Strictly inspect a value profile and store its terminal datum/literal; return the same copied value fields. |
 | `record_dependencies(packed)` | Fully validate immutable packed-record `bytes`, then return a tuple of copied `(record_type: int, id: bytes)` dependencies in [native semantic order](objects.md#checked-typed-dependency-enumeration), preserving repeats. |
 | `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
 | `uri_canonicalize(value)` | Canonical absolute URI `bytes` from URI input `bytes`; no repository required. |

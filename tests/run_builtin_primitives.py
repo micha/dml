@@ -151,14 +151,14 @@ class History:
         self.keep_node(row, alias, result)
 
     def rec_call_observed(self, row, *args):
-        # Observe entry into the sole keyed getter, not merely its stored URI.
-        def observe(name, handler, txn, operands):
-            row["events"].append(name)
-            return handler(txn, operands)
+        # Observe the native evaluation boundary, not Python handler dispatch.
+        evaluate_builtin = core.builtin_evaluate
 
-        with ExitStack() as stack:
-            for name in ("_map_get",):
-                stack.enter_context(patch.object(builtin, name, partial(observe, name, getattr(builtin, name))))
+        def observe(*operands):
+            row["events"].append("builtin_evaluate")
+            return evaluate_builtin(*operands)
+
+        with patch.object(core, "builtin_evaluate", observe):
             self.rec_call(row, *args)
 
     def rec_ops(self, row, rec, map_binding, list_binding, alias):
@@ -198,7 +198,8 @@ class History:
             raise RuntimeError(f"offline Inspector attempted {name}")
 
         with ExitStack() as stack:
-            for obj, name in ((builtin.Recorder, "call"), (core, "txn_put_object"), (core, "txn_put_datum")):
+            for obj, name in ((builtin.Recorder, "call"), (core, "builtin_evaluate"),
+                              (core, "builtin_recompute"), (core, "txn_put_object"), (core, "txn_put_datum")):
                 stack.enter_context(patch.object(obj, name, partial(deny, name)))
             self.inspect(row, *args)
 

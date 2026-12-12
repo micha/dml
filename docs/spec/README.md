@@ -28,7 +28,8 @@ or current validation gates.
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
 | Current scale implementation identities, exact request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
 | Local/remote Python maintenance porcelain, caller-state classification/cleanup, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
-| Fixed built-ins, value nodes, recorded call profiles | [Internal built-ins](../internal-builtins.md) |
+| Native fixed builtin evaluation/recomputation, strict inspection, copied results and budgets | [Native built-ins](builtin.md) |
+| Fixed built-in handler arguments, value nodes and recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Implementation closures and synchronous call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |
 | Working vocabulary | [Glossary](glossary.md) |
 | Documentation conventions | [Writing guidelines](../documentation-guidelines.md) and [agent guide](AGENTS.md) |

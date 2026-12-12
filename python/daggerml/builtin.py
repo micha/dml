@@ -176,86 +176,22 @@ def put_binding(tx, source_uri: bytes) -> bytes:
                                              (b"interpreter", absent), (b"timeout-ms", absent)))
 
 
+def _native(action, *args):
+    try:
+        return action(*args)
+    except core.Error as error:
+        if error.args[0] not in {"unsupported_profile", "not_found", "conflict", "invalid_bounds"}:
+            raise
+        raise BuiltinError(error.args[2]) from error
+
+
 def inspect_binding(tx, dag: bytes) -> Binding:
     """Read a strict binding without implying executable version support."""
-    names = (b"role", b"adapter", b"source", b"interpreter", b"timeout-ms")
-    fields = _shape(tx, dag, _header(tx, dag), names, root=b"role")
-    if _scalar(tx, fields[b"role"], core.DATUM_STRING) != BINDING_ROLE:
-        raise BuiltinError("not a builtin binding role")
-    for name in (b"adapter", b"interpreter", b"timeout-ms"):
-        _scalar(tx, fields[name], core.DATUM_NULL)
-    return Binding(dag, _scalar(tx, fields[b"source"], core.DATUM_URI))
-
-
-def _map_members(tx, container):
-    if container.value.kind != core.DATUM_MAP:
-        raise BuiltinError("expected a MAP container")
-    pairs = core.datum_members(core.txn_get_datum(tx, container.datum))
-    if len(pairs) > MAX_MAP_ENTRIES:
-        raise BuiltinError("builtin MAP entry limit exceeded")
-    if any(_datum(core.txn_get_datum(tx, key)).kind != core.DATUM_STRING for key, _ in pairs):
-        raise BuiltinError("builtin MAP requires STRING keys")
-    return pairs
-
-
-def _key(node):
-    if node.value.kind != core.DATUM_STRING:
-        raise BuiltinError("builtin key must be STRING")
-    return node.datum
-
-
-def _map_empty(tx, args):
-    return core.datum_encode(core.DATUM_MAP, ())
-
-
-def _map_insert(tx, args):
-    pairs = dict(_map_members(tx, args[b"map"]))
-    key = _key(args[b"key"])
-    if key in pairs:
-        raise BuiltinError("duplicate canonical key")
-    if len(pairs) >= MAX_MAP_ENTRIES:
-        raise BuiltinError("builtin MAP entry limit exceeded")
-    pairs[key] = args[b"value"].datum
-    return core.datum_encode(core.DATUM_MAP, tuple(pairs.items()))
-
-
-def _map_get(tx, args):
-    key = _key(args[b"key"])
-    value = dict(_map_members(tx, args[b"map"])).get(key)
-    if value is None:
-        raise BuiltinError("missing MAP key")
-    return core.txn_get_datum(tx, value)
-
-
-def _list_get(tx, args):
-    container = args[b"list"]
-    if container.value.kind != core.DATUM_LIST:
-        raise BuiltinError("expected a LIST container")
-    index = args[b"index"].value.as_i64()
-    members = core.datum_members(core.txn_get_datum(tx, container.datum))
-    if not 0 <= index < len(members):
-        raise BuiltinError("LIST index out of range")
-    return core.txn_get_datum(tx, members[index])
-
-
-def _handler(func, source):
-    if (func, source) == (MAP_EMPTY, b"dml://source/builtin/map/empty/v1"):
-        return (), _map_empty
-    if (func, source) == (MAP_INSERT, b"dml://source/builtin/map/insert/v1"):
-        return (b"key", b"map", b"value"), _map_insert
-    if (func, source) == (MAP_GET, b"dml://source/builtin/map/get/v1"):
-        return (b"key", b"map"), _map_get
-    if (func, source) == (LIST_GET, b"dml://source/builtin/list/get/v1"):
-        return (b"index", b"list"), _list_get
-    raise BuiltinError("unsupported builtin func/source pairing")
+    return _Inspection(tx, set()).binding(dag)
 
 
 def _apply(tx, func, binding, arguments):
-    names, handler = _handler(func, binding.source_uri)
-    args = dict(arguments.entries)
-    if tuple(args) != names:
-        raise BuiltinError("builtin exact argument names differ")
-    return handler(tx, args)
+    return _native(core.builtin_evaluate, tx, func, binding.dag, arguments.dag)["packed"]
 
 
 def _name(prefix, position):
@@ -277,16 +213,50 @@ def _charge(seen, dag):
 
 
 class _Inspection:
+    """Hydrate copied native profiles; all validation and budgets stay in C."""
+
     def __init__(self, tx, seen):
         self.tx = tx
         self.seen = seen
         self.nodes = {}
-        self.bindings = {}
+
+    def _inspect(self, dag):
+        if dag not in self.nodes:
+            graph = _native(core.builtin_inspect, self.tx, dag, tuple(self.seen))
+            self.seen.update(graph["reached"])
+            rows = {row["dag"]: row for row in graph["profiles"]}
+
+            def hydrate(identifier):
+                if identifier in self.nodes:
+                    return self.nodes[identifier]
+                row = rows[identifier]
+                role = row["role"]
+                if role == "binding":
+                    value = Binding(identifier, row["source_uri"])
+                elif role == "trace":
+                    value = tuple(hydrate(call) for call in row["calls"])
+                else:
+                    fields = (identifier, row["datum"], _datum(row["packed"]))
+                    if role == "literal":
+                        value = Description(*fields)
+                    elif role == "literal-source":
+                        value = LiteralSource(*fields, row["source_dag"], row["name"], row["source_node"])
+                    elif role == "arguments":
+                        value = Arguments(*fields, tuple((key, hydrate(source)) for key, source in row["entries"]))
+                    elif role == "operation":
+                        value = Operation(*fields, row["func_uri"], hydrate(row["binding"]), hydrate(row["arguments"]))
+                    elif role == "return":
+                        value = Return(*fields, hydrate(row["returned"]), hydrate(row["trace"]), hydrate(row["inputs"]))
+                    else:
+                        raise RuntimeError("unknown native builtin result role")
+                self.nodes[identifier] = value
+                return value
+
+            return hydrate(dag)
+        return self.nodes[dag]
 
     def binding(self, dag):
-        if dag not in self.bindings:
-            self.bindings[dag] = inspect_binding(self.tx, _charge(self.seen, dag))
-        return self.bindings[dag]
+        return _expect(self._inspect(dag), Binding)
 
     def arguments(self, dag):
         return _expect(self.node(dag), Arguments)
@@ -295,95 +265,10 @@ class _Inspection:
         return _expect(self.node(dag), Operation)
 
     def trace(self, dag):
-        tx = self.tx
-        header = _header(tx, _charge(self.seen, dag))
-        count = header[1] - 1
-        if not 0 <= count <= MAX_POSITIONS:
-            raise BuiltinError("invalid builtin trace position count")
-        names = tuple(_name(b"call", i) for i in range(count))
-        fields = _shape(tx, dag, header, (b"role", *names), root=b"role")
-        if _scalar(tx, fields[b"role"], core.DATUM_STRING) != TRACE_ROLE:
-            raise BuiltinError("not a builtin trace role")
-        return tuple(self.operation(_link(tx, fields[name])) for name in names)
-
-    def _arguments(self, dag, header):
-        tx = self.tx
-        count, leftover = divmod(header[1] - 2, 2)
-        if leftover or not 0 <= count <= MAX_ARGUMENTS:
-            raise BuiltinError("invalid builtin argument count")
-        names = tuple((_name(b"key", i), _name(b"source", i)) for i in range(count))
-        fields = _shape(tx, dag, header, (b"role", b"value", *(part for pair in names for part in pair)))
-        datum, value = _read_value(tx, fields[b"value"])
-        pairs = []
-        entries = []
-        for key_field, source_field in names:
-            key, copied = _read_value(tx, fields[key_field])
-            if copied.kind != core.DATUM_STRING or (entries and entries[-1][0] >= copied.payload):
-                raise BuiltinError("builtin argument keys must be distinct canonical STRINGs in order")
-            source = self.node(_link(tx, fields[source_field]))
-            pairs.append((key, source.datum))
-            entries.append((copied.payload, source))
-        if core.txn_get_datum(tx, datum) != core.datum_encode(core.DATUM_MAP, pairs):
-            raise BuiltinError("argument MAP differs from actual source values")
-        return Arguments(dag, datum, value, tuple(entries))
-
-    def _literal_source(self, dag, header):
-        tx = self.tx
-        fields = _shape(tx, dag, header, (b"role", b"value", b"source", b"name"))
-        source = _charge(self.seen, _link(tx, fields[b"source"]))
-        name = _scalar(tx, fields[b"name"], core.DATUM_STRING)
-        if _lookup(tx, source, name) != fields[b"value"]:
-            raise BuiltinError("literal source node differs from named native binding")
-        datum, value = _read_value(tx, fields[b"value"])
-        return LiteralSource(dag, datum, value, source, name, fields[b"value"])
-
-    def _operation(self, dag, header):
-        tx = self.tx
-        fields = _shape(tx, dag, header, (b"role", b"value", b"func", b"binding", b"arguments"))
-        func = _scalar(tx, fields[b"func"], core.DATUM_URI)
-        binding = self.binding(_link(tx, fields[b"binding"]))
-        args = self.arguments(_link(tx, fields[b"arguments"]))
-        datum, value = _read_value(tx, fields[b"value"])
-        if core.txn_get_datum(tx, datum) != _apply(tx, func, binding, args):
-            raise BuiltinError("builtin operation value differs from fixed semantics")
-        return Operation(dag, datum, value, func, binding, args)
-
-    def _returned(self, dag, header):
-        tx = self.tx
-        fields = _shape(tx, dag, header, (b"role", b"value", b"returned", b"trace", b"inputs"))
-        datum, value = _read_value(tx, fields[b"value"])
-        returned = self.node(_link(tx, fields[b"returned"]))
-        if datum != returned.datum:
-            raise BuiltinError("builtin return value differs from returned node")
-        trace = self.trace(_link(tx, fields[b"trace"]))
-        inputs = self.arguments(_link(tx, fields[b"inputs"]))
-        return Return(dag, datum, value, returned, trace, inputs)
-
-    def _read_node(self, dag):
-        tx = self.tx
-        header = _header(tx, dag)
-        role = _scalar(tx, _lookup(tx, dag, b"role"), core.DATUM_STRING)
-        if role == LITERAL_ROLE:
-            fields = _shape(tx, dag, header, (b"role", b"value"))
-            return Description(dag, *_read_value(tx, fields[b"value"]))
-        if role == SOURCE_ROLE:
-            return self._literal_source(dag, header)
-        if role == ARGUMENTS_ROLE:
-            return self._arguments(dag, header)
-        if role == OPERATION_ROLE:
-            return self._operation(dag, header)
-        if role == RETURN_ROLE:
-            return self._returned(dag, header)
-        raise BuiltinError("unsupported builtin node role")
+        return _expect(self._inspect(dag), tuple)
 
     def node(self, dag):
-        if dag not in self.nodes:
-            _charge(self.seen, dag)
-            self.nodes[dag] = None
-            self.nodes[dag] = self._read_node(dag)
-        if self.nodes[dag] is None:
-            raise BuiltinError("cyclic builtin node profile")
-        return self.nodes[dag]
+        return _expect(self._inspect(dag), Description)
 
 
 class Inspector:
@@ -593,8 +478,8 @@ class Recorder:
     @_author
     def operations(self, *, map_binding: bytes, list_binding: bytes) -> NodeOperations:
         reader = self._reader()
-        _handler(MAP_GET, reader.binding(map_binding).source_uri)
-        _handler(LIST_GET, reader.binding(list_binding).source_uri)
+        _native(core.builtin_supports, MAP_GET, reader.binding(map_binding).source_uri)
+        _native(core.builtin_supports, LIST_GET, reader.binding(list_binding).source_uri)
         return NodeOperations(self._scalar_literal, lambda container, key: self._map_get(map_binding, container, key),
                               lambda container, index: self._list_get(list_binding, container, index))
 

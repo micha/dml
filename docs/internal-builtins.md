@@ -3,7 +3,8 @@
 ## Authority boundary
 
 This document owns the installed `daggerml.builtin` API and its ordinary DAG
-profiles. [Objects](spec/objects.md), [records](spec/records.md), and
+profiles. [Native built-ins](spec/builtin.md) owns shared C evaluation,
+inspection, recomputation and budgets. [Objects](spec/objects.md), [records](spec/records.md), and
 [Python core](spec/python.md) own the underlying storage and handles.
 
 ## Calling convention
@@ -31,6 +32,16 @@ is the sole shipped map getter and uses keyed lookup. `map/get/v2` is not
 executable. No URI is fetched or imported, and an unsupported pair never falls back.
 An unknown canonical source URI can be stored and inspected without being
 executable. There is no mutable registry or implicit default lookup.
+
+## Native evaluation and inspection
+
+The [native service contract](spec/builtin.md) owns fixed evaluation, strict
+profile inspection, recomputation, copied ownership, diagnostics and explicit
+limits. `daggerml.builtin` delegates to that C authority and hydrates immutable
+descriptions; it does not retain a Python handler registry or profile recognizer.
+Python retains recorder authoring, handle ownership, context/exception behavior
+and closure integration. Inspection does not author data or execute an ordinary
+callable, and neither inspection nor recording attests that a callable ran.
 
 ## Recorder and reader
 

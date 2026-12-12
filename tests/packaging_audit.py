@@ -17,6 +17,7 @@ CORE_HISTORY_METHODS = ("history_open", "history_next", "history_close")
 CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_plan_close")
 CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "profile_operation",
                         "profile_select", "profile_provenance", "profile_datums")
+CORE_BUILTIN_METHODS = ("builtin_supports", "builtin_inspect", "builtin_evaluate", "builtin_recompute")
 CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "author_profile",
                        "author_error", "author_roles", "author_source_names",
                        "author_nodes_plan", "author_nodes_write", "author_capture",
@@ -25,7 +26,7 @@ CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "
                        "author_abort", "author_retain_error")
 
 
-CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",
+CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/_merge.py",
                  "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py",
                  "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py",
                  "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",
