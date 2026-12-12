@@ -3,12 +3,13 @@
 ## Authority boundary
 
 This document owns the private incremental sync implementation behind the
-public [`dml` CLI](cli.md) and [Python synchronization porcelain](python.md#guarded-synchronization-porcelain), typed inventory negotiation, versioned manifest, external staging,
+public [`dml` CLI](cli.md) and [Python synchronization porcelain](python.md#guarded-synchronization-porcelain), typed inventory negotiation, external staging,
 and filesystem/restricted SSH/executable-adapter workflows, including guarded remote head and tag deletion.
 [Remote adapters](remote-adapters.md) owns executable discovery, the two-mode
 wire protocol, process lifecycle and shared CAS-store validation.
 [Native transfer](transfer.md#disk-backed-full-closure-transfer)
 owns complete DMLL validation, bounded snapshot/record export and atomic publication;
+[native manifests](manifest.md) owns DMLM, typed split/assembly, capture and native inventory;
 [repositories](repository.md) owns native objects, retention and GC.
 DMLB, whole-stream M1 export APIs and their remote commands are not supported.
 There is no format or saved-state migration promise.
@@ -291,37 +292,15 @@ regenerate or resubmit an ambiguous final publication.
 
 ## Manifest and bounded inventory
 
-The sole canonical ASCII grammar is:
-
-```text
-DMLM 1 ROOT_COUNT RECORD_COUNT TOTAL_BYTES STREAM_SHA256\n
-root COMMIT_ID\n
-KIND OBJECT_ID FRAME_SHA256 FRAME_BYTES\n
-```
-
-Exactly `ROOT_COUNT` strictly sorted unique root lines precede exactly
-`RECORD_COUNT` frame rows in dependency-first **stream order**, not digest order.
-Roots are 0–256 and are empty iff there are no records; an empty union is valid
-only for a delete-only operation. Per-root publication pointers require exactly
-one root; batch manifests contain all unique put roots. Ref kind belongs to
-explicit operation updates and pointers, never an implicit-head manifest variant.
-DMLM 2/3/4 and every alternate grammar reject without migration or origin detection.
-
-Decimal fields are `0` or a nonzero digit followed by digits, without signs or
-leading zeros. Fields use exactly one ASCII space and every line ends in LF;
-extra fields/lines reject. `TOTAL_BYTES = 24 + 16*ROOT_COUNT + sum(FRAME_BYTES)`.
-`KIND` is the decimal native record tag 2–6; IDs are 32 lowercase hex digits;
-hashes are 64 lowercase hex digits. SHA-256 covers the complete canonical stream
-or manifest bytes. Syntax and DMLL reconstruction obey these bounds:
-16-MiB packed record, 16-MiB+24-byte frame, 16,777,216 frames, 1-TiB stream,
-2-GiB manifest, 256-byte lines, 4096-byte control JSON and 64-KiB payload blocks.
-A frame's SHA-256 includes its complete typed 24-byte header and packed record.
-Assembly compares the manifest's type/ID/size with that actual header, not merely
-with inventory claims. Native validation remains independent.
+[Native manifests](manifest.md) owns the sole DMLM v1 grammar, bounds, typed-piece
+validation and split/assembly. Per-root pointers name one root; batch unions name
+all unique put roots. Ref kind belongs to explicit updates/pointers, not DMLM.
+The empty union is reserved for delete-only publication. Control JSON remains
+bounded separately to 4096 bytes for scalar operations.
 
 For filesystem/SSH push, the manifest is uploaded first. `inventory` scans it
 under one native **read snapshot**, exporting matching records to external
-immutable frame files with the [bounded record-local API](transfer.md#native-incremental-inventory-and-receipt-isolation).
+immutable frame files with [native manifest inventory](manifest.md#native-api-and-ownership).
 It checks the requested record's own type, key/content ID and record-size limit,
 not its dependencies. Each reusable frame is strongly hashed and size checked,
 fsynced and exclusively installed before availability is acknowledged. The
@@ -347,14 +326,14 @@ again. A stale or lying availability reply, or deletion/corruption after probing
 cannot authorize early refs or a partial import. Explicit caller repair of a
 fixture-owned damaged file is not automatic protocol repair.
 
-Source capture delegates to the [native bounded snapshot exporter](transfer.md#native-bounded-snapshot-export).
-One caller-owned read snapshot covers root/ref selection, original expectation
-checks, live-head/tag recovery authorization and the complete all-parent typed
-closure. Native private LMDB scratch owns DFS, deduplication and output order;
-Python only converts arguments, holds the transaction lifetime and consumes the
-copied result. Cycles, missing dependencies and corrupt records reject; a
-ref-selected missing closure reports integrity failure. No source transaction
-spans network I/O.
+Source capture delegates to [native per-root and union capture](manifest.md#native-api-and-ownership),
+using the native bounded snapshot exporter. One caller-owned read snapshot covers
+selection, original expectations, reachable-only authorization and the complete
+all-parent closure. Native private LMDB scratch owns DFS, deduplication, output
+order and per-root projection. Pointer union also validates and traverses native
+typed scratch; neither path creates a disposable repository or receipt merely to
+import/recapture. Python converts arguments, owns lifetimes and consumes copied
+results. No source transaction spans network I/O.
 
 Payload/manifest traversal is streamed; native and application indices use disk.
 Traversal buffers and dependency lists are bounded by one packed record, not the
@@ -413,19 +392,21 @@ Inspection MUST NOT intentionally write, create or unlink anything. OS access-ti
 updates from ordinary reads are not a no-atime guarantee. It reports presence,
 counts and logical byte lengths of SHA-256-valid completed pieces/manifests,
 recognized temporary files/directories, and sorted issues. A completed piece must
-also have a bounded, well-shaped typed frame header; a completed manifest must
-satisfy the sole canonical DMLM v1 multi-root header and row/count/total grammar.
-This is not a native object integrity audit or proof that every manifest dependency is present.
+also pass native record-local framing, packed-record and exact typed-ID checks;
+a completed manifest must satisfy the sole canonical DMLM v1 multi-root header
+and row/count/total grammar. Reader validation uses the already no-follow opened
+file, never a reopened path. This is not a repository integrity audit or proof
+that every manifest dependency is present.
 
 The sidecar root permits only `pieces`, `manifests` and the following current
 DML temporary directories. Python temporary suffixes are exactly eight lowercase
-letters, digits or underscores (`SUFFIX`). Native export suffixes (`EXPORT_SUFFIX`)
+letters, digits or underscores (`SUFFIX`). Native temporary suffixes (`EXPORT_SUFFIX`)
 are six ASCII letters/digits on POSIX, or three hyphen-separated decimal fields
 of 1–10 digits on Windows. The directory/file grammar is closed:
 
 | Directory | Permitted files/directories |
 |---|---|
-| `pieces`, `manifests` | Completed lowercase 64-hex digest files; `.incoming-SUFFIX` regular files |
+| `pieces`, `manifests` | Completed lowercase 64-hex digest files; `.incoming-SUFFIX` or `.incoming-EXPORT_SUFFIX` regular files |
 | `.capture-SUFFIX` | `capture.dmll`, `manifest`; `dml-inventory-SUFFIX`, `.dml-export-EXPORT_SUFFIX` directories |
 | `.inventory-SUFFIX` | `frame` |
 | `.publish-SUFFIX` | `input.dmll`, `scratch` (regular native scratch file, not the repository) |

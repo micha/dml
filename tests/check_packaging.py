@@ -15,8 +15,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 from packaging_audit import (
-    CORE_AUTHOR_METHODS, CORE_BUILTIN_METHODS, CORE_CALLS_METHODS, CORE_HISTORY_METHODS, CORE_MERGE_METHODS,
-    CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, CORE_STRUCTURED_METHODS, audit_wheel,
+    CORE_AUTHOR_METHODS, CORE_BUILTIN_METHODS, CORE_CALLS_METHODS, CORE_HISTORY_METHODS, CORE_MANIFEST_METHODS,
+    CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, CORE_STRUCTURED_METHODS, audit_wheel,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +143,9 @@ if sys.argv[3] == 'core':
                  'txn_tracking_tag_delete_expected', 'txn_tracking_tag_advance_expected'):
         if not hasattr(core, name):
             raise RuntimeError(f'current native stream API missing: {name}')
+    for name in __MANIFEST_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native manifest API missing: {name}')
     for name in __HISTORY_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native history API missing: {name}')
@@ -240,6 +243,30 @@ if sys.argv[3] == 'core':
             exported['total_bytes'] != stream.stat().st_size or
             exported['sha256'] != hashlib.sha256(stream.read_bytes()).digest()):
             raise RuntimeError('installed native snapshot export differs')
+        staged = Path(directory) / 'manifest-data'
+        captured_manifest = core.manifest_capture(tx, staged, None, (root,), (), False, True)
+        one = captured_manifest['union']
+        manifest_path = staged / 'manifests' / one['manifest_sha256'].hex()
+        handle = core.manifest_open(manifest_path, one['manifest_sha256'])
+        try:
+            if core.manifest_info(handle) != one or captured_manifest['per_root'] != (one,):
+                raise RuntimeError('installed native manifest capture metadata differs')
+            first = core.manifest_next(handle)
+            if first is None or first[0] != core.REC_TREE or first[1] != tree:
+                raise RuntimeError('installed native manifest row differs')
+            assembled = Path(directory) / 'manifest-assembled.dmll'
+            core.manifest_assemble(handle, staged, assembled, None)
+            if assembled.read_bytes() != stream.read_bytes():
+                raise RuntimeError('installed native manifest assembly differs')
+            core.manifest_inventory(tx, handle, Path(directory) / 'inventory', None)
+        finally:
+            core.manifest_close(handle)
+        split_info = core.manifest_split(stream, staged, Path(directory) / 'split-manifest', None)
+        if split_info != one:
+            raise RuntimeError('installed native manifest split differs')
+        united = core.manifest_union((manifest_path,), staged, Path(directory) / 'union-manifest', None)
+        if united != one:
+            raise RuntimeError('installed native manifest union differs')
         if list(Path(directory).glob('.dml-export-*')):
             raise RuntimeError('installed native snapshot export left scratch behind')
         if core.txn_ref_read_raw(tx, core.REF_HEAD, None, b'absent') is not None:
@@ -350,7 +377,7 @@ elif sys.argv[3] == 'adapter':
                               ensure_ascii=True, allow_nan=False).encode('ascii')
         if adapter.encoded(value) != expected:
             raise RuntimeError('independent installed S3 canonical parity differs')
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MANIFEST_METHODS__', repr(CORE_MANIFEST_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
 
 
 def protocol(checks, executable):
@@ -426,7 +453,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_structured_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
+    for suite in ("test_structured_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):

@@ -968,6 +968,12 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_push_receipt_prune_older_than(txn, cutoff_epoch_s)` | Removes receipts with `created_at <= cutoff`, returning a count; caller commits. Malformed receipt aborts with integrity error. |
 | `repo_import_file_expected_force(repo, path, scratch_path, name, expected)` | Heads-only exact-lease non-fast-forward receive, retaining old-tip structural checks. |
 | `txn_export_file(txn, path, scratch_parent, roots, selections, reachable_only)` | Export a complete [bounded native snapshot](transfer.md#native-bounded-snapshot-export) from the caller's read transaction; return copied `roots` tuple, `record_count`, `total_bytes` and raw 32-byte `sha256`. |
+| `manifest_open(path[, expected_sha256])`, `manifest_info(handle)`, `manifest_next(handle)`, `manifest_close(handle)` | Owning native DMLM file handle, copied metadata/typed rows and idempotent close; see [native manifests](manifest.md#native-api-and-ownership). |
+| `manifest_split(path, directory, manifest_path, scratch_parent)`, `manifest_assemble(handle, directory, path, scratch_parent)` | Native typed complete-stream split/build and independent assembly validation; fresh outputs only. Split returns copied metadata; assembly returns `None`. |
+| `manifest_capture(txn, directory, scratch_parent, roots, selections, reachable_only, per_root)` | One native read-snapshot capture; copied `{"union": info, "per_root": tuple_of_info}` without disposable-repository import/recapture. |
+| `manifest_union(paths, directory, manifest_path, scratch_parent)` | Native deterministic union of a frozen tuple of at most 256 manifest paths; copied metadata, no repository. |
+| `manifest_inventory(txn, handle, directory, scratch_parent)` | Native typed record-local inventory under the caller's read snapshot; `None`. |
+| `manifest_validate_reader(reader)`, `manifest_validate_piece_reader(reader)`, `manifest_check_piece(path, kind, id, sha256, size)` | Native streaming DMLM validation and exact typed-piece check; reader `read(n)` returns bytes and receives at most 64 KiB per call. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
 | `name_validate(name)` | Validate name-profile `bytes` through `dml_name_validate`; return `None`. |
@@ -1037,6 +1043,22 @@ category plus `.cause`, `.stage` and secondary cleanup attributes. Private sync
 plumbing maps conflict/core/resource categories back to their underlying core
 status for its existing CLI/protocol surface, without duplicating native policy.
 
+Manifest metadata dictionaries contain `roots` (copied raw-ID tuple),
+`record_count`, `total_bytes`, `manifest_bytes`, `stream_sha256` and
+`manifest_sha256` (raw 32-byte digests). `manifest_next` returns a copied
+`(kind, id, sha256, size)` tuple, or `None` at repeatable EOF. Native assembly and
+inventory preserve iterator position. Result-copy allocation failure does not
+skip a row. Handles own their file without borrowing a transaction and reject
+use after close. Reader callbacks do not run under a native transaction;
+callback exceptions propagate without creating temporary files. Capture uses the same
+strict frozen roots/selections and boolean policy flags as `txn_export_file`.
+All PathLike callbacks finish before manifest/transaction handle revalidation.
+Private synchronization adapters preserve historical raw core status diagnostics,
+including `invalid_payload` for incomplete/misordered incoming closures, without
+repeating validation policy. Already-published CAS closure damage remains an
+integrity failure even when native assembly rejects before import. No Python
+implementation of the production DMLM codec remains.
+
 `name_validate` and `record_dependencies` reject non-`bytes` inputs with `TypeError`;
 invalid native inputs raise `core.Error` with the unchanged native status. The
 dependency call accepts datum, node, DAG, tree and commit records, not metadata or
@@ -1075,7 +1097,7 @@ in `0..2**64-1`: wrong types raise `TypeError`, negative/overflow values
 `OverflowError`. Zero TTL disables expiry; these thin primitives never read the
 wall clock themselves.
 
-DMLL source capture is native; manifest split/assembly remains application-owned.
+DMLL source capture and [manifest split/assembly](manifest.md) are native.
 All native receipt APIs use only DMLP v1,
 normalizing single and batch publication to complete descriptors. Other formats,
 including v5/v6, reject; there is no fallback. The binding copies native validated

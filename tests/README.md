@@ -929,9 +929,10 @@ python -B tests/check_installed_c.py "$(command -v quint)"
 python -B tests/check_installed_c.py /path/to/node --quint-script /path/to/cli.js
 ```
 
-The runner verifies the exact C install inventory (archive, eight public headers,
-`dml.pc`), matching pkg-config/header/library versions, prefix paths containing
-spaces, public-only metadata and no checkout/build/vendor leakage. It clears
+The runner verifies the exact C install inventory (archive, public headers,
+`dml.pc` and three vendor license notices), matching pkg-config/header/library
+versions, prefix paths containing spaces, public-only metadata and no
+checkout/build paths or private vendor-header leakage. It clears
 inherited include/link/pkg-config paths. Empty discovery directories, a removed
 installed header and a removed archive must fail; restored artifacts must build
 successfully. Reused [`installed_maintenance.c`](installed_maintenance.c) exercises
@@ -1010,6 +1011,18 @@ CPython result-allocation failures across node/ID/closure outputs;
 `calls-memory-sweep` measures 100 warmed-up recorder/closure cycles with at most
 64 KiB live Python growth. These scoped checks complement native Valgrind, not
 an interpreter-wide leak claim. Packaging repeats the binding tests.
+
+[`installed_manifest.c`](installed_manifest.c) exercises the installed
+[native manifest API](../docs/spec/manifest.md): parse/build/iteration,
+split/assemble round trips, typed native inventory, deterministic union/per-root
+capture and empty delete-only union, without Python or a disposable repository.
+`test_native_manifest.py` compares independent byte vectors, every immutable
+kind, strict reader/handle boundaries and no-import host adapters; separate
+`--allocation-sweep` and `--memory-sweep` modes check copied-result cleanup,
+iterator retry and bounded host allocations. `native-manifest` uses test-only
+allocation/short-I/O/LMDB fault objects and reduced ceilings; no fault state is
+installed. Its separate `manifest_memory` binary supports unsuppressed Valgrind
+runs with a reduced test-only map, not a production map-policy change.
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit

@@ -64,6 +64,7 @@ libdml = static_library(
     'src/transfer.c',
     'src/transfer_file.c',
     'src/transfer_export.c',
+    'src/manifest.c',
     'src/uri.c',
   ),
   include_directories: [dml_inc, structured_inc],
@@ -88,6 +89,7 @@ install_headers(
   'include/dml/record.h',
   'include/dml/repo.h',
   'include/dml/transfer.h',
+  'include/dml/manifest.h',
   subdir: 'dml',
 )
 
@@ -153,14 +155,20 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_calls.c', 'python/core_transfer.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_structured_binding', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  test('native-manifest-allocation', python,
+    args: ['-B', files('tests/test_native_manifest.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  test('native-manifest-host-memory', python,
+    args: ['-B', files('tests/test_native_manifest.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  foreach suite : ['test_structured_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -699,6 +707,48 @@ if get_option('quint_tests')
     args: ['-B', files('tests/run_snapshot_export.py'), quint.full_path(),
       files('spec/snapshot_export_rules.qnt')] + quint_args,
     env: binding_env, depends: public_python_core, timeout: replay_timeout)
+
+  manifest_fault_header = meson.current_source_dir() / 'tests/manifest_faults.h'
+  manifest_force_header = ['-include', manifest_fault_header]
+  if meson.get_compiler('c').get_id() == 'msvc'
+    manifest_force_header = ['/FI' + manifest_fault_header]
+  endif
+  manifest_binaries = []
+  foreach variant : ['full', 'small-map', 'small-total', 'small-count', 'small-deps', 'small-manifest', 'memory']
+    manifest_bounds = []
+    if variant == 'small-total'
+      manifest_bounds = ['-DDML_MANIFEST_TOTAL_LIMIT=100']
+    elif variant == 'small-count'
+      manifest_bounds = ['-DDML_MANIFEST_COUNT_LIMIT=3']
+    elif variant == 'small-deps'
+      manifest_bounds = ['-DDML_MANIFEST_DEPENDENCY_LIMIT=3']
+    elif variant == 'small-manifest'
+      manifest_bounds = ['-DDML_MANIFEST_BYTE_LIMIT=100']
+    elif variant == 'memory'
+      manifest_bounds = ['-DDML_GRAPH_MAP_SIZE=8388608']
+    endif
+    manifest_subject = static_library(
+      'manifest_subject_' + variant, 'src/manifest.c', 'src/commit_graph.c',
+      include_directories: dml_inc, dependencies: vendor_headers,
+      c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_manifest_malloc',
+        '-Dcalloc=dml_manifest_calloc', '-Dfree=dml_manifest_free',
+        '-Dmdb_env_create=dml_manifest_env_create', '-Dmdb_env_open=dml_manifest_env_open',
+        '-Dmdb_env_close=dml_manifest_env_close', '-Dmdb_env_set_mapsize=dml_manifest_mapsize',
+        '-Dmdb_txn_begin=dml_manifest_begin', '-Dmdb_dbi_open=dml_manifest_dbi',
+        '-Dmdb_get=dml_manifest_get', '-Dmdb_put=dml_manifest_put',
+        '-Dmdb_txn_commit=dml_manifest_commit', '-Dfread=dml_manifest_fread',
+        '-Dfwrite=dml_manifest_fwrite', '-Dfsync=dml_manifest_sync',
+        '-D_commit=dml_manifest_sync', '-Dfclose=dml_manifest_fclose',
+        '-Dremove=dml_manifest_remove'] + manifest_force_header + manifest_bounds)
+    manifest_binary = executable('manifest_' + variant, 'tests/manifest_native.c',
+      objects: manifest_subject.extract_all_objects(recursive: false),
+      dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+    if variant != 'memory'
+      manifest_binaries += manifest_binary
+    endif
+  endforeach
+  test('native-manifest', python,
+    args: ['-B', files('tests/run_manifest_native.py')] + manifest_binaries, timeout: 180)
 
   history_fault_header = meson.current_source_dir() / 'tests/history_faults.h'
   history_force_header = ['-include', history_fault_header]

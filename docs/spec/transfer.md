@@ -6,8 +6,8 @@ This document owns native DMLL framing, bounded snapshot and record export,
 atomic file import, guarded push receipts, local application of a fetched tracking tip, and the C
 provenance handoff example. [Records and datums](records.md) owns packed records
 and IDs; [repository and transactions](repository.md) owns persistence and refs.
-[Incremental sync](incremental-sync.md) owns manifests, stream reassembly from
-staged pieces, external staging and transport. [Tracked scale handoff](recorded-scale-transfer.md)
+[Native manifests](manifest.md) owns DMLM, typed split/assembly, capture and native
+inventory; [incremental sync](incremental-sync.md) owns external staging and transport. [Tracked scale handoff](recorded-scale-transfer.md)
 owns the Python request/result workflow.
 
 ## Repository behavior
@@ -357,6 +357,11 @@ selected ref returns `not_found`. Allocation/map/filesystem failures return
 APIs below retain their existing error contracts.
 
 ### Native incremental inventory and receipt isolation
+
+[Native manifests](manifest.md) owns DMLM, complete typed split/assembly,
+per-root/union capture and `dml_manifest_inventory()`. These services stage
+immutable external files without repository metadata or temporary-repository
+import/recapture. The record-local primitive below remains independently public.
 
 `dml_txn_export_record_file()` exports one canonical 24-byte frame header plus
 exact packed bytes, **not** a complete DMLL stream. It requires a caller-owned

@@ -2130,7 +2130,8 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       dml_python_register_services(self) < 0 ||
       dml_python_register_structured(self) < 0 ||
       dml_python_register_calls(self) < 0 ||
-      dml_python_register_transfer(self) < 0) {
+      dml_python_register_transfer(self) < 0 ||
+      dml_python_register_manifest(self) < 0) {
     Py_DECREF(self);
     return NULL;
   }

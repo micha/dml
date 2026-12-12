@@ -171,7 +171,7 @@ def workflow(o, work):
     # snapshot (source reads==1), where base is still live-reachable. Hook only
     # the host/native boundary: Python no longer enumerates recovery ancestry.
     clear(endpoint)
-    original = core.txn_export_file
+    original = core.manifest_capture
     moved = False
     def racing(txn, *args):
         nonlocal moved
@@ -186,7 +186,7 @@ def workflow(o, work):
                 str(source), ids["side"].hex()], check=True)
         return original(txn, *args)
     def race():
-        with patch.object(core, "txn_export_file", racing):
+        with patch.object(core, "manifest_capture", racing):
             return recovery(base)()
     o.observe("same-snapshot-race", source, race, base)
     # The race itself changes a ref; subsequent collection must recompute roots,

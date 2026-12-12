@@ -8,8 +8,8 @@ from tempfile import TemporaryDirectory
 from . import core
 from ._sync_files import (Files, SyncError, checked_name, checked_id, checked_digest,
                          encoded, repository, require)
-from ._incremental_files import (Manifest, CanonicalManifest, capture, materialize,
-                                 split_stream as split_canonical_stream)
+from ._incremental_files import (Manifest, CanonicalManifest, capture_native, materialize,
+                                 native_manifest, split_stream as split_canonical_stream)
 
 PROFILE = "dml-atomic-sync-v1"
 JSON_MAX = 256 << 10
@@ -111,31 +111,24 @@ def split_stream(path, files, output_path):
 
 def capture_batch(path, updates, files, map_size, *, repo_handle=None, selections=False, pointers=True,
                   reachable_only=False):
-    from ._record_stream import export_stream
     roots = roots_for(updates)
-    files.directory.mkdir(parents=True, exist_ok=True)
-    # Work is outside the administered sidecar: no new cleanup grammar is needed.
-    with TemporaryDirectory(prefix="dml-batch-capture-") as tmp:
-        tmp = Path(tmp)
-        stream = tmp / "capture.dmll"
-        selected = [(row["kind"], row["name"], checked_id(row["target"])) for row in updates] if selections else ()
-        with repository(path, map_size, repo_handle=repo_handle) as repo:
-            export_stream(repo, None, stream, roots=[bytes.fromhex(root) for root in roots], selections=selected,
-                          reachable_only=reachable_only)
-        union = split_stream(stream, files, tmp / "manifest")
-        values = []
-        if roots and pointers:
-            # Validate the union once, then derive ordinary per-root manifests.
-            # CAS live pointers stay independently selectable by single-ref clients.
-            with repository(tmp / "repo", map_size, create=True) as repo:
-                synthetic = [{"kind": "head", "name": f"root{i}", "op": "put", "expected": None, "target": root}
-                             for i, root in enumerate(roots)]
-                core.repo_apply_batch_file_receipt(repo, stream, tmp / "scratch", synthetic, b"capture", 0, 0)
-                pairs = sorted({(row["kind"], row["target"]) for row in updates if row["target"] is not None})
-                for kind, root in pairs:
-                    one = capture(tmp / "repo", checked_id(root), files, map_size, ref_kind=kind, repo_handle=repo)
-                    values.append({"ref_kind": kind, "root": root, "manifest_sha256": one.digest, "stream_sha256": one.stream_hash})
-        return {"roots": roots, "manifest_sha256": union.digest, "stream_sha256": union.stream_hash, "pointers": values}
+    selected = tuple((core.REF_HEAD if row["kind"] == "head" else core.REF_TAG,
+                      row["name"].encode("ascii"), checked_id(row["target"]))
+                     for row in updates) if selections else ()
+    with repository(path, map_size, repo_handle=repo_handle) as repo:
+        result = capture_native(repo, files, [bytes.fromhex(root) for root in roots], selected,
+                                reachable_only=reachable_only, per_root=pointers)
+    union = result["union"]
+    by_root = {one["roots"][0].hex(): one for one in result["per_root"]}
+    values = []
+    if pointers:
+        for kind, root in sorted({(row["kind"], row["target"]) for row in updates if row["target"] is not None}):
+            one = by_root[root]
+            values.append({"ref_kind": kind, "root": root,
+                           "manifest_sha256": one["manifest_sha256"].hex(),
+                           "stream_sha256": one["stream_sha256"].hex()})
+    return {"roots": roots, "manifest_sha256": union["manifest_sha256"].hex(),
+            "stream_sha256": union["stream_sha256"].hex(), "pointers": values}
 
 
 def check_endpoint(remote):
@@ -202,18 +195,18 @@ def _copy_pointers(remote, files, pointers, args, local_path=None, local_handle=
 
 
 def _union_from_pointers(files, pointers, updates, map_size, directory):
+    paths = []
+    for pointer in pointers:
+        one = Manifest(files.path("manifests", pointer["manifest_sha256"]), pointer["manifest_sha256"])
+        one.check_intent(pointer)
+        if one.path not in paths:
+            paths.append(one.path)
     with TemporaryDirectory(prefix="dml-batch-union-", dir=directory) as tmp:
-        tmp = Path(tmp)
-        with repository(tmp / "repo", map_size, create=True) as repo:
-            for index, pointer in enumerate(pointers):
-                one = Manifest(files.path("manifests", pointer["manifest_sha256"]), pointer["manifest_sha256"])
-                one.check_intent(pointer)
-                stream = tmp / f"root{index}.dmll"
-                one.assemble(files, stream)
-                root = core.repo_import_file(repo, stream, tmp / f"index{index}")
-                require(root.hex() == pointer["root"], "selected root")
-            selection = capture_batch(tmp / "repo", updates, files, map_size, repo_handle=repo, pointers=False)
-    return BatchManifest(files.path("manifests", selection["manifest_sha256"]), selection["manifest_sha256"])
+        info = native_manifest(core.manifest_union, tuple(paths), files.directory,
+                               Path(tmp) / "manifest", None)
+    require([root.hex() for root in info["roots"]] == roots_for(updates), "selected union roots")
+    digest = info["manifest_sha256"].hex()
+    return BatchManifest(files.path("manifests", digest), digest)
 
 
 def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None):
@@ -378,7 +371,7 @@ def cas_publish(endpoint, intent):
                 old = state[namespace].get(row["name"])
                 if old is None:
                     continue
-                path = endpoint._load(old, files, tmp, f"old{index}")
+                path = endpoint._load(old, files, tmp, f"old{index}", published=True)
                 try:
                     root = core.repo_import_file(repo, path, tmp / f"old-index{index}")
                     tx = core.txn_begin(repo, core.TXN_WRITE)

@@ -8,6 +8,7 @@
 #include "dml/calls.h"
 #include "dml/error.h"
 #include "dml/history.h"
+#include "dml/manifest.h"
 #include "dml/merge.h"
 #include "dml/profile.h"
 #include "dml/service.h"

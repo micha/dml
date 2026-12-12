@@ -102,7 +102,8 @@ def _validate_builtin_target(target):
 
 def native_capability():
     require(all(hasattr(core, name) for name in (
-        "repo_import_file_tracking", "txn_export_record_file",
+        "repo_import_file_tracking", "manifest_open", "manifest_next", "manifest_assemble",
+        "manifest_capture", "manifest_inventory", "manifest_union",
         "repo_import_incremental_file_expected_receipt", "repo_lookup_incremental_file_push_receipt",
         "repo_import_file_tracking_tag", "repo_import_incremental_file_tag_receipt",
         "repo_lookup_incremental_file_tag_push_receipt")),
