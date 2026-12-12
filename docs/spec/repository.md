@@ -168,31 +168,19 @@ its owning workflow; compaction never migrates or resets it. See
 A [receipted guarded push](transfer.md#receipted-guarded-publication) uses a
 caller-supplied, repository-wide operation ID in the same [ASCII name
 profile](objects.md#names-and-canonical-ordering) as heads, in a separate
-namespace. Supported values are single-ref **DMLP v5** and atomic-batch
-**DMLP v6**. Neither has a record envelope or padding. The v5 layout is:
+namespace. The sole stored format is **DMLP v1**, shared by single-ref and
+atomic-batch publication. It has no record envelope or padding:
 
 | Byte offset | Size | Field |
 | --- | --- | --- |
 | 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Version `5` |
-| 5 | 1 | Flags: bit 0 = expected commit present, bit 1 = tag, bit 2 = force |
-| 6 | 8 | `created_at`: unsigned little-endian Unix epoch seconds (UTC), supplied by the caller |
-| 14 | 16 | Raw expected commit ID, or all zeros for absence |
-| 30 | 16 | Raw selected commit ID |
-| 46 | 32 | SHA-256 digest of all received DMLL stream bytes |
-| 78 | 1–128 | Destination name bytes, no terminator |
-
-The v6 value is exactly **80 bytes**:
-
-| Byte offset | Size | Field |
-| --- | --- | --- |
-| 0 | 4 | ASCII `DMLP` |
-| 4 | 1 | Version `6` |
-| 5 | 1 | Reserved flags, MUST be zero |
-| 6 | 8 | Caller-supplied `created_at`, u64 little-endian UTC epoch seconds |
-| 14 | 2 | Descriptor count, u16 little-endian, 1–256 |
-| 16 | 32 | SHA-256 of canonical sorted descriptors |
+| 4 | 1 | Version `1` |
+| 5 | 1 | Operation `1`: typed ref publication |
+| 6 | 2 | Descriptor count, u16 little-endian, 1–256 |
+| 8 | 8 | Caller-supplied `created_at`, u64 little-endian UTC epoch seconds |
+| 16 | 32 | SHA-256 of concatenated canonical descriptors, without a count prefix |
 | 48 | 32 | SHA-256 of all received DMLL bytes |
+| 80 | Variable | Complete canonical descriptors; no trailing bytes |
 
 Canonical descriptors sort by kind (`0` head, `1` tag), then unsigned name bytes.
 Each descriptor contributes, without padding: kind u8; operation u8 (`0` PUT,
@@ -203,25 +191,28 @@ stored separately; descriptor order in API input is irrelevant. The digest binds
 kind, name, operation/force, exact expected/absence and exact target/absence.
 Timestamp is excluded from matching but included in exact deletion guards.
 
-The IDs in v5 are literals, not object references; v6 stores only digests.
-Receipt metadata
+Descriptors are unique by `(kind,name)`. Kinds are head/tag; operations are
+put/force_put/delete. Put requires a target. Force put requires a head and present
+expected ID. Delete requires a present expected ID and absent target. Tag put is
+absent-only; tag delete compares an exact expected ID. Names use the ASCII profile
+above. Presence flags MUST be 0/1; absent ID slots MUST be all zero. The stored
+digest MUST match the descriptor bytes. Roots are sorted unique non-null targets.
+
+Descriptor IDs are literals, not object references. Receipt metadata
 MUST NOT retain objects or be included in a DMLL stream. Valid receipts
 are not counted as refs or objects by integrity checks; a malformed key or
 value is an invalid entry. Lookup of a malformed receipt at the selected
 operation ID rejects rather than treating it as absent. Integrity checks validate
 structure, not what a caller sent or whether the listed IDs still exist.
 
-The complete v5 value is 79–206 bytes. Reserved flag bits MUST be zero. Tags MUST
-have neither expected nor force flags; force MUST have an exact expected ID.
-Absent expectations MUST have zero expected bytes. Kind and force are part of
-matched intent, even for equal names and targets. `created_at` is excluded from
-intent matching but included in exact-byte deletion guards. A fresh tag
-publication is absent-only. A supported v5/v6 format mismatch for the same
-operation ID is a different intent (`invalid_state`). Versions other than 5/6
-MUST reject. An unsupported version or malformed supported value
-is not a migrated acknowledgment: lookup/import reject it with `integrity_error`,
-integrity checks report an invalid entry, and collection rejects it. The repository schema and
-other key families are unchanged.
+Matching binds the publication operation, every complete descriptor, the validated
+descriptor digest and stream digest. `created_at` is excluded from intent matching
+but included in exact-byte deletion guards. An operation-ID collision rejects with
+`invalid_state` before consulting current targets. Every other version, including
+v5/v6, MUST reject. Unsupported or malformed values are not migrated:
+lookup/import reject with `integrity_error`, integrity checks report an invalid
+entry, and collection rejects. The repository schema and other key families are
+unchanged.
 External incremental pieces, manifests, saved intents, native scratch
 indexes and validated temporary spools are not LMDB repository entities or
 retention roots. Incremental inventory materializes bounded native frames in a
@@ -236,12 +227,26 @@ IDs consume LMDB map capacity until pruned; no overwrite API exists.
 
 ### Push receipt inspection and guarded pruning
 
+`dml_push_receipt_encode()` validates publication descriptors and copies canonical
+DMLP v1 bytes to an initially empty `dml_buffer`; failure leaves it empty.
+`dml_ref_updates_digest()` supplies the same canonical digest authority (also
+allowing empty/tracking descriptor sets, whose tag put expectations may be present).
+Neither operation reads a repository.
+
+`dml_push_receipt_view_open()` validates complete caller bytes with
+`invalid_argument` for damage. Its opaque view borrows immutable input until
+`dml_push_receipt_view_close()`. `dml_push_receipt_view_info()` copies timestamp,
+count, digests and sorted unique roots; that result survives close.
+`dml_push_receipt_view_next()` advances a descriptor index, borrowing names and
+copying IDs. No transaction or target lookup is retained. Failed calls do not
+publish output handles or partial results.
+
 These transactional APIs inspect only receipt metadata, never refs, graph
 objects, stream files or external staging. All four reject unsupported LMDB
 database flags with `integrity_error`:
 
 - `dml_txn_push_receipt_get()` accepts a read or write transaction and copies the
-  exact validated DMLP v5/v6 value into one required, initially empty
+  exact validated DMLP v1 value into one required, initially empty
   `dml_buffer`. The caller owns the returned bytes. Failure leaves the output
   unchanged; absence is `not_found`, malformed selected metadata `integrity_error`.
 - `dml_txn_push_receipt_list()` visits operation IDs and exact validated values in

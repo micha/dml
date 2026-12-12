@@ -2,7 +2,7 @@
 // two commit IDs, one operation ID, push or tracking receive, serialized atomic
 // writer, complete valid incoming closure, exact intent match, and one write
 // fault. Legacy profile/manifest selects heads ONLY; explicit typed tag profile
-// selects tags ONLY. DMLP v1 identifies heads, v4 tags (v2/v3 remain unsupported).
+// selects tags ONLY. Sole DMLP v1 descriptors bind the explicit ref kind.
 // Tag publication requires absence, even same-tip. Only an exact historical
 // kind/name/root/digest receipt acknowledges without consulting current refs or
 // objects. Tracking receives CAS exactly but may rewind/diverge. Old closure
@@ -35,7 +35,7 @@ module tag_transport_design {
     nondet fault = Set(false, true).oneOf()
     nondet valid = Set(false, true).oneOf()
     nondet profile = Set(0, 1, 2).oneOf() // 0 legacy head, 1 typed tag, 2 invalid
-    nondet savedKind = Set(0, 1, 4).oneOf() // 0 absent, DMLP v1 head/v4 tag
+    nondet savedKind = Set(0, 1, 4).oneOf() // abstract markers: 0 absent, 1 head, 4 tag; not byte versions
     nondet savedTarget = Set(1, 2).oneOf()
     nondet intentMatches = Set(false, true).oneOf() // saved name/expectation/digest
     val before = List(headTip, tag)

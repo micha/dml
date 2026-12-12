@@ -51,7 +51,8 @@ def workflow(work):
             elif hasattr(result, "removed_files"):
                 row.update(removed=result.removed_files)
             elif isinstance(result, dml.ReceiptInfo):
-                row.update(count=int(result.root == root.hex() and len(bytes.fromhex(result.token)) > 32))
+                row.update(count=int(result.updates[0].target == root.hex() and result.roots == (root.hex(),)
+                                     and len(bytes.fromhex(result.token)) > 32))
             elif type(result) is int:
                 row.update(removed=result)
             elif type(result) is tuple:

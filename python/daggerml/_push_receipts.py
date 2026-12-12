@@ -4,12 +4,13 @@ Pruning relinquishes historical acknowledgement, not cancellation or ID reuse.
 """
 
 import re
-from ._sync_files import checked_name, decoded, encoded, require
+from . import core
+from ._sync_files import SyncError, checked_name, decoded, encoded, require
 
 TOKEN_MAX = 512 << 10
 UINT64_MAX = (1 << 64) - 1
-_FIELDS = {"operation_id", "token", "ref", "expected", "root", "stream_sha256", "created_at", "force"}
-_BATCH_FIELDS = {"operation_id", "token", "batch_count", "updates_sha256", "stream_sha256", "created_at"}
+LIST_MAX = 10 << 20
+_FIELDS = {"profile", "operation_id", "created_at", "updates", "updates_sha256", "roots", "stream_sha256", "token"}
 
 
 def epoch(value):
@@ -40,57 +41,61 @@ def token_bytes(token):
     return bytes.fromhex(token)
 
 
+def descriptor_inspection(updates):
+    """Native publication validation, canonical descriptors, digest and roots."""
+    try:
+        return core.ref_updates_inspect(updates)
+    except core.Error as error:
+        raise SyncError(error.args[0], "publication descriptors") from error
+    except (TypeError, ValueError, OverflowError) as error:
+        raise SyncError("invalid_argument", "publication descriptors") from error
+
+
 def inspection(operation_id, value):
-    """Project validated DMLP v5 bytes or canonical timestamped CAS bytes."""
+    """Copy the sole native projection or project the unchanged CAS stored intent."""
     checked_name(operation_id)
     require(isinstance(value, bytes) and 0 < len(value) * 2 <= TOKEN_MAX,
             "receipt bytes", "invalid_argument")
-    if value.startswith(b"DMLP\x06"):
-        require(len(value) == 80 and value[5] == 0 and 1 <= int.from_bytes(value[14:16], "little") <= 256,
-                "native batch receipt", "invalid_argument")
-        fields = {"batch_count": int.from_bytes(value[14:16], "little"),
-                  "updates_sha256": value[16:48].hex(), "stream_sha256": value[48:80].hex(),
-                  "created_at": int.from_bytes(value[6:14], "little")}
-    elif value.startswith(b"DMLP\x05"):
-        flags = value[5] if len(value) > 5 else 255
-        has_expected, tag, force = bool(flags & 1), bool(flags & 2), bool(flags & 4)
-        require(79 <= len(value) <= 206 and flags & ~7 == 0
-                and not(tag and (has_expected or force)) and (not force or has_expected)
-                and (has_expected or value[14:30] == bytes(16)),
-                "native receipt", "invalid_argument")
+    if value.startswith(b"DMLP"):
         try:
-            ref = value[78:].decode("ascii")
-        except UnicodeError:
-            require(False, "native receipt name", "invalid_argument")
-        fields = {"ref": checked_name(ref), "expected": value[14:30].hex() if has_expected else None,
-                  "root": value[30:46].hex(), "stream_sha256": value[46:78].hex(),
-                  "created_at": int.from_bytes(value[6:14], "little"), "force": force}
-        if tag:
-            fields["ref_kind"] = "tag"
-    else:
-        stored = decoded(value)
-        intent = receipt_intent(stored)
-        require(intent["action"] == "push" and intent["operation_id"] == operation_id
-                and encoded(stored) == value, "CAS receipt identity", "invalid_argument")
-        if intent["profile"] == "dml-atomic-sync-v1":
-            from ._atomic_sync import descriptor_hash
-            fields = {"batch_count": len(intent["updates"]), "updates_sha256": descriptor_hash(intent["updates"]),
-                      "stream_sha256": intent["stream_sha256"], "created_at": stored["created_at"]}
-        else:
-            fields = {key: intent[key] for key in ("ref", "expected", "root", "stream_sha256")}
-            fields.update(created_at=stored["created_at"], force=intent.get("force", False))
-            if intent.get("ref_kind") == "tag":
-                fields["ref_kind"] = "tag"
-    return {"operation_id": operation_id, "token": value.hex(), **fields}
+            return core.push_receipt_inspect(operation_id.encode("ascii"), value)
+        except core.Error as error:
+            raise SyncError(error.args[0], "native receipt") from error
+    stored = decoded(value)
+    intent = receipt_intent(stored)
+    require(intent["action"] == "push" and intent["operation_id"] == operation_id
+            and encoded(stored) == value, "CAS receipt identity", "invalid_argument")
+    # The CAS metadata envelope and saved intent stay unchanged until M18.
+    updates = intent["updates"] if intent["profile"] == "dml-atomic-sync-v1" else [{
+        "kind": intent.get("ref_kind", "head"), "name": intent["ref"],
+        "op": "force_put" if intent.get("force", False) else "put",
+        "expected": intent["expected"], "target": intent["root"]}]
+    return {"profile": "dml-push-receipt-v1", "operation_id": operation_id,
+            "created_at": stored["created_at"], **descriptor_inspection(updates),
+            "stream_sha256": intent["stream_sha256"], "token": value.hex()}
 
 
 def validate_inspection(value):
-    require(isinstance(value, dict) and value.keys() == (_BATCH_FIELDS if "batch_count" in value else
-            _FIELDS | {"ref_kind"} if value.get("ref_kind") == "tag" else _FIELDS),
+    require(isinstance(value, dict) and value.keys() == _FIELDS,
             "receipt inspection fields", "protocol_error")
-    require(inspection(value["operation_id"], token_bytes(value["token"])) == value,
-            "receipt inspection identity", "protocol_error")
+    try:
+        epoch(value["created_at"])
+        require(inspection(value["operation_id"], token_bytes(value["token"])) == value,
+                "receipt inspection identity", "protocol_error")
+    except SyncError as error:
+        raise SyncError("protocol_error", "receipt inspection identity") from error
     return value
+
+
+def listing(pairs):
+    """Bound a complete copied report; never return a truncated success."""
+    rows, size = [], len(b'{"ok":[]}')
+    for operation_id, value in pairs:
+        row = inspection(operation_id, value)
+        size += len(encoded(row)) + bool(rows)
+        require(size <= LIST_MAX, "receipt list envelope", "invalid_bounds")
+        rows.append(row)
+    return rows
 
 
 def validate_listing(rows):
@@ -100,6 +105,7 @@ def validate_listing(rows):
         validate_inspection(row)
         names.append(row["operation_id"])
     require(names == sorted(set(names)), "receipt list order", "protocol_error")
+    require(len(encoded({"ok": rows})) <= LIST_MAX, "receipt list envelope", "invalid_bounds")
     return rows
 
 
@@ -129,7 +135,7 @@ class Receipts:
                     return getattr(receiver, method)(*args)
             with self._repo._transaction(write=method in ('prune_receipt', 'prune_receipts_older_than')) as tx:
                 if method == 'list_receipts':
-                    return [inspection(name.decode('ascii'), value) for name, value in core.txn_push_receipt_list(tx)]
+                    return listing((name.decode('ascii'), value) for name, value in core.txn_push_receipt_list(tx))
                 if method == 'inspect_receipt':
                     return inspection(args[0], core.txn_push_receipt_get(tx, checked_name(args[0]).encode('ascii')))
                 if method == 'prune_receipt':

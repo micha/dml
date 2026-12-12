@@ -124,6 +124,7 @@ if sys.argv[3] == 'core':
         if hasattr(core, name):
             raise RuntimeError(f'removed native API unexpectedly installed: {name}')
     for name in ('name_validate', 'record_dependencies', 'txn_lookup_node',
+                 'push_receipt_inspect', 'ref_updates_inspect', 'ref_updates_digest',
                  'txn_ref_read_raw', 'txn_ref_check_expected', 'txn_ref_update_expected',
                  'txn_remote_apply_expected',
                  'repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',

@@ -343,9 +343,11 @@ static dml_status import_file(dml_repo *repo, const char *path, const char *scra
   s = parse_file(&in, path, scratch, e);
   if (s == DML_OK && in.root_count != 1)
     s = fail(e, DML_INVALID_ARGUMENT, "single-ref import requires exactly one root");
-  dml_push_intent intent = {.head = name, .tag = tag, .force = force, .created_at = now,
-    .expected = expected, .root = &in.root};
-  memcpy(intent.bundle_hash, in.digest, DML_SHA256_SIZE);
+  dml_buffer receipt = {0};
+  dml_ref_update update = {tag ? DML_REF_TAG : DML_REF_HEAD, name,
+    force ? DML_REF_FORCE_PUT : DML_REF_PUT, expected, &in.root};
+  if (s == DML_OK && operation != NULL)
+    s = dml_push_receipt_encode(&update, 1, (dml_bytes){in.digest, 32}, now, &receipt, e);
   dml_txn *txn = NULL; bool matched = false; size_t pruned = 0;
   if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_WRITE, &txn, e);
   /* Inclusive administrative cutoff implements strictly older automatic TTL.
@@ -362,7 +364,8 @@ static dml_status import_file(dml_repo *repo, const char *path, const char *scra
       s = fail(e, DML_INVALID_STATE, "pinned remote definition changed");
     dml_buffer_free(&actual_backend); dml_buffer_free(&actual_target);
   }
-  if (s == DML_OK && operation != NULL) s = dml_txn_match_push_receipt(txn, *operation, &intent, &matched, e);
+  if (s == DML_OK && operation != NULL)
+    s = dml_txn_match_push_receipt(txn, *operation, (dml_bytes){receipt.data, receipt.len}, &matched, e);
   dml_object_id actual;
   if (s == DML_OK && !matched && !unpinned) {
     s = dml_txn_read_typed_ref_id(txn, remote, tag, name, &actual, e);
@@ -387,10 +390,11 @@ static dml_status import_file(dml_repo *repo, const char *path, const char *scra
     else if (remote == NULL) s = dml_txn_tag_create(txn, name, &in.root, e);
     else s = dml_txn_tracking_tag_advance_expected(txn, *remote, name, &in.root, expected, e);
   }
-  if (s == DML_OK && !matched && operation != NULL) s = dml_txn_create_push_receipt(txn, *operation, &intent, e);
+  if (s == DML_OK && !matched && operation != NULL)
+    s = dml_txn_create_push_receipt(txn, *operation, (dml_bytes){receipt.data, receipt.len}, e);
   if (s == DML_OK && (pruned != 0 || (!matched && (!same || operation != NULL))))
     s = dml_txn_commit(&txn, e);
-  dml_txn_abort(&txn);
+  dml_txn_abort(&txn); dml_buffer_free(&receipt);
   disk_close(&in.index); if (in.spool != NULL) fclose(in.spool); free(in.buffer);
   if (s == DML_OK) { *out = in.root; dml_error_clear(e); }
   return s;
@@ -476,50 +480,6 @@ static dml_status require_ancestor(file_input *in, const dml_object_id *target,
   }
   return s != DML_OK ? s : fail(e, DML_INVALID_STATE, "batch head would not fast-forward");
 }
-static int compare_update(const void *a, const void *b) {
-  const dml_ref_update *x = *(const dml_ref_update *const *)a;
-  const dml_ref_update *y = *(const dml_ref_update *const *)b;
-  if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
-  size_t n = x->name.len < y->name.len ? x->name.len : y->name.len;
-  int order = memcmp(x->name.data, y->name.data, n);
-  return order != 0 ? order : x->name.len < y->name.len ? -1 : x->name.len > y->name.len;
-}
-static dml_status batch_intent(const dml_ref_update *updates, size_t count, bool tracking,
-    dml_batch_push_intent *intent, dml_error *e) {
-  if (count > DML_REF_BATCH_MAX || (count != 0 && updates == NULL) || (!tracking && count == 0))
-    return fail(e, DML_INVALID_ARGUMENT, "batch requires 1..256 updates (tracking permits empty)");
-  const dml_ref_update *sorted[DML_REF_BATCH_MAX];
-  for (size_t i = 0; i < count; ++i) {
-    const dml_ref_update *u = &updates[i]; sorted[i] = u;
-    dml_status s = dml_name_validate(u->name, e);
-    if (s != DML_OK) return s;
-    if ((u->kind != DML_REF_HEAD && u->kind != DML_REF_TAG) ||
-        (u->op != DML_REF_PUT && u->op != DML_REF_FORCE_PUT && u->op != DML_REF_DELETE) ||
-        (tracking && u->op != DML_REF_PUT) ||
-        (u->op == DML_REF_DELETE ? u->expected == NULL || u->target != NULL : u->target == NULL) ||
-        (u->op == DML_REF_FORCE_PUT && (u->kind != DML_REF_HEAD || u->expected == NULL)) ||
-        (!tracking && u->kind == DML_REF_TAG && u->op == DML_REF_PUT && u->expected != NULL))
-      return fail(e, DML_INVALID_ARGUMENT, "invalid batch ref descriptor");
-  }
-  qsort(sorted, count, sizeof(sorted[0]), compare_update);
-  dml_sha256_context hash; dml_sha256_init(&hash);
-  for (size_t i = 0; i < count; ++i) {
-    const dml_ref_update *u = sorted[i];
-    if (i != 0 && compare_update(&sorted[i - 1], &sorted[i]) == 0)
-      return fail(e, DML_INVALID_ARGUMENT, "duplicate batch ref");
-    uint8_t prefix[4] = {(uint8_t)u->kind, (uint8_t)u->op, 0, 0};
-    dml_write_u16_le(prefix + 2, (uint16_t)u->name.len);
-    dml_sha256_update(&hash, prefix, sizeof(prefix));
-    dml_sha256_update(&hash, u->name.data, u->name.len);
-    uint8_t ids[34] = {0}; ids[0] = u->expected != NULL; ids[17] = u->target != NULL;
-    if (u->expected != NULL) memcpy(ids + 1, u->expected->bytes, 16);
-    if (u->target != NULL) memcpy(ids + 18, u->target->bytes, 16);
-    dml_sha256_update(&hash, ids, sizeof(ids));
-  }
-  intent->count = (uint16_t)count;
-  dml_sha256_final(&hash, intent->descriptors_hash);
-  return DML_OK;
-}
 static dml_status batch_roots(file_input *in, const dml_ref_update *updates, size_t count, dml_error *e) {
   bool used[DML_REF_BATCH_MAX] = {0};
   for (size_t i = 0; i < count; ++i) {
@@ -539,8 +499,9 @@ static dml_status batch_file(dml_repo *repo, const char *path, const char *scrat
     const dml_bytes *backend, const dml_bytes *target, dml_error *e) {
   if (path == NULL) return fail(e, DML_INVALID_ARGUMENT, "batch stream path required");
   dml_status s = dml_repo_transfer_ready(repo, e);
-  dml_batch_push_intent intent = {.created_at = now};
-  if (s == DML_OK) s = batch_intent(updates, count, remote != NULL, &intent, e);
+  if (s == DML_OK) s = dml_ref_updates_validate(updates, count, remote == NULL, e);
+  for (size_t i = 0; s == DML_OK && remote != NULL && i < count; ++i)
+    if (updates[i].op != DML_REF_PUT) s = fail(e, DML_INVALID_ARGUMENT, "tracking batch permits PUT only");
   if (s == DML_OK && operation != NULL) s = dml_name_validate(*operation, e);
   if (s == DML_OK && remote != NULL) s = dml_name_validate(*remote, e);
   if (s == DML_OK && backend != NULL) s = dml_name_validate(*backend, e);
@@ -549,7 +510,9 @@ static dml_status batch_file(dml_repo *repo, const char *path, const char *scrat
   file_input in = {0};
   s = parse_file(&in, path, scratch, e);
   if (s == DML_OK) s = batch_roots(&in, updates, count, e);
-  memcpy(intent.stream_hash, in.digest, DML_SHA256_SIZE);
+  dml_buffer receipt = {0};
+  if (s == DML_OK && operation != NULL)
+    s = dml_push_receipt_encode(updates, count, (dml_bytes){in.digest, 32}, now, &receipt, e);
   dml_txn *txn = NULL; bool matched = false; size_t pruned = 0;
   if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_WRITE, &txn, e);
   if (s == DML_OK && operation != NULL && ttl > 0 && now > ttl)
@@ -565,7 +528,7 @@ static dml_status batch_file(dml_repo *repo, const char *path, const char *scrat
     dml_buffer_free(&actual_backend); dml_buffer_free(&actual_target);
   }
   if (s == DML_OK && operation != NULL)
-    s = dml_txn_match_batch_push_receipt(txn, *operation, &intent, &matched, e);
+    s = dml_txn_match_push_receipt(txn, *operation, (dml_bytes){receipt.data, receipt.len}, &matched, e);
   /* Complete ALL guards and no-repair checks before any repository insertion. */
   for (size_t i = 0; s == DML_OK && !matched && i < count; ++i) {
     const dml_ref_update *u = &updates[i]; dml_object_id actual;
@@ -604,9 +567,9 @@ static dml_status batch_file(dml_repo *repo, const char *path, const char *scrat
     }
   }
   if (s == DML_OK && !matched && operation != NULL)
-    s = dml_txn_create_batch_push_receipt(txn, *operation, &intent, e);
+    s = dml_txn_create_push_receipt(txn, *operation, (dml_bytes){receipt.data, receipt.len}, e);
   if (s == DML_OK && (pruned != 0 || !matched)) s = dml_txn_commit(&txn, e);
-  dml_txn_abort(&txn);
+  dml_txn_abort(&txn); dml_buffer_free(&receipt);
   disk_close(&in.index); if (in.spool != NULL) fclose(in.spool); free(in.buffer);
   if (s == DML_OK) dml_error_clear(e);
   return s;
@@ -626,14 +589,13 @@ dml_status dml_repo_lookup_batch_push_receipt(dml_repo *repo, dml_bytes operatio
   if (stream_hash.data == NULL || stream_hash.len != DML_SHA256_SIZE)
     return fail(e, DML_INVALID_ARGUMENT, "batch lookup requires SHA256 digest");
   dml_status s = dml_repo_transfer_ready(repo, e);
-  dml_batch_push_intent intent = {0};
-  if (s == DML_OK) s = batch_intent(updates, count, false, &intent, e);
+  dml_buffer receipt = {0};
+  if (s == DML_OK) s = dml_push_receipt_encode(updates, count, stream_hash, 0, &receipt, e);
   if (s == DML_OK) s = dml_name_validate(operation, e);
-  memcpy(intent.stream_hash, stream_hash.data, DML_SHA256_SIZE);
   dml_txn *txn = NULL; bool matched = false;
   if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_READ, &txn, e);
-  if (s == DML_OK) s = dml_txn_match_batch_push_receipt(txn, operation, &intent, &matched, e);
-  dml_txn_abort(&txn);
+  if (s == DML_OK) s = dml_txn_match_push_receipt(txn, operation, (dml_bytes){receipt.data, receipt.len}, &matched, e);
+  dml_txn_abort(&txn); dml_buffer_free(&receipt);
   if (s == DML_OK && !matched) s = fail(e, DML_NOT_FOUND, "batch receipt not found as of read");
   if (s == DML_OK) dml_error_clear(e);
   return s;
@@ -650,12 +612,14 @@ static dml_status lookup_file_push_receipt(dml_repo *repo, dml_bytes operation,
   dml_status s = dml_repo_transfer_ready(repo, e);
   if (s == DML_OK) s = dml_name_validate(operation, e);
   if (s == DML_OK) s = dml_name_validate(name, e);
-  dml_push_intent intent = {.head = name, .tag = tag, .force = force, .expected = expected, .root = root};
-  memcpy(intent.bundle_hash, hash.data, DML_SHA256_SIZE);
+  dml_ref_update update = {tag ? DML_REF_TAG : DML_REF_HEAD, name,
+    force ? DML_REF_FORCE_PUT : DML_REF_PUT, expected, root};
+  dml_buffer receipt = {0};
+  if (s == DML_OK) s = dml_push_receipt_encode(&update, 1, hash, 0, &receipt, e);
   dml_txn *txn = NULL; bool matches = false;
   if (s == DML_OK) s = dml_txn_begin(repo, DML_TXN_READ, &txn, e);
-  if (s == DML_OK) s = dml_txn_match_push_receipt(txn, operation, &intent, &matches, e);
-  dml_txn_abort(&txn);
+  if (s == DML_OK) s = dml_txn_match_push_receipt(txn, operation, (dml_bytes){receipt.data, receipt.len}, &matches, e);
+  dml_txn_abort(&txn); dml_buffer_free(&receipt);
   if (s == DML_OK && !matches) s = fail(e, DML_NOT_FOUND, "file push receipt not found as of read");
   if (s == DML_OK) { *out = *root; dml_error_clear(e); }
   return s;

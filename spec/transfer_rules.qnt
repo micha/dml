@@ -18,13 +18,13 @@ module transfer_rules {
   pure val tagKey = "726566732f746167732f696e636f6d696e67"
   pure val receiveTagReceipt = "repo_import_incremental_file_tag_receipt"
   pure val tagReceiptLookup = "repo_lookup_incremental_file_tag_push_receipt"
-  // Independent DMLP v5 vectors at deterministic epoch zero.
+  // Independent DMLP v1 vectors at deterministic epoch zero.
   pure def tagReceiptBytes(root: str, digest: str, name: str): str =
     if (name != "incoming") ""
     else if (root == byName.get("oldHead").id and digest == oldDigest)
-      "444d4c500502000000000000000000000000000000000000000000000000964f70d29d2e06523c0fded8f1d94528857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e696e636f6d696e67"
+      "444d4c50010101000000000000000000b6381fd64ce98e5d05c28cc09029c92302a53f1031310d92a192a46aff6946d1857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e01000800696e636f6d696e67000000000000000000000000000000000001964f70d29d2e06523c0fded8f1d94528"
     else if (root == byName.get("root").id and digest == rootDigest)
-      "444d4c500502000000000000000000000000000000000000000000000000b76bb109a17266105986a0c38328bf740eb4ce2e23c48e05570e2b0a843e85f250d4685989afe5a94c3f239ee7c67ec4696e636f6d696e67"
+      "444d4c5001010100000000000000000029864f9cbf495412fe42c0a28d903b060dfc8bfb5c9e382ce0b3949cf25771b20eb4ce2e23c48e05570e2b0a843e85f250d4685989afe5a94c3f239ee7c67ec401000800696e636f6d696e67000000000000000000000000000000000001b76bb109a17266105986a0c38328bf74"
     else ""
   pure val receiptKeys = Map("push-A" -> "6d6574612f707573682d72656365697074732f707573682d41",
     "same-tip" -> "6d6574612f707573682d72656365697074732f73616d652d746970",
@@ -33,15 +33,15 @@ module transfer_rules {
   pure val receiptLookup = "repo_lookup_incremental_file_push_receipt"
   pure val oldDigest = "857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e"
   pure val rootDigest = "0eb4ce2e23c48e05570e2b0a843e85f250d4685989afe5a94c3f239ee7c67ec4"
-  // Independent DMLP v5 byte vectors, not derived from observations.
+  // Independent DMLP v1 byte vectors, not derived from observations.
   pure def receiptBytes(root: str, expected: str, digest: str, name: str): str =
     if (name != "incoming") ""
     else if (root == byName.get("oldHead").id and digest == oldDigest and expected == "")
-      "444d4c500500000000000000000000000000000000000000000000000000964f70d29d2e06523c0fded8f1d94528857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e696e636f6d696e67"
+      "444d4c50010101000000000000000000277f2ef98e4b907b4ba5ac81bdfc027e05000a9e1c5793f92ce849d198aa3677857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e00000800696e636f6d696e67000000000000000000000000000000000001964f70d29d2e06523c0fded8f1d94528"
     else if (root == byName.get("oldHead").id and digest == oldDigest and expected == root)
-      "444d4c5005010000000000000000964f70d29d2e06523c0fded8f1d94528964f70d29d2e06523c0fded8f1d94528857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e696e636f6d696e67"
+      "444d4c50010101000000000000000000536be7f07d5cc771eedf14729aa201958d49e4c0fe993d9fa90627ae26197efe857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e00000800696e636f6d696e6701964f70d29d2e06523c0fded8f1d9452801964f70d29d2e06523c0fded8f1d94528"
     else if (root == byName.get("root").id and digest == rootDigest and expected == byName.get("oldHead").id)
-      "444d4c5005010000000000000000964f70d29d2e06523c0fded8f1d94528b76bb109a17266105986a0c38328bf740eb4ce2e23c48e05570e2b0a843e85f250d4685989afe5a94c3f239ee7c67ec4696e636f6d696e67"
+      "444d4c50010101000000000000000000e9e0f93aa2aad9fc3c06732f04b4c04cb087555f614b2b98feb74c06c4f38fa60eb4ce2e23c48e05570e2b0a843e85f250d4685989afe5a94c3f239ee7c67ec400000800696e636f6d696e6701964f70d29d2e06523c0fded8f1d9452801b76bb109a17266105986a0c38328bf74"
     else ""
   pure val sentinel = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
   pure val initial: State = { inventories: Map(), open: Set(), repo: "", txn: "", mode: "",

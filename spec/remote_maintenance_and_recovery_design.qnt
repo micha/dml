@@ -5,7 +5,7 @@
 // live tips chosen at recovery time. Reachability for ALL saved roots and exact
 // reconstruction use ONE read snapshot; SHA256 collision resistance, native
 // integrity/reachability traversal and atomic LMDB transactions are assumptions.
-// Native v6 receipts retain NO objects; CAS receipts retain ALL put-root closures.
+// Native DMLP v1 receipts retain NO objects; CAS receipts retain ALL put-root closures.
 // Cleanup quiescence is an external assertion, not a lock. A partial filesystem
 // deletion changes the exact token and requires inspection before retry. No
 // liveness, unbounded concurrency, codec, filesystem containment or crash proof.

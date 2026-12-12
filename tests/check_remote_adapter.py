@@ -592,8 +592,8 @@ class Runner:
                 resume(duplicate_tag, "invalid_state")
                 self.worker("lookup", "invalid_state", state=str(collision_tag), no_payload=True)
                 receipt = self.worker("inspect_receipt", operation_id="conformance-tag")
-                equal(receipt["ref_kind"], "tag", "receipt inspection preserves explicit kind")
-                equal(receipt["expected"], None, "tag receipt absent expectation")
+                equal(receipt["updates"][0]["kind"], "tag", "receipt inspection preserves explicit kind")
+                equal(receipt["updates"][0]["expected"], None, "tag receipt absent expectation")
                 shutil.rmtree(tag_state / "data")
                 equal(self.worker("lookup", state=str(tag_state), no_payload=True), ids["tag-merge"].hex(),
                       "payload-free exact typed recovery")
@@ -701,8 +701,8 @@ class Runner:
                 names = [row["operation_id"] for row in rows]
                 equal(names, sorted(set(names)), "receipt enumeration order")
                 receipt = self.worker("inspect_receipt", operation_id=original["operation_id"])
-                equal(receipt["root"], ids["base"].hex(), "historical inspection root")
-                equal(receipt["ref"], "review", "historical inspection ref")
+                equal(receipt["updates"][0]["target"], ids["base"].hex(), "historical inspection target")
+                equal(receipt["updates"][0]["name"], "review", "historical inspection ref")
                 # Another valid receipt is an exact, syntactically valid mismatch.
                 wrong = next(row["token"] for row in rows if row["operation_id"] != original["operation_id"])
                 self.worker("prune_receipt", "invalid_state" if self.caps["mode"] == "repository" else "invalid_argument",

@@ -135,13 +135,14 @@ class MaintenanceTests(unittest.TestCase):
         self.origin.prepare(self.main, state=self.work / "state", operation_id="receipt").resume()
         receipt = self.origin.receipts.inspect("receipt")
         self.assertIsInstance(receipt, dml.ReceiptInfo)
-        self.assertEqual(receipt.ref_kind, "head")
-        self.assertEqual(receipt.root, self.main.id.hex())
+        self.assertEqual(receipt.updates[0].kind, "head")
+        self.assertEqual(receipt.updates[0].target, self.main.id.hex())
+        self.assertEqual(receipt.roots, (self.main.id.hex(),))
         self.assertEqual(self.origin.receipts.list(), [receipt])
         with self.assertRaises(FrozenInstanceError):
             receipt.token = "changed"
         stale = bytearray.fromhex(receipt.token)
-        stale[6] ^= 1  # Structurally valid receipt with a different timestamp.
+        stale[8] ^= 1  # Structurally valid receipt with a different timestamp.
         with self.assertRaises(dml.InvalidStateError):
             self.origin.receipts.prune("receipt", expected=stale.hex())
         self.assertEqual(self.origin.receipts.inspect("receipt"), receipt)
@@ -151,8 +152,8 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(self.origin.receipts.list(), [])
         self.origin.push([self.main], operation_id="batch")
         batch = self.origin.receipts.inspect("batch")
-        self.assertEqual(batch.batch_count, 1)
-        self.assertIsNone(batch.ref_kind)
+        self.assertEqual(len(batch.updates), 1)
+        self.assertEqual(batch.updates[0].kind, "head")
         self.origin.receipts.prune("batch", expected=batch.token)
         self.assertEqual(self.repo.receipts.list(), [])
         self.repo.close()
@@ -165,8 +166,8 @@ class MaintenanceTests(unittest.TestCase):
             receipt = receiver.receipts.inspect("local-receipt")
             self.assertIsInstance(receipt, dml.ReceiptInfo)
             self.assertEqual(receiver.receipts.list(), [receipt])
-            self.assertEqual(receipt.root, self.main.id.hex())
-            self.assertTrue(bytes.fromhex(receipt.token).startswith(b"DMLP\x05"))
+            self.assertEqual(receipt.updates[0].target, self.main.id.hex())
+            self.assertTrue(bytes.fromhex(receipt.token).startswith(b"DMLP\x01\x01"))
             receiver.receipts.prune("local-receipt", expected=receipt.token)
             self.assertEqual(receiver.receipts.list(), [])
             self.assertTrue(receiver.check().clean)

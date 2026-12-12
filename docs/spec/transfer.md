@@ -74,7 +74,7 @@ not repaired or ignored. Tags and tracking refs are not selected by this API.
 ### Receipted guarded publication
 
 `dml_repo_import_incremental_file_expected_receipt()` adds a timestamped **DMLP
-v5** acknowledgment. The caller chooses a fresh repository-global
+v1** acknowledgment. The caller chooses a fresh repository-global
 `operation_id` satisfying the ordinary name profile. This namespace is separate
 from refs and application-local recorded-scale receipts.
 
@@ -113,7 +113,7 @@ an unknown outcome. See [receipt metadata](repository.md#push-receipt-metadata).
 `dml_repo_import_incremental_file_tag_receipt(repo, path, scratch, name,
 operation_id, now_epoch_s, receipt_ttl_s, out, error)` validates the same complete
 DMLL closure, then imports objects, creates only `refs/tags/<name>` and records a
-**DMLP v5 tag receipt** atomically. Timestamp matching and opt-in TTL follow the
+**DMLP v1 receipt with one tag put descriptor** atomically. Timestamp matching and opt-in TTL follow the
 head rules; there is no tag force operand. There is no expected argument: every fresh operation
 requires absence, even when an existing tag has the identical target. Heads and
 neighboring tags are unchanged. Failed validation, occupied tags, capacity errors
@@ -124,9 +124,9 @@ is part of receipt identity: a head receipt cannot acknowledge a tag operation,
 or vice versa. After full stream validation, an exact retained tag receipt returns its historical
 root without requiring current tags or objects; any different intent rejects.
 The import API still requires complete valid stream bytes. Only the separate
-lookup API (also used by runtime prelookup) is payload-free. The v5 tag flag
-requires an absent expectation and forbids force. All earlier development
-versions reject; no receipt is migrated or reinterpreted.
+lookup API (also used by runtime prelookup) is payload-free. The tag descriptor
+requires an absent expectation and forbids force. Other development versions
+reject; no receipt is migrated or reinterpreted.
 
 `dml_repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name,
 root, stream_sha256, out, error)` performs the corresponding metadata-only exact
@@ -174,13 +174,14 @@ local closure; outside it, direct links must validate. DELETE compares only the
 stored raw ID, like ordinary guarded release, and may remove dangling/damaged
 refs without validating or repairing their objects.
 
-Missing objects are inserted once. All puts/deletes, one DMLP v6 batch receipt
+Missing objects are inserted once. All puts/deletes, one DMLP v1 receipt
 and configured TTL pruning commit in **one LMDB transaction**. Any validation,
 guard, capacity or commit failure rolls back the whole batch. A valid exact
 historical receipt bypasses current refs/objects after stream validation.
 Descriptor order does not affect identity; stream byte order does. Single-ref
-v5 and batch v6 receipts share the operation-ID namespace; a different supported
-intent/format is `invalid_state`, not an absent or malformed receipt. The
+and batch APIs normalize to the same complete descriptor array and receipt format.
+They share the operation-ID namespace; different valid intent is `invalid_state`.
+The
 [repository receipt contract](repository.md#push-receipt-metadata) owns encoding.
 
 `dml_repo_lookup_batch_push_receipt(repo, operation_id, updates, count,
@@ -321,7 +322,7 @@ importer or additional GC root. Tracking receive uses complete DMLL without rece
 Local `refs/index/*` names are excluded from sync inventories and transfer
 publication. Their explicitly selected commit/object closures use ordinary DMLL
 records, without transporting index names or creating receiver index refs.
-DMLP v5 flags select heads or absent-only tags and bind guarded force intent.
+DMLP v1 complete descriptors select heads/tags and bind guarded force intent.
 Every other development version is malformed metadata, not a migrated
 acknowledgment. Lookup/import and collection reject them, while integrity checks
 report invalid entries, as specified by

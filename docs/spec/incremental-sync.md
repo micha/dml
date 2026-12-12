@@ -34,8 +34,9 @@ new-process resume and ambiguous acknowledgments:
   explicit tag state requires the tag profile, `ref_kind: "tag"` and DMLM **version 3**.
   Full-sync/unsupported state, capabilities, completion scopes and layouts are
   not migrated or reinterpreted. Unsupported capabilities/layouts reject before staging.
-- Single-ref native push uses **DMLP version 5**; atomic batches use version 6 as described below. The receipt binds kind, force mode,
-  destination, expectation, root and exact complete DMLL SHA-256, and records
+- All native push uses **DMLP version 1**, normalizing single and batch operations
+  to complete canonical descriptors. The receipt binds every kind, operation,
+  destination, expectation, target and exact complete DMLL SHA-256, and records
   caller-supplied UTC epoch seconds. Retry identity ignores only the timestamp;
   exact-token deletion includes it. The sealed application intent additionally
   binds profile, canonical manifest digest and original endpoint.
@@ -102,9 +103,10 @@ Duplicate typed destinations reject before capture or mutation.
 All guards and replacement-history validation precede object insertion. Normal
 head puts require commit-parent ancestry from **that descriptor's target**;
 membership under another batch root is not ancestry. One native transaction
-commits every ref/object change, one DMLP v6 receipt and optional TTL pruning, or
-none. Receipt identity is the canonical sorted descriptor digest and whole-stream
-SHA-256, excluding creation time; v5 and v6 share the operation-ID namespace.
+commits every ref/object change, one DMLP v1 receipt and optional TTL pruning, or
+none. Receipt identity includes the complete canonical sorted descriptors, their
+validated digest and whole-stream SHA-256, excluding creation time. Single and
+batch operations share the operation-ID namespace and the sole receipt format.
 The [native transfer contract](transfer.md) owns exact DMLL/DMLP bytes.
 
 Filesystem, restricted SSH and repository adapters require `atomic_batch` before
@@ -556,7 +558,7 @@ the nine integrity counters, 25 statistics fields and damage-derived clean flag.
 `gc_collect` independently calls `txn_collect_garbage` and commits in one native
 writer, returning `{removed}` only after commit. It blocks all integrity damage,
 never uses a stale inspection as a deletion plan, and never sweeps external
-staging. Native receipts, including DMLP v6 batches, retain **no** objects;
+staging. Native DMLP v1 receipts retain **no** objects;
 [CAS receipts retain every put-root closure](#explicit-cas-garbage-collection).
 
 `staging_inspect` and `staging_cleanup(expected,quiescent)` delegate to the exact
@@ -634,7 +636,7 @@ manifests. The remaining select/tip/publish/lookup/close operations and conserva
 lost-final-reply classification follow these same rules. The optional
 `push_receipts` feature adds `list_receipts` (no fields), `inspect_receipt`
 (`operation_id`) and `prune_receipt` (`operation_id,token`), with the
-[CLI inspection schema](cli.md#push-receipt-inspection-and-guarded-pruning) and
+[unified native/CAS CLI inspection schema](cli.md#push-receipt-inspection-and-guarded-pruning) and
 JSON null prune acknowledgement. Prune is a mutation for lost-reply classification;
 missing support rejects before sending it. Unsupported profiles reject without downgrade.
 

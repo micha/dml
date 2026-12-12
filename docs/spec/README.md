@@ -92,7 +92,8 @@ The Gen1 `ssh_transfer`, `s3_transfer`, `_push_receipt`, Gen2 `full_sync`,
 `_sync_s3` and public `incremental_sync` module entry points are removed.
 DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
 imports (single-root v1 and multi-root v2), bounded record exports, timestamped
-DMLP v5 head/tag and v6 batch receipts remain. Every other development receipt format rejects; these are not
+DMLP v1 complete-descriptor receipts remain. Every other development receipt format,
+including v5/v6, rejects; these are not
 compatibility interfaces. Existing head-profile/DMLM2 artifacts remain head-only;
 explicit tag-profile/DMLM3 artifacts require kind identity. CAS metadata requires
 the new `dml-cas-typed-refs-v1` version-2 layout, without migration. Mixed artifacts

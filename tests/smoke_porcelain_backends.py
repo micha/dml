@@ -154,7 +154,7 @@ def exercise(work, args, backend):
             forced_result, _ = call("force-with-tracking-lease", forced.resume)
             assert forced_result.id == divergent.id
             info, _ = call("force-receipt-inspect", lambda: origin.receipts.inspect("public-forced"))
-            assert info.force is True and type(info.created_at) is int and info.created_at > 0
+            assert info.updates[0].op == "force_put" and type(info.created_at) is int and info.created_at > 0
             removed, _ = call("age-prune-no-expired", lambda: origin.receipts.prune_older_than("36500d"))
             assert removed == 0
             call("force-receipt-prune", lambda: origin.receipts.prune("public-forced", expected=info.token))
@@ -192,7 +192,7 @@ def exercise(work, args, backend):
             assert result["heads"]["batch-one"].id == first.id and result["heads"]["batch-two"].id == second.id
             assert result["tags"]["batch-tag"].id == first.id
             info, _ = call("atomic-receipt", lambda: origin.receipts.inspect("public-atomic"))
-            assert info.batch_count == 3
+            assert len(info.updates) == 3
             author(one, "batch-conflict", 103)
             call("atomic-tag-conflict-rollback", lambda: origin.push([one, source.refs.tags["batch-tag"]]), dml.ConflictError)
             assert source.refs.remotes["origin"].heads["batch-one"].id == first.id

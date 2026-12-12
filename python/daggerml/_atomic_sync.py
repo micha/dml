@@ -20,6 +20,10 @@ HEADER = struct.Struct("<4sIIIQ")
 
 def validate_updates(updates, *, tracking=False):
     require(type(updates) is list and (0 if tracking else 1) <= len(updates) <= 256, "batch count", "invalid_argument")
+    if not tracking:
+        from ._push_receipts import descriptor_inspection
+        descriptor_inspection(updates)
+        return updates
     seen = set()
     for row in updates:
         require(type(row) is dict and row.keys() == {"kind", "name", "op", "expected", "target"},
@@ -32,30 +36,13 @@ def validate_updates(updates, *, tracking=False):
         key = row["kind"], row["name"]
         require(key not in seen, "duplicate batch destination", "invalid_argument")
         seen.add(key)
-        if tracking:
-            require(row["op"] == "put" and row["target"] is not None, "tracking batch put", "invalid_argument")
-        elif row["op"] == "delete":
-            require(row["expected"] is not None and row["target"] is None, "guarded batch delete", "invalid_argument")
-        else:
-            require(row["target"] is not None, "batch target", "invalid_argument")
-            require(row["op"] != "force_put" or row["kind"] == "head" and row["expected"] is not None,
-                    "guarded head force", "invalid_argument")
-            require(row["kind"] != "tag" or row["op"] == "put" and row["expected"] is None,
-                    "create-only batch tag", "invalid_argument")
+        require(row["op"] == "put" and row["target"] is not None, "tracking batch put", "invalid_argument")
     return updates
 
 
 def descriptor_hash(updates):
-    validate_updates(updates)
-    digest = hashlib.sha256()
-    for row in sorted(updates, key=lambda item: (item["kind"] == "tag", item["name"])):
-        name = row["name"].encode("ascii")
-        digest.update(struct.pack("<BBH", row["kind"] == "tag", ("put", "force_put", "delete").index(row["op"]), len(name)))
-        digest.update(name)
-        for key in ("expected", "target"):
-            value = checked_id(row[key], absent=True)
-            digest.update(bytes([value is not None]) + (value if value is not None else bytes(16)))
-    return digest.hexdigest()
+    from ._push_receipts import descriptor_inspection
+    return descriptor_inspection(updates)["updates_sha256"]
 
 
 def roots_for(updates):
@@ -428,11 +415,12 @@ def cas_receipt(state, intent):
     actual = state["receipts"].get(intent["operation_id"])
     if actual is None:
         return None
-    from ._push_receipts import receipt_intent
-    # Descriptor order is not identity, but every typed operation and stream is.
+    from ._push_receipts import descriptor_inspection, receipt_intent
+    # Compare complete canonical descriptors as well as their validated digest.
+    # Descriptor order and creation time are not identity.
     other = receipt_intent(actual)
     require(other.get("profile") == PROFILE and other["target"] == intent["target"]
-            and descriptor_hash(other["updates"]) == descriptor_hash(intent["updates"])
+            and descriptor_inspection(other["updates"]) == descriptor_inspection(intent["updates"])
             and other["stream_sha256"] == intent["stream_sha256"], "batch operation ID collision", "invalid_state")
     return result_for(intent["updates"])
 

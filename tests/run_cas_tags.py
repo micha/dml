@@ -147,7 +147,7 @@ def workflow(work):
                      "heads": refs(after, "heads"), "tags": refs(after, "tags"),
                      "receipts": sorted(after.get("receipts", {})),
                      "puts": events.count("put"), "cas": events.count("cas"), "deletes": events.count("delete"),
-                     "resultKind": value.get("ref_kind", "") if isinstance(value, dict) else "",
+                     "resultKind": value["updates"][0]["kind"] if isinstance(value, dict) and "updates" in value else "",
                      "reportTags": value.get("tags", -1) if isinstance(value, dict) else -1,
                      **{key: value.get(key, -1) if isinstance(value, dict) else -1
                         for key in ("nativeHeads", "nativeTags", "nativeMatches", "nativeRecords")},

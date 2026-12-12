@@ -1071,13 +1071,22 @@ static PyObject *txn_push_receipt_get(PyObject *self, PyObject *args) {
   return result;
 }
 
+typedef struct { PyObject *rows; size_t minimum_json; } receipt_list_context;
 static dml_status append_push_receipt(void *context, dml_bytes id, dml_bytes receipt, dml_error *error) {
-  (void)error;
+  receipt_list_context *list = context;
+  /* A projected row contains at least these token/name bytes. Bound temporary
+   * raw copies too; the complete projected JSON envelope is checked by Python. */
+  size_t size = receipt.len * 2 + id.len + 2;
+  if (size > (10u << 20) - list->minimum_json) {
+    if (error != NULL) *error = (dml_error){.code = DML_INVALID_BOUNDS, .detail = "receipt list envelope exceeds 10 MiB"};
+    return DML_INVALID_BOUNDS;
+  }
   PyObject *row = Py_BuildValue("(y#y#)", (const char *)id.data, (Py_ssize_t)id.len,
                                (const char *)receipt.data, (Py_ssize_t)receipt.len);
   if (row == NULL) return DML_OUT_OF_MEMORY;
-  int result = PyList_Append(context, row);
+  int result = PyList_Append(list->rows, row);
   Py_DECREF(row);
+  if (result == 0) list->minimum_json += size;
   return result == 0 ? DML_OK : DML_OUT_OF_MEMORY;
 }
 
@@ -1087,7 +1096,8 @@ static PyObject *txn_push_receipt_list(PyObject *self, PyObject *capsule) {
   PyObject *rows = PyList_New(0);
   if (rows == NULL) return NULL;
   dml_error error = {0};
-  dml_status status = dml_txn_push_receipt_list(handle->txn, append_push_receipt, rows, &error);
+  receipt_list_context context = {.rows = rows, .minimum_json = 9};
+  dml_status status = dml_txn_push_receipt_list(handle->txn, append_push_receipt, &context, &error);
   if (status == DML_OK) return rows;
   Py_DECREF(rows);
   return PyErr_Occurred() ? NULL : raise_status(self, status, &error);
@@ -1343,6 +1353,105 @@ static int read_batch(PyObject *rows, dml_ref_update updates[DML_REF_BATCH_MAX],
     if (target != Py_None) { if (!batch_hex_id(target, &targets[i])) return 0; updates[i].target = &targets[i]; }
   }
   return 1;
+}
+/* Receipt projections copy all borrowed cursor fields while the input/view are
+ * alive. No Python offset parser or digest reconstruction is involved. */
+static PyObject *receipt_hex(const uint8_t *bytes, size_t size) {
+  static const char hex[] = "0123456789abcdef";
+  char text[512];
+  if (size <= sizeof(text) / 2) {
+    for (size_t i = 0; i < size; ++i) {
+      text[2 * i] = hex[bytes[i] >> 4]; text[2 * i + 1] = hex[bytes[i] & 15];
+    }
+    return PyUnicode_FromStringAndSize(text, (Py_ssize_t)(size * 2));
+  }
+  PyObject *raw = PyBytes_FromStringAndSize((const char *)bytes, (Py_ssize_t)size);
+  if (raw == NULL) return NULL;
+  PyObject *result = PyObject_CallMethod(raw, "hex", NULL);
+  Py_DECREF(raw);
+  return result;
+}
+static PyObject *receipt_projection(PyObject *self, dml_bytes bytes, const dml_bytes *operation_id) {
+  dml_push_receipt_view *view = NULL; dml_push_receipt_info info = {0}; dml_error error = {0};
+  dml_status status = dml_push_receipt_view_open(bytes, &view, &error);
+  if (status == DML_OK) status = dml_push_receipt_view_info(view, &info, &error);
+  if (status != DML_OK) { dml_push_receipt_view_close(&view); return raise_status(self, status, &error); }
+  PyObject *updates = PyList_New(0), *roots = PyList_New(0), *result = NULL;
+  PyObject *updates_hash = NULL, *stream_hash = NULL, *token = NULL, *name = NULL;
+  if (updates == NULL || roots == NULL) goto done;
+  size_t position = 0;
+  for (size_t i = 0; i < info.update_count; ++i) {
+    dml_push_receipt_update row = {0}; bool found = false;
+    status = dml_push_receipt_view_next(view, &position, &row, &found, &error);
+    if (status != DML_OK) { raise_status(self, status, &error); goto done; }
+    if (!found) { PyErr_SetString(PyExc_RuntimeError, "validated receipt cursor ended early"); goto done; }
+    PyObject *expected = row.expected_present ? receipt_hex(row.expected.bytes, 16) : Py_NewRef(Py_None);
+    PyObject *target = row.target_present ? receipt_hex(row.target.bytes, 16) : Py_NewRef(Py_None);
+    if (expected == NULL || target == NULL) { Py_XDECREF(expected); Py_XDECREF(target); goto done; }
+    PyObject *item = Py_BuildValue("{s:s,s:s#,s:s,s:O,s:O}", "kind", row.kind == DML_REF_HEAD ? "head" : "tag",
+      "name", (const char *)row.name.data, (Py_ssize_t)row.name.len,
+      "op", row.op == DML_REF_PUT ? "put" : row.op == DML_REF_FORCE_PUT ? "force_put" : "delete",
+      "expected", expected, "target", target);
+    Py_DECREF(expected); Py_DECREF(target);
+    if (item == NULL) goto done;
+    int added = PyList_Append(updates, item); Py_DECREF(item);
+    if (added < 0) goto done;
+  }
+  for (size_t i = 0; i < info.root_count; ++i) {
+    PyObject *id = receipt_hex(info.roots[i].bytes, 16);
+    if (id == NULL) goto done;
+    int added = PyList_Append(roots, id); Py_DECREF(id);
+    if (added < 0) goto done;
+  }
+  updates_hash = receipt_hex(info.updates_sha256, 32);
+  if (updates_hash == NULL) goto done;
+  if (operation_id == NULL) {
+    result = Py_BuildValue("{s:O,s:O,s:O}", "updates", updates, "updates_sha256", updates_hash, "roots", roots);
+  } else {
+    stream_hash = receipt_hex(info.stream_sha256, 32); token = receipt_hex(bytes.data, bytes.len);
+    name = PyUnicode_DecodeASCII((const char *)operation_id->data, (Py_ssize_t)operation_id->len, NULL);
+    if (stream_hash == NULL || token == NULL || name == NULL) goto done;
+    result = Py_BuildValue("{s:s,s:O,s:K,s:O,s:O,s:O,s:O,s:O}", "profile", "dml-push-receipt-v1",
+      "operation_id", name, "created_at", (unsigned long long)info.created_at,
+      "updates", updates, "updates_sha256", updates_hash, "roots", roots,
+      "stream_sha256", stream_hash, "token", token);
+  }
+done:
+  dml_push_receipt_view_close(&view);
+  Py_XDECREF(updates); Py_XDECREF(roots); Py_XDECREF(updates_hash);
+  Py_XDECREF(stream_hash); Py_XDECREF(token); Py_XDECREF(name);
+  return result;
+}
+static PyObject *push_receipt_inspect(PyObject *self, PyObject *args) {
+  PyObject *id_obj, *value_obj; dml_bytes id, value;
+  if (!PyArg_ParseTuple(args, "OO:push_receipt_inspect", &id_obj, &value_obj) ||
+      !read_bytes(id_obj, &id) || !read_bytes(value_obj, &value)) return NULL;
+  dml_error error = {0}; dml_status status = dml_name_validate(id, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  if (value.len > (512u << 10) / 2) {
+    PyErr_SetString(PyExc_ValueError, "receipt token exceeds 512 KiB hexadecimal bound"); return NULL;
+  }
+  return receipt_projection(self, value, &id);
+}
+static PyObject *ref_updates_inspect(PyObject *self, PyObject *rows) {
+  dml_ref_update updates[DML_REF_BATCH_MAX];
+  dml_object_id expected[DML_REF_BATCH_MAX], targets[DML_REF_BATCH_MAX]; size_t count;
+  if (!read_batch(rows, updates, expected, targets, &count)) return NULL;
+  uint8_t digest[32] = {0}; dml_buffer bytes = {0}; dml_error error = {0};
+  dml_status status = dml_push_receipt_encode(updates, count, (dml_bytes){digest, sizeof(digest)}, 0, &bytes, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  PyObject *result = receipt_projection(self, (dml_bytes){bytes.data, bytes.len}, NULL);
+  dml_buffer_free(&bytes);
+  return result;
+}
+static PyObject *ref_updates_digest(PyObject *self, PyObject *rows) {
+  dml_ref_update updates[DML_REF_BATCH_MAX];
+  dml_object_id expected[DML_REF_BATCH_MAX], targets[DML_REF_BATCH_MAX]; size_t count;
+  if (!read_batch(rows, updates, expected, targets, &count)) return NULL;
+  uint8_t digest[32]; dml_error error = {0};
+  dml_status status = dml_ref_updates_digest(updates, count, digest, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  return PyBytes_FromStringAndSize((const char *)digest, sizeof(digest));
 }
 static PyObject *batch_transfer(PyObject *self, PyObject *args, int operation) {
   PyObject *owner, *path = NULL, *scratch = NULL, *rows, *id = NULL;
@@ -1713,6 +1822,9 @@ static PyMethodDef methods[] = {
   {"txn_remote_create", txn_remote_create, METH_VARARGS, NULL},
   {"txn_remote_get", txn_remote_get, METH_VARARGS, NULL},
   {"txn_remote_list", txn_remote_list, METH_O, NULL},
+  {"push_receipt_inspect", push_receipt_inspect, METH_VARARGS, NULL},
+  {"ref_updates_inspect", ref_updates_inspect, METH_O, NULL},
+  {"ref_updates_digest", ref_updates_digest, METH_O, NULL},
   {"txn_push_receipt_get", txn_push_receipt_get, METH_VARARGS, NULL},
   {"txn_push_receipt_list", txn_push_receipt_list, METH_O, NULL},
   {"txn_push_receipt_delete_expected", txn_push_receipt_delete_expected, METH_VARARGS, NULL},

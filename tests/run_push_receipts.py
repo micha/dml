@@ -11,15 +11,18 @@ from tempfile import TemporaryDirectory
 from daggerml import core, remotes
 from daggerml import _incremental_sync as sync
 from daggerml._sync_files import encoded
+from fixture_streams import push_receipt, receipt_descriptors
 from run_cli_workflow import DEFAULT_MAP_SIZE, Observer, seed, repo
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 
+def updates_for(intent):
+    return [{"kind": "head", "name": intent["ref"], "op": "put",
+             "expected": intent["expected"], "target": intent["root"]}]
+
+
 def native_token(intent, created_at):
-    expected = bytes.fromhex(intent["expected"]) if intent["expected"] else bytes(16)
-    return (b"DMLP\x05" + bytes([intent["expected"] is not None]) + created_at.to_bytes(8, "little") + expected
-            + bytes.fromhex(intent["root"]) + bytes.fromhex(intent["stream_sha256"])
-            + intent["ref"].encode("ascii")).hex()
+    return push_receipt(updates_for(intent), intent["stream_sha256"], created_at).hex()
 
 
 def workflow(o, backend):
@@ -109,13 +112,14 @@ def workflow(o, backend):
     def stamp(name):
         if native:
             value = bytes.fromhex(snapshot()[0]["receipts/" + name])
-            return int.from_bytes(value[6:14], "little")
+            return int.from_bytes(value[8:16], "little")
         return json.loads(metadata.read_bytes())["receipts"][name]["created_at"]
     first_stamp = stamp("first")
     token = native_token(intent, first_stamp) if native else encoded({**intent, "created_at": first_stamp}).hex()
     # Timestamp is an observation; all exact intent bytes are independently
     # reconstructed from the saved input, not trusted from CLI inspection.
-    o.aliases = {token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base"}
+    o.aliases = {token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base",
+                 hashlib.sha256(receipt_descriptors(updates_for(intent))).hexdigest(): "updates-first"}
     def normalize_stamp(row):
         row["output"] = ["created_at=epoch" if item.startswith("created_at=") else
                          "[0].created_at=epoch" if item.startswith("[0].created_at=") else item for item in row["output"]]
@@ -158,7 +162,8 @@ def workflow(o, backend):
     neighbor = sync.load_state(work / "neighbor-state")
     neighbor_stamp = stamp("neighbor")
     neighbor_token = native_token(neighbor, neighbor_stamp) if native else encoded({**neighbor, "created_at": neighbor_stamp}).hex()
-    o.aliases = {neighbor_token: "token-neighbor", **o.aliases}
+    o.aliases = {neighbor_token: "token-neighbor", **o.aliases,
+                 hashlib.sha256(receipt_descriptors(updates_for(neighbor))).hexdigest(): "updates-neighbor"}
     normalize_stamp(observe("neighbor", ["inspect", "neighbor", "--remote", "upstream"]))
     if backend == "testcas":
         # Exercise the real metadata ceiling, then reclaim enough capacity for

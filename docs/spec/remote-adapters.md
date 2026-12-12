@@ -146,7 +146,7 @@ clean close; only after clean close is this rejection authoritative.
 with sequential single-ref operations. `updates` is a bounded typed descriptor
 array; selection checks every requested kind/name against its exact target in
 one read snapshot. Batch source selection/staging is not publication. Publication
-and one v6 receipt share a native writer; clean close is required before any
+and one complete-descriptor DMLP v1 receipt share a native writer; clean close is required before any
 caller tracking ACK. Batch lookup is metadata-only and cannot silently expire
 receipts. Ordinary single-ref wire verbs and profiles are unchanged.
 

@@ -4,8 +4,28 @@ The record bytes live in Quint's retention fixture. Setup frames those fixed
 bytes, never asks DML to export/encode a closure or learns expectations from it.
 """
 from pathlib import Path
+import hashlib
 import re
 import struct
+
+
+def receipt_descriptors(updates):
+    """Independent test codec; intentionally does not call production helpers."""
+    value = bytearray()
+    for row in sorted(updates, key=lambda row: (row["kind"] == "tag", row["name"].encode("ascii"))):
+        name = row["name"].encode("ascii")
+        value += struct.pack("<BBH", int(row["kind"] == "tag"),
+                             ("put", "force_put", "delete").index(row["op"]), len(name)) + name
+        for field in ("expected", "target"):
+            identifier = row[field]
+            value += bytes([identifier is not None]) + (bytes.fromhex(identifier) if identifier is not None else bytes(16))
+    return bytes(value)
+
+
+def push_receipt(updates, stream_sha256, created_at=0):
+    descriptors = receipt_descriptors(updates)
+    return (struct.pack("<4sBBHQ", b"DMLP", 1, 1, len(updates), created_at)
+            + hashlib.sha256(descriptors).digest() + bytes.fromhex(stream_sha256) + descriptors)
 
 
 def retention_streams():

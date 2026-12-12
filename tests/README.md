@@ -446,12 +446,12 @@ maximum-size coverage. Final actual results belong to the
 `quint-atomic-batch-core` runs the [native observer](run_atomic_batch_core.py):
 **46 steps, one C API call per step**. Its
 [independent Quint rules](../spec/atomic_batch_core_rules.qnt) predict exact
-committed inventories, including fixed DMLP v6 hash/byte vectors. Cases cover
+committed inventories, including independent DMLP v1 descriptor/hash/byte vectors. Cases cover
 mixed head PUT/FORCE_PUT/DELETE and tag create/delete, duplicate destinations,
 invalid/missing/extra roots, sibling-root ancestry rejection, single-conflict
 rollback, order-independent historical receipt lookup, timestamp/exact-token
 separation, failed-publication TTL rollback, definition/ALL-tracking CAS,
-delete-only empty streams and inclusive v6 age pruning. Existing v1 histories
+delete-only empty streams and inclusive receipt age pruning. Existing v1 histories
 remain active; the unsupported-version fixture now uses version 3, not the newly
 supported version 2.
 
@@ -636,12 +636,15 @@ quint verify /checkout/spec/force_push_and_receipt_expiry_design.qnt --backend=t
 quint verify /checkout/spec/force_push_and_receipt_expiry_design.qnt --backend=tlc --invariant=safety --step=badStaleLease
 ```
 
-Native one-call replay and fault/boundary tests cover DMLP v5 flags/timestamps,
+Native one-call replay and fault/boundary tests cover DMLP v1 descriptors/timestamps,
 force lease/non-fast-forward/damage rejection, timestamp-independent retry versus
 exact-byte deletion, inclusive age prune, strict TTL boundaries/underflow,
 malformed metadata, transaction poisoning and delete/put/commit rollback. The
-installed C maintenance consumer uses the changed public APIs; Valgrind covers
-native incremental boundaries and transfer faults.
+installed C maintenance and receipt consumers use the public APIs. The separate
+`native-receipts` check uses independent byte/digest goldens for validated views,
+canonical cursors, copied info, malformed descriptors, dirty/aliased outputs and
+256 full-length names. Valgrind covers receipts, native incremental boundaries,
+integrity and transfer faults.
 
 `force-receipt-expiry-workflow` checks **49** application observations across
 filesystem, actual restricted-server pipe framing, executable native repositories

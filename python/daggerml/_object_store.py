@@ -439,10 +439,9 @@ class ObjectStoreEndpoint:
         return result
 
     def list_receipts(self):
-        from ._push_receipts import inspection
+        from ._push_receipts import listing
         _, state = self._snapshot()
-        return [inspection(name, encoded(intent))
-                for name, intent in sorted(state["receipts"].items())]
+        return listing((name, encoded(intent)) for name, intent in sorted(state["receipts"].items()))
 
     def inspect_receipt(self, operation_id):
         from ._push_receipts import inspection

@@ -40,6 +40,7 @@ libdml = static_library(
     'src/object_id.c',
     'src/record.c',
     'src/repo.c',
+    'src/receipt.c',
     'src/repo_check.c',
     'src/sha256.c',
     'src/text.c',
@@ -597,8 +598,11 @@ if get_option('quint_tests')
   )
   test('native-dependencies', dependencies_test, timeout: 120)
 
+  receipts_test = executable('receipts', 'tests/installed_receipts.c', dependencies: dml_dep)
+  test('native-receipts', receipts_test, timeout: 120)
+
   maintenance_fault_subject = static_library(
-    'maintenance_fault_subject', 'src/repo.c', 'src/repo_check.c',
+    'maintenance_fault_subject', 'src/repo.c', 'src/receipt.c', 'src/repo_check.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_maintenance_malloc', '-Dcalloc=dml_maintenance_calloc',
@@ -631,7 +635,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tag_force_header = ['/FI' + tag_fault_header]
   endif
   local_tags_fault_subject = static_library(
-    'local_tags_fault_subject', 'src/repo.c',
+    'local_tags_fault_subject', 'src/repo.c', 'src/receipt.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmdb_put=dml_tag_fault_put', '-Dmdb_del=dml_tag_fault_del',
@@ -695,7 +699,7 @@ with tempfile.TemporaryDirectory() as tmp:
     guarded_refs_force_header = ['/FI' + guarded_refs_header]
   endif
   guarded_refs_subject = static_library(
-    'guarded_refs_subject', 'src/repo.c', 'src/object.c',
+    'guarded_refs_subject', 'src/repo.c', 'src/receipt.c', 'src/object.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_guard_malloc', '-Dcalloc=dml_guard_calloc',
@@ -723,7 +727,7 @@ with tempfile.TemporaryDirectory() as tmp:
   )
 
   repo_check_fault_subject = static_library(
-    'repo_check_fault_subject', 'src/repo_check.c', 'src/object_id.c', 'src/repo.c',
+    'repo_check_fault_subject', 'src/repo_check.c', 'src/object_id.c', 'src/repo.c', 'src/receipt.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_check_fault_malloc', '-Drealloc=dml_check_fault_realloc',
@@ -1104,7 +1108,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
   transfer_features = host_machine.system() == 'windows' ? [] : ['-D_POSIX_C_SOURCE=200809L', '-D_FILE_OFFSET_BITS=64']
   transfer_fault_subject = static_library(
-    'transfer_fault_subject', 'src/transfer.c', 'src/transfer_file.c', 'src/object.c', 'src/repo.c',
+    'transfer_fault_subject', 'src/transfer.c', 'src/transfer_file.c', 'src/object.c', 'src/repo.c', 'src/receipt.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_fault_malloc', '-Dcalloc=dml_fault_calloc', '-Drealloc=dml_fault_realloc',
