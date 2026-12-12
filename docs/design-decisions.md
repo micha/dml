@@ -6,6 +6,17 @@ specification](spec/README.md) for current contracts and the [design discussion
 archive](https://github.com/micha/dml/blob/archive/dml-design/discussion.md) for
 historical context.
 
+## Native semantic core v1 baseline
+
+**Status:** Architecture frozen by M00; successor services and format cutovers
+are **not implemented**. The [epic](plans/native-core-v1.md) owns scheduling;
+its [architecture freeze](plans/native-core-v1/architecture.md) owns exact planned
+v1 shapes and the six resolved gates, and the
+[source inventory](plans/native-core-v1/inventory.md) assigns current producers
+and consumers. Per-record CAS is retained; packed CAS is a separate proposal.
+M00 adds installed-C discovery/consumer validation only. Current behavior remains
+owned by the [as-built specification](spec/README.md), not those target contracts.
+
 ## Python plumbing and porcelain
 
 **Status:** Initial public plumbing implemented. See the

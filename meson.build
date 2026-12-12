@@ -71,6 +71,17 @@ dml_dep = declare_dependency(
 )
 meson.override_dependency('dml', dml_dep)
 
+# The installed archive contains the vendors. Describe only its public link
+# requirements, not libdml's private vendor headers or implementation defines.
+import('pkgconfig').generate(
+  name: 'dml',
+  version: meson.project_version(),
+  description: 'DML content-addressed transactional repository',
+  libraries: ['-L${libdir}', '-ldml'],
+  libraries_private: threads_dep,
+  subdirs: '.',
+)
+
 if get_option('python_bindings') or get_option('quint_tests')
   python = import('python').find_installation(pure: false)
   if not python.language_version().version_compare('>=3.10')
@@ -94,6 +105,18 @@ if get_option('quint_tests')
     endif
     quint_args = ['--quint-script', quint_script]
   endif
+  test(
+    'installed-c-consumers', python,
+    args: ['-B', files('tests/check_installed_c.py'), quint.full_path(),
+           '--log-dir', meson.current_build_dir() / 'meson-logs' / 'installed-c'] + quint_args,
+    is_parallel: false,
+    timeout: 600,
+  )
+  test(
+    'installed-c-harness-controls', python,
+    args: ['-B', files('tests/test_check_installed_c.py')],
+    timeout: 30,
+  )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
     '_dml_core', 'python/dml_core.c',

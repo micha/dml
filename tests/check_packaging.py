@@ -381,7 +381,11 @@ def run(args, work):
     helper_env = {**checks.env, "PATH": str(args.quint.parent) + os.pathsep + checks.env.get("PATH", "")}
     checks.run("configure-helpers", setup, env=helper_env)
     checks.run("compile-five-helpers", ["meson", "compile", "-C", args.build_dir, *HELPERS], env=helper_env)
+    checks.run("installed-c-consumers", [sys.executable, "-B", ROOT / "tests/check_installed_c.py",
+               args.quint, "--log-dir", checks.logs / "installed-c",
+               *(["--quint-script", args.quint_script] if args.quint_script else [])], timeout=900)
     results = installed_checks(checks, args, wheels)
+    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json")
     (args.log_dir / "result.json").write_text(json.dumps({"ok": True, "platform": sys.platform, **results}, indent=2) + "\n",
                                              encoding="utf-8")
     print("Installed wheel packaging verification passed (no real AWS/IAM/TLS coverage).", flush=True)

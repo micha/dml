@@ -884,11 +884,50 @@ and [CLI schemas/exit codes](../docs/spec/cli.md#guarded-remote-cas-garbage-coll
 The LMDB diagram was reviewed: external CAS objects, temporary SQLite indexes and
 scratch repositories add no native persisted entity or depicted boundary.
 
+## Installed C consumers
+
+[`check_installed_c.py`](check_installed_c.py) builds and installs a separate
+C-only Meson configuration (`python_bindings=false`, `quint_tests=false`). It
+copies maintained C fixtures into a temporary workspace **outside the checkout**
+and discovers the installed library with `dependency('dml', method:'pkg-config',
+static:true)`. Consumer binaries do not import or link the Python binding;
+Python and Quint orchestrate checks only.
+
+With the build tools, `pkg-config` and Quint available:
+
+```sh
+python -B tests/check_installed_c.py "$(command -v quint)"
+# Or use Node and the explicit Quint entry point:
+python -B tests/check_installed_c.py /path/to/node --quint-script /path/to/cli.js
+```
+
+The runner verifies the exact C install inventory (archive, six public headers,
+`dml.pc`), matching pkg-config/header/library versions, prefix paths containing
+spaces, public-only metadata and no checkout/build/vendor leakage. It clears
+inherited include/link/pkg-config paths. Empty discovery directories, a removed
+installed header and a removed archive must fail; restored artifacts must build
+successfully. Reused [`installed_maintenance.c`](installed_maintenance.c) exercises
+maintenance and native single/batch transfer/receipt boundaries; installed
+provenance/fixture binaries run the nine-history Quint process handoff. These
+are the current starting C services, not evidence for planned native extraction.
+
+`installed-c-consumers` and `installed-c-harness-controls` are registered in the
+Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit
+include both automatically. Packaging repeats the installed-C runner and requires
+its success report, separately from wheel consumers. Logs, the generated `dml.pc`
+and `result.json` are retained under `build/installed-c-logs/` for direct runs
+(or the caller's `--log-dir`); temporary install/consumer trees are removed.
+A failed rerun removes any previous success report. No relocation guarantee is
+claimed for pkg-config metadata. POSIX execution does not establish Windows
+runtime verification; disabled Windows CI remains a reported gap.
+
 ## Installed wheel packaging
 
 [`check_packaging.py`](check_packaging.py) is the separate CI Packaging job on
-Linux x86-64/ARM64, macOS ARM64 and Windows x86-64. It does not rerun the full C
-core suite. With pip, a C compiler, Python development headers, Meson/Ninja and
+active Linux/macOS runners; Windows jobs are currently disabled, although portable
+checks are retained. It does not rerun the full C core suite, but does run the
+installed-C consumers above. With pip, a C compiler, Python development headers,
+Meson/Ninja, `pkg-config` and
 [Quint 0.33.1](../README.md#quint-behavior-checks) available:
 
 ```sh
@@ -913,7 +952,7 @@ Checks run outside the checkout with `PYTHONPATH` unset:
 - Build both wheels and audit ZIP metadata/payload with
   [`packaging_audit.py`](packaging_audit.py): core has **no `Requires-Dist`
   headers**, its `dml` entry point and native extension, and no headers, static
-  libraries, tests or former `_incremental_s3` bridge; adapter declares bounded
+  libraries, pkg-config files, tests or former `_incremental_s3` bridge; adapter declares bounded
   Boto3, not daggerml, and includes
   its module and console entry point. `wheel-audit-controls` in the Quint Meson
   gate runs [`test_check_packaging.py`](test_check_packaging.py) with synthetic
