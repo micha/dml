@@ -3,6 +3,7 @@
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import islice
 from threading import current_thread
 
 from . import builtin, core
@@ -10,7 +11,6 @@ from . import builtin, core
 
 CLOSURE_ROLE = b"implementation-call-closure-v1"
 MAX_CAPTURES = 16
-_METADATA = (b"role", b"intent", b"implementation")
 
 
 class CallError(ValueError):
@@ -25,37 +25,23 @@ class Closure:
     captures: tuple[tuple[bytes, bytes], ...]
 
 
-def _capture_names(names: Collection[bytes]) -> tuple[bytes, ...]:
-    if len(names) > MAX_CAPTURES:
-        raise CallError("implementation capture limit exceeded")
-    if any(type(name) is not bytes or name in _METADATA for name in names):
-        raise CallError("closure capture names must be bytes and may not shadow metadata")
-    if len(names) != len(set(names)):
-        raise CallError("duplicate implementation capture name")
-    return tuple(sorted(names))
+def _native(action, *args):
+    try:
+        return action(*args)
+    except core.Error as error:
+        if error.args[0] not in {"invalid_argument", "invalid_bounds", "unsupported_profile", "not_found", "conflict"}:
+            raise
+        raise CallError(error.args[2]) from error
 
 
 def put_closure(txn, *, intent: bytes, implementation: bytes, captures: Mapping[bytes, bytes]) -> bytes:
     """Record two URI identifiers and exact named dependency DAG links."""
-    if type(intent) is not bytes or type(implementation) is not bytes:
-        raise CallError("closure intent and implementation require URI bytes")
-    links = tuple((name, captures[name]) for name in _capture_names(captures))
-    fields = ((b"intent", builtin._put_literal(txn, core.DATUM_URI, intent)),
-              (b"implementation", builtin._put_literal(txn, core.DATUM_URI, implementation)))
-    return builtin._record(txn, CLOSURE_ROLE, fields=fields, links=links)
+    return _native(core.calls_closure_put, txn, intent, implementation, tuple(islice(captures.items(), MAX_CAPTURES + 1)))
 
 
 def inspect_closure(txn, dag: bytes, *, names: Collection[bytes]) -> Closure:
     """Check the closure against the adapter's exact capture slots, not executable behavior."""
-    names = _capture_names(names)
-    header = builtin._header(txn, dag)
-    fields = builtin._shape(txn, dag, header, (*_METADATA, *names), root=b"role")
-    if builtin._scalar(txn, fields[b"role"], core.DATUM_STRING) != CLOSURE_ROLE:
-        raise CallError("unexpected implementation closure role")
-    intent = builtin._scalar(txn, fields[b"intent"], core.DATUM_URI)
-    implementation = builtin._scalar(txn, fields[b"implementation"], core.DATUM_URI)
-    captures = tuple((name, builtin._link(txn, fields[name])) for name in names)
-    return Closure(dag, intent, implementation, captures)
+    return Closure(*_native(core.calls_closure_inspect, txn, dag, tuple(islice(names, MAX_CAPTURES + 1))))
 
 
 @dataclass(eq=False, frozen=True, slots=True)

@@ -7,6 +7,7 @@ trusted wrappers receive the recorder and publish its native records.
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import wraps
+from threading import current_thread
 
 from . import core
 
@@ -97,90 +98,21 @@ class ValueNode:
         return self.__value
 
 
-def _put_object(tx, kind, *fields):
-    return core.txn_put_object(tx, kind, core.object_encode(kind, *fields))
-
-
-def _literal(tx, datum):
-    return _put_object(tx, core.REC_NODE, core.NODE_LITERAL, datum)
-
-
-def _put_literal(tx, kind, value):
-    return _literal(tx, core.txn_put_datum(tx, core.datum_encode(kind, value)))
-
-
-def _record(tx, role, *, fields=(), links=(), root=b"role"):
-    nodes = {b"role": _put_literal(tx, core.DATUM_STRING, role), **dict(fields)}
-    nodes.update((name, _put_object(tx, core.REC_NODE, core.NODE_SUBDAG, dag)) for name, dag in links)
-    return _put_object(tx, core.REC_DAG, nodes[root], *(item for pair in nodes.items() for item in pair))
-
-
-def _node_target(tx, node, kind):
-    packed = core.txn_get_object(tx, core.REC_NODE, node)
-    _, target, _ = core.object_decode(packed)
-    if packed != core.object_encode(core.REC_NODE, kind, target):
-        raise BuiltinError("unexpected native node kind in builtin profile")
-    return target
-
-
-def _link(tx, node):
-    return _node_target(tx, node, core.NODE_SUBDAG)
-
-
 def _datum(packed):
     payload, kind = core.datum_decode(packed)
     return Datum(kind, payload)
 
 
-def _read_value(tx, node):
-    datum = _node_target(tx, node, core.NODE_LITERAL)
-    return datum, _datum(core.txn_get_datum(tx, datum))
-
-
-def _scalar(tx, node, kind):
-    _, actual = _read_value(tx, node)
-    if actual.kind != kind:
-        raise BuiltinError("wrong datum kind in builtin profile")
-    return actual.payload
-
-
-def _lookup(tx, dag, name):
-    try:
-        return core.txn_lookup_node(tx, dag, name)
-    except core.Error as error:
-        if (error.args[0], error.args[2]) != ("not_found", "node name was not found in this DAG"):
-            raise
-        raise BuiltinError(f"missing builtin profile field {name!r}") from error
-
-
-def _header(tx, dag):
-    _, root, count = core.object_decode(core.txn_get_object(tx, core.REC_DAG, dag))
-    return root, count
-
-
-def _shape(tx, dag, header, names, *, root=b"value"):
-    node, count = header
-    if count != len(names):
-        raise BuiltinError("builtin profile has wrong binding count")
-    fields = {name: _lookup(tx, dag, name) for name in names}
-    if fields[root] != node:
-        raise BuiltinError("builtin profile has wrong root")
-    return fields
-
-
 def put_binding(tx, source_uri: bytes) -> bytes:
     """Store a structural internal binding, even for an unknown source URI."""
-    source = _put_literal(tx, core.DATUM_URI, source_uri)
-    absent = _put_literal(tx, core.DATUM_NULL, None)
-    return _record(tx, BINDING_ROLE, fields=((b"adapter", absent), (b"source", source),
-                                             (b"interpreter", absent), (b"timeout-ms", absent)))
+    return _native(core.calls_binding_put, tx, source_uri)
 
 
 def _native(action, *args):
     try:
         return action(*args)
     except core.Error as error:
-        if error.args[0] not in {"unsupported_profile", "not_found", "conflict", "invalid_bounds"}:
+        if error.args[0] not in {"invalid_argument", "unsupported_profile", "not_found", "conflict", "invalid_bounds"}:
             raise
         raise BuiltinError(error.args[2]) from error
 
@@ -190,26 +122,10 @@ def inspect_binding(tx, dag: bytes) -> Binding:
     return _Inspection(tx, set()).binding(dag)
 
 
-def _apply(tx, func, binding, arguments):
-    return _native(core.builtin_evaluate, tx, func, binding.dag, arguments.dag)["packed"]
-
-
-def _name(prefix, position):
-    return prefix + f"-{position:02d}".encode("ascii")
-
-
 def _expect(value, kind):
     if not isinstance(value, kind):
         raise BuiltinError(f"expected a builtin {kind.__name__} profile")
     return value
-
-
-def _charge(seen, dag):
-    if dag not in seen:
-        if len(seen) >= MAX_RECORDS:
-            raise BuiltinError("builtin reached profile limit exceeded")
-        seen.add(dag)
-    return dag
 
 
 class _Inspection:
@@ -299,12 +215,14 @@ class Inspector:
 def _author(action):
     @wraps(action)
     def checked(self, *args, **kwargs):
+        self._check_thread()
         if not self._active or self._failed:
             raise BuiltinError("builtin recording scope is inactive or poisoned")
         try:
             return action(self, *args, **kwargs)
         except BaseException:
             self._failed = True
+            core.calls_poison(self._native)
             raise
 
     return checked
@@ -341,123 +259,95 @@ class Recorder:
 
     def __init__(self, tx):
         self._tx = tx
-        self._seen = set()
+        self._owner = current_thread()
+        self._native = core.calls_new()
         self._handles = {}
-        self._positions = []
         self._active = self._entered = self._failed = False
 
+    def _check_thread(self):
+        if self._owner is not current_thread():
+            raise BuiltinError("builtin recording scope belongs to another thread")
+
     def __enter__(self):
+        self._check_thread()
         if self._entered:
             if self._active:
                 self._failed = True
+                core.calls_poison(self._native)
             raise BuiltinError("builtin recording scope cannot be reentered")
         self._active = self._entered = True
         return self
 
     def __exit__(self, kind, value, traceback):
+        self._check_thread()
         tx, self._tx = self._tx, None
         self._active = False
         self._handles.clear()
-        if kind is not None or self._failed:
-            core.txn_abort(tx)
-            if kind is None:
-                raise BuiltinError("caught error poisoned builtin recording scope")
+        try:
+            if kind is not None or self._failed:
+                core.calls_poison(self._native)
+                core.txn_abort(tx)
+                if kind is None:
+                    raise BuiltinError("caught error poisoned builtin recording scope")
+            else:
+                try:
+                    _native(core.calls_finish, self._native)
+                except BaseException:
+                    core.txn_abort(tx)
+                    raise
+        finally:
+            core.calls_close(self._native)
 
-    def _owned(self, node, reader):
+    def _owned(self, node):
         if type(node) is not ValueNode or node not in self._handles:
             raise BuiltinError("foreign or fabricated builtin value node")
-        actual = reader.node(self._handles[node])
-        if actual.value != node.value:
+        native, copied = self._handles[node]
+        if node.value != copied:
             raise BuiltinError("owned node value differs from native profile")
-        return actual
+        return native
 
-    def _reader(self):
-        return _Inspection(self._tx, self._seen)
-
-    def _handle(self, dag, value):
+    def _handle(self, result):
+        native, packed = result
+        value = _datum(packed)
         node = ValueNode(value)
-        self._handles[node] = _charge(self._seen, dag)
+        self._handles[node] = native, value
         return node
 
     @_author
     def load(self, dag: bytes) -> ValueNode:
         """Reload an exact recorded node as a new handle in this scope."""
-        actual = self._reader().node(dag)
-        return self._handle(dag, actual.value)
+        return self._handle(_native(core.calls_load, self._native, self._tx, dag))
 
     @_author
     def source(self, source_dag: bytes, name: bytes) -> ValueNode:
         """Select a named native literal in an explicit immutable source DAG."""
-        tx = self._tx
-        selected = _lookup(tx, _charge(self._seen, source_dag), name)
-        _, value = _read_value(tx, selected)
-        field = _put_literal(tx, core.DATUM_STRING, name)
-        dag = _record(tx, SOURCE_ROLE, fields=((b"name", field), (b"value", selected)),
-                      links=((b"source", source_dag),), root=b"value")
-        return self._handle(dag, value)
+        return self._handle(_native(core.calls_source, self._native, self._tx, source_dag, name))
 
     @_author
     def literal(self, kind: int, value) -> ValueNode:
         if kind == core.DATUM_I64 and type(value) is not int:
             raise BuiltinError("I64 literal requires an integer, not coercion")
         packed = core.datum_encode(kind, value)
-        txn = self._tx
-        node = _literal(txn, core.txn_put_datum(txn, packed))
-        dag = _record(txn, LITERAL_ROLE, fields=((b"value", node),), root=b"value")
-        return self._handle(dag, _datum(packed))
-
-    def _argument_entries(self, entries):
-        tx = self._tx
-        reader = self._reader()
-        found = {}
-        for i, (key, source) in enumerate(entries.items() if isinstance(entries, Mapping) else entries):
-            if i >= MAX_ARGUMENTS:
-                raise BuiltinError("builtin argument limit exceeded")
-            if type(key) is not bytes:
-                raise BuiltinError("builtin argument key must be STRING bytes")
-            packed = core.datum_encode(core.DATUM_STRING, key)
-            canonical = _datum(packed).payload
-            if canonical in found:
-                raise BuiltinError("duplicate canonical argument key")
-            found[canonical] = (core.txn_put_datum(tx, packed), self._owned(source, reader))
-        return tuple(found[key] for key in sorted(found))
+        return self._handle(_native(core.calls_literal, self._native, self._tx, packed))
 
     @_author
     def arguments(self, entries=()) -> ValueNode:
-        tx = self._tx
-        entries = self._argument_entries(entries)
-        packed = core.datum_encode(core.DATUM_MAP, tuple((key, source.datum) for key, source in entries))
-        fields = [(b"value", _literal(tx, core.txn_put_datum(tx, packed)))]
-        links = []
-        for i, (key, source) in enumerate(entries):
-            fields.append((_name(b"key", i), _literal(tx, key)))
-            links.append((_name(b"source", i), source.dag))
-        dag = _record(tx, ARGUMENTS_ROLE, fields=fields, links=links, root=b"value")
-        return self._handle(dag, _datum(packed))
+        frozen = []
+        for key, source in entries.items() if isinstance(entries, Mapping) else entries:
+            if len(frozen) >= MAX_ARGUMENTS:
+                raise BuiltinError("builtin argument limit exceeded")
+            frozen.append((key, self._owned(source)))
+        return self._handle(_native(core.calls_arguments, self._native, self._tx, tuple(frozen)))
 
     @_author
     def call(self, func_uri: bytes, binding: bytes, arguments: ValueNode) -> ValueNode:
-        if type(func_uri) is not bytes:
-            raise BuiltinError("builtin func must be exact URI bytes")
-        if len(self._positions) >= MAX_POSITIONS:
-            raise BuiltinError("builtin call position limit exceeded")
-        tx = self._tx
-        reader = self._reader()
-        args = _expect(self._owned(arguments, reader), Arguments)
-        bound = reader.binding(binding)
-        packed = _apply(tx, func_uri, bound, args)
-        func = _put_literal(tx, core.DATUM_URI, func_uri)
-        value = _literal(tx, core.txn_put_datum(tx, packed))
-        dag = _record(tx, OPERATION_ROLE, fields=((b"func", func), (b"value", value)),
-                      links=((b"binding", binding), (b"arguments", args.dag)), root=b"value")
-        node = self._handle(dag, _datum(packed))
-        self._positions.append(dag)
-        return node
+        return self._handle(_native(core.calls_call, self._native, self._tx,
+                                    func_uri, binding, self._owned(arguments)))
 
     @_author
     def dag(self, node: ValueNode) -> bytes:
         """Obtain the exact associated native DAG for trusted publication."""
-        return self._owned(node, self._reader()).dag
+        return _native(core.calls_dag, self._native, self._tx, self._owned(node))
 
     @_author
     def _map_get(self, binding, container, key):
@@ -477,24 +367,16 @@ class Recorder:
 
     @_author
     def operations(self, *, map_binding: bytes, list_binding: bytes) -> NodeOperations:
-        reader = self._reader()
-        _native(core.builtin_supports, MAP_GET, reader.binding(map_binding).source_uri)
-        _native(core.builtin_supports, LIST_GET, reader.binding(list_binding).source_uri)
+        _native(core.calls_supports, self._native, self._tx, MAP_GET, map_binding)
+        _native(core.calls_supports, self._native, self._tx, LIST_GET, list_binding)
         return NodeOperations(self._scalar_literal, lambda container, key: self._map_get(map_binding, container, key),
                               lambda container, index: self._list_get(list_binding, container, index))
 
     @_author
     def trace(self) -> bytes:
-        links = tuple((_name(b"call", i), dag) for i, dag in enumerate(self._positions))
-        return _charge(self._seen, _record(self._tx, TRACE_ROLE, links=links))
+        return _native(core.calls_trace, self._native, self._tx)
 
     @_author
     def returned(self, node: ValueNode, *, inputs: ValueNode) -> ValueNode:
-        reader = self._reader()
-        actual = self._owned(node, reader)
-        args = _expect(self._owned(inputs, reader), Arguments)
-        trace = self.trace()
-        value = _literal(self._tx, actual.datum)
-        dag = _record(self._tx, RETURN_ROLE, fields=((b"value", value),), root=b"value",
-                      links=((b"returned", actual.dag), (b"trace", trace), (b"inputs", args.dag)))
-        return self._handle(dag, actual.value)
+        return self._handle(_native(core.calls_returned, self._native, self._tx,
+                                    self._owned(node), self._owned(inputs)))

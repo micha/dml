@@ -10,7 +10,10 @@ It does not change native records, add a general evaluator, or change the
 This page owns the checkout example's argument-map roles and implementation
 identities. [Records](spec/records.md#datum-model) owns native datum validity;
 [implementation-bound calls](implementation-bound-calls.md) owns the installed
-closure and call-scope API. This example is not an installed dispatcher.
+closure and call-scope API, whose closure policy delegates to
+[native recording and closures](spec/calls.md). The example-specific
+`argument-map-*-v1` construction/reuse rules remain separate from builtin
+recorder profiles. This example is not an installed dispatcher.
 
 ## Reuse equal arguments without losing their origins
 

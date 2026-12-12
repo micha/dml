@@ -4,7 +4,8 @@
 
 This document owns the installed `daggerml.builtin` API and its ordinary DAG
 profiles. [Native built-ins](spec/builtin.md) owns shared C evaluation,
-inspection, recomputation and budgets. [Objects](spec/objects.md), [records](spec/records.md), and
+inspection, recomputation and budgets. [Native recording and closures](spec/calls.md)
+owns C profile authoring, recorder state, provenance, traces and closures. [Objects](spec/objects.md), [records](spec/records.md), and
 [Python core](spec/python.md) own the underlying storage and handles.
 
 ## Calling convention
@@ -39,8 +40,9 @@ The [native service contract](spec/builtin.md) owns fixed evaluation, strict
 profile inspection, recomputation, copied ownership, diagnostics and explicit
 limits. `daggerml.builtin` delegates to that C authority and hydrates immutable
 descriptions; it does not retain a Python handler registry or profile recognizer.
-Python retains recorder authoring, handle ownership, context/exception behavior
-and closure integration. Inspection does not author data or execute an ordinary
+C also owns recorder authoring, exact argument-source validation, trace positions,
+budgets and poisoning. Python retains value freezing, wrapper handles,
+context/thread/exception behavior and closure integration. Inspection does not author data or execute an ordinary
 callable, and neither inspection nor recording attests that a callable ran.
 
 ## Recorder and reader
@@ -49,6 +51,10 @@ callable, and neither inspection nor recording attests that a callable ran.
   ID. `inspect_binding(txn, dag)` returns its ID and source URI. URI inputs are
   canonical `bytes` as in the [core binding](spec/python.md#public-functions).
 - `with Recorder(txn) as recorder:` uses a single, caller-owned write transaction.
+  This compatibility wrapper owns its supplied transaction lifecycle for batch
+  rollback. The native recorder retains no transaction/repository or borrowed
+  pages, executes no callbacks and takes an explicit caller snapshot per call;
+  C hosts can run application logic between short native transactions.
   `literal(kind, value)` authors a node; `source(source_dag, name)` pins an exact
   named native literal; `load(dag)` reads an exact supported profile. Each
   returns a `ValueNode` whose `.value` is a copied `Datum(kind, payload)`;

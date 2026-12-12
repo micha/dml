@@ -66,14 +66,19 @@ module live_scope_histories {
     observe("closure_put", List("snapshot", intent, implementation, "closure", "get", "getter"), "closure"),
     observe("closure_inspect", List("snapshot", "closure", "get"), "capture"),
     tagged(inspect("binding", "getter"), "unsupported"),
-    reject(requestStep("closure_inspect", List("snapshot", "closure")), "BuiltinError", "builtin profile has wrong binding count"),
-    reject(requestStep("closure_inspect", List("snapshot", "closure", "wrong")), "BuiltinError", "missing builtin profile field b'wrong'"),
-    reject(requestStep("closure_put", List("snapshot", intent, implementation, "invalid", "intent", "getter")),
-      "CallError", "closure capture names must be bytes and may not shadow metadata")))
+    reject(requestStep("closure_inspect", List("snapshot", "closure")), "CallError", "closure has wrong binding count"),
+    reject(requestStep("closure_inspect", List("snapshot", "closure", "wrong")), "CallError", "unexpected closure capture slot")))
     .concat(List(tagged(lookup("closure", "get", "edge-node"), ""),
       tagged(native("txn_get_object", List("snapshot", "node", "edge-node", "actual-edge")), "actual-edge"),
       tagged(native("object_encode", List("node", "subdag", "getter", "expected-edge")), "capture-edge")))
     .concat(plain(close("txn_commit")))
+    .concat(plain(List(native("repo_open", List("source", "existing")),
+      native("txn_begin", List("source", "write", "snapshot")))))
+    .concat(List(
+      reject(requestStep("closure_put", List("snapshot", intent, implementation, "invalid", "intent", "getter")),
+        "CallError", "closure capture shadows metadata"),
+      reject(tagged(native("txn_commit", List("snapshot")), ""), "invalid_state", "transaction cannot be committed"),
+      tagged(native("repo_close", List("source")), "")))
 
   pure def builtinTarget(copy: bool): List[Step] = plain(writer).concat(List(
     tagged(binding(getter, "getter"), "getter"),

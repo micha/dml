@@ -5,7 +5,9 @@
 This document describes the checkout-only
 [`recorded_closures.py`](../examples/recorded_closures.py) example. The
 [installed built-in module](internal-builtins.md) owns the node and recorder
-profiles. A closure here is a convention over ordinary records, not a new
+profiles, delegated to [native recording and closures](spec/calls.md). The
+example's environment/capture-key policy remains application-specific. A closure
+here is a convention over ordinary records, not a new
 native type, installed evaluator, or worker protocol.
 
 ## Capture first; supply arguments later

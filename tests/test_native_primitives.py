@@ -14,6 +14,8 @@ import unittest
 from unittest.mock import patch
 
 import daggerml as dml
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import builtin_fixtures
 from daggerml import builtin, cli, core, remotes
 from daggerml import _porcelain, _porcelain_nodes, _record_stream, _sync_files
 from daggerml._incremental_sync import _validate_builtin_target
@@ -210,19 +212,19 @@ class NativePrimitivesTest(unittest.TestCase):
     def test_builtin_lookup_remains_scoped_and_profiles_remain_strict(self):
         with tempfile.TemporaryDirectory() as directory, dml.open(Path(directory) / "repo", create=True) as repo:
             with repo._transaction(write=True) as tx:
-                first = builtin._put_literal(tx, core.DATUM_I64, 1)
-                second = builtin._put_literal(tx, core.DATUM_I64, 2)
-                left = builtin._put_object(tx, core.REC_DAG, first, b"same", first)
-                right = builtin._put_object(tx, core.REC_DAG, second, b"same", second)
+                first = builtin_fixtures._put_literal(tx, core.DATUM_I64, 1)
+                second = builtin_fixtures._put_literal(tx, core.DATUM_I64, 2)
+                left = builtin_fixtures._put_object(tx, core.REC_DAG, first, b"same", first)
+                right = builtin_fixtures._put_object(tx, core.REC_DAG, second, b"same", second)
                 with patch.object(core, "object_view_binding", side_effect=AssertionError("reconstructed lookup")):
-                    self.assertEqual(builtin._lookup(tx, left, b"same"), first)
-                    self.assertEqual(builtin._lookup(tx, right, b"same"), second)
+                    self.assertEqual(builtin_fixtures._lookup(tx, left, b"same"), first)
+                    self.assertEqual(builtin_fixtures._lookup(tx, right, b"same"), second)
                     with self.assertRaises(builtin.BuiltinError):
-                        builtin._lookup(tx, left, b"missing")
+                        builtin_fixtures._lookup(tx, left, b"missing")
                     binding = builtin.put_binding(tx, b"dml://source/builtin/map/get/v1")
                     self.assertEqual(builtin.inspect_binding(tx, binding).source_uri,
                                      b"dml://source/builtin/map/get/v1")
-                    malformed = builtin._record(tx, builtin.BINDING_ROLE, fields=((b"extra", first),))
+                    malformed = builtin_fixtures._record(tx, builtin.BINDING_ROLE, fields=((b"extra", first),))
                     with self.assertRaises(builtin.BuiltinError):
                         builtin.inspect_binding(tx, malformed)
 

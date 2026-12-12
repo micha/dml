@@ -30,6 +30,7 @@ or current validation gates.
 | Current scale implementation identities, exact request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
 | Local/remote Python maintenance porcelain, caller-state classification/cleanup, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
 | Native fixed builtin evaluation/recomputation, strict inspection, copied results and budgets | [Native built-ins](builtin.md) |
+| Native recorder/profile/trace authoring, exact argument-source associations, lifecycle, closure put/inspect and bounds | [Native recording and closures](calls.md) |
 | Fixed built-in handler arguments, value nodes and recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Implementation closures and synchronous call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |
 | Working vocabulary | [Glossary](glossary.md) |

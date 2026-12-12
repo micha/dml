@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from daggerml import builtin, core
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import builtin_fixtures
 
 
 LIMITS = (64, 16, 16, 16, 1048576)
@@ -86,8 +88,8 @@ class BuiltinBindingTests(unittest.TestCase):
         tx = core.txn_begin(self.repo, core.TXN_READ)
         inspect_native = core.builtin_inspect
         with patch.object(core, "builtin_inspect", wraps=inspect_native) as inspected:
-            with patch.object(builtin, "_shape", side_effect=AssertionError("Python profile policy")), \
-                 patch.object(builtin, "_scalar", side_effect=AssertionError("Python scalar policy")), \
+            with patch.object(core, "txn_lookup_node", side_effect=AssertionError("Python profile policy")), \
+                 patch.object(core, "txn_get_datum", side_effect=AssertionError("Python scalar policy")), \
                  patch.object(core, "builtin_evaluate", side_effect=AssertionError("inspection authored")), \
                  patch.object(core, "builtin_recompute", side_effect=AssertionError("inspection authored")):
                 copied = builtin.Inspector(tx).returned(self.returned)
@@ -122,9 +124,9 @@ class BuiltinBindingTests(unittest.TestCase):
         tx = core.txn_begin(self.repo, core.TXN_WRITE)
         unknown = builtin.put_binding(tx, b"dml://source/builtin/map/get/v2")
         _, binding, arguments, dag = self.records[2]
-        fields = ((b"value", builtin._put_literal(tx, core.DATUM_I64, 99)),
-                  (b"func", builtin._put_literal(tx, core.DATUM_URI, builtin.MAP_GET)))
-        wrong = builtin._record(tx, builtin.OPERATION_ROLE, fields=fields,
+        fields = ((b"value", builtin_fixtures._put_literal(tx, core.DATUM_I64, 99)),
+                  (b"func", builtin_fixtures._put_literal(tx, core.DATUM_URI, builtin.MAP_GET)))
+        wrong = builtin_fixtures._record(tx, builtin.OPERATION_ROLE, fields=fields,
                                 links=((b"binding", binding), (b"arguments", arguments)), root=b"value")
         core.txn_commit(tx)
         tx = core.txn_begin(self.repo, core.TXN_READ)

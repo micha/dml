@@ -49,6 +49,7 @@ libdml = static_library(
     'src/checked_dag.c',
     'src/profile.c',
     'src/builtin.c',
+    'src/calls.c',
     'src/author.c',
     'src/author_wip.c',
     'src/author_finalize.c',
@@ -80,6 +81,7 @@ install_headers(
   'include/dml/merge.h',
   'include/dml/profile.h',
   'include/dml/builtin.h',
+  'include/dml/calls.h',
   'include/dml/author.h',
   'include/dml/object.h',
   'include/dml/record.h',
@@ -150,14 +152,14 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_calls.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_structured_binding', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_structured_binding', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -172,6 +174,12 @@ if get_option('quint_tests')
     env: binding_env, depends: public_python_core, timeout: 120)
   test('builtin-memory-sweep', python,
     args: ['-B', files('tests/test_builtin_binding.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 120)
+  test('calls-allocation-sweep', python,
+    args: ['-B', files('tests/test_calls_binding.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 120)
+  test('calls-memory-sweep', python,
+    args: ['-B', files('tests/test_calls_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 120)
   lmdb_inventory = executable(
     'lmdb_inventory', 'tests/lmdb_inventory.c',
@@ -842,6 +850,26 @@ if get_option('quint_tests')
     objects: [builtin_subject.extract_all_objects(recursive: false), builtin_repo_subject.extract_all_objects(recursive: false)],
     dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
   test('native-builtin', python, args: ['-B', files('tests/run_builtin_native.py'), builtin_full], timeout: 180)
+
+  calls_fault_header = meson.current_source_dir() / 'tests/calls_faults.h'
+  calls_force_header = ['-include', calls_fault_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    calls_force_header = ['/FI' + calls_fault_header]
+  endif
+  calls_repo_subject = static_library('calls_repo_subject', 'src/repo.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-D_XOPEN_SOURCE=700', '-Dmdb_put=dml_calls_put',
+      '-Dmdb_txn_commit=dml_calls_commit'] + calls_force_header)
+  calls_subject = static_library('calls_subject', 'src/calls.c', 'src/checked_dag.c', 'src/commit_graph.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_calls_malloc', '-Dcalloc=dml_calls_calloc',
+      '-Ddml_datum_encode=dml_calls_datum_encode', '-Ddml_object_encode=dml_calls_object_encode',
+      '-Dmdb_get=dml_calls_get', '-Dmdb_put=dml_calls_put', '-Dmdb_txn_commit=dml_calls_commit',
+      '-Drmdir=dml_calls_rmdir'] + calls_force_header)
+  calls_full = executable('calls_full', 'tests/calls.c',
+    objects: [calls_subject.extract_all_objects(recursive: false), calls_repo_subject.extract_all_objects(recursive: false)],
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+  test('native-calls', python, args: ['-B', files('tests/run_calls_native.py'), calls_full], timeout: 180)
 
   author_fault_header = meson.current_source_dir() / 'tests/author_faults.h'
   author_force_header = ['-include', author_fault_header]
