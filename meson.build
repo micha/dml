@@ -145,7 +145,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_author_binding', 'test_author_wip_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_author_binding', 'test_author_wip_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -1396,6 +1396,7 @@ with tempfile.TemporaryDirectory() as tmp:
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-Dmalloc=dml_fault_malloc', '-Dcalloc=dml_fault_calloc', '-Drealloc=dml_fault_realloc',
+             '-Dfread=dml_fault_fread', '-Dfwrite=dml_fault_fwrite',
              '-Dmdb_put=dml_fault_put', '-Dmdb_del=dml_fault_del',
              '-Dmdb_cursor_del=dml_fault_cursor_del', '-Dmdb_txn_commit=dml_fault_commit'] + transfer_features + force_fault_header,
   )

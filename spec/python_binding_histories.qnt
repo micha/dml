@@ -93,7 +93,7 @@ module python_binding_histories {
       abort, close("source")))
 
   // Golden empty-tree/first-commit DMLL, independent of native export/codec.
-  pure val simpleStream = "444d4c4c01000000d371ef52cac51307726f79c02f367a56020000000000000005000000180000003d59a6a9e972e506439764c073478164444d4c3101000500180000000000000000000000000000000600000028000000d371ef52cac51307726f79c02f367a56444d4c31010006002800000000000000000000003d59a6a9e972e506439764c07347816400000000"
+  pure val simpleStream = "444d4c4c0100000001000000000000000200000000000000d371ef52cac51307726f79c02f367a5605000000180000003d59a6a9e972e506439764c073478164444d4c3101000500180000000000000000000000000000000600000028000000d371ef52cac51307726f79c02f367a56444d4c31010006002800000000000000000000003d59a6a9e972e506439764c07347816400000000"
   pure val futureUri = "dml://source/future/v99"
   pure val futureUriBytes = "646d6c3a2f2f736f757263652f6675747572652f763939"
   pure val nestedTransfer = writer("source").concat(putDatum("string", List("py:bytes:636166c3a9"), "key")).concat(List(
@@ -382,7 +382,7 @@ module python_binding_histories {
     check("txn_remote_list", List("txn"), { ...remoteRows,
       items: List(Exact("73757276697665732d7265616473"), Exact("706c7567696e"), Exact("7b7d")) }), abort, close("source")))
 
-  pure val receiptBytes = "444d4c50010101000000000000000000a6ab2c865aaa16b8d45bcef37df5752cb6ffdfcc73454a241266971a216deb4852cd940a9bf2684337190db16f4193c5059a2edaa7cc57b980a08d9a641c563d000004006d61696e000000000000000000000000000000000001d371ef52cac51307726f79c02f367a56"
+  pure val receiptBytes = "444d4c50010101000000000000000000a6ab2c865aaa16b8d45bcef37df5752cb6ffdfcc73454a241266971a216deb48d0fd8683c97af6b4f3ea62b868f1649069184e2a5406c62891d1c787ce3844d3000004006d61696e000000000000000000000000000000000001d371ef52cac51307726f79c02f367a56"
   pure val receiptRows = { ...ok, shape: List("list:1", "tuple:2", "bytes", "bytes"), count: 1,
     items: List(Exact("6f70"), Exact(receiptBytes)) }
   pure val receiptBoundary = writer("source").concat(List(check("txn_commit", List("txn"), ok),
@@ -503,7 +503,7 @@ module python_binding_histories {
         begin("source", "read"), check(list, List("txn"), emptyRows), abort, close("source"),
         check("retained_refs", List("tracking-copy"), rows)))
   }
-  pure val simpleDigest = "52cd940a9bf2684337190db16f4193c5059a2edaa7cc57b980a08d9a641c563d"
+  pure val simpleDigest = "d0fd8683c97af6b4f3ea62b868f1649069184e2a5406c62891d1c787ce3844d3"
   pure val tagTransportBoundary = writer("source").concat(putObject("tree", List(), "tree"))
     .concat(putObject("commit", List("tree"), "root")).concat(List(
       check("repo_import_incremental_file_tag_receipt", List("py:bytes:", simpleStream, "scratch", "main", "op", "0", "0", "bad"), typeError),

@@ -7,7 +7,6 @@ The native importer remains the authority for complete stream validation.
 from contextlib import closing
 from pathlib import Path
 import sqlite3
-import struct
 from tempfile import TemporaryDirectory
 
 from . import core
@@ -79,10 +78,11 @@ def export_stream(repo, root, path, ref=None, *, ref_kind="head", roots=None, se
             selected_ref = True
         batch = roots is not None
         selected_roots = sorted(set(roots)) if batch else [root]
+        require(len(selected_roots) <= 256 and all(type(value) is bytes and len(value) == 16
+                for value in selected_roots), "source roots", "invalid_argument")
         def header(count):
-            if batch:
-                return struct.pack("<4sIIIQ", b"DMLL", 2, len(selected_roots), 0, count) + b"".join(selected_roots)
-            return HEADER.pack(b"DMLL", 1, root, count)
+            return (HEADER.pack(b"DMLL", 1, len(selected_roots), 0, count)
+                    + b"".join(selected_roots))
         with TemporaryDirectory(prefix=".dml-records-", dir=path.parent) as tmp:
             frame = Path(tmp) / "frame"
             with closing(sqlite3.connect(Path(tmp) / "index.sqlite")) as index, path.open("xb") as output:

@@ -1,21 +1,18 @@
 """Bounded atomic typed batches; native transactions and CAS own publication."""
 
-import hashlib
 import os
 from pathlib import Path
-import struct
 import time
 from tempfile import TemporaryDirectory
 
 from . import core
-from ._sync_files import (COUNT_MAX, TOTAL_MAX, RECORD_MAX, MANIFEST_MAX, FRAME, Files,
-                         SyncError, checked_name, checked_id, checked_digest, copy_bytes,
-                         encoded, file_hash, read_exact, repository, require)
-from ._incremental_files import Manifest, capture, materialize
+from ._sync_files import (Files, SyncError, checked_name, checked_id, checked_digest,
+                         encoded, repository, require)
+from ._incremental_files import (Manifest, CanonicalManifest, capture, materialize,
+                                 split_stream as split_canonical_stream)
 
 PROFILE = "dml-atomic-sync-v1"
 JSON_MAX = 256 << 10
-HEADER = struct.Struct("<4sIIIQ")
 
 
 def validate_updates(updates, *, tracking=False):
@@ -97,127 +94,18 @@ def validate_intent(intent):
     return intent
 
 
-class BatchManifest:
-    def __init__(self, path, digest=None):
-        self.path = Path(path)
-        self.digest, self.size = file_hash(path, MANIFEST_MAX)
-        require(digest is None or digest == self.digest, "batch manifest digest")
-        with self.path.open("rb") as source:
-            line = source.readline(257)
-            parts = line.removesuffix(b"\n").split(b" ")
-            require(line.endswith(b"\n") and len(line) <= 256 and len(parts) == 6
-                    and parts[:2] == [b"DMLM", b"4"], "batch manifest header")
-            require(all(part.isdigit() and (part == b"0" or not part.startswith(b"0")) for part in parts[2:5]),
-                    "batch manifest decimal")
-            root_count, self.count, self.total = map(int, parts[2:5])
-            self.stream_hash = parts[5].decode("ascii")
-            checked_digest(self.stream_hash)
-            require(0 <= root_count <= 256 and 0 <= self.count <= COUNT_MAX
-                    and HEADER.size + 16 * root_count <= self.total <= TOTAL_MAX
-                    and ((root_count == 0) == (self.count == 0)), "batch manifest bounds")
-            self.roots = []
-            for _ in range(root_count):
-                line = source.readline(257)
-                require(line.startswith(b"root ") and line.endswith(b"\n") and len(line) == 38, "batch manifest root")
-                value = line[5:-1].decode("ascii")
-                checked_id(value)
-                self.roots.append(value)
-            require(self.roots == sorted(set(self.roots)), "canonical batch roots")
-            self._rows_offset = source.tell()
-
+class BatchManifest(CanonicalManifest):
     def check_intent(self, intent):
-        require(self.roots == intent.get("roots") and self.stream_hash == intent.get("stream_sha256")
-                and self.digest == intent.get("manifest_sha256"), "batch manifest intent")
-
-    def records(self):
-        total = HEADER.size + 16 * len(self.roots)
-        with self.path.open("rb") as source:
-            source.seek(self._rows_offset)
-            for _ in range(self.count):
-                line = source.readline(257)
-                parts = line.removesuffix(b"\n").split(b" ")
-                require(line.endswith(b"\n") and len(line) <= 256 and len(parts) == 4
-                        and parts[0] in (b"2", b"3", b"4", b"5", b"6")
-                        and parts[3].isdigit() and not parts[3].startswith(b"0"), "batch manifest row")
-                identifier = checked_id(parts[1].decode("ascii"))
-                digest = checked_digest(parts[2].decode("ascii"))
-                size = int(parts[3])
-                require(FRAME.size < size <= RECORD_MAX + FRAME.size and total + size <= TOTAL_MAX,
-                        "batch frame size")
-                total += size
-                yield int(parts[0]), identifier, digest, size
-            require(not source.read(1) and total == self.total, "batch manifest total")
-
-    def rows(self):
-        for _, _, digest, size in self.records():
-            yield digest, size
-
-    def assemble(self, files, path):
-        digest = hashlib.sha256()
-        with open(path, "xb") as output:
-            header = HEADER.pack(b"DMLL", 2, len(self.roots), 0, self.count) + b"".join(bytes.fromhex(root) for root in self.roots)
-            output.write(header)
-            digest.update(header)
-            for kind, identifier, piece, size in self.records():
-                require(files.has("pieces", piece, size), "batch missing piece")
-                with files.path("pieces", piece).open("rb") as source:
-                    frame = read_exact(source, FRAME.size)
-                    require(FRAME.unpack(frame) == (kind, 0, size - FRAME.size, identifier), "batch typed frame")
-                    output.write(frame)
-                    digest.update(frame)
-                    piece_hash = hashlib.sha256(frame)
-                    copy_bytes(source, output, size - FRAME.size, digest, piece_hash)
-                    require(not source.read(1) and piece_hash.hexdigest() == piece, "batch piece changed")
-            require(digest.hexdigest() == self.stream_hash, "batch stream digest")
-            output.flush()
-            os.fsync(output.fileno())
+        require("roots" in intent, "batch manifest roots")
+        super().check_intent(intent)
 
 
 def manifest(path, digest=None):
-    with open(path, "rb") as source:
-        batch = source.read(7) == b"DMLM 4 "
-    return BatchManifest(path, digest) if batch else Manifest(path, digest)
+    return CanonicalManifest(path, digest)
 
 
 def split_stream(path, files, output_path):
-    with open(path, "rb") as source:
-        header = read_exact(source, HEADER.size)
-        magic, version, root_count, reserved, count = HEADER.unpack(header)
-        require(magic == b"DMLL" and version == 2 and reserved == 0 and root_count <= 256
-                and count <= COUNT_MAX and ((root_count == 0) == (count == 0)), "batch stream header")
-        roots = read_exact(source, root_count * 16)
-        names = [roots[index:index + 16].hex() for index in range(0, len(roots), 16)]
-        require(names == sorted(set(names)), "batch sorted roots")
-        stream_hash = hashlib.sha256(header + roots)
-        total = HEADER.size + len(roots)
-        rows = Path(output_path).with_name("rows")
-        with rows.open("xb") as index:
-            for _ in range(count):
-                frame = read_exact(source, FRAME.size)
-                kind, reserved, length, identifier = FRAME.unpack(frame)
-                require(2 <= kind <= 6 and reserved == 0 and 0 < length <= RECORD_MAX, "batch frame")
-                total += FRAME.size + length
-                require(total <= TOTAL_MAX, "batch stream size", "invalid_bounds")
-                stream_hash.update(frame)
-                piece_hash = hashlib.sha256(frame)
-                piece = Path(output_path).with_name("piece")
-                with piece.open("xb") as out:
-                    out.write(frame)
-                    copy_bytes(source, out, length, stream_hash, piece_hash)
-                digest = piece_hash.hexdigest()
-                with piece.open("rb") as incoming:
-                    files.put("pieces", digest, FRAME.size + length, incoming)
-                piece.unlink()
-                index.write(f"{kind} {identifier.hex()} {digest} {FRAME.size + length}\n".encode("ascii"))
-        require(not source.read(1), "batch trailing bytes")
-    with open(output_path, "xb") as out, rows.open("rb") as index:
-        out.write(f"DMLM 4 {root_count} {count} {total} {stream_hash.hexdigest()}\n".encode("ascii"))
-        for root in names:
-            out.write(f"root {root}\n".encode("ascii"))
-        copy_bytes(index, out, rows.stat().st_size)
-    result = BatchManifest(output_path)
-    with open(output_path, "rb") as incoming:
-        files.put("manifests", result.digest, result.size, incoming)
+    result = split_canonical_stream(path, files, output_path, scalar=False)
     return BatchManifest(files.path("manifests", result.digest), result.digest)
 
 
@@ -261,6 +149,8 @@ def check_endpoint(remote):
 
 def local_select(endpoint, updates):
     validate_updates(updates, tracking=True)
+    if not updates:
+        return {"roots": [], "pointers": []}
     return capture_batch(endpoint.path, updates, endpoint.files, endpoint.map_size,
                          repo_handle=endpoint.repo_handle, selections=True)
 
@@ -330,12 +220,34 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
     from . import _incremental_sync as sync
     intent = sync.load_state(state)
     validate_intent(intent)
+    require(not lookup or intent["action"] == "push", "batch lookup requires push", "invalid_argument")
     files = Files(Path(state) / "data")
+    if intent["action"] == "fetch" and not intent["updates"]:
+        # Empty inventory fetch is a definition-only no-op, not a zero-root
+        # transfer union (which is reserved for delete-only publication).
+        require("manifest_sha256" not in intent, "empty fetch has no manifest")
+        with sync.endpoint(intent["target"], args, files) as remote:
+            caps = check_endpoint(remote)
+            sync.bind_state(state, intent, caps, sync.receiver_identity(intent["local_repository"]))
+        if expected_remote is None:
+            from .remotes import canonical_target
+            backend = intent["target"]["backend"].encode("ascii")
+            expected_remote = backend, canonical_target(backend, {key: value for key, value in intent["target"].items()
+                                                                 if key != "backend"})
+        with repository(intent["local_repository"], args.map_size, repo_handle=local_handle) as repo:
+            tx = core.txn_begin(repo, core.TXN_WRITE)
+            try:
+                core.txn_remote_apply_expected(tx, intent["remote_label"].encode("ascii"), expected_remote,
+                                               core.REMOTE_KEEP, None, [])
+                core.txn_commit(tx)
+            except BaseException:
+                core.txn_abort(tx)
+                raise
+        return result_for([])
     with sync.endpoint(intent["target"], args, files) as remote:
         caps = check_endpoint(remote)
         identity = None
         if intent["action"] == "fetch":
-            require(not lookup, "batch lookup requires push", "invalid_argument")
             identity = sync.receiver_identity(intent["local_repository"])
         sync.bind_state(state, intent, caps, identity)
         if intent["action"] == "push":

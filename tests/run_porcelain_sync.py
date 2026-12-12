@@ -110,8 +110,8 @@ def worker(config):
 
 
 def stream_rows(data):
-    _, _, _, count = struct.unpack_from("<4sI16sQ", data)
-    offset, rows = 32, []
+    _, _, root_count, _, count = struct.unpack_from("<4sIIIQ", data)
+    offset, rows = 24 + 16 * root_count, []
     names = {2: "datums", 3: "nodes", 4: "dags", 5: "trees", 6: "commits"}
     for _ in range(count):
         kind, reserved, length, identifier = struct.unpack_from("<HHI16s", data, offset)

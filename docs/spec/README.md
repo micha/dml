@@ -95,11 +95,11 @@ The embedded-client S3 replay bridge remains test-only and is not installed.
 The Gen1 `ssh_transfer`, `s3_transfer`, `_push_receipt`, Gen2 `full_sync`,
 `_sync_s3` and public `incremental_sync` module entry points are removed.
 DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
-imports (single-root v1 and multi-root v2), bounded record exports, timestamped
+imports (sole multi-root DMLL v1), bounded record exports, timestamped
 DMLP v1 complete-descriptor receipts remain. Every other development receipt format,
 including v5/v6, rejects; these are not
-compatibility interfaces. Existing head-profile/DMLM2 artifacts remain head-only;
-explicit tag-profile/DMLM3 artifacts require kind identity. CAS metadata requires
+compatibility interfaces. DMLM v1 is the sole canonical manifest grammar;
+head/tag identity belongs to explicit operations and pointers. CAS metadata requires
 the new `dml-cas-typed-refs-v1` version-2 layout, without migration. Mixed artifacts
 and missing tag capabilities reject, never downgrade or migrate. Older saved state, remote layouts and receipt
 identities are not silently migrated. Start fresh operation state and use dedicated initialized

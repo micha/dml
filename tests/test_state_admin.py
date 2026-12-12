@@ -121,7 +121,7 @@ class StateAdminTests(unittest.TestCase):
         operation = self.prepare("batch", True)
         state = operation.state_path
         manifest = next((state / "data" / "manifests").iterdir())
-        self.assertIn(b"DMLM 4", b"".join(path.read_bytes()[:7] for path in (state / "data" / "manifests").iterdir()))
+        self.assertIn(b"DMLM 1", b"".join(path.read_bytes()[:7] for path in (state / "data" / "manifests").iterdir()))
         outside = self.path / "outside"
         outside.write_bytes(b"untouched")
         try:

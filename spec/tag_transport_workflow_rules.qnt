@@ -5,13 +5,13 @@ module tag_transport_workflow_rules {
     trackingTags: List[str], receipts: List[str], reachable: int, objects: int, damage: int }
   type Attempt = { label: str, code: int, status: str, output: str, changed: bool,
     remote: Snapshot, local: Snapshot, sent: int, received: int, stateExists: bool,
-    manifestKind: str, savedKind: str, operations: List[str], stagingAllowed: bool,
+    manifestRoots: int, savedKind: str, operations: List[str], stagingAllowed: bool,
     stagingPieces: int, stagingManifests: int, removedFiles: int }
   type Observation = { backend: str, attempts: List[Attempt] }
   pure def mapList(xs: List[a], f: a => b): List[b] = xs.foldl(List(), (out, x) => out.append(f(x)))
   pure val first = List("prepare", "push-paused", "staging-inspect", "staging-cleanup", "push-resume", "saved-kind-override-head", "saved-kind-override-tag", "same-tip-rejected", "head-tip", "tag-tip",
     "typed-list", "wrong-source", "fetch-paused", "fetch-resume", "stale-fetch", "native-dedup",
-    "head-tag-only-tip", "head-only-list", "head-tag-only-fetch", "nonabsent-tag-guard", "head-manifest-rejected", "future-push",
+    "head-tag-only-tip", "head-only-list", "head-tag-only-fetch", "nonabsent-tag-guard", "wrong-root-manifest-rejected", "future-push",
     "concurrent-paused", "concurrent-stale", "corrupt-paused", "corrupt-source", "unsupported-backend")
   pure val ssh = List("old-capabilities", "lost-reply", "recover-lookup", "recover-resume")
   pure val last = List("wrong-saved-kind", "unknown-saved-kind", "mixed-saved-profile", "missing-saved-kind", "tag-only-retention")
@@ -20,7 +20,7 @@ module tag_transport_workflow_rules {
   pure val writes = Set("push-resume", "fetch-resume", "native-dedup", "future-push", "lost-reply")
   pure def status(a: Attempt): str = if (paused.contains(a.label)) "paused"
     else if (conflicts.contains(a.label)) "invalid_state"
-    else if (Set("corrupt-source", "head-manifest-rejected").contains(a.label)) "integrity_error"
+    else if (Set("corrupt-source", "wrong-root-manifest-rejected").contains(a.label)) "integrity_error"
     else if (Set("head-tag-only-tip", "head-tag-only-fetch").contains(a.label)) "not_found"
     else if (a.label == "unsupported-backend") "transport_error"
     else if (a.label == "old-capabilities") "unsupported_profile"
@@ -39,7 +39,7 @@ module tag_transport_workflow_rules {
     else if (Set("prepare", "push-paused").contains(a.label) and a.remote.tags != List()) "early_tag_publication"
     else if (a.label == "push-resume" and (a.remote.tags != List("release=merge") or a.remote.receipts != List("release:tag") or a.remote.objects != 15)) "wrong_tag_publication"
     else if (Set("prepare", "push-paused", "push-resume", "fetch-paused", "fetch-resume").contains(a.label) and
-      (a.manifestKind != "tag" or a.savedKind != "tag")) "lost_kind_identity"
+      (a.manifestRoots != 1 or a.savedKind != "tag")) "lost_kind_identity"
     else if (a.label == "staging-inspect" and (not(a.stagingAllowed) or a.stagingPieces != 6 or a.stagingManifests != 1)) "tag_staging_not_recognized"
     else if (a.label == "staging-cleanup" and a.removedFiles != 7) "tag_staging_not_cleaned"
     else if (a.label == "prepare" and (a.sent != 0 or a.received != 0)) "prepare_network_payload"
@@ -77,13 +77,14 @@ module tag_transport_workflow_rules {
     trackingHeads: List(), trackingTags: List(), receipts: List(), reachable: 5, objects: 5, damage: 0 }
   pure val sample: Attempt = { label: "prepare", code: 0, status: "", output: "merge", changed: false,
     remote: empty, local: { ...empty, tags: List("release=base"), trackingHeads: List("upstream/release=base") },
-    sent: 0, received: 0, stateExists: true, manifestKind: "tag", savedKind: "tag", operations: List(),
+    sent: 0, received: 0, stateExists: true, manifestRoots: 1, savedKind: "tag", operations: List(),
     stagingAllowed: false, stagingPieces: 0, stagingManifests: 0, removedFiles: 0 }
   pure val controlsPass = and {
     verdict(sample) == "ok",
     verdict({ ...sample, changed: true }) == "wrong_atomic_effect",
     verdict({ ...sample, remote: { ...empty, heads: List("main=merge") } }) == "tag_alias_or_adoption",
-    verdict({ ...sample, manifestKind: "head" }) == "lost_kind_identity",
+    verdict({ ...sample, manifestRoots: 2 }) == "lost_kind_identity",
+    verdict({ ...sample, savedKind: "head" }) == "lost_kind_identity",
     verdict({ ...sample, remote: { ...empty, tags: List("release=merge") } }) == "early_tag_publication",
     verdict({ ...sample, label: "same-tip-rejected", code: 0, status: "" }) == "wrong_outcome"
   }

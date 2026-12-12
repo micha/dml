@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,20 @@
 /* Faults are linked into test copies, never the installed library. Private
  * scratch writes must succeed so late receiver faults reach publication. */
 static size_t fail_at, allocation_count;
+static size_t fail_read_at, read_count, fail_write_at, write_count;
+/* These wrappers affect only fault-subject objects, not the fixture's own IO.
+ * Perform a real partial transfer before reporting the short item count. */
+size_t dml_fault_fread(void *data, size_t size, size_t count, FILE *stream) {
+  if (fail_read_at != 0 && ++read_count == fail_read_at && count > 0)
+    return fread(data, size, count - 1, stream);
+  return fread(data, size, count, stream);
+}
+size_t dml_fault_fwrite(const void *data, size_t size, size_t count, FILE *stream) {
+  if (fail_write_at != 0 && ++write_count == fail_write_at && count > 0) {
+    size_t written = fwrite(data, size, count - 1, stream); errno = EIO; return written;
+  }
+  return fwrite(data, size, count, stream);
+}
 static bool fail_put, fail_commit, fail_receipt_put, fail_receipt_delete, fail_tag_put;
 static size_t object_puts, head_puts, receipt_puts, tag_puts, fail_ref_at, batch_ref_puts;
 static const char *fault_repo;
@@ -112,6 +127,42 @@ static void ref_present(dml_repo *repo, dml_bytes name, const dml_object_id *roo
 }
 static void sentinel(const dml_object_id *id) {
   for (size_t i = 0; i < 16; ++i) CHECK(id->bytes[i] == 0xa5);
+}
+static void io_faults(dml_repo *repo, dml_repo *source, const char *wire, const char *scratch,
+    const dml_object_id *root, const dml_object_id *tree) {
+  /* Fixed header, root list, first frame header and first packed record. */
+  for (size_t step = 1; step <= 4; ++step) {
+    dml_object_id out; memset(&out, 0xa5, sizeof(out));
+    read_count = 0; fail_read_at = step;
+    dml_status status = dml_repo_import_file_staged(repo, wire, scratch, stage_ref, &out, NULL);
+    fail_read_at = 0; CHECK(status == DML_INVALID_BOUNDS && read_count == step); sentinel(&out);
+    ref_present(repo, stage_ref, root, DML_NOT_FOUND);
+    object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+    object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+    FILE *leftover = fopen(scratch, "rb"); CHECK(leftover == NULL);
+  }
+  /* A private validated spool can fail after writing part of either record. */
+  for (size_t step = 1; step <= 2; ++step) {
+    dml_object_id out; memset(&out, 0xa5, sizeof(out));
+    write_count = 0; fail_write_at = step;
+    dml_status status = dml_repo_import_file_staged(repo, wire, scratch, stage_ref, &out, NULL);
+    fail_write_at = 0; CHECK(status == DML_STORAGE_ERROR && write_count == step); sentinel(&out);
+    ref_present(repo, stage_ref, root, DML_NOT_FOUND);
+    object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+    object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+    FILE *leftover = fopen(scratch, "rb"); CHECK(leftover == NULL);
+  }
+  /* Exclusive frame output must be removed after header or payload short write;
+   * the caller's read transaction remains usable. */
+  dml_txn *txn = NULL; OK(dml_txn_begin(source, DML_TXN_READ, &txn, NULL));
+  for (size_t step = 1; step <= 2; ++step) {
+    write_count = 0; fail_write_at = step;
+    dml_status status = dml_txn_export_record_file(txn, DML_REC_TREE, tree, scratch, NULL);
+    fail_write_at = 0; CHECK(status == DML_STORAGE_ERROR && write_count == step);
+    FILE *leftover = fopen(scratch, "rb"); CHECK(leftover == NULL);
+    OK(dml_txn_export_record_file(txn, DML_REC_TREE, tree, scratch, NULL)); CHECK(remove(scratch) == 0);
+  }
+  dml_txn_abort(&txn);
 }
 static void stage_faults(dml_repo *repo, const char *wire, const char *scratch,
                           const dml_object_id *root, const dml_object_id *tree) {
@@ -382,8 +433,8 @@ static void batch_faults(dml_repo *repo, const char *wire, const char *scratch,
   CHECK(dml_repo_apply_batch_file_receipt(repo, wire, scratch, updates, 257, operation, 0, 0, NULL) == DML_INVALID_ARGUMENT);
   char *multi = example_scratch(scratch); CHECK(multi != NULL);
   FILE *source = fopen(wire, "rb"), *output = fopen(multi, "wb"); CHECK(source != NULL && output != NULL);
-  uint8_t old[32], header[24] = {'D', 'M', 'L', 'L', 2};
-  CHECK(fread(old, 1, 32, source) == 32); header[8] = 1; memcpy(header + 16, old + 24, 8);
+  uint8_t old[40], header[24];
+  CHECK(fread(old, 1, sizeof(old), source) == sizeof(old)); memcpy(header, old, sizeof(header));
   CHECK(fwrite(header, 1, 24, output) == 24 && fwrite(root->bytes, 1, 16, output) == 16);
   uint8_t buffer[4096]; size_t n;
   while ((n = fread(buffer, 1, sizeof(buffer), source)) != 0) CHECK(fwrite(buffer, 1, n, output) == n);
@@ -462,6 +513,7 @@ static void batch_faults(dml_repo *repo, const char *wire, const char *scratch,
   CHECK(remove(multi) == 0); free(multi);
 }
 
+static int compare_roots(const void *a, const void *b) { return memcmp(a, b, DML_OBJECT_ID_SIZE); }
 static void root_limit(dml_repo *source, dml_repo *dest, const char *scratch, const dml_object_id *tree) {
   dml_object_id roots[DML_REF_BATCH_MAX]; dml_ref_update updates[DML_REF_BATCH_MAX];
   char names[DML_REF_BATCH_MAX][16]; dml_txn *tx = NULL;
@@ -475,9 +527,11 @@ static void root_limit(dml_repo *source, dml_repo *dest, const char *scratch, co
   OK(dml_txn_commit(&tx, NULL));
   char *wire = example_scratch(scratch), *frame = wire == NULL ? NULL : example_scratch(wire);
   CHECK(wire != NULL && frame != NULL);
-  uint8_t header[24] = {'D', 'M', 'L', 'L', 2}; header[9] = 1; header[16] = header[17] = 1;
+  uint8_t header[24] = {'D', 'M', 'L', 'L', 1}; header[9] = 1; header[16] = header[17] = 1;
   FILE *out = fopen(wire, "wbx"); CHECK(out != NULL && fwrite(header, 1, 24, out) == 24);
-  CHECK(fwrite(roots, sizeof(roots[0]), DML_REF_BATCH_MAX, out) == DML_REF_BATCH_MAX);
+  dml_object_id sorted[DML_REF_BATCH_MAX]; memcpy(sorted, roots, sizeof(sorted));
+  qsort(sorted, DML_REF_BATCH_MAX, sizeof(sorted[0]), compare_roots);
+  CHECK(fwrite(sorted, sizeof(sorted[0]), DML_REF_BATCH_MAX, out) == DML_REF_BATCH_MAX);
   OK(dml_txn_begin(source, DML_TXN_READ, &tx, NULL));
   for (size_t i = 0; i <= DML_REF_BATCH_MAX; ++i) {
     OK(dml_txn_export_record_file(tx, i == 0 ? DML_REC_TREE : DML_REC_COMMIT, i == 0 ? tree : &roots[i - 1], frame, NULL));
@@ -536,7 +590,8 @@ int main(int argc, char **argv) {
   dml_object_id tree, root = populate(source, &tree);
   char *wire = example_scratch(argv[1]), *scratch = wire == NULL ? NULL : example_scratch(wire);
   CHECK(wire != NULL && scratch != NULL); OK(example_export_stream(source, &root, wire, NULL));
-  fault_repo = argv[2]; stage_faults(dest, wire, scratch, &root, &tree); apply_faults(dest, wire, scratch, &root);
+  fault_repo = argv[2]; io_faults(dest, source, wire, scratch, &root, &tree);
+  stage_faults(dest, wire, scratch, &root, &tree); apply_faults(dest, wire, scratch, &root);
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_open(argv[3], &options, &dest, NULL));
   fault_repo = argv[3]; batch_faults(dest, wire, scratch, &root, &tree);
   root_limit(source, dest, scratch, &tree);
@@ -546,5 +601,5 @@ int main(int argc, char **argv) {
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_close(&source, NULL));
   CHECK(remove(wire) == 0); free(wire); free(scratch);
   receipt_codec_faults();
-  puts("DMLL staging/apply allocation and receiver publication/receipt rollback faults passed"); return 0;
+  puts("DMLL short IO, staging/apply allocation and receiver publication/receipt rollback faults passed"); return 0;
 }

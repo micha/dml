@@ -30,8 +30,9 @@ executable-tag negotiation described below; fetch captures the explicitly
 selected remote kind/name. Saved state binds the exact original operation across
 new-process resume and ambiguous acknowledgments:
 
-- Head state requires the existing head profile and DMLM **version 2** manifest;
-  explicit tag state requires the tag profile, `ref_kind: "tag"` and DMLM **version 3**.
+- Head and explicit tag state use the sole DMLM **version 1** grammar.
+  The tag profile and explicit `ref_kind: "tag"` select tag operations, not a
+  manifest variant.
   Full-sync/unsupported state, capabilities, completion scopes and layouts are
   not migrated or reinterpreted. Unsupported capabilities/layouts reject before staging.
 - All native push uses **DMLP version 1**, normalizing single and batch operations
@@ -117,21 +118,11 @@ support rejects without per-ref fallback. One lost reply or failed close is
 `outcome_unknown`, never automatic resubmission or local tracking publication.
 Metadata-only exact historical lookup does not require current refs or payload.
 
-A batch captures one deduplicated dependency-first DMLL v2 union with the sorted
-unique put targets as roots; delete-only batches have zero roots/frames. Its
-manifest is:
-
-```text
-DMLM 4 ROOT_COUNT COUNT TOTAL STREAM_SHA256\n
-root ROOT_ID\n
-```
-
-Exactly `ROOT_COUNT` strictly sorted unique root lines precede the ordinary
-`KIND OBJECT_ID PIECE_SHA256 SIZE` rows. Root count is 0–256; frame count is zero
-iff root count is zero. Total includes the 24-byte v2 header plus 16 bytes per
-root. Existing frame/count/byte/line bounds apply. Local no-follow staging
-inspection and guarded cleanup recognize this grammar, including empty streams.
-Batch capture also derives ordinary per-kind/root manifests in a disposable
+A batch captures one deduplicated dependency-first DMLL v1 union with the sorted
+unique put targets as roots; delete-only batches have zero roots/frames. It uses
+the sole [DMLM v1 grammar](#manifest-and-bounded-inventory), also recognized by
+local no-follow staging inspection and guarded cleanup.
+Batch capture also derives ordinary per-root manifests in a disposable
 native repository: live CAS pointers remain independently single-ref selectable.
 This costs additional temporary disk IO, not third-party runtime dependencies.
 
@@ -152,7 +143,8 @@ partial publication. Filesystem/SSH/repository sources export one union. CAS
 sources pin ordinary root pointers, download shared pieces once and assemble the
 union locally. After clean source close, one definition-guarded native writer
 imports objects and compares/advances **all** tracking refs atomically. Empty
-fetch still checks the pinned definition. Missing remote refs do not prune local
+fetch still checks the pinned definition through a definition-only native plan,
+without a zero-root transfer stream. Missing remote refs do not prune local
 tracking. Filesystem resume can reconstruct exact retained batch staging;
 SSH/repository adapters require the separate
 [reachable recovery capability](#reachable-only-wire-fetch-recovery).
@@ -160,11 +152,11 @@ SSH/repository adapters require the separate
 ## Explicit native tag identity and compatibility
 
 Tag intents MUST include `ref_kind: "tag"`, the tag profile and an absent expected
-value for pushes. Their DMLM 3 manifests include the literal `tag` kind; head
-profile/DMLM 2 artifacts remain explicitly supported **head-only**. Missing or
-mixed tag identity, wrong-kind manifests, unsupported profiles, old tag layouts
-and altered saved state reject without migration or tag-as-head fallback.
-The existing DMLL v1 record bytes are shared: deduplicating immutable records does
+value for pushes. Manifest bytes do not encode ref kind: a canonical one-root
+manifest may be shared by head and tag pointers to the same commit. Missing or
+mixed operation/pointer kind identity, unsupported profiles, obsolete manifest
+versions, old tag layouts and altered saved state reject without migration or
+tag-as-head fallback. Deduplicating immutable records does
 not deduplicate ref names, operation IDs or receipt identity.
 
 Native capabilities explicitly advertise `ref_kinds: ["head", "tag"]`. A tag
@@ -299,30 +291,28 @@ regenerate or resubmit an ambiguous final publication.
 
 ## Manifest and bounded inventory
 
-A canonical ASCII manifest starts with:
+The sole canonical ASCII grammar is:
 
 ```text
-DMLM 2 ROOT COUNT TOTAL FRAME_BYTES STREAM_SHA256\n
+DMLM 1 ROOT_COUNT RECORD_COUNT TOTAL_BYTES STREAM_SHA256\n
+root COMMIT_ID\n
+KIND OBJECT_ID FRAME_SHA256 FRAME_BYTES\n
 ```
 
-That header selects the head-only profile. Explicit native tags instead require:
+Exactly `ROOT_COUNT` strictly sorted unique root lines precede exactly
+`RECORD_COUNT` frame rows in dependency-first **stream order**, not digest order.
+Roots are 0–256 and are empty iff there are no records; an empty union is valid
+only for a delete-only operation. Per-root publication pointers require exactly
+one root; batch manifests contain all unique put roots. Ref kind belongs to
+explicit operation updates and pointers, never an implicit-head manifest variant.
+DMLM 2/3/4 and every alternate grammar reject without migration or origin detection.
 
-```text
-DMLM 3 tag ROOT COUNT TOTAL FRAME_BYTES STREAM_SHA256\n
-```
-
-Manifest kind is checked against the sealed intent before inventory/publication;
-record rows, object identities and complete DMLL assembly remain identical.
-
-Exactly `COUNT` rows follow in dependency-first stream order:
-
-```text
-KIND OBJECT_ID PIECE_SHA256 SIZE\n
-```
-
-`KIND` is the decimal native record tag 2–6; `OBJECT_ID` is 32 lowercase hex
-digits; hashes are 64 lowercase hex digits. Other fields, canonical decimal
-syntax and DMLL reconstruction obey these bounds:
+Decimal fields are `0` or a nonzero digit followed by digits, without signs or
+leading zeros. Fields use exactly one ASCII space and every line ends in LF;
+extra fields/lines reject. `TOTAL_BYTES = 24 + 16*ROOT_COUNT + sum(FRAME_BYTES)`.
+`KIND` is the decimal native record tag 2–6; IDs are 32 lowercase hex digits;
+hashes are 64 lowercase hex digits. SHA-256 covers the complete canonical stream
+or manifest bytes. Syntax and DMLL reconstruction obey these bounds:
 16-MiB packed record, 16-MiB+24-byte frame, 16,777,216 frames, 1-TiB stream,
 2-GiB manifest, 256-byte lines, 4096-byte control JSON and 64-KiB payload blocks.
 A frame's SHA-256 includes its complete typed 24-byte header and packed record.
@@ -563,7 +553,7 @@ staging. Native DMLP v1 receipts retain **no** objects;
 
 `staging_inspect` and `staging_cleanup(expected,quiescent)` delegate to the exact
 [sidecar inspection/cleanup contract](#external-staging-administration), including
-DMLM 4, no-follow containment, exact inspected token, explicit quiescence, and
+DMLM v1, no-follow containment, exact inspected token, explicit quiescence, and
 partial failure requiring reinspection. CAS endpoints do not support these RPCs.
 Filesystem maintenance rejects physical repositories already open through the
 porcelain unless explicitly borrowing that handle; named-remote CLI maintenance
@@ -654,14 +644,15 @@ any staging PUT.
 | --- | --- |
 | `metadata.json` | Bounded JSON with exactly `profile: dml-cas-typed-refs-v1`, `inventory_scope: typed-sha256`, `version: 2`, `heads`, `tags`, `receipts` |
 | `pieces/PIECE_SHA256` | Immutable complete typed frame, shared across streams |
-| `manifests/MANIFEST_SHA256` | Immutable canonical head DMLM 2, tag DMLM 3 or batch-union DMLM 4 manifest |
+| `manifests/MANIFEST_SHA256` | Immutable canonical DMLM v1 manifest |
 
 Each pointer contains exactly `ref_kind` (`head` or `tag`, matching its map),
 root, manifest SHA-256 and stream SHA-256. Receipts retain exact saved push intents.
 All previous CAS version-1 layouts and unknown/mixed fields reject untouched,
 before staging PUT/CAS/delete. There is no in-place upgrade or metadata repair;
 use a new authorized empty namespace without deleting unrelated data. Existing
-head-profile/DMLM2 saved intents remain head-only against this new layout.
+head-profile saved intents remain head-only against this layout and require the
+current canonical manifest grammar.
 The [adapter checksum and CAS rules](remote-adapters.md#cas-store-mode) apply; keys are global and **all published history is protected before any
 staging PUT**:
 

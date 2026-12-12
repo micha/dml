@@ -86,16 +86,17 @@ class AtomicSyncTests(unittest.TestCase):
             self.assertFalse(state.exists())
             self.assertFalse((self.base / "nonexistent").exists())
 
-    def test_wrong_manifest_family_rejects_without_partial_receive(self):
+    def test_wrong_manifest_roots_reject_without_partial_receive(self):
+        self.author(self.side, 42)
         self.initial()
         before = self.tracking()
         original = sync.LocalEndpoint.select_batch
-        def wrong_family(endpoint, updates):
+        def wrong_roots(endpoint, updates):
             selection = original(endpoint, updates)
             pointer = next(value for value in selection["pointers"] if value["ref_kind"] == "head")
             return {**selection, "manifest_sha256": pointer["manifest_sha256"], "stream_sha256": pointer["stream_sha256"]}
-        with patch.object(sync.LocalEndpoint, "select_batch", wrong_family), self.assertRaises(dml.IntegrityError):
-            self.origin.fetch(state=self.base / "wrong-family")
+        with patch.object(sync.LocalEndpoint, "select_batch", wrong_roots), self.assertRaises(dml.IntegrityError):
+            self.origin.fetch(state=self.base / "wrong-roots")
         self.assertEqual(self.tracking(), before)
 
     def test_duplicate_and_invalid_operands_precede_state(self):

@@ -1,5 +1,5 @@
 // M5 PREIMPLEMENTATION DESIGN. Finite: two saved operations (single-ref or
-// DMLM4 batch), five classifications, two token generations, one foreign entry,
+// DMLM v1 multi-root), five classifications, two token generations, one foreign entry,
 // one cleanup attempt, read-only or writable repository, and ten mutation kinds.
 // Tokens abstract path-bound full no-follow scans of identity and exact bytes.
 // SHA256 collision resistance, stable/quiescent caller paths during deletion,

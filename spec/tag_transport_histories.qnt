@@ -2,7 +2,7 @@ module tag_transport_histories {
   import transfer_histories as h from "./transfer_histories"
   import transfer_fixture as f from "./transfer_fixture"
   pure def call(op: str, args: List[str]): h::Request = h::call(op, args)
-  pure val digest = "857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e"
+  pure val digest = "b3febef981563464e91b68fc03710af6898668079f3c100d61cf4a08d9b9aa53"
   pure val receive = "repo_import_incremental_file_tag_receipt"
   pure val inspect = "repo_lookup_incremental_file_tag_push_receipt"
   pure val track = "repo_import_file_tracking_tag"

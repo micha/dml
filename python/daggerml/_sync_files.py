@@ -19,11 +19,11 @@ MANIFEST_MAX = 2 << 30
 JSON_MAX = 4096
 BLOCK = 64 << 10
 MAP_SIZE = (256 << 20) if os.name == "nt" or struct.calcsize("P") < 8 else (4 << 30)
-HEADER = struct.Struct("<4sI16sQ")
+HEADER = struct.Struct("<4sIIIQ")
 FRAME = struct.Struct("<HHI16s")
 HEX = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[0-9a-f]{32}")
-DECIMAL = re.compile(rb"[1-9][0-9]{0,12}")
+DECIMAL = re.compile(rb"(?:0|[1-9][0-9]*)")
 
 
 CORE_FAILURES = frozenset({
@@ -227,13 +227,19 @@ class StreamManifest:
     """Shared complete-stream verification for typed incremental manifests."""
 
     def check_intent(self, intent):
-        require(self.root == intent.get("root") and self.stream_hash == intent.get("stream_sha256")
+        roots = intent.get("roots") if "roots" in intent else [intent.get("root")]
+        if not self.roots:
+            updates = intent.get("updates", [])
+            require(intent.get("action") == "push" and bool(updates)
+                    and all(row.get("op") == "delete" for row in updates), "empty delete-only manifest")
+        require(self.roots == roots and self.stream_hash == intent.get("stream_sha256")
                 and self.digest == intent.get("manifest_sha256"), "manifest intent")
 
     def assemble(self, files, path):
         digest = hashlib.sha256()
         with open(path, "xb") as out:
-            header = HEADER.pack(b"DMLL", 1, bytes.fromhex(self.root), self.count)
+            header = (HEADER.pack(b"DMLL", 1, len(self.roots), 0, self.count)
+                      + b"".join(bytes.fromhex(root) for root in self.roots))
             out.write(header)
             digest.update(header)
             for piece, size in self.rows():

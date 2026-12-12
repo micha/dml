@@ -189,8 +189,8 @@ static void bad_error_graph(const char *root, bool reachable) {
   OK(dml_object_encode(&in, &records[3], NULL)); OK(dml_object_id_compute(records[3].data, records[3].len, &ids[3], NULL));
   in = (dml_object_input){.type = DML_REC_COMMIT, .value.commit.tree = ids[3]};
   OK(dml_object_encode(&in, &records[4], NULL)); OK(dml_object_id_compute(records[4].data, records[4].len, &ids[4], NULL));
-  FILE *f = fopen(wire, "wb"); CHECK(f != NULL); uint8_t header[32] = {'D','M','L','L',1};
-  memcpy(header + 8, ids[4].bytes, 16); header[24] = 5; CHECK(fwrite(header, 1, 32, f) == 32);
+  FILE *f = fopen(wire, "wb"); CHECK(f != NULL); uint8_t header[40] = {'D','M','L','L',1,0,0,0,1};
+  memcpy(header + 24, ids[4].bytes, 16); header[16] = 5; CHECK(fwrite(header, 1, sizeof(header), f) == sizeof(header));
   for (size_t n = 0; n < 5; n++) {
     uint8_t frame[24] = {0}; stream_le(frame, DML_REC_DATUM + n, 2); stream_le(frame + 4, records[n].len, 4);
     memcpy(frame + 8, ids[n].bytes, 16); CHECK(fwrite(frame, 1, 24, f) == 24);

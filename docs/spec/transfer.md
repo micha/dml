@@ -15,8 +15,8 @@ owns the Python request/result workflow.
 A DMLL stream describes the union of its listed commits' transitive typed object
 closures, including every parent commit. It MUST contain one frame per `(type,
 ID)`, with all dependencies before their users and no unreachable frames. DMLL
-v1 lists one commit and requires it last; [DMLL v2](#dmll-v2-multi-root-format)
-lists 0–256 roots for atomic batches. A receiver MUST
+v1 lists 0–256 sorted unique roots using the [sole framing grammar](#dmll-v1-format-and-limits).
+A receiver MUST
 reject missing dependencies even if it already stores them. Streams contain no
 refs, receipt metadata, named remote definitions or external URI resources.
 They are external files, not LMDB records or retention roots.
@@ -165,7 +165,7 @@ operation_id, now_epoch_s, receipt_ttl_s, error)` accepts **1–256** unique
 
 Duplicates, invalid combinations and counts reject with `invalid_argument`.
 The stream's unique roots MUST equal the unique non-delete targets. A delete-only
-batch uses the empty v2 stream. One shared dependency-first stream is validated
+batch uses the empty canonical v1 stream. One shared dependency-first stream is validated
 before the receiving writer; every guard and replaced-tip integrity check MUST
 pass before any object insertion. A normal head's ancestry MUST be checked from
 that descriptor's target, never inferred from membership in a sibling root's
@@ -203,8 +203,9 @@ One write transaction compares the pinned named remote backend/target and **all*
 original tracking expectations before insertion, imports the shared union once,
 and advances all tracking refs. Any failure preserves all committed state. No
 local head/tag or receipt changes. Missing remote refs do not delete tracking.
-An empty descriptor array is permitted only with the empty v2 stream, for
-same-writer definition validation on an empty fetch/delete-only acknowledgment.
+This receive requires 1–256 descriptors and a nonempty union. Empty inventory
+fetch instead uses the separate guarded remote-definition plan without a transfer
+stream; zero-root streams are reserved for delete-only publication.
 
 ### Guarded tracking receive
 
@@ -328,40 +329,29 @@ acknowledgment. Lookup/import and collection reject them, while integrity checks
 report invalid entries, as specified by
 [receipt metadata](repository.md#push-receipt-metadata).
 
-### DMLL v2 multi-root format
-
-All integers are unsigned little-endian. The fixed header is 24 bytes:
-
-| Offset | Bytes | Field |
-| ---: | ---: | --- |
-| 0 | 4 | ASCII `DMLL` |
-| 4 | 4 | Version `2` |
-| 8 | 4 | Root count, 0–256 |
-| 12 | 4 | Reserved, MUST be zero |
-| 16 | 8 | Frame count |
-| 24 | `16 * root_count` | Unique raw commit IDs |
-
-The listed roots MUST exist as commit frames. The frame format and resource
-limits are the same as v1 below. Frames form one deduplicated dependency-first
-union; every frame MUST be reachable from a listed root. Roots need not be final
-or independent of each other. Zero roots requires zero frames and exact EOF;
-a nonzero root count requires a nonzero frame count. Batch APIs additionally
-require the root set to equal all unique descriptor targets. v1 is unchanged and
-is also accepted by batch APIs when its one root equals the full target set.
-Single-ref APIs accept either framing version only with exactly one root.
-
 ### DMLL v1 format and limits
 
-All integers are unsigned little-endian; IDs are 16 raw bytes, not hex.
+This is the sole accepted grammar. The former 32-byte single-root header and
+version 2 reject; there is no compatibility reader. All integers are unsigned
+little-endian; IDs are 16 raw bytes, not hex. The fixed header is 24 bytes:
 
 | Header offset | Bytes | Field |
 | ---: | ---: | --- |
 | 0 | 4 | ASCII `DMLL` |
 | 4 | 4 | Version `1` |
-| 8 | 16 | Selected root commit ID |
-| 24 | 8 | Nonzero frame count |
+| 8 | 4 | Root count, 0–256 |
+| 12 | 4 | Reserved, MUST be zero |
+| 16 | 8 | Frame count |
+| 24 | `16 * root_count` | Strictly sorted unique raw commit IDs |
 
-Exactly that many frames follow the 32-byte header:
+Every listed root MUST exist as a commit frame. Frames form one deduplicated
+dependency-first union; every frame MUST be reachable from a listed root.
+Roots need not be final or independent of each other. Zero roots requires zero
+frames and exact EOF; nonzero roots require nonzero frames. Single-ref APIs
+require exactly one root. Batch APIs require all unique put targets as roots;
+zero roots is valid only for a delete-only operation.
+
+Exactly the declared number of frames follow the roots:
 
 | Frame offset | Bytes | Field |
 | ---: | ---: | --- |
@@ -371,8 +361,9 @@ Exactly that many frames follow the 32-byte header:
 | 8 | 16 | Object ID |
 | 24 | As declared | Complete packed record, including envelope |
 
-Dependencies MUST precede users and the selected commit MUST be last. No padding
-or trailing data is accepted. Limits are **16,777,216 frames**, **16 MiB per
+Typed identity, record uniqueness, complete all-parent closure, dependency-first
+order, all roots, no extras and totals MUST be validated independently of hashes.
+No padding or trailing data is accepted. Limits are **16,777,216 frames**, **16 MiB per
 packed record**, and **1 TiB total encoded bytes**, including headers. Scratch,
 repository capacity and disk availability may reject smaller inputs. Reopening
 with a larger explicit map does not relax a saved expectation. Content IDs do
@@ -387,8 +378,8 @@ not authenticate origin.
 | Wrong stream magic/version or nonzero frame reserved field | `invalid_header` |
 | Truncation, invalid length/count, encoded limit or trailing bytes | `invalid_bounds` |
 | Unsupported type or packed/frame type mismatch | `invalid_kind` |
-| Incorrect frame ID, final root mismatch, malformed ref or damaged required old closure | `integrity_error` |
-| Duplicate, missing, misordered or unrelated frame; final frame not a commit | `invalid_payload` |
+| Incorrect frame ID, malformed ref or damaged required old closure | `integrity_error` |
+| Duplicate, missing, misordered or unrelated frame; missing/non-commit root | `invalid_payload` |
 | Missing typed export row or tracking row | `not_found` |
 | Filesystem failure or existing output/scratch path | `storage_error` |
 

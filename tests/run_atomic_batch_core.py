@@ -22,7 +22,7 @@ FRAMES = [struct.pack('<HHI16s', kind, 0, len(packed), root) + packed
 
 
 def stream(roots, frames=FRAMES):
-    return struct.pack('<4sIIIQ', b'DMLL', 2, len(roots), 0, len(frames)) + b''.join(roots) + b''.join(frames)
+    return struct.pack('<4sIIIQ', b'DMLL', 1, len(roots), 0, len(frames)) + b''.join(roots) + b''.join(frames)
 
 
 def row(kind, name, op, expected, target):
@@ -51,7 +51,7 @@ def receipt(rows, raw, created):
 
 
 def histories():
-    raw, empty = stream((BASE, CHILD)), stream((), ())
+    raw, empty = stream(tuple(sorted((BASE, CHILD)))), stream((), ())
     wire, no_objects = 'file:' + raw.hex(), 'file:' + empty.hex()
     digest = hashlib.sha256(raw).hexdigest()
     requests = []
@@ -67,9 +67,9 @@ def histories():
     apply('tag-force', [row('tag', 'bad', 'force_put', BASE, CHILD)])
     apply('root-mismatch', [SEED[0]])
     apply('duplicate-roots', SEED, payload='file:' + stream((BASE, BASE)).hex())
-    apply('missing-root', SEED, payload='file:' + stream((BASE, bytes(16))).hex())
+    apply('missing-root', SEED, payload='file:' + stream(tuple(sorted((BASE, bytes(16))))).hex())
     apply('extra-frame', [SEED[0]], payload='file:' + stream((BASE,)).hex())
-    apply('root-limit', SEED, payload='file:' + struct.pack('<4sIIIQ', b'DMLL', 2, 257, 0, 0).hex())
+    apply('root-limit', SEED, payload='file:' + struct.pack('<4sIIIQ', b'DMLL', 1, 257, 0, 0).hex())
     apply('seed', SEED, now='10')
     conflict = [dict(r) for r in MIXED]; conflict[1]['expected'] = BASE.hex()
     apply('one-conflict', conflict)

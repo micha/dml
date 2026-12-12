@@ -44,5 +44,5 @@ def retention_streams():
     for name, order in (("base", base), ("selected", selected), ("result", result)):
         frames = [struct.pack("<HHI16s", records[key][0], 0, len(records[key][2]), records[key][1])
                   + records[key][2] for key in order]
-        streams[f"retention-{name}"] = struct.pack("<4sI16sQ", b"DMLL", 1, records[name][1], len(order)) + b"".join(frames)
+        streams[f"retention-{name}"] = struct.pack("<4sIIIQ", b"DMLL", 1, 1, 0, len(order)) + records[name][1] + b"".join(frames)
     return streams

@@ -227,20 +227,20 @@ def observe(mode, directory, scanner):
             if mode in ("typed-row", "thin-native", "m1-manifest"):
                 rows = manifest.path.read_bytes().splitlines(keepends=True)
                 if mode == "typed-row":
-                    parts = rows[1].split()
+                    parts = rows[2].split()
                     parts[0] = b"3" if parts[0] != b"3" else b"2"
-                    rows[1] = b" ".join(parts) + b"\n"
+                    rows[2] = b" ".join(parts) + b"\n"
                 elif mode == "m1-manifest":
-                    rows[0] = rows[0].replace(b"DMLM 2 ", b"DMLM 1 ")
+                    rows[0] = rows[0].replace(b"DMLM 1 ", b"DMLM 2 ")
                 else:
-                    removed = rows.pop(1).split()
+                    removed = rows.pop(2).split()
                     header = rows[0].split()
                     count, total = int(header[3]) - 1, int(header[4]) - int(removed[3])
-                    digest = hashlib.sha256(HEADER.pack(b"DMLL", 1, ids["merge"], count))
-                    for row in rows[1:]:
+                    digest = hashlib.sha256(HEADER.pack(b"DMLL", 1, 1, 0, count) + ids["merge"])
+                    for row in rows[2:]:
                         digest.update(data.path("pieces", row.split()[2].decode()).read_bytes())
-                    rows[0] = b" ".join((b"DMLM", b"2", header[2], str(count).encode(), str(total).encode(),
-                                             str(total - 32).encode(), digest.hexdigest().encode())) + b"\n"
+                    rows[0] = b" ".join((b"DMLM", b"1", b"1", str(count).encode(), str(total).encode(),
+                                             digest.hexdigest().encode())) + b"\n"
                 raw = b"".join(rows)
                 digest = hashlib.sha256(raw).hexdigest()
                 from io import BytesIO

@@ -21,7 +21,7 @@
 #define file_tell ftello
 #endif
 
-#define FILE_HEADER 32u
+#define FILE_HEADER 24u
 #define FRAME_HEADER 24u
 #define MAX_RECORD (16u * 1024u * 1024u)
 #define MAX_COUNT UINT64_C(16777216)
@@ -51,7 +51,7 @@ typedef struct {
   uint8_t *buffer;
   uint64_t count, total;
   dml_object_id root, roots[DML_REF_BATCH_MAX];
-  uint32_t version, root_count;
+  uint32_t root_count;
   uint8_t digest[DML_SHA256_SIZE];
 } file_input;
 
@@ -190,39 +190,29 @@ static dml_status parse_file(file_input *in, const char *path, const char *scrat
   FILE *file = fopen(path, "rb");
   if (file == NULL) return io_error(e, "opening transfer input failed");
   uint8_t header[FILE_HEADER];
-  dml_status s = read_bytes(file, header, 8, e);
+  dml_status s = read_bytes(file, header, sizeof(header), e);
   dml_sha256_context hash; dml_sha256_init(&hash);
+  size_t header_size = FILE_HEADER;
   if (s == DML_OK) {
-    in->version = dml_read_u32_le(header + 4);
-    if (memcmp(header, "DMLL", 4) != 0 || (in->version != 1 && in->version != 2))
+    if (memcmp(header, "DMLL", 4) != 0 || dml_read_u32_le(header + 4) != 1)
       s = fail(e, DML_INVALID_HEADER, "unsupported transfer file magic/version");
-  }
-  size_t header_size = in->version == 1 ? FILE_HEADER : 24;
-  if (s == DML_OK) s = read_bytes(file, header + 8, header_size - 8, e);
-  if (s == DML_OK) {
-    dml_sha256_update(&hash, header, header_size);
-    if (in->version == 1) {
-      in->root_count = 1; memcpy(in->roots[0].bytes, header + 8, 16);
-      in->count = dml_read_u64_le(header + 24);
-    } else {
-      in->root_count = dml_read_u32_le(header + 8);
-      in->count = dml_read_u64_le(header + 16);
-      if (dml_read_u32_le(header + 12) != 0)
-        s = fail(e, DML_INVALID_HEADER, "nonzero multi-root reserved field");
-      else if (in->root_count > DML_REF_BATCH_MAX)
-        s = fail(e, DML_INVALID_BOUNDS, "too many transfer roots");
-      for (uint32_t i = 0; s == DML_OK && i < in->root_count; ++i) {
-        s = read_bytes(file, in->roots[i].bytes, DML_OBJECT_ID_SIZE, e);
-        for (uint32_t j = 0; s == DML_OK && j < i; ++j)
-          if (equal_id(&in->roots[i], &in->roots[j]))
-            s = fail(e, DML_INVALID_PAYLOAD, "duplicate transfer root");
-        if (s == DML_OK) dml_sha256_update(&hash, in->roots[i].bytes, DML_OBJECT_ID_SIZE);
-      }
-      header_size += (size_t)in->root_count * DML_OBJECT_ID_SIZE;
-    }
-    in->root = in->roots[0];
-    if (in->count > MAX_COUNT || ((in->root_count == 0) != (in->count == 0)))
+    else if (dml_read_u32_le(header + 12) != 0)
+      s = fail(e, DML_INVALID_HEADER, "nonzero transfer reserved field");
+    in->root_count = dml_read_u32_le(header + 8);
+    in->count = dml_read_u64_le(header + 16);
+    if (s == DML_OK && (in->root_count > DML_REF_BATCH_MAX || in->count > MAX_COUNT ||
+        ((in->root_count == 0) != (in->count == 0))))
       s = fail(e, DML_INVALID_BOUNDS, "invalid transfer root/record count");
+    if (s == DML_OK) dml_sha256_update(&hash, header, sizeof(header));
+    for (uint32_t i = 0; s == DML_OK && i < in->root_count; ++i) {
+      s = read_bytes(file, in->roots[i].bytes, DML_OBJECT_ID_SIZE, e);
+      if (s == DML_OK && i > 0 && memcmp(in->roots[i - 1].bytes, in->roots[i].bytes,
+          DML_OBJECT_ID_SIZE) >= 0)
+        s = fail(e, DML_INVALID_PAYLOAD, "transfer roots must be sorted and unique");
+      if (s == DML_OK) dml_sha256_update(&hash, in->roots[i].bytes, DML_OBJECT_ID_SIZE);
+    }
+    header_size += (size_t)in->root_count * DML_OBJECT_ID_SIZE;
+    if (in->root_count > 0 && s == DML_OK) in->root = in->roots[0];
   }
   if (s == DML_OK) s = disk_open(&in->index, scratch, e);
   if (s == DML_OK) {
@@ -263,9 +253,6 @@ static dml_status parse_file(file_input *in, const char *path, const char *scrat
         s = fail(e, DML_INVALID_KIND, "error node target is not an error datum");
     }
     if (s != DML_OK) break;
-    if (in->version == 1 && i + 1 == in->count && (type != DML_REC_COMMIT || !equal_id(&id, &in->root))) {
-      s = fail(e, type == DML_REC_COMMIT ? DML_INTEGRITY_ERROR : DML_INVALID_PAYLOAD, "final frame is not the selected commit"); break;
-    }
     bool is_root = false;
     for (uint32_t j = 0; type == DML_REC_COMMIT && j < in->root_count; ++j)
       if (equal_id(&id, &in->roots[j])) is_root = true;
@@ -500,6 +487,8 @@ static dml_status batch_file(dml_repo *repo, const char *path, const char *scrat
   if (path == NULL) return fail(e, DML_INVALID_ARGUMENT, "batch stream path required");
   dml_status s = dml_repo_transfer_ready(repo, e);
   if (s == DML_OK) s = dml_ref_updates_validate(updates, count, remote == NULL, e);
+  if (s == DML_OK && remote != NULL && count == 0)
+    s = fail(e, DML_INVALID_ARGUMENT, "tracking receive requires at least one update");
   for (size_t i = 0; s == DML_OK && remote != NULL && i < count; ++i)
     if (updates[i].op != DML_REF_PUT) s = fail(e, DML_INVALID_ARGUMENT, "tracking batch permits PUT only");
   if (s == DML_OK && operation != NULL) s = dml_name_validate(*operation, e);
