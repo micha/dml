@@ -208,7 +208,8 @@ def run(work, backend, launcher, *, smoke=False):
             prepare("failed-close", work / "failed-close", name="failed-close", options={"fault": "close-nonzero"}, cache=cache)
             metadata = remote / "objects" / "metadata.json"
             original = metadata.read_bytes()
-            metadata.write_bytes(b'{"profile":"dml-incremental-sync-v1","version":1,"inventory_scope":"typed-sha256","heads":{},"receipts":{}}')
+            # Canonical bytes isolate the obsolete schema, not JSON spelling.
+            metadata.write_bytes(b'{"heads":{},"inventory_scope":"typed-sha256","profile":"dml-incremental-sync-v1","receipts":{},"version":1}')
             prepare("old-layout", work / "old", name="old", cache=cache)
             metadata.write_bytes(original)  # explicit fixture-owned restore, not protocol repair
         # A paused fetch with all records already local must still verify source.

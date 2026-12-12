@@ -7,7 +7,7 @@ from unittest.mock import patch
 import warnings
 from zipfile import ZipFile, ZipInfo
 
-from packaging_audit import audit_wheel
+from packaging_audit import CORE_STRUCTURED_LICENSES, audit_wheel
 
 
 def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.so"):
@@ -18,6 +18,8 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
                 "Version: 0.1.0\nRequires-Python: >=3.10\n")
     if kind == "adapter":
         metadata += "Requires-Dist: boto3<2,>=1.35.69\n"
+    else:
+        metadata += "".join(f"License-File: {name}\n" for name in CORE_STRUCTURED_LICENSES)
     result = {
         f"{info}/METADATA": metadata + "\n",
         f"{info}/WHEEL": ("Wheel-Version: 1.0\n"
@@ -35,6 +37,7 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
                         "_porcelain_sync", "_porcelain_batch", "_porcelain_tracking", "_push_receipts",
                         "_porcelain_profiles", "_porcelain_nodes", "_porcelain_datums")})
         result[extension] = b"native extension placeholder"
+        result.update({f"{info}/licenses/{name}": "vendor license notice\n" for name in CORE_STRUCTURED_LICENSES})
     else:
         result["dml_remote_s3.py"] = "# test wheel\n"
     return result
@@ -87,6 +90,18 @@ class WheelAuditTests(unittest.TestCase):
                 del contents[missing]
                 with self.assertRaisesRegex(ValueError, "missing core runtime sources"):
                     self.audit(contents)
+
+    def test_missing_structured_vendor_notices_rejected(self):
+        for notice in CORE_STRUCTURED_LICENSES:
+            contents = members()
+            del contents[f"daggerml-0.1.0.dist-info/licenses/{notice}"]
+            with self.subTest(notice=notice), self.assertRaisesRegex(ValueError, "missing structured vendor notice"):
+                self.audit(contents)
+        contents = members()
+        key = "daggerml-0.1.0.dist-info/METADATA"
+        contents[key] = contents[key].replace("License-File: vendor/yyjson/LICENSE\n", "")
+        with self.assertRaisesRegex(ValueError, "missing structured vendor license declarations"):
+            self.audit(contents)
 
     def test_adapter_dependency_bound_order(self):
         for dependency in ("boto3<2,>=1.35.69", "boto3 (>=1.35.69, <2)"):

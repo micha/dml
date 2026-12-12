@@ -17,7 +17,12 @@ class _RemoteError(SyncError):
 def read_message(stream, maximum=JSON_MAX, *, limit_for=None):
     line = stream.readline(maximum + 2)
     require(line.endswith(b"\n") and len(line) <= maximum + 1, "SSH frame", "protocol_error")
-    value = decoded(line[:-1])
+    try:
+        value = decoded(line[:-1], maximum=maximum)
+    except SyncError as error:
+        if error.status not in ("invalid_argument", "invalid_bounds"):
+            raise
+        raise SyncError("protocol_error", "SSH frame") from error
     require(isinstance(value, dict), "SSH frame", "protocol_error")
     if limit_for is not None:
         require(len(line) <= limit_for(value) + 1, "SSH operation frame", "protocol_error")

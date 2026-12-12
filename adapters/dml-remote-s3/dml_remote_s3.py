@@ -35,7 +35,25 @@ def require(condition, status="protocol_error"):
         raise AdapterError(status)
 
 
+def _json_value(value, depth=0):
+    # Independent stdlib codec: no daggerml/libdml dependency. These scalar and
+    # depth checks match the shared structured contract, not remote-target keys.
+    if isinstance(value, str):
+        value.encode("utf-8", errors="strict")
+    elif isinstance(value, (dict, list, tuple)):
+        require(depth < 64)
+        if isinstance(value, dict):
+            for key, item in value.items():
+                require(isinstance(key, str) and "\0" not in key)
+                key.encode("utf-8", errors="strict")
+                _json_value(item, depth + 1)
+        else:
+            for item in value:
+                _json_value(item, depth + 1)
+
+
 def encoded(value):
+    _json_value(value)
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
                       allow_nan=False).encode("ascii")
 

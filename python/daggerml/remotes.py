@@ -7,23 +7,8 @@ tracking-tip pairs opt in to pruning, never to blind namespace deletion.
 """
 
 from contextlib import contextmanager
-import json
-import math
-
 from . import core
-from ._sync_files import SyncError, encoded
-from ._incremental_sync import _validate_builtin_target
-
-# Reserved at every object nesting level, including plugin targets. Plugin-specific
-# secrets/options with other names remain forbidden by contract, not discoverable
-# from arbitrary JSON; adapters validate their target schema during negotiation.
-_EXTERNAL = frozenset({
-    "backend", "runtime_options", "credentials", "credential", "ssh_config", "timeout",
-    "manifest_cache", "piece_budget", "cache_directory", "cache_dir", "profile", "aws_profile",
-    "access_key", "access_key_id", "secret_key", "secret_access_key", "session_token",
-    "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "password",
-    "private_key", "tls", "tls_verify", "tls_ca", "endpoint_url",
-})
+from ._sync_files import SyncError, decoded, encoded
 
 
 def _reject(detail, status="invalid_argument"):
@@ -40,40 +25,6 @@ def _name(value):
     return value
 
 
-def _pairs(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate JSON member")
-    return result
-
-
-def _constant(value):
-    raise ValueError("non-finite JSON number")
-
-
-def _json_string(value):
-    if "\0" in value:
-        _reject("NUL in target string")
-    value.encode("utf-8", errors="strict")  # Reject unpaired JSON surrogate escapes.
-
-
-def _json_value(value):
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if not isinstance(key, str) or key.lower() in _EXTERNAL:
-                _reject("runtime/credential/reserved target field")
-            _json_string(key)
-            _json_value(item)
-    elif isinstance(value, list):
-        for item in value:
-            _json_value(item)
-    elif isinstance(value, str):
-        _json_string(value)
-    elif not (value is None or isinstance(value, (bool, int)) or
-              isinstance(value, float) and math.isfinite(value)):
-        _reject("JSON target value")
-
-
 def canonical_target(backend, target):
     """Return sealed canonical target bytes, validating built-in target schemas.
 
@@ -82,27 +33,22 @@ def canonical_target(backend, target):
     """
     _name(backend)
     try:
-        if isinstance(target, (str, bytes)):
-            target = json.loads(target, object_pairs_hook=_pairs, parse_constant=_constant)
-        if not isinstance(target, dict):
-            _reject("target JSON object")
-        _json_value(target)
-        if backend in (b"filesystem", b"ssh", b"s3"):
-            _validate_builtin_target({"backend": backend.decode("ascii"), **target})
-        data = encoded(target)
-        if len(data) > core.REMOTE_TARGET_MAX_SIZE:
-            _reject("target size", "invalid_bounds")
-        return data
+        if isinstance(target, str):
+            target = target.encode("utf-8", errors="strict")
+        elif not isinstance(target, bytes):
+            target = encoded(target, core.REMOTE_TARGET_MAX_SIZE)
+        return core.structured_target(backend, target)
+    except core.Error as error:
+        raise SyncError(error.args[0], "target JSON") from error
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError) as error:
         raise SyncError("invalid_argument", "target JSON") from error
 
 
 def _decoded(backend, data):
     try:
-        if canonical_target(backend, data) != data:
-            _reject("noncanonical stored target", "integrity_error")
-        return json.loads(data)
-    except SyncError as error:
+        core.structured_target(backend, data, True)
+        return decoded(data)
+    except (core.Error, SyncError) as error:
         raise SyncError("integrity_error", "stored target") from error
 
 
@@ -145,14 +91,14 @@ def get_remote(repo, name):
     _name(name)
     with _transaction(repo, core.TXN_READ) as txn:
         backend, data = _read_definition(txn, name)
-    return backend, json.loads(data)
+    return backend, decoded(data)
 
 
 def list_remotes(repo):
     """Return copied (name bytes, backend bytes, target dict) rows in key order."""
     with _transaction(repo, core.TXN_READ) as txn:
         rows = _list_definitions(txn)
-    return [(name, backend, json.loads(data)) for name, backend, data in rows]
+    return [(name, backend, decoded(data)) for name, backend, data in rows]
 
 
 def _tracking_pairs(expected_tracking):

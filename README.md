@@ -1132,7 +1132,11 @@ meson compile -C build/release
 meson install -C build/release
 ```
 
-The archive includes the pinned vendor libraries. Meson also installs `dml.pc`
+The archive includes the pinned vendor libraries and the pure bounded
+[structured-data service](docs/spec/structured.md) for CPython-compatible canonical
+JSON and remote descriptors. Private JSON/number-code provenance and licenses
+are in the [vendor manifest](vendor/README.md); no vendor headers or symbols are
+part of the structured API. Meson also installs `dml.pc`
 for external discovery; consumers need only the public include directory, archive
 and platform thread linkage, not vendor headers/libraries:
 

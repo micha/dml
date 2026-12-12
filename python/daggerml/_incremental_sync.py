@@ -94,32 +94,10 @@ def ref_fields(ref_kind):
 
 
 def _validate_builtin_target(target):
-    kind = target.get("backend")
-    if kind == "filesystem":
-        require(target.keys() == {"backend", "repository"} and isinstance(target["repository"], str)
-                and os.path.isabs(target["repository"]), "filesystem target", "invalid_argument")
-    elif kind == "ssh":
-        require(target.keys() == {"backend", "host"} and isinstance(target["host"], str)
-                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}", target["host"]),
-                "SSH target", "invalid_argument")
-    elif kind == "s3":
-        require(target.keys() == {"backend", "bucket", "prefix", "region"}, "S3 target", "invalid_argument")
-        bucket, prefix, region = (target[name] for name in ("bucket", "prefix", "region"))
-        require(isinstance(bucket, str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket)
-                and ".." not in bucket and not re.fullmatch(r"(?:[0-9]+\.){3}[0-9]+", bucket)
-                and not bucket.startswith(("xn--", "sthree-", "amzn-s3-demo-"))
-                and not bucket.endswith(("-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"))
-                and isinstance(prefix, str) and 1 <= len(prefix) <= 877
-                and isinstance(region, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", region),
-                "S3 target", "invalid_argument")
-        try:
-            for part in prefix.split("/"):
-                checked_name(part)
-        except SyncError as error:
-            raise SyncError("invalid_argument", "S3 target") from error
-    else:
-        raise SyncError("unsupported_profile", "target")
-    return target
+    # Compatibility seam for local callers; descriptor policy lives in C.
+    require(isinstance(target, dict) and target.get("backend") in ("filesystem", "ssh", "s3"),
+            "target", "unsupported_profile")
+    return validate_target(target)
 
 
 def native_capability():
@@ -735,7 +713,7 @@ def target_from_args(args):
     if args.target_json is not None:
         from ._sync_files import decoded
         require(all(value is None for value in values.values()), "mixed target operands", "invalid_argument")
-        target = decoded(args.target_json.encode("ascii"))
+        target = decoded(args.target_json.encode("utf-8"), require_canonical=False)
         require(isinstance(target, dict) and "backend" not in target, "target object", "invalid_argument")
         return validate_target({"backend": args.backend, **target})
     used = {"filesystem": {"repository"}, "ssh": {"host"}, "s3": {"bucket", "prefix", "region"}}.get(args.backend)
@@ -813,7 +791,7 @@ def main(argv=None):
         for option in args.runtime_option:
             key, separator, value = option.partition("=")
             require(separator and key and key not in args.runtime_options, "runtime option", "invalid_argument")
-            args.runtime_options[key] = decoded(value.encode("ascii"))
+            args.runtime_options[key] = decoded(value.encode("utf-8"), require_canonical=False)
         native_capability()
         if args.command == "serve":
             require(args.manifest_cache is None, "manifest cache requires S3", "invalid_argument")

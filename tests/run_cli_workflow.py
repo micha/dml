@@ -354,7 +354,8 @@ def sync_backend(o, backend):
     intent = state / "intent.json"
     saved = json.loads(intent.read_bytes())
     saved["root"] = ids["base"].hex()
-    intent.write_text(json.dumps(saved), encoding="ascii")
+    intent.write_text(json.dumps(saved, sort_keys=True, separators=(",", ":"),
+                                 ensure_ascii=True, allow_nan=False), encoding="ascii")
     observe("changed-intent", ["resume", "--state", state], directory / "missing", extra=endpoint_head)
     if backend in ("testrepo", "testcas"):
         unknown = directory / "unknown"

@@ -306,7 +306,8 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
             path = operation.state_path / name
             original = json.loads(path.read_text())
             original["extra"] = "changed"
-            path.write_text(json.dumps(original))
+            path.write_text(json.dumps(original, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=True, allow_nan=False))
             with self.subTest(name=name), self.assertRaises(dml.DmlError):
                 dml.SyncOperation.load(operation.state_path)
 
@@ -431,12 +432,14 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         marker = operation.state_path / "attempt.json"
         value = json.loads(marker.read_text())
         value["root"] = bytes(16).hex()
-        marker.write_text(json.dumps(value))
+        marker.write_text(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True, allow_nan=False))
         with self.assertRaises(dml.IntegrityError):
             dml.SyncOperation.load(operation.state_path)
         marker.unlink()
         binding = operation.state_path / "binding.json"
-        binding.write_text(json.dumps({"intent_sha256": "wrong"}))
+        binding.write_text(json.dumps({"intent_sha256": "wrong"}, sort_keys=True, separators=(",", ":"),
+                                      ensure_ascii=True, allow_nan=False))
         with self.assertRaises(dml.IntegrityError):
             dml.SyncOperation.load(operation.state_path)
 

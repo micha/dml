@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -83,7 +84,9 @@ def workflow(work):
     operation = prepare("stale")
     token = dml.inspect_state(operation.state_path).token
     seal = operation.state_path / "seal.json"
-    seal.write_bytes(seal.read_bytes() + b" ")
+    # Change inspected file identity without invalidating strict canonical JSON.
+    info = seal.stat()
+    os.utime(seal, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
     observe("stale-token", operation.state_path, lambda: dml.cleanup_state(operation.state_path, expected=token, include_unresolved=True))
     token = dml.inspect_state(operation.state_path).token
     observe("fresh-token", operation.state_path, lambda: dml.cleanup_state(operation.state_path, expected=token, include_unresolved=True))

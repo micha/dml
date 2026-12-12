@@ -221,7 +221,13 @@ def workflow(work, args):
     observe("escaping-inspect", inspect, fault="gc-list-escaping")
     collect(token, label="escaping-refused", fault="gc-list-escaping")
     data = metadata.read_bytes()
-    metadata.write_bytes(data + b" ")
+    # Independently encode valid changed metadata: whitespace drift would now
+    # test canonical-JSON damage, not the original metadata/ETag guard. This
+    # allowed policy is beyond every fixture epoch and cannot expire receipts.
+    drifted = json.loads(data)
+    drifted["receipt_ttl_seconds"] = (1 << 64) - 1
+    metadata.write_bytes(json.dumps(drifted, sort_keys=True, separators=(",", ":"),
+                                   ensure_ascii=True, allow_nan=False).encode("ascii"))
     collect(token, label="metadata-drift")
     metadata.write_bytes(data)
     metadata.unlink()
