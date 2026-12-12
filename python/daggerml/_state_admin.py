@@ -17,7 +17,7 @@ from ._sync_files import SyncError, decoded, encoded, require
 PROFILE = "dml-caller-state-admin-v1"
 CLASSES = frozenset({"completed", "pre_mutation_failed", "paused", "outcome_unknown"})
 SAFE = frozenset({"completed", "pre_mutation_failed"})
-_METADATA = frozenset({"intent.json", "seal.json", "binding.json", "attempt.json",
+_METADATA = frozenset({"identity.json", "intent.json", "seal.json", "binding.json", "attempt.json",
                        "acknowledged.json", "completed.json", "lifecycle.json"})
 
 
@@ -50,74 +50,27 @@ class StateReport:
 
 
 def lifecycle(state, intent, classification):
-    """Persist conservative evidence, atomically; only runtime callers write it."""
-    import tempfile
-    from ._sync_files import sync_directory
+    """Forward runtime evidence to the native lifecycle owner."""
     require(classification in CLASSES, "state lifecycle", "invalid_argument")
-    value = operation.marker(intent, classification)
-    path = Path(state)
-    if (path / "completed.json").exists() and classification != "completed":
-        lifecycle_class(state, intent)
-        return
-    if classification == "completed":
-        from ._sync_files import read_json, save_json
-        completed = path / "completed.json"
-        if completed.exists():
-            require(read_json(completed, operation.STATE_MAX) == value, "changed completed marker", "invalid_state")
-        else:
-            save_json(completed, value, operation.STATE_MAX)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(prefix=".lifecycle-", dir=path, delete=False) as out:
-            temporary = out.name
-            out.write(encoded(value))
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, path / "lifecycle.json")
-        sync_directory(path)
-    finally:
-        if temporary is not None and os.path.exists(temporary):
-            os.unlink(temporary)
+    with operation.State(state) as saved:
+        saved.check_intent(intent)
+        saved.mark(classification)
+
+
+def _classification(info):
+    # The external report presents remote ACK awaiting local integration as paused.
+    value = info["classification"]
+    return "paused" if value == "acknowledged" else value
 
 
 def lifecycle_class(state, intent):
-    from ._sync_files import read_json
-    documents = {name: read_json(Path(state) / name, operation.STATE_MAX)
-                 for name in ("binding.json", "attempt.json", "acknowledged.json", "completed.json", "lifecycle.json")
-                 if (Path(state) / name).exists()}
-    return _markers(documents, intent)
-
-
-def _lifecycle(value, intent):
-    value = operation.canonical("state", value)
-    require(value["stage"] in CLASSES and value == operation.marker(intent, value["stage"]), "state lifecycle")
-    return value["stage"]
+    with operation.State(state) as saved:
+        saved.check_intent(intent)
+        return _classification(saved.info)
 
 
 def _markers(documents, intent):
-    for stage in ("attempt", "acknowledged", "completed"):
-        name = stage + ".json"
-        if name in documents:
-            require(documents[name] == operation.marker(intent, stage), "state marker identity")
-    attempt = "attempt.json" in documents
-    acknowledged = "acknowledged.json" in documents
-    completed = "completed.json" in documents
-    binding = documents.get("binding.json")
-    if binding is not None:
-        value = operation.canonical("binding", binding)
-        expected = operation.binding(intent, value["receiver_identity"],
-            intent["local"]["repository_identity"] if intent["action"] == "fetch" else None)
-        require(value == expected, "state binding")
-    require(not acknowledged or attempt and binding is not None and intent["action"] == "push", "orphan acknowledgment")
-    require(not completed or attempt and binding is not None and (intent["action"] == "fetch" or acknowledged),
-            "completion without integration evidence")
-    classification = (_lifecycle(documents["lifecycle.json"], intent) if "lifecycle.json" in documents else
-                      "completed" if completed else "outcome_unknown" if attempt else "paused")
-    require(classification != "completed" or completed, "summary cannot invent completion")
-    require(classification != "pre_mutation_failed" or not acknowledged,
-            "pre-mutation failure contradicts acknowledgment")
-    require(not completed or classification == "completed", "contradictory completion")
-    return classification
+    return _classification(operation.classify(intent, documents))
 
 
 class _Scan(staging._Scan):
@@ -208,6 +161,9 @@ class _Scan(staging._Scan):
                 action, profile = intent["action"], intent["profile"]
                 operation_id = intent["operation_id"]
                 classification = _markers(self.json, intent)
+                with operation.State(directory.path) as saved:
+                    saved.check_intent(intent)
+                    require(_classification(saved.info) == classification, "state changed", "invalid_state")
             except (SyncError, KeyError, TypeError, ValueError, RuntimeError, OSError):
                 self.issue(relative, "invalid_state_envelope")
         require(staging._identity(before) == staging._identity(directory.stat(".")), "state changed", "invalid_state")

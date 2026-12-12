@@ -2,7 +2,6 @@
 
 import argparse
 from contextlib import contextmanager
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -13,7 +12,7 @@ from tempfile import TemporaryDirectory
 from daggerml import core
 from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
                          Files, SyncError, checked_digest, checked_id,
-                         checked_name, encoded, file_hash, read_json, repository, require, save_json)
+                         checked_name, checked_identity, file_hash, repository, require)
 from ._incremental_files import PROFILE, Manifest, capture, materialize
 from . import _operation as operation
 
@@ -83,7 +82,7 @@ def capabilities(identity, *, typed_refs=False):
 
 def check_capabilities(caps, ref_kind="head"):
     require(isinstance(caps, dict) and isinstance(caps.get("identity"), str), "capabilities", "unsupported_profile")
-    checked_digest(caps["identity"])
+    checked_identity(caps["identity"])
     typed = "ref_kinds" in caps
     require(caps == capabilities(caps["identity"], typed_refs=typed)
             and (ref_kind == "head" or ref_kind == "tag" and typed), "capabilities", "unsupported_profile")
@@ -91,9 +90,7 @@ def check_capabilities(caps, ref_kind="head"):
 
 
 def receiver_identity(path):
-    path = Path(path).resolve(strict=True)
-    stat = (path / "data.mdb").stat()
-    return hashlib.sha256(encoded([str(path), stat.st_dev, stat.st_ino])).hexdigest()
+    return operation.path_identity(path, repository=True)
 
 
 class LocalEndpoint:
@@ -418,44 +415,24 @@ def recover_remote_fetch(remote, intent):
 
 
 def save_state(state, intent):
-    intent = validate_intent(intent)
-    save_json(Path(state) / "intent.json", intent, operation.JSON_MAX)
-    save_json(Path(state) / "seal.json", operation.seal(intent), operation.STATE_MAX)
-    from ._state_admin import lifecycle
-    lifecycle(state, intent, "paused")
+    with operation.State(state, validate_intent(intent)):
+        pass
 
 
 def load_state(state):
-    require(not any((Path(state) / name).exists() for name in ("porcelain.json", "porcelain-seal.json")),
-            "unsupported porcelain state", "invalid_state")
-    saved = read_json(Path(state) / "intent.json", operation.JSON_MAX)
-    try:
-        intent = validate_intent(saved)
-    except SyncError as error:
-        if error.status == "unsupported_profile":
-            raise
-        raise SyncError("integrity_error", "saved operation intent") from error
-    require(intent == saved, "non-normalized saved intent", "invalid_state")
-    seal = read_json(Path(state) / "seal.json", operation.STATE_MAX)
-    require(seal == operation.seal(intent), "changed saved intent", "invalid_state")
-    from ._state_admin import lifecycle_class
-    try:
-        lifecycle_class(state, intent)
-    except SyncError as error:
-        raise SyncError("integrity_error", "saved operation evidence") from error
-    return intent
+    with operation.State(state) as saved:
+        return saved.intent
 
 
-def bind_state(state, intent, caps, destination_identity=None):
+def bind_state(state, intent, caps, destination_identity=None, *, saved=None, check=False):
     check_capabilities(caps, "tag" if any(row["kind"] == "tag" for row in intent["updates"]) else "head")
-    require(destination_identity == (intent["local"]["repository_identity"]
-            if intent["action"] == "fetch" else None), "destination identity", "invalid_state")
-    expected = operation.binding(intent, caps["identity"], destination_identity)
-    path = Path(state) / "binding.json"
-    if path.exists():
-        require(read_json(path, operation.STATE_MAX) == expected, "resume identity/intent", "invalid_state")
+    if saved is None:
+        with operation.State(state) as opened:
+            opened.check_intent(intent)
+            opened.bind(caps["identity"], destination_identity, check=check)
     else:
-        save_json(path, expected, operation.STATE_MAX)
+        saved.check_intent(intent)
+        saved.bind(caps["identity"], destination_identity, check=check)
 
 
 @contextmanager
@@ -552,46 +529,45 @@ def _copy_fetch(remote, files, manifest, budget=None):
         received += 1
 
 
-def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False):
-    from ._state_admin import lifecycle, lifecycle_class
-    intent = load_state(state)
+def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False, saved=None):
+    if saved is None:
+        with operation.State(state) as opened:
+            return resume(state, args, lookup, local_handle=local_handle, expected_remote=expected_remote,
+                          batch_result=batch_result, saved=opened)
+    intent = saved.intent
     if lookup:
-        return _resume(state, args, lookup=True, local_handle=local_handle, expected_remote=expected_remote,
-                       batch_result=batch_result)
-    previous = lifecycle_class(state, intent)
-    lifecycle(state, intent, "outcome_unknown" if previous == "outcome_unknown" else "paused")
-    _save_marker(state, intent, "attempt")
+        result = _resume(state, args, lookup=True, local_handle=local_handle, expected_remote=expected_remote,
+                         batch_result=batch_result, saved=saved)
+        saved.info  # Recheck attachment after clean endpoint closure.
+        return result
+    saved.mark("attempt")
     try:
         result = _resume(state, args, local_handle=local_handle, expected_remote=expected_remote,
-                         batch_result=batch_result)
+                         batch_result=batch_result, saved=saved)
     except BaseException as error:
-        current = lifecycle_class(state, intent)
-        if current != "outcome_unknown":
-            lifecycle(state, intent, "paused" if getattr(error, "status", None) == "paused" or
-                      (Path(state) / "acknowledged.json").exists() else "pre_mutation_failed")
+        try:
+            info = saved.info
+            if info["classification"] != "outcome_unknown":
+                saved.mark("paused" if getattr(error, "status", None) == "paused" or info["acknowledged"]
+                           else "pre_mutation_failed")
+        except BaseException as cleanup_error:
+            error.cleanup_error = cleanup_error
         raise
     porcelain = intent["local"] is not None and intent["local"]["definition"] is not None
     if intent["action"] == "push" and not porcelain:
-        _save_marker(state, intent, "acknowledged")
-    # Porcelain records its known ACK before definition/ALL-tracking CAS.
-    lifecycle(state, intent, "paused" if porcelain else "completed")
+        saved.mark("acknowledged")
+    # Porcelain records known ACK and completion after the host receives this
+    # result; do not downgrade unknown evidence before its durable ACK action.
+    if not porcelain:
+        saved.mark("completed")
     return result
 
 
-def _save_marker(state, intent, stage):
-    path = Path(state) / (stage + ".json")
-    value = operation.marker(intent, stage)
-    if path.exists():
-        require(read_json(path, operation.STATE_MAX) == value, "changed operation marker", "invalid_state")
-    else:
-        save_json(path, value, operation.STATE_MAX)
-
-
-def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False):
-    intent = load_state(state)
+def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False, saved):
+    intent = saved.intent
     if batch_result or len(intent["updates"]) != 1 or intent["updates"][0]["op"] == "delete":
         from ._atomic_sync import resume as resume_batch
-        return resume_batch(state, args, lookup=lookup, local_handle=local_handle, expected_remote=expected_remote)
+        return resume_batch(state, args, lookup=lookup, local_handle=local_handle, expected_remote=expected_remote, saved=saved)
     native_capability()
     row = intent["updates"][0]
     local_data = intent["local"]
@@ -605,7 +581,7 @@ def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=Non
             require(not lookup, "lookup requires push", "invalid_argument")
             local = LocalEndpoint(local_data["repository"], args.map_size, repo_handle=local_handle)
             dest_identity = local.capabilities()["identity"]
-        bind_state(state, intent, caps, dest_identity)
+        bind_state(state, intent, caps, dest_identity, saved=saved, check=lookup)
         if lookup:
             return remote.lookup(intent)
         if intent["action"] == "push":
@@ -624,8 +600,7 @@ def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=Non
             manifest.check_intent(intent)
             remote.preflight(intent)
             _copy_push(remote, files, manifest, args.piece_budget)
-            from ._state_admin import lifecycle
-            lifecycle(state, intent, "outcome_unknown")
+            saved.mark("outcome_unknown")
             return remote.publish(intent)
         # Filesystem recovery trusts the retained root; wire recovery separately
         # requires live-head/tag reachability and exact saved stream identity.
@@ -654,8 +629,7 @@ def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=Non
                 importer = (core.repo_import_file_tracking_tag_remote_expected if tag
                             else core.repo_import_file_tracking_remote_expected)
                 extra = tuple(expected_remote)
-            from ._state_admin import lifecycle
-            lifecycle(state, intent, "outcome_unknown")
+            saved.mark("outcome_unknown")
             return importer(
                 repo, stream, Path(tmp) / "scratch", local_data["remote_name"].encode("ascii"),
                 row["name"].encode("ascii"), checked_id(row["expected"], absent=True), *extra).hex()

@@ -235,20 +235,36 @@ class PorcelainSyncTests(unittest.TestCase):
         self.assertEqual(loaded.resume().id, self.head.id)
         self.assertFalse(operation.state_path.exists())
 
-    def test_copied_auto_state_is_caller_owned_and_not_silently_removed(self):
-        operation = self.origin.prepare(self.head)
-        original = operation.state_path
-        copied = self.base / "copied-auto-state"
-        shutil.copytree(original, copied)
+    def test_copied_state_rejects_without_rebinding_or_cleanup(self):
+        for automatic in (True, False):
+            operation = self.origin.prepare(self.head, state=None if automatic else self.base / "explicit-copy-source")
+            original = operation.state_path
+            copied = self.base / ("copied-auto-state" if automatic else "copied-explicit-state")
+            shutil.copytree(original, copied)
+            try:
+                before = {path.relative_to(copied): path.read_bytes() for path in copied.rglob("*") if path.is_file()}
+                with self.assertRaises(dml.DmlError):
+                    dml.SyncOperation.load(copied, repository=self.repo)
+                self.assertEqual(before, {path.relative_to(copied): path.read_bytes()
+                                          for path in copied.rglob("*") if path.is_file()})
+                self.assertTrue(original.is_dir())
+                self.assertEqual(dml.inspect_state(copied).entries[0].classification, "corrupt_or_foreign")
+            finally:
+                operation._state.close()
+                if automatic:
+                    shutil.rmtree(original)
+
+    def test_state_symlink_ancestor_rejects_before_capture(self):
+        from daggerml import _porcelain_sync as porcelain
+        linked = self.base / "state-parent-link"
         try:
-            loaded = dml.SyncOperation.load(copied, repository=self.repo)
-            self.assertEqual(loaded.resume().id, self.head.id)
-            self.assertTrue(loaded.remote_acknowledged)
-            self.assertTrue(copied.is_dir())
-            self.assertTrue(original.is_dir())
-            self.assertEqual(dml.SyncOperation.load(original).lookup(), self.head.id)
-        finally:
-            shutil.rmtree(original)
+            linked.symlink_to(self.base, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        with patch.object(porcelain, "capture", side_effect=AssertionError("captured before no-follow check")):
+            with self.assertRaises(dml.DmlError):
+                self.origin.prepare(self.head, state=linked / "never-created")
+        self.assertFalse((self.base / "never-created").exists())
 
     def test_success_default_state_removed_and_explicit_state_never_removed(self):
         auto = self.origin.prepare(self.head)
@@ -427,14 +443,11 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id, self.head.id)
 
     def test_ack_marker_storage_failure_preserves_known_ack_without_tracking(self):
-        from daggerml import _porcelain_sync as porcelain
         operation = self.origin.prepare(self.head)
-        save = porcelain.save_json
-        def fail_ack(path, value, *args):
-            if Path(path).name == "acknowledged.json":
-                raise OSError("test-only marker storage fault")
-            return save(path, value, *args)
-        with patch.object(porcelain, "save_json", fail_ack), self.assertRaises(dml.StorageError) as caught:
+        # Persistence faults are injected natively in the focused C suite; this
+        # boundary checks that known ACK survives failure of the native action.
+        with patch.object(core, "operation_acknowledge", side_effect=OSError("test-only native marker fault")), \
+             self.assertRaises(dml.StorageError) as caught:
             operation.resume()
         self.assertIs(caught.exception.operation, operation)
         self.assertTrue(operation.remote_acknowledged)

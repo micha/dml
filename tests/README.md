@@ -1025,16 +1025,22 @@ installed. Its separate `manifest_memory` binary supports unsuppressed Valgrind
 runs with a reduced test-only map, not a production map-policy change.
 
 [`installed_operation.c`](installed_operation.c) exercises the installed
-[`dml/operation.h` codec](../docs/spec/operation.md) without Python: complete
+[`dml/operation.h` services](../docs/spec/operation.md) without Python: complete
 intent, seal, binding, state and CAS receipt documents, canonical round trips,
-SHA-256 identity and unchanged failure outputs. `native-operation` adds
+SHA-256 identity, owning lifecycle handles, new-process reload and unchanged
+failure outputs. `native-operation` adds
 allocation failures across every document and digest, null/dirty/overlapping
 outputs and document bounds; its fault hooks are absent from the installed
-library. `test_operation_binding` compares native bytes and digests with
-independent stdlib vectors, normalized descriptor/root/pointer/guard arrays,
-strict saved spelling, malformed identities and resource limits. The separately
+library. `native-operation-state` separately exercises native lifecycle
+allocation, write/fsync/rename and post-install durable-prefix faults, copied or
+replaced paths, incomplete/altered evidence and sticky unknown/terminal states.
+`test_operation_binding` compares native bytes and digests with independent
+stdlib vectors, normalized descriptor/root/pointer/guard arrays, strict saved
+spelling, malformed identities and resource limits. It also checks owning Python
+handles, new-process reload, no-follow identity, copied/replaced state rejection
+and independent POSIX opened-handle identity vectors. The separately
 registered `operation-binding-allocation` and `operation-binding-memory` modes
-exercise CPython allocation failures/recovery and 15,000 repeated scoped calls
+exercise CPython allocation failures/recovery and repeated codec/lifecycle calls
 with at most 4096 bytes of retained Python-managed growth. These complement
 native Valgrind, not an interpreter-wide leak claim. Packaging repeats the
 binding vectors against the isolated installed wheel.

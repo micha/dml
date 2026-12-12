@@ -29,8 +29,9 @@ static void allocation_sweep(dml_operation_document kind, const char *input) {
   fail_at = 0;
 }
 
-int main(void) {
-  operation_contract();
+int main(int argc, char **argv) {
+  if (argc > 1) return operation_contract(argc, argv);
+  operation_contract(argc, argv);
   allocation_sweep(DML_OPERATION_INTENT, INTENT);
   allocation_sweep(DML_OPERATION_RECEIPT, "{\"intent\":" INTENT ",\"created_at\":1}");
   allocation_sweep(DML_OPERATION_SEAL, "{\"profile\":\"dml-operation-seal-v1\",\"version\":1,\"intent_sha256\":\"" HASH "\"}");
@@ -41,7 +42,7 @@ int main(void) {
 #else
 #define PATH "/repository"
 #endif
-  static const char local[] = "{\"repository\":\"" PATH "\",\"repository_identity\":\"" HASH "\",\"remote_name\":\"origin\",\"definition\":{\"backend\":\"plugin\",\"target\":{\"label\":\"x\"}},\"tracking_expected\":[{\"kind\":\"head\",\"name\":\"main\",\"expected\":null}],\"owned_directory\":{\"path\":\"" PATH "\",\"identity\":\"" HASH "\"}}}";
+  static const char local[] = "{\"repository\":\"" PATH "\",\"repository_identity\":\"posix:" HASH "\",\"remote_name\":\"origin\",\"definition\":{\"backend\":\"plugin\",\"target\":{\"label\":\"x\"}},\"tracking_expected\":[{\"kind\":\"head\",\"name\":\"main\",\"expected\":null}],\"owned_directory\":{\"path\":\"" PATH "\",\"identity\":\"posix:" HASH "\"}}}";
   size_t prefix = strlen(INTENT) - strlen("null}");
   char *named = malloc(prefix + sizeof(local));
   assert(named);

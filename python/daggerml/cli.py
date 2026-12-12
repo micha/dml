@@ -318,24 +318,24 @@ def _prepare(args, target):
 
 def _lookup(args):
     # incremental_sync.resume binds unbound states. Lookup instead validates any
-    # existing binding without creating one: no source/payload/local-repo access,
-    # no saved-state writes, no remote-definition reread and no publication.
-    intent = sync.load_state(args.state)
-    if intent['action'] != 'push':
-        raise UsageError('lookup requires a saved push intent')
-    _cache_guard(intent['target'], args)
-    with sync.endpoint(intent['target'], args) as remote:
-        caps = sync.check_capabilities(remote.capabilities(), 'tag' if any(row['kind'] == 'tag' for row in intent['updates']) else 'head')
-        binding = Path(args.state) / 'binding.json'
-        if binding.exists():
-            expected = operation.binding(intent, caps['identity'])
-            if read_json(binding, operation.STATE_MAX) != expected:
-                _failure('invalid_state', 'resume identity/intent')
-        if len(intent['updates']) != 1 or intent['updates'][0]['op'] == 'delete':
-            from ._atomic_sync import check_endpoint
-            check_endpoint(remote)
-            return remote.lookup_batch(intent)
-        return {'id': remote.lookup(intent)}
+    # existing binding without creating one: no source/payload or local-repository
+    # records/transactions, no state writes, definition reread or publication.
+    with operation.State(args.state) as saved:
+        intent = saved.intent
+        if intent['action'] != 'push':
+            raise UsageError('lookup requires a saved push intent')
+        _cache_guard(intent['target'], args)
+        with sync.endpoint(intent['target'], args) as remote:
+            caps = sync.check_capabilities(remote.capabilities(), 'tag' if any(row['kind'] == 'tag' for row in intent['updates']) else 'head')
+            saved.bind(caps['identity'], check=True)
+            if len(intent['updates']) != 1 or intent['updates'][0]['op'] == 'delete':
+                from ._atomic_sync import check_endpoint
+                check_endpoint(remote)
+                result = remote.lookup_batch(intent)
+            else:
+                result = {'id': remote.lookup(intent)}
+        saved.info
+        return result
 
 
 def _sync(args):

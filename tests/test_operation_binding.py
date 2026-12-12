@@ -4,7 +4,11 @@ import copy
 import hashlib
 import json
 import os
+from pathlib import Path
+import shutil
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from daggerml import core
@@ -33,7 +37,7 @@ def intent(rows=None, *, action="push", local=False, named=False):
                  roots=sorted({r["target"] for r in rows if r["target"] is not None}),
                  pointers=pointers, stream_sha256=HASH, manifest_sha256=HASH, local=None)
     if local or action == "fetch":
-        value["local"] = dict(repository=os.path.abspath("repository"), repository_identity=HASH,
+        value["local"] = dict(repository=os.path.abspath("repository"), repository_identity="posix:" + HASH,
                               remote_name="origin" if named else "upstream" if action == "fetch" else None,
                               definition={"backend": "plugin", "target": {"label": "x"}} if named else None,
                               tracking_expected=[{k: r[k] for k in ("kind", "name", "expected")} for r in rows],
@@ -68,7 +72,7 @@ class OperationBindingTests(unittest.TestCase):
                 self.assertEqual(actual, encoded(expected))
                 self.assertEqual(core.operation_digest(encoded(value)), hashlib.sha256(actual).digest())
         value = intent(local=True)
-        value["local"]["owned_directory"] = {"path": os.path.abspath("owned"), "identity": HASH}
+        value["local"]["owned_directory"] = {"path": os.path.abspath("owned"), "identity": "posix:" + HASH}
         self.assertEqual(self.canonical("intent", value), encoded(value))
 
     def test_installed_c_digest_vector(self):
@@ -152,6 +156,8 @@ class OperationBindingTests(unittest.TestCase):
     def test_local_definition_and_guard_identity(self):
         changes = [lambda l: l.update(repository="relative"),
                    lambda l: l.update(repository_identity="x" * 64),
+                   lambda l: l.update(repository_identity=HASH),
+                   lambda l: l.update(repository_identity="POSIX:" + HASH),
                    lambda l: l.update(remote_name=None),
                    lambda l: l["definition"]["target"].update(label="changed"),
                    lambda l: l.update(tracking_expected=[]),
@@ -178,7 +184,7 @@ class OperationBindingTests(unittest.TestCase):
             for field in value:
                 altered = dict(value); del altered[field]
                 self.rejected(altered, kind)
-        binding["destination_identity"] = HASH
+        binding["destination_identity"] = "posix:" + HASH
         self.canonical("binding", binding)
         for stage in ("attempt", "acknowledged", "completed", "pre_mutation_failed", "paused", "outcome_unknown"):
             marker = dict(profile="dml-operation-state-v1", version=1, intent_sha256=HASH, stage=stage)
@@ -230,6 +236,132 @@ class OperationBindingTests(unittest.TestCase):
             with self.assertRaises(core.Error): core.operation_canonicalize("intent", data)
 
 
+class OperationLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = TemporaryDirectory(prefix="m19-operation-")
+        self.directory = Path(self.temporary.name)
+        self.path = self.directory / "state"
+        self.path.mkdir()
+        self.handles = []
+
+    def tearDown(self):
+        for handle in self.handles:
+            core.operation_close(handle)
+        self.temporary.cleanup()
+
+    def create(self, value=None):
+        handle = core.operation_create(self.path, encoded(intent() if value is None else value))
+        self.handles.append(handle)
+        return handle
+
+    def test_handle_lifecycle_and_new_process_reload(self):
+        handle = self.create()
+        self.assertEqual(core.operation_intent(handle), encoded(intent()))
+        self.assertEqual(core.operation_inspect(handle), dict(classification="paused", bound=False,
+                         attempted=False, acknowledged=False, completed=False))
+        original = {p.name: p.read_bytes() for p in self.path.iterdir()}
+        core.operation_check_binding(handle, HASH.encode())
+        self.assertEqual(original, {p.name: p.read_bytes() for p in self.path.iterdir()})
+        core.operation_bind(handle, HASH.encode())
+        core.operation_attempt(handle)
+        core.operation_unknown(handle)
+        self.assertEqual(core.operation_inspect(handle)["classification"], "outcome_unknown")
+        core.operation_acknowledge(handle)
+        self.assertTrue(core.operation_inspect(handle)["acknowledged"])
+        core.operation_complete(handle)
+        core.operation_pause(handle)
+        self.assertTrue(core.operation_inspect(handle)["completed"])
+        self.assertEqual(core.operation_inspect(handle)["classification"], "completed")
+        result = subprocess.run([sys.executable, "-B", "-c",
+            "import sys; from daggerml import core; h=core.operation_load(sys.argv[1]); "
+            "assert core.operation_inspect(h)['completed']; core.operation_close(h)", str(self.path)],
+            text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        core.operation_close(handle)
+        core.operation_close(handle)
+        with self.assertRaises(RuntimeError): core.operation_inspect(handle)
+        self.assertTrue((self.path / "intent.json").exists())
+
+    def test_copied_replaced_incomplete_and_altered_state_reject_without_repair(self):
+        handle = self.create()
+        copy = self.directory / "copy"
+        shutil.copytree(self.path, copy)
+        before = {p.name: p.read_bytes() for p in copy.iterdir()}
+        with self.assertRaises(core.Error): core.operation_load(copy)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in copy.iterdir()})
+        self.path.rename(self.directory / "original")
+        shutil.copytree(copy, self.path)
+        with self.assertRaises(core.Error): core.operation_attempt(handle)
+        with self.assertRaises(core.Error): core.operation_load(self.path)
+        shutil.rmtree(self.path)
+        (self.directory / "original").rename(self.path)
+        seal = self.path / "seal.json"
+        original = seal.read_bytes()
+        seal.write_bytes(original + b" ")
+        with self.assertRaises(core.Error): core.operation_inspect(handle)
+        seal.write_bytes(original)
+        identity = self.path / "identity.json"
+        identity.unlink()
+        with self.assertRaises(core.Error): core.operation_load(self.path)
+        self.assertFalse(identity.exists())
+        with self.assertRaises(core.Error): core.operation_create(self.path, encoded(intent()))
+
+    def test_pure_evidence_classifier_rejects_orphan_and_contradictory_markers(self):
+        value = intent()
+        digest = hashlib.sha256(encoded(value)).hexdigest()
+        def marker(stage):
+            return encoded(dict(profile="dml-operation-state-v1", version=1,
+                                intent_sha256=digest, stage=stage))
+        binding = encoded(dict(profile="dml-operation-binding-v1", version=1,
+                               intent_sha256=digest, receiver_identity=HASH, destination_identity=None))
+        with self.assertRaises(core.Error):
+            core.operation_classify(encoded(value), binding, None, marker("acknowledged"))
+        with self.assertRaises(core.Error):
+            core.operation_classify(encoded(value), binding, marker("attempt"), marker("acknowledged"),
+                                    None, marker("pre_mutation_failed"))
+        info = core.operation_classify(encoded(value), binding, marker("attempt"))
+        self.assertEqual(info["classification"], "outcome_unknown")
+        with self.assertRaises(core.Error):
+            core.operation_classify(encoded(value), None, marker("acknowledged"))
+        with self.assertRaises(core.Error):
+            core.operation_classify(encoded(value), binding + b" ")
+
+    def test_platform_tagged_open_handle_identity_and_no_follow(self):
+        actual = core.operation_path_identity(self.path).decode("ascii")
+        platform = "windows" if os.name == "nt" else "posix"
+        self.assertTrue(actual.startswith(platform + ":"))
+        if os.name != "nt":
+            info = self.path.stat()
+            expected = hashlib.sha256(encoded(["posix", str(self.path.resolve()), info.st_dev, info.st_ino])).hexdigest()
+            self.assertEqual(actual, "posix:" + expected)
+        if os.name != "nt":
+            unusual = self.directory / 'snow-\u96ea-"-\\-\n'
+            unusual.mkdir()
+            info = unusual.stat()
+            expected = hashlib.sha256(encoded(["posix", str(unusual.resolve()), info.st_dev, info.st_ino])).hexdigest()
+            self.assertEqual(core.operation_path_identity(unusual).decode("ascii"), "posix:" + expected)
+        linked = self.directory / "link"
+        try:
+            linked.symlink_to(self.path, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            with self.assertRaises(core.Error): core.operation_path_identity(linked)
+            with self.assertRaises(core.Error): core.operation_load(linked)
+        repository = self.directory / "repository"
+        repo = core.repo_open(repository, True, 32 << 20)
+        core.repo_close(repo)
+        identity = core.operation_path_identity(repository, True).decode("ascii")
+        self.assertTrue(identity.startswith(platform + ":"))
+        if os.name != "nt":
+            info = (repository / "data.mdb").stat()
+            expected = hashlib.sha256(encoded(["posix", str(repository.resolve()), info.st_dev, info.st_ino])).hexdigest()
+            self.assertEqual(identity, "posix:" + expected)
+        with self.assertRaises(TypeError): core.operation_path_identity(self.path, 1)
+        with self.assertRaises(ValueError): core.operation_load(str(self.path) + "\0")
+        with self.assertRaises(TypeError): core.operation_inspect(object())
+
+
 def allocation_sweep():
     import _testcapi
     value = intent(local=True, named=True)
@@ -270,6 +402,46 @@ def allocation_sweep():
         if not invalid:
             assert query(*args) == expected
         print(f"{query.__name__} ({'invalid' if invalid else 'valid'}): {failures} allocation failures; recovery passed")
+    with TemporaryDirectory(prefix="m19-operation-allocation-") as directory:
+        path = Path(directory) / "saved"
+        path.mkdir()
+        handle = core.operation_create(path, encoded(intent()))
+        lifecycle_calls = [(core.operation_load, (str(path),)), (core.operation_intent, (handle,)),
+                           (core.operation_inspect, (handle,)), (core.operation_classify, (encoded(intent()),)),
+                           (core.operation_path_identity, (str(path),))]
+        for query, args in lifecycle_calls:
+            failures = 0
+            for position in range(128):
+                result = None
+                _testcapi.set_nomemory(position, position + 1)
+                try:
+                    result = query(*args)
+                except MemoryError:
+                    failures += 1
+                finally:
+                    _testcapi.remove_mem_hooks()
+                if query is core.operation_load and result is not None:
+                    core.operation_close(result)
+            assert failures > 0, query.__name__
+            assert core.operation_inspect(handle)["classification"] == "paused"
+            print(f"{query.__name__}: {failures} allocation failures; handle recovery passed")
+        for position in range(32):
+            fresh = Path(directory) / f"fresh-{position}"
+            fresh.mkdir()
+            result = None
+            fresh_path, fresh_intent = str(fresh), encoded(intent())
+            _testcapi.set_nomemory(position, position + 1)
+            try:
+                result = core.operation_create(fresh_path, fresh_intent)
+            except MemoryError:
+                pass
+            finally:
+                _testcapi.remove_mem_hooks()
+            if result is not None:
+                core.operation_close(result)
+            else:
+                assert not list(fresh.iterdir()), "Python allocation failure published an unreturned operation"
+        core.operation_close(handle)
 
 
 def memory_sweep():
@@ -279,11 +451,19 @@ def memory_sweep():
     stored = encoded({"intent": intent(), "created_at": 1})
     expected = core.operation_canonicalize("intent", raw)
     digest = hashlib.sha256(expected).digest()
+    temporary = TemporaryDirectory(prefix="m19-operation-memory-")
+    path = Path(temporary.name)
+    initial = core.operation_create(path, encoded(intent()))
+    core.operation_close(initial)
     def exercise():
         for _ in range(1000):
             assert core.operation_canonicalize("intent", raw) == expected
             assert core.operation_canonicalize("receipt", stored, True) == stored
             assert core.operation_digest(raw) == digest
+            handle = core.operation_load(path)
+            assert core.operation_inspect(handle)["classification"] == "paused"
+            assert core.operation_intent(handle) == encoded(intent())
+            core.operation_close(handle)
             for query, args in ((core.operation_canonicalize, ("intent", b"{}")),
                                 (core.operation_digest, (b"{}",))):
                 try:
@@ -304,7 +484,8 @@ def memory_sweep():
     after, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert after - before <= 4096, (before, after, peak)
-    print(f"operation binding memory: retained delta {after-before} bytes; peak {peak} bytes; 15000 final scoped calls")
+    temporary.cleanup()
+    print(f"operation binding memory: retained delta {after-before} bytes; peak {peak} bytes; 15000 codec + 12000 lifecycle final scoped calls")
 
 
 if __name__ == "__main__":

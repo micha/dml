@@ -187,13 +187,14 @@ def run(directory, args, backend):
     observer.observe("nonabsent-tag-guard", ["prepare", "--ref-kind", "tag", "upstream", "release", "--source-id",
                      ids["merge"].hex(), "--expected", ids["base"].hex(), "--operation-id", "nonabsent", "--state", guard_state], state=guard_state)
     wrong_manifest = directory / "wrong-manifest"
-    shutil.copytree(state, wrong_manifest)
+    wrong_manifest.mkdir()
+    # Reuse payload only: this negative selection is a fresh fixture operation,
+    # not a copied checkpoint whose native directory identity may be rebound.
+    shutil.copytree(state / "data", wrong_manifest / "data")
     other_manifest = capture(observer.source, ids["base"], Files(wrong_manifest / "data"), MAP_SIZE)
-    wrong_intent = json.loads((wrong_manifest / "intent.json").read_bytes())
+    wrong_intent = json.loads((state / "intent.json").read_bytes())
     from operation_fixtures import alter_scalar
     wrong_intent = alter_scalar(wrong_intent, ref="wrong-kind", operation_id="wrong-kind", manifest_sha256=other_manifest.digest)
-    for filename in ("intent.json", "seal.json", "binding.json", "attempt.json", "acknowledged.json", "completed.json", "lifecycle.json"):
-        (wrong_manifest / filename).unlink(missing_ok=True)
     app.save_state(wrong_manifest, wrong_intent)
     observer.observe("wrong-root-manifest-rejected", ["resume", wrong_manifest], state=wrong_manifest)
     push("future-push", "moving", "future", directory / "future", "future")

@@ -74,6 +74,17 @@ static bool hex(yyjson_val *v, size_t n) {
   for (size_t i = 0; i < n; i++) if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return false;
   return true;
 }
+static bool host_identity(yyjson_val *v, bool native_only) {
+  if (!native_only && hex(v, 64)) return true;
+  if (!yyjson_is_str(v)) return false;
+  const char *s = yyjson_get_str(v); size_t n = yyjson_get_len(v), prefix;
+  if (n == 70 && !memcmp(s, "posix:", 6)) prefix = 6;
+  else if (n == 72 && !memcmp(s, "windows:", 8)) prefix = 8;
+  else return false;
+  for (size_t i = prefix; i < n; i++)
+    if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return false;
+  return true;
+}
 static bool name(yyjson_val *v) {
   return text(v) && dml_name_validate((dml_bytes){(const uint8_t *)yyjson_get_str(v), yyjson_get_len(v)}, NULL) == DML_OK;
 }
@@ -261,7 +272,7 @@ static bool intent(operation *op, yyjson_val *v, yyjson_mut_val *result) {
   yyjson_val *local = yyjson_obj_get(v, "local");
   if (yyjson_is_null(local)) return push;
   if (!FIELDS(local, "repository", "repository_identity", "remote_name", "definition", "tracking_expected", "owned_directory") ||
-      !absolute(yyjson_obj_get(local, "repository")) || !hex(yyjson_obj_get(local, "repository_identity"), 64)) return false;
+      !absolute(yyjson_obj_get(local, "repository")) || !host_identity(yyjson_obj_get(local, "repository_identity"), true)) return false;
   yyjson_val *remote = yyjson_obj_get(local, "remote_name"), *definition = yyjson_obj_get(local, "definition");
   if (!push && !name(remote)) return false;
   if (yyjson_is_null(remote)) { if (!yyjson_is_null(definition)) return false; }
@@ -291,7 +302,7 @@ static bool intent(operation *op, yyjson_val *v, yyjson_mut_val *result) {
   }
   yyjson_val *owned = yyjson_obj_get(local, "owned_directory");
   if (!yyjson_is_null(owned) && (!FIELDS(owned, "path", "identity") || !absolute(yyjson_obj_get(owned, "path")) ||
-      !hex(yyjson_obj_get(owned, "identity"), 64))) return false;
+      !host_identity(yyjson_obj_get(owned, "identity"), true))) return false;
   return put_array(op, yyjson_mut_obj_get(result, "local"), "tracking_expected", sorted_guards, count);
 }
 
@@ -308,8 +319,8 @@ static bool document(operation *op, dml_operation_document kind, yyjson_val *v, 
     return FIELDS(v, "profile", "version", "intent_sha256") && version(op, v, "dml-operation-seal-v1");
   if (kind == DML_OPERATION_BINDING)
     return FIELDS(v, "profile", "version", "intent_sha256", "receiver_identity", "destination_identity") &&
-        version(op, v, "dml-operation-binding-v1") && hex(yyjson_obj_get(v, "receiver_identity"), 64) &&
-        (yyjson_is_null(yyjson_obj_get(v, "destination_identity")) || hex(yyjson_obj_get(v, "destination_identity"), 64));
+        version(op, v, "dml-operation-binding-v1") && host_identity(yyjson_obj_get(v, "receiver_identity"), false) &&
+        (yyjson_is_null(yyjson_obj_get(v, "destination_identity")) || host_identity(yyjson_obj_get(v, "destination_identity"), true));
   if (kind == DML_OPERATION_STATE) {
     yyjson_val *stage = yyjson_obj_get(v, "stage");
     return FIELDS(v, "profile", "version", "intent_sha256", "stage") && version(op, v, "dml-operation-state-v1") &&

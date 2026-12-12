@@ -410,8 +410,10 @@ deletion, even if the one-row state originally came from a batch call. The same
 rule selects `Commit` versus maps of `Commit` for loaded `resume`.
 `operation.resume(*, repository=None, **options)` requires its still-open original
 Repository or explicit attachment of a newly opened Repository for the same
-saved canonical-path/device/inode identity. Ordinary symlink path aliases resolve
-to that identity; a different canonical repository path is not silently rebound,
+saved platform-tagged native opened-handle identity. Ordinary repository aliases
+resolve through the repository attachment before native identity comparison;
+saved-state paths themselves reject symlinks/reparse points. A different
+canonical repository path is not silently rebound,
 even if its data file is hardlinked. It never silently replaces/reopens the user's handle. A loaded
 operation can be inspected/loaded offline before binding; attachment verifies local
 identity and the original definition, never a current replacement target. Explicit
@@ -428,9 +430,12 @@ validates/restores both markers. Later failed prechecks cannot discard an earlie
 attempt's unknown/paused state. Lookup itself remains state-read-only. Unknown/paused outcomes
 and any post-ACK local failure retain recovery state. Ownership survives load at
 the original temporary directory: `local.owned_directory` binds canonical path
-and the host directory-identity digest, or is null for explicit state. Cleanup requires that exact path and physical directory identity.
-Copied, moved or replaced state remains usable but is treated as caller-owned for
-cleanup; explicit caller-owned `state=` is never silently deleted. Errors expose
+and the native platform-tagged directory identity, or is null for explicit state.
+The native-private `identity.json` independently binds every checkpoint to its
+original directory, including caller-owned state; the seal binds its intent. Copied, moved,
+replaced or incomplete state rejects untouched rather than rebinding or falling
+back to a fresh operation. Cleanup requires the exact path and physical directory
+identity; explicit caller-owned `state=` is never silently deleted. Errors expose
 `error.operation`; confirmed remote ACK remains separately observable as
 `operation.remote_acknowledged` even if later local publication fails. Such a
 local failure retains its own error type/status and is not relabeled unknown,
@@ -448,7 +453,7 @@ invalid intents, seals or lifecycle markers are `corrupt_or_foreign`. Unified
 typed operation intents and canonical DMLM v1 data are validated. Any foreign or
 corrupt entry blocks the **entire** cleanup and suppresses the token.
 
-Runtime lifecycle evidence is intent-bound; its schemas and marker relationships
+Native runtime lifecycle evidence is intent-bound; its schemas and marker relationships
 are validated. Classification is:
 
 - `completed`: confirmed operation completion, including porcelain tracking CAS.

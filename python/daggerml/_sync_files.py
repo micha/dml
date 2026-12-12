@@ -22,6 +22,7 @@ MAP_SIZE = (256 << 20) if os.name == "nt" or struct.calcsize("P") < 8 else (4 <<
 HEADER = struct.Struct("<4sIIIQ")
 FRAME = struct.Struct("<HHI16s")
 HEX = re.compile(r"[0-9a-f]{64}")
+IDENTITY = re.compile(r"(?:(?:posix|windows):)?[0-9a-f]{64}")
 ID = re.compile(r"[0-9a-f]{32}")
 DECIMAL = re.compile(rb"(?:0|[1-9][0-9]*)")
 
@@ -168,6 +169,11 @@ def checked_id(value, absent=False):
 
 def checked_digest(value):
     require(isinstance(value, str) and HEX.fullmatch(value), "digest", "invalid_argument")
+    return value
+
+
+def checked_identity(value):
+    require(isinstance(value, str) and IDENTITY.fullmatch(value), "identity", "invalid_argument")
     return value
 
 

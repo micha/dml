@@ -171,9 +171,14 @@ def _union_from_pointers(files, pointers, updates, map_size, directory):
     return BatchManifest(files.path("manifests", digest), digest)
 
 
-def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None):
+def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None, saved=None):
     from . import _incremental_sync as sync
-    intent = sync.load_state(state)
+    if saved is None:
+        from ._operation import State
+        with State(state) as opened:
+            return resume(state, args, lookup=lookup, local_handle=local_handle,
+                          expected_remote=expected_remote, saved=opened)
+    intent = saved.intent
     validate_intent(intent)
     require(not lookup or intent["action"] == "push", "batch lookup requires push", "invalid_argument")
     files = Files(Path(state) / "data")
@@ -183,7 +188,7 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
         identity = None
         if intent["action"] == "fetch":
             identity = sync.receiver_identity(local["repository"])
-        sync.bind_state(state, intent, caps, identity)
+        sync.bind_state(state, intent, caps, identity, saved=saved, check=lookup)
         if intent["action"] == "push":
             if lookup:
                 return remote.lookup_batch(intent)
@@ -203,8 +208,7 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
                     with path.open("rb") as incoming:
                         remote.put("manifests", digest, path.stat().st_size, incoming)
             sync._copy_push(remote, files, union, args.piece_budget)
-            from ._state_admin import lifecycle
-            lifecycle(state, intent, "outcome_unknown")
+            saved.mark("outcome_unknown")
             return remote.publish_batch(intent)
         recover = getattr(remote, "recover_fetch", None)
         if recover is not None:
@@ -231,8 +235,7 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
             target = canonical_target(backend, {key: value for key, value in intent["target"].items() if key != "backend"})
             expected_remote = backend, target
         with repository(local["repository"], args.map_size, repo_handle=local_handle) as repo:
-            from ._state_admin import lifecycle
-            lifecycle(state, intent, "outcome_unknown")
+            saved.mark("outcome_unknown")
             core.repo_import_file_tracking_batch_remote_expected(repo, stream, Path(tmp) / "scratch",
                 local["remote_name"].encode("ascii"), intent["updates"], *expected_remote)
     return result_for(intent["updates"])
