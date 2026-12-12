@@ -1,0 +1,14 @@
+#ifndef DML_CALLS_FAULTS_H
+#define DML_CALLS_FAULTS_H
+#include <stddef.h>
+#include <lmdb.h>
+#include "dml/repo.h"
+void *dml_calls_malloc(size_t);
+void *dml_calls_calloc(size_t,size_t);
+dml_status dml_calls_datum_encode(const dml_datum_input *,dml_buffer *,dml_error *);
+dml_status dml_calls_object_encode(const dml_object_input *,dml_buffer *,dml_error *);
+int dml_calls_put(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *,unsigned);
+int dml_calls_commit(MDB_txn *);
+int dml_calls_get(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *);
+int dml_calls_rmdir(const char *);
+#endif

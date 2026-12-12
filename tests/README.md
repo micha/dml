@@ -994,6 +994,20 @@ at most 32 KiB total live growth and a late-half slope of 32 bytes per iteration
 This complements native Valgrind; it is not an interpreter-wide Memcheck result.
 Packaging repeats the binding tests against the isolated installed wheel.
 
+[`installed_calls.c`](installed_calls.c) exercises the installed
+[native recorder and closure API](../docs/spec/calls.md) with short per-operation
+transactions and application execution outside LMDB. It checks exact named
+sources, sorted argument sources/values, repeated ordered positions, returned
+nodes, origin captures, closure slots and copied lifetime. `native-calls` adds
+independent malformed-profile, cross-scope, duplicate, poison, null/dirty/alias,
+read-only-write and budget checks, plus test-only allocation/codec/write/scratch/
+cleanup/commit rollback faults. `test_calls_binding` checks native delegation,
+Python rollback and creating-thread ownership. `calls-allocation-sweep` injects
+CPython result-allocation failures across node/ID/closure outputs;
+`calls-memory-sweep` measures 100 warmed-up recorder/closure cycles with at most
+64 KiB live Python growth. These scoped checks complement native Valgrind, not
+an interpreter-wide leak claim. Packaging repeats the binding tests.
+
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit
 include both automatically. Packaging repeats the installed-C runner and requires

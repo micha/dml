@@ -151,14 +151,15 @@ class History:
         self.keep_node(row, alias, result)
 
     def rec_call_observed(self, row, *args):
-        # Observe the native evaluation boundary, not Python handler dispatch.
-        evaluate_builtin = core.builtin_evaluate
+        # Observe native recording (which delegates evaluation inside C), not
+        # Python handler dispatch or an implementation-derived expectation.
+        record_builtin = core.calls_call
 
         def observe(*operands):
-            row["events"].append("builtin_evaluate")
-            return evaluate_builtin(*operands)
+            row["events"].append("calls_call")
+            return record_builtin(*operands)
 
-        with patch.object(core, "builtin_evaluate", observe):
+        with patch.object(core, "calls_call", observe):
             self.rec_call(row, *args)
 
     def rec_ops(self, row, rec, map_binding, list_binding, alias):
@@ -199,7 +200,9 @@ class History:
 
         with ExitStack() as stack:
             for obj, name in ((builtin.Recorder, "call"), (core, "builtin_evaluate"),
-                              (core, "builtin_recompute"), (core, "txn_put_object"), (core, "txn_put_datum")):
+                              (core, "builtin_recompute"), (core, "txn_put_object"), (core, "txn_put_datum"),
+                              *((core, name) for name in ("calls_call", "calls_literal", "calls_source",
+                                "calls_arguments", "calls_trace", "calls_returned", "calls_binding_put", "calls_closure_put"))):
                 stack.enter_context(patch.object(obj, name, partial(deny, name)))
             self.inspect(row, *args)
 

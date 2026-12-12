@@ -980,6 +980,15 @@ Arguments are positional. Functions without a listed result return `None`.
 | `builtin_inspect(txn, dag, seen=(), limits=None)` | Strictly inspect/recompute without writes; return copied `root`, `profiles` and `reached`. |
 | `builtin_evaluate(writer, func_uri, binding, arguments, limits=None)` | Store the fixed result datum/literal and return copied `packed`, `datum`, `node`, `node_kind`. |
 | `builtin_recompute(writer, dag, limits=None)` | Strictly inspect a value profile and store its terminal datum/literal; return the same copied value fields. |
+| `calls_new(limits=None)` / `calls_poison(recorder)` / `calls_finish(recorder)` / `calls_close(recorder)` | Create, poison, finish or idempotently destroy a [native recorder](calls.md); no transaction is retained or committed. |
+| `calls_load(recorder, txn, dag)` / `calls_literal(recorder, writer, packed)` / `calls_source(recorder, writer, source_dag, name)` | Return `(native_node_capsule, copied_packed_datum)` with exact native associations. |
+| `calls_arguments(recorder, writer, entries)` | Frozen tuple of `(STRING_bytes, native_node_capsule)` pairs; return the same copied node result. |
+| `calls_call(recorder, writer, func_uri, binding, arguments_node)` / `calls_returned(recorder, writer, returned_node, inputs_node)` | Append exact operation/return evidence; return copied node results. |
+| `calls_supports(recorder, txn, func_uri, binding)` | Validate and charge an exact supported binding without appending a position; return `None`. |
+| `calls_trace(recorder, writer)` / `calls_dag(recorder, txn, node)` | Return a copied exact DAG ID. |
+| `calls_binding_put(writer, source_uri, limits=None)` | Author a structural binding; return its DAG ID. |
+| `calls_closure_put(writer, intent, implementation, captures, limits=None)` | Frozen tuple of `(name_bytes, DAG_ID)` captures; return the closure DAG ID. |
+| `calls_closure_inspect(txn, dag, names, limits=None)` | Frozen tuple of expected capture names; return copied `(dag, intent_URI, implementation_URI, sorted_captures)`. |
 | `record_dependencies(packed)` | Fully validate immutable packed-record `bytes`, then return a tuple of copied `(record_type: int, id: bytes)` dependencies in [native semantic order](objects.md#checked-typed-dependency-enumeration), preserving repeats. |
 | `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
 | `uri_canonicalize(value)` | Canonical absolute URI `bytes` from URI input `bytes`; no repository required. |
@@ -991,6 +1000,17 @@ Arguments are positional. Functions without a listed result return `None`.
 | `object_view_binding(view, index)` | `(node_id, name)` for a DAG binding in canonical name order; index is zero-based. |
 | `object_view_info(view)` | `(record_type, node_kind)` integers; `node_kind` is zero for non-node views. |
 | `object_view_parent(view, index)` | Parent commit ID for a commit; index is zero-based. |
+
+Calls limits are an exact six-integer tuple `(profiles, map_entries, arguments,
+positions, visits, captures)` or `None` for native defaults. Recorder/node capsules
+are creating-thread handles and retain no repository or transaction. A node
+capsule owns its native copied bytes independently of the recorder. Operands are
+frozen before native dispatch; after a valid recorder and transaction are found,
+failed recorder operand conversion or result allocation poisons the recorder and
+any caller writer. Invalid arity/handle failures occur before dispatch. The
+installed `builtin.Recorder(txn)` preserves caller-owned whole-transaction rollback
+and delegates all profile/trace/provenance policy to these native calls. Python
+`calls.Scope` still owns callback, target-token, thread and exception orchestration.
 
 Disk-transfer paths accept `str`, `bytes` or `os.PathLike`, using the same
 filesystem conversion as `repo_open`. The scratch path must not exist and is

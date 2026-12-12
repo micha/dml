@@ -5,8 +5,9 @@
 This page owns the installed `daggerml.calls` closure and call-scope API. Its
 walkthrough describes an opt-in profile of the checkout-only
 [captured ordinary calls example](captured-ordinary-calls.md). The
-[built-in recorder](internal-builtins.md) owns the value, argument, and trace
-profiles. There is no installed dispatcher, worker protocol, or cache index.
+[built-in recorder](internal-builtins.md) owns the Python value interface;
+[native recording and closures](spec/calls.md) owns C profile/trace authoring,
+closure construction/inspection and capture budgets. There is no installed dispatcher, worker protocol, or cache index.
 
 ## Closure and invocation API
 
