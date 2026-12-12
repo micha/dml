@@ -227,6 +227,150 @@ class NativePrimitivesTest(unittest.TestCase):
                         builtin.inspect_binding(tx, malformed)
 
 
+class NativeProfilesTest(unittest.TestCase):
+    """Independent profile bytes exercise the installed binding's copied surface."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.repo = core.repo_open(str(Path(self.directory.name) / "repo"), True)
+        self._repo_closed = False
+        self.addCleanup(self.close_repo)
+        tx = core.txn_begin(self.repo, core.TXN_WRITE)
+        try:
+            self.scalar = datum(3, struct.pack("<q", 7))
+            scalar_id = core.txn_put_datum(tx, self.scalar)
+            self.literal = self.put_node(tx, 1, scalar_id)
+            payload = core.txn_put_datum(tx, datum(8, struct.pack("<I", 0)))
+            error_id = core.txn_put_datum(tx, datum(11, payload))
+            self.failed = self.put_node(tx, 3, error_id)
+            self.error_data = self.put_node(tx, 1, error_id)
+            packed = datum(8, struct.pack("<I", 2) + scalar_id + error_id)
+            self.collection_id = core.txn_put_datum(tx, packed)
+            self.collection = self.put_node(tx, 1, self.collection_id)
+            role_id = core.txn_put_datum(tx, datum(6, b"dml-porcelain-list-v1"))
+            role = self.put_node(tx, 1, role_id)
+            bindings = ((b"member.0", self.literal), (b"member.1", self.failed),
+                        (b"role", role), (b"value", self.collection))
+            self.profile = self.put_dag(tx, self.collection, bindings)
+            self.ordinary = self.put_dag(tx, self.collection, (*bindings, (b"extra", self.literal)))
+            self.nested = self.put_node(tx, 2, self.profile)
+            wip_role_id = core.txn_put_datum(tx, datum(6, b"dml-porcelain-wip-v1"))
+            wip_role = self.put_node(tx, 1, wip_role_id)
+            null_id = core.txn_put_datum(tx, datum(1, b""))
+            null = self.put_node(tx, 1, null_id)
+            self.wip = self.put_dag(tx, null, ((b"role", wip_role), (b"value", null)))
+            unfinished = self.put_node(tx, 2, self.wip)
+            container_id = core.txn_put_datum(tx, datum(8, struct.pack("<I", 1) + null_id))
+            container = self.put_node(tx, 1, container_id)
+            self.incomplete_profile = self.put_dag(tx, container,
+                ((b"role", role), (b"value", container), (b"member.0", unfinished)))
+            core.txn_commit(tx)
+        finally:
+            core.txn_abort(tx)
+        self.tx = core.txn_begin(self.repo, core.TXN_READ)
+        self.addCleanup(core.txn_abort, self.tx)
+
+    def close_repo(self):
+        if not self._repo_closed:
+            core.repo_close(self.repo)
+            self._repo_closed = True
+
+    @staticmethod
+    def put_node(tx, kind, target):
+        return core.txn_put_object(tx, core.REC_NODE, record(3, struct.pack("<I", kind) + target))
+
+    @staticmethod
+    def put_dag(tx, root, bindings):
+        bindings = sorted(bindings)
+        packed = record(4, root + struct.pack("<I", len(bindings)) +
+                        b"".join(named(name, node) for name, node in bindings))
+        return core.txn_put_object(tx, core.REC_DAG, packed)
+
+    def test_classification_exactness_and_failed_data_distinction(self):
+        valid = core.profile_recognize(self.tx, self.profile)
+        self.assertEqual((valid["classification"], valid["role"]), ("valid", "dml-porcelain-list-v1"))
+        self.assertEqual(valid["bindings"]["member.1"], self.failed)
+        self.assertEqual(core.profile_recognize(self.tx, self.ordinary)["classification"], "ordinary")
+        self.assertEqual(core.profile_resolve(self.tx, core.REC_DAG, self.wip)["classification"], "incomplete")
+        failed = core.profile_resolve(self.tx, core.REC_NODE, self.failed)
+        literal = core.profile_resolve(self.tx, core.REC_NODE, self.error_data)
+        self.assertEqual((failed["classification"], failed["node_kind"]), ("failed", core.NODE_ERROR))
+        self.assertEqual(literal["classification"], "ordinary")
+        self.assertEqual(literal["datum"], failed["datum"])
+        operation = core.profile_operation(self.tx, core.REC_NODE, self.nested)
+        self.assertEqual((operation["dag_id"], operation["role"]), (self.profile, valid["role"]))
+
+    def test_wip_classification_survives_provenance_and_exact_member_queries(self):
+        key = datum(3, struct.pack("<q", 0))
+        direct = core.profile_provenance(self.tx, core.REC_DAG, self.wip, key, False)
+        member = core.profile_recognize(self.tx, self.incomplete_profile)
+        source = core.profile_provenance(self.tx, core.REC_DAG, self.incomplete_profile, key, False)
+        for result in (direct, member, source):
+            self.assertEqual(result["classification"], "incomplete")
+            self.assertEqual(result["datum"], b"")
+
+    def test_selection_and_failed_provenance_are_read_only(self):
+        before = core.txn_stats(self.tx)
+        packed = core.txn_get_datum(self.tx, self.collection_id)
+        selected, position = core.profile_select(packed, datum(3, struct.pack("<q", -1)), False)
+        result = core.profile_provenance(self.tx, core.REC_NODE, self.nested,
+                                          datum(3, struct.pack("<q", -1)), False)
+        self.assertEqual((result["node_id"], result["node_kind"], result["classification"]),
+                         (self.failed, core.NODE_ERROR, "failed"))
+        self.assertEqual((selected, position), (result["datum_id"], 1))
+        for selector, status in ((datum(2, b"\x01"), "unsupported_profile"),
+                                 (datum(3, struct.pack("<q", 2)), "invalid_bounds")):
+            with self.assertRaises(core.Error) as caught:
+                core.profile_select(packed, selector, False)
+            self.assertEqual(caught.exception.args[0], status)
+        self.assertEqual(core.txn_stats(self.tx), before)
+
+    def test_copied_results_and_graph_survive_transaction_close(self):
+        copied = core.profile_operation(self.tx, core.REC_NODE, self.nested)
+        graph = core.profile_datums(self.tx, self.collection_id)
+        known = set()
+        for identifier, packed in graph:
+            self.assertEqual(core.datum_id(packed), identifier)
+            self.assertTrue(all(target in known for _, target in core.record_dependencies(packed)))
+            known.add(identifier)
+        self.assertEqual(graph[-1][0], self.collection_id)
+        core.txn_abort(self.tx)
+        self.close_repo()
+        gc.collect()
+        self.assertEqual(copied["bindings"]["member.1"], self.failed)
+        self.assertEqual(core.datum_members(graph[-1][1])[0], core.datum_id(self.scalar))
+        with self.assertRaises(core.Error) as caught:
+            core.profile_resolve(self.tx, core.REC_NODE, self.literal)
+        self.assertEqual(caught.exception.args[0], "invalid_argument")
+
+    def test_integer_conversion_cannot_leave_a_dangling_transaction(self):
+        class Abort:
+            def __index__(inner):
+                core.txn_abort(self.tx)
+                return core.REC_NODE
+        with self.assertRaises(core.Error) as caught:
+            core.profile_resolve(self.tx, Abort(), self.literal)
+        self.assertEqual(caught.exception.args[0], "invalid_argument")
+
+    def test_binding_types_and_missing_root_diagnostics(self):
+        for query in (core.profile_resolve, core.profile_operation):
+            with self.assertRaises(ValueError):
+                query(self.tx, core.REC_NODE, b"short")
+        with self.assertRaises(TypeError):
+            core.profile_select(self.scalar, self.scalar, 1)
+        with self.assertRaises(core.Error) as damaged:
+            core.profile_select(b"malformed", self.scalar, False)
+        self.assertEqual(damaged.exception.args[0], "integrity_error")
+        self.assertEqual(damaged.exception.cause, "invalid_header")
+        self.assertEqual(damaged.exception.stage, "profile.select")
+        with self.assertRaises(TypeError):
+            core.profile_provenance(self.tx, core.REC_NODE, self.literal, self.scalar, 1)
+        with self.assertRaises(core.Error) as caught:
+            core.profile_resolve(self.tx, core.REC_NODE, b"m" * 16)
+        self.assertEqual(caught.exception.args[0], "not_found")
+
+
 class GuardedBindingConversionTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -312,6 +456,48 @@ def allocation_faults():
         assert core.record_dependencies(packed) == expected
     assert failures > 0
     print(f"Binding allocation cleanup: {failures} injected failures, recovery passed")
+    with tempfile.TemporaryDirectory() as directory:
+        repo = core.repo_open(str(Path(directory) / "profile-repo"), True)
+        tx = core.txn_begin(repo, core.TXN_WRITE)
+        scalar = core.txn_put_datum(tx, datum(3, struct.pack("<q", 7)))
+        root = core.txn_put_object(tx, core.REC_NODE, record(3, struct.pack("<I", 1) + scalar))
+        sequence = core.txn_put_datum(tx, datum(8, struct.pack("<I", 1) + scalar))
+        value = core.txn_put_object(tx, core.REC_NODE, record(3, struct.pack("<I", 1) + sequence))
+        role_id = core.txn_put_datum(tx, datum(6, b"dml-porcelain-list-v1"))
+        role = core.txn_put_object(tx, core.REC_NODE, record(3, struct.pack("<I", 1) + role_id))
+        profile = NativeProfilesTest.put_dag(tx, value,
+            ((b"role", role), (b"value", value), (b"member.0", root)))
+        core.txn_commit(tx)
+        tx = core.txn_begin(repo, core.TXN_READ)
+        try:
+            queries = ((core.profile_resolve, (tx, core.REC_NODE, root)),
+                       (core.profile_recognize, (tx, profile)),
+                       (core.profile_operation, (tx, core.REC_DAG, profile)),
+                       (core.profile_provenance, (tx, core.REC_DAG, profile,
+                                                 datum(3, struct.pack("<q", 0)), False)),
+                       (core.profile_datums, (tx, sequence)))
+            for query, operands in queries:
+                expected = query(*operands)
+                failures = 0
+                for position in range(160):
+                    failed = False
+                    _testcapi.set_nomemory(position, position + 1)
+                    try:
+                        result = query(*operands)
+                    except MemoryError:
+                        failed = True
+                    finally:
+                        _testcapi.remove_mem_hooks()
+                    if failed:
+                        failures += 1
+                    else:
+                        assert result == expected
+                    assert query(*operands) == expected
+                assert failures > 0
+                print(f"Profile {query.__name__} allocation cleanup: {failures} injected failures, recovery passed")
+        finally:
+            core.txn_abort(tx)
+            core.repo_close(repo)
     with tempfile.TemporaryDirectory() as directory:
         repo = core.repo_open(str(Path(directory) / "repo"), True)
         tx = core.txn_begin(repo, core.TXN_WRITE)

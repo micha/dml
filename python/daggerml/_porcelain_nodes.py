@@ -4,9 +4,9 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 
 from . import core
-from ._porcelain_datums import _decode, _decode_scalar, _encode, _read_datum
+from ._porcelain_datums import _decode, _decode_scalar, _encode, _packed, _read_datum
 from ._porcelain_errors import (
-    DagExecutionError, IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError,
+    DagExecutionError, IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError, translate,
 )
 from ._porcelain_profiles import (
     COLLECTION_ROLES, MAP_KEY_ROLE, PROJECTION_ROLES, _profile, _resolve_node,
@@ -44,24 +44,20 @@ def _resolve(tx, identifier, dag_id=None):
 
 
 def _select(datum, key, *, map_key=False):
+    try:
+        identifier, index = core.profile_select(_packed(datum), _packed(key), map_key)
+    except core.Error as error:
+        if error.args[0] == "unsupported_profile":
+            raise TypeError(error.args[2]) from error
+        if error.args[0] == "invalid_bounds" and error.stage == "profile.select":
+            raise IndexError("DML LIST index out of range") from error
+        raise translate(error) from error
     if datum.kind == core.DATUM_LIST:
-        if key.kind != core.DATUM_I64:
-            raise TypeError("DML LIST indices require an exact int or I64 Node")
-        index = _decode_scalar(key)
-        if not -len(datum.members) <= index < len(datum.members):
-            raise IndexError("DML LIST index out of range")
         return datum.members[index]
-    if datum.kind == core.DATUM_SET:
-        for member in datum.members:
-            if member.key == key.key:
-                return member
-        raise NotFoundError("DML SET member was not found")
-    if datum.kind == core.DATUM_MAP:
-        for candidate, value in datum.members:
-            if candidate.key == key.key:
-                return candidate if map_key else value
-        raise NotFoundError("DML MAP key was not found")
-    raise TypeError("only DML LIST and MAP support indexing")
+    # Native SET/MAP canonical ordering may differ from host freezing order.
+    candidates = ((key if map_key else value for key, value in datum.members)
+                  if datum.kind == core.DATUM_MAP else iter(datum.members))
+    return next(member for member in candidates if member._native_id == identifier)
 
 
 class Node:
@@ -148,25 +144,15 @@ class Node:
         if self._datum is not None:
             return None
         with self._repo._transaction() as tx:
-            identifier, dag_id, seen = self._id, self._dag_id, set()
-            while True:
-                if dag_id is None:
-                    view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, identifier))
-                    if core.object_view_info(view)[1] != core.NODE_SUBDAG:
-                        return None
-                    dag_id = target
-                if dag_id in seen:
-                    raise IntegrityError("cycle in nested node/DAG roots")
-                seen.add(dag_id)
-                view, root, count = core.object_decode(core.txn_get_object(tx, core.REC_DAG, dag_id))
-                if _profile(tx, dag_id):
-                    fields = {name.decode("ascii"): node for node, name in
-                              (core.object_view_binding(view, i) for i in range(count))}
-                    _, role_id = _resolve_node(tx, fields["role"])
-                    role = core.datum_decode(core.txn_get_datum(tx, role_id))[0].decode("utf-8")
-                    return role, tuple((name, Node(self._repo, node)) for name, node in fields.items()
-                                       if name not in ("role", "value"))
-                identifier, dag_id = root, None
+            result = core.profile_operation(tx, core.REC_NODE if self._dag_id is None else core.REC_DAG,
+                                            self._id if self._dag_id is None else self._dag_id)
+        if result["classification"] == "incomplete":
+            raise InvalidStateError("DAG is still in progress")
+        if not result["role"]:
+            return None
+        return result["role"], tuple((name, Node(self._repo, node))
+                                     for name, node in result["bindings"].items()
+                                     if name not in ("role", "value"))
 
     def _member_source(self, key, *, map_key=False):
         """Find a selected provenance member, iteratively through projections."""
@@ -174,6 +160,21 @@ class Node:
         while current is not None:
             if current._source is not None:
                 current = current._source
+                continue
+            if current._op is None and (current._id is not None or current._dag_id is not None):
+                selected, select_key = selectors.pop()
+                with current._repo._transaction() as tx:
+                    result = core.profile_provenance(tx,
+                        core.REC_NODE if current._dag_id is None else core.REC_DAG,
+                        current._id if current._dag_id is None else current._dag_id,
+                        _packed(selected), select_key)
+                if result["classification"] == "incomplete":
+                    raise InvalidStateError("DAG is still in progress")
+                if result["node_id"] == bytes(16):
+                    return None
+                current = Node(current._repo, result["node_id"])
+                if not selectors:
+                    return current
                 continue
             operation = current._operation()
             if operation is None:

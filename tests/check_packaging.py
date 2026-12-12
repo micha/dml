@@ -14,7 +14,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from packaging_audit import CORE_HISTORY_METHODS, CORE_MERGE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel
+from packaging_audit import (
+    CORE_HISTORY_METHODS, CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
@@ -146,6 +148,9 @@ if sys.argv[3] == 'core':
     for name in __MERGE_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native merge API missing: {name}')
+    for name in __PROFILE_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native profile API missing: {name}')
     core.name_validate(b'packaging.valid-name_1')
     if core.record_dependencies(core.datum_encode(core.DATUM_NULL, None)) != ():
         raise RuntimeError('scalar record has unexpected dependencies')
@@ -158,6 +163,9 @@ if sys.argv[3] == 'core':
         tx = core.txn_begin(repo, core.TXN_WRITE)
         tree = core.txn_put_object(tx, core.REC_TREE, core.object_encode(core.REC_TREE))
         root = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree))
+        scalar_packed = core.datum_encode(core.DATUM_I64, 7)
+        scalar_id = core.txn_put_datum(tx, scalar_packed)
+        literal = core.txn_put_object(tx, core.REC_NODE, core.object_encode(core.REC_NODE, scalar_id))
         core.txn_ref_update_expected(tx, core.REF_HEAD, b'main', root, None)
         core.txn_ref_check_expected(tx, core.REF_HEAD, None, b'main', root)
         descendant = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree, root))
@@ -171,6 +179,12 @@ if sys.argv[3] == 'core':
             raise RuntimeError('raw absent ref returned an ID')
         if core.txn_ref_read_raw(tx, core.REF_TAG, b'origin', b'main') != root:
             raise RuntimeError('installed atomic typed tracking update missing')
+        profile = core.profile_resolve(tx, core.REC_NODE, literal)
+        graph = core.profile_datums(tx, scalar_id)
+        if profile['classification'] != 'ordinary' or profile['datum'] != scalar_packed:
+            raise RuntimeError('installed profile resolution differs')
+        if graph != ((scalar_id, scalar_packed),) or core.datum_id(scalar_packed) != scalar_id:
+            raise RuntimeError('installed profile graph/hash differs')
         cursor = core.history_open(tx, root, True, None)
         state, copied = core.history_next(cursor)
         if state != 'row' or copied != {'id': root, 'tree': tree, 'parents': ()}:
@@ -200,9 +214,11 @@ if sys.argv[3] == 'core':
             raise RuntimeError('installed merge result was not copied')
         if copied['id'] != root:
             raise RuntimeError('installed history row was not copied')
+        if profile['datum_id'] != scalar_id or graph[0][1] != scalar_packed:
+            raise RuntimeError('installed profile result was not copied')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS))
 
 
 def protocol(checks, executable):

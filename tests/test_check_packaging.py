@@ -32,7 +32,8 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
         result.update({f"daggerml/{name}.py": "# test wheel\n" for name in
                        ("__init__", "__main__", "cli", "_merge", "_state_admin", "_porcelain_maintenance",
                         "_record_stream", "_sync_files", "remotes", "_porcelain_builder",
-                        "_porcelain_sync", "_porcelain_batch", "_porcelain_tracking", "_push_receipts")})
+                        "_porcelain_sync", "_porcelain_batch", "_porcelain_tracking", "_push_receipts",
+                        "_porcelain_profiles", "_porcelain_nodes", "_porcelain_datums")})
         result[extension] = b"native extension placeholder"
     else:
         result["dml_remote_s3.py"] = "# test wheel\n"
@@ -78,7 +79,9 @@ class WheelAuditTests(unittest.TestCase):
                         "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py",
                         "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py",
                         "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",
-                        "daggerml/_porcelain_batch.py", "daggerml/_porcelain_tracking.py"):
+                        "daggerml/_porcelain_batch.py", "daggerml/_porcelain_tracking.py",
+                        "daggerml/_porcelain_profiles.py", "daggerml/_porcelain_nodes.py",
+                        "daggerml/_porcelain_datums.py"):
             with self.subTest(missing=missing):
                 contents = members()
                 del contents[missing]

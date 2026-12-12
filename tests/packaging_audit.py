@@ -15,6 +15,8 @@ CORE_RECORD_CONSTANTS = {"REC_DATUM": 2, "REC_NODE": 3, "REC_DAG": 4,
 # The history boundary is shared by installed Python and CLI consumers.
 CORE_HISTORY_METHODS = ("history_open", "history_next", "history_close")
 CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_plan_close")
+CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "profile_operation",
+                        "profile_select", "profile_provenance", "profile_datums")
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",
@@ -22,7 +24,8 @@ CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py"
                  "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py",
                  "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",
                  "daggerml/_porcelain_batch.py", "daggerml/_porcelain_tracking.py",
-                 "daggerml/_push_receipts.py"}
+                 "daggerml/_push_receipts.py", "daggerml/_porcelain_profiles.py",
+                 "daggerml/_porcelain_nodes.py", "daggerml/_porcelain_datums.py"}
 CORE_REMOVED = {f"daggerml/{name}.py" for name in
                 ("ssh_transfer", "s3_transfer", "_push_receipt", "full_sync", "_sync_s3", "incremental_sync")}
 CORE_TEST_BRIDGES = {"daggerml/_incremental_s3.py", "daggerml/incremental_s3_bridge.py"}

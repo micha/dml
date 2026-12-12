@@ -1,0 +1,111 @@
+# Native porcelain profile inspection
+
+## Authority boundary
+
+This document is authoritative for exact porcelain role recognition, root
+resolution, collection selection, provenance queries and their native ownership
+and resource contracts. [Python porcelain](python.md#read-only-graph-values)
+owns host values, wrappers and authoring. [Objects](objects.md) owns unchanged
+native records; these roles are application conventions, not record kinds.
+
+## Read-only service
+
+`include/dml/profile.h` is installed with the single `libdml` archive and public
+`dml.pc`. Transaction queries require a caller-owned **read** transaction. They
+never begin a repository writer, pin objects, mutate refs or evaluate a DAG.
+Results copy all returned bytes, names and identities and survive transaction
+and repository close. Copies are observations, not retention roots.
+
+- `dml_profile_recognize` checks one DAG's exact operation shape.
+- `dml_profile_resolve` follows NODE/SUBDAG roots to a terminal datum.
+- `dml_profile_operation` finds the first exact operation along nested roots.
+- `dml_profile_select` selects from packed LIST/SET/MAP datums without storage.
+- `dml_profile_provenance` follows exact collection/projection edges to a selected
+  source association. Its `node_id` retains that binding's complete native Node,
+  including a user SUBDAG with unselected bindings; `node_kind` and `datum_id`
+  describe the resolved terminal value.
+- `dml_profile_datums` copies a complete datum closure in dependency-first order.
+
+Results start completely zeroed and remain unchanged on failure. Null, dirty or
+aliased output storage rejects with `invalid_argument`. Inputs, transaction and
+repository state, outputs and optional error storage are separate; only the two
+immutable packed inputs to `dml_profile_select` may overlap. Free results with
+`dml_profile_result_free` or `dml_profile_datum_graph_free`; both accept null and
+zero their result. Selections contain only copied values and require no free.
+
+The independent result classification is:
+
+| Classification | Meaning |
+| --- | --- |
+| `ordinary` | Valid native data without an exact recognized operation; provenance with no exact source also returns an empty ordinary result. |
+| `incomplete` | An exact WIP root/envelope, including through aliases, or an otherwise exact operation whose required member/source/selector is WIP. No packed terminal datum is returned. |
+| `valid` | Exact complete collection/projection operation. |
+| `failed` | The resolved source/root is `NODE_ERROR`, independently of role recognition. |
+
+A literal `DATUM_ERROR` is successful data, not `failed`. A collection may embed
+a failed member's ERROR datum as ordinary data while its member edge retains the
+failed source association. Provenance selection reports that source as `failed`;
+a literal Error with the same datum identity remains successful. The service
+does not validate or construct the Python canonical Error payload schema.
+
+## Exact v1 roles
+
+Every collection/projection operation has a literal STRING `role` binding and a
+`value` binding identical to its root Node. Additional bindings are exactly:
+
+| Role STRING | Additional bindings |
+| --- | --- |
+| `dml-porcelain-list-v1`, `dml-porcelain-set-v1` | `member.0` through `member.N-1` |
+| `dml-porcelain-map-v1` | `key.0`/`item.0` through `key.N-1`/`item.N-1` |
+| `dml-porcelain-list-get-v1` | `container`, `index` |
+| `dml-porcelain-set-get-v1` | `container`, `key` |
+| `dml-porcelain-map-get-v1` | `container`, `key` |
+| `dml-porcelain-map-key-v1` | `container`, `key` |
+
+Collection roots are literal Nodes of the matching datum kind/cardinality.
+Every resolved member datum ID agrees with the root's members. LIST order is
+exact; SET/MAP field indices may be permuted but must cover every canonical
+member/pair exactly once. Projection roots are literal or error Nodes whose
+datum ID equals the exact selection from the resolved container. LIST selectors
+are I64, including negative indices; SET selectors identify a member; MAP
+selectors identify a key. Map-key returns that key, not its mapped value.
+
+`dml-porcelain-wip-v1` identifies an exact retention envelope with `role`, `value`
+and contiguous `pin.0` through `pin.N-1` bindings. Its root is a literal NULL or
+an error Node. A DAG whose root is a SUBDAG of that envelope is also incomplete.
+Root traversal detects envelopes through ordinary aliases.
+
+Unknown roles, extra/missing fields, mistyped roles, noncontiguous indices,
+duplicate or inconsistent member identities and mismatched selected values are
+ordinary user DAGs. Names are not reserved. Recognition does not relax native
+integrity checks for ordinary or near-match DAGs.
+
+## Integrity, errors and bounds
+
+Every transaction query checks the entire required typed dependency closure,
+including unused bindings, before returning a successful observation. Malformed
+records, content-ID mismatches, cycles, missing dependencies and error Nodes
+whose target is not an ERROR datum are `integrity_error`. A missing initial
+object is `not_found`. The exact low-level cause is retained in
+`dml_service_error`; `dml_status` has no profile-specific additions.
+
+Pure selection validates both complete packed records. Unsupported collection or
+selector kinds return `unsupported_profile`; absent SET/MAP keys return
+`not_found`; out-of-range LIST indices return `invalid_bounds`. No partial
+selection is returned. Malformed records remain integrity errors.
+
+Each query is nonrecursive and bounded by 1,048,576 unique typed objects,
+4,194,304 dependency edges, 4,096 active dependency frames, 256 MiB checked packed
+bytes and 16 MiB per record. Root/recognition/provenance work has a separate
+4,194,304-step ceiling; at most 4,096 pending provenance selectors are resident.
+Exceeding a ceiling returns `invalid_bounds`, never truncated success.
+
+The private policy-free checked DAG helper stores typed IDs, active/done state,
+DFS frames and dependency order in fresh private LMDB scratch, with a fixed
+resident row cache. It reuses the [native scratch lifecycle](history.md#resource-and-temporary-storage-bounds)
+and its 8 GiB virtual map ceiling on 64-bit POSIX, 256 MiB on Windows/32-bit,
+without automatic growth. Scratch/allocation failures return `resource_error`,
+release owned temporary resources and leave outputs empty; cleanup diagnostics
+never replace an earlier operation error. Fault and reduced-budget seams exist
+only in separate test objects, not installed `libdml`. Porcelain role policy is
+separate from future builtin recognition.

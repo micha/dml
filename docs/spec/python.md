@@ -5,7 +5,8 @@
 This document owns the local `daggerml` porcelain, the public `daggerml.core`
 module's Python arguments, results, errors and handle lifetime, and the installed
 `daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
-own repository and encoding semantics. The [unified CLI](cli.md) owns the
+own repository and encoding semantics; [native profiles](profile.md) own exact
+porcelain recognition, resolution, selection and provenance. The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
@@ -710,8 +711,9 @@ LIST, SET and MAP decode to fresh `list`, `set` and
 `dict` containers. A SET/MAP projection raises `ValueError` for unhashable
 members/keys or cardinality loss from Python equality (for example native
 `True`, `1` and `1.0`). Datum and nested root reads are iterative and detect
-cycles. Reads after repository close raise `InvalidStateError`; missing stored
-objects raise `NotFoundError`.
+cycles within the [native profile resource bounds](profile.md#integrity-errors-and-bounds).
+Reads after repository close raise `InvalidStateError`; a missing initial object
+raises `NotFoundError`, while a missing required dependency raises `IntegrityError`.
 
 ### Collection and projection provenance
 
@@ -742,16 +744,8 @@ collection operations). There is no sixteen-member cap. The operation DAG root
 is a literal Node for the exact result datum. A projection selecting a failed
 member instead has a `NODE_ERROR` root; projecting a literal Error remains a
 successful literal. Named binding `value` is that same root and `role` is a
-literal STRING Node. Additional bindings are:
-
-| Role STRING | Additional bindings |
-| --- | --- |
-| `dml-porcelain-list-v1`, `dml-porcelain-set-v1` | `member.0` through `member.N-1`, exact member Nodes |
-| `dml-porcelain-map-v1` | `key.0`/`item.0` through `key.N-1`/`item.N-1`, exact key/value Nodes |
-| `dml-porcelain-list-get-v1` | `container`, `index` (original I64 selector, possibly negative) |
-| `dml-porcelain-set-get-v1` | `container`, `key` (selected canonical member) |
-| `dml-porcelain-map-get-v1` | `container`, `key` (selected MAP key) |
-| `dml-porcelain-map-key-v1` | `container`, `key` (selected key; result is the key itself) |
+literal STRING Node. The [native profile contract](profile.md#exact-v1-roles)
+owns the exact v1 role strings, binding sets and value-consistency rules.
 
 SET member projection uses a member key, not a storage-order ordinal. All member,
 source and selector bindings are real native edges; Tree-selected sources retain
@@ -767,15 +761,13 @@ value access raises `DagExecutionError`. This also applies to SET members and MA
 keys/items, including nested and later-persisted projections. `node.dag` still
 exposes failed user sub-DAGs for inspection.
 
-Recognition hides `.dag` only for complete, value-consistent profiles: literal
-collection root or literal/error projection root, literal role, `value == root`,
-the exact expected binding set with contiguous
-indices, matching datum kind/cardinality, and native datum-ID agreement for every
-member or selected result. LIST member order is exact; SET/MAP bindings may be
-permuted but must match membership/pairs without duplicates. Near matches,
-unknown roles and extra/missing/mismatched bindings remain ordinary user DAGs;
-native read failures still propagate. These are application conventions over
-unchanged records, not new native types, evaluation or schema formats.
+Recognition hides `.dag` only for complete, value-consistent
+[native profiles](profile.md#exact-v1-roles). Near matches remain ordinary user
+DAGs; structural damage still propagates. The private Python adapters delegate
+persisted recognition, root/operation lookup, datum closure reads and source
+provenance to the native service. Host freezing and wrapper assembly remain
+Python responsibilities. Read-only host selectors use generic native encoding
+and hashing, never repository writes.
 
 ### Typed errors
 
@@ -901,6 +893,12 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
 | `name_validate(name)` | Validate name-profile `bytes` through `dml_name_validate`; return `None`. |
+| `datum_id(packed)` | Validate/hash packed datum bytes; return a copied 16-byte native datum ID without storage. |
+| `profile_recognize(txn, dag)` | Return a copied exact-profile observation for one DAG. |
+| `profile_resolve(txn, type, id)` / `profile_operation(txn, type, id)` | Resolve a NODE/DAG root or find its first exact nested operation. |
+| `profile_select(container, selector, map_key)` | Pure packed-datum selection; return `(datum_id, member_index)`. |
+| `profile_provenance(txn, type, id, selector, map_key)` | Copy the exact selected source association and its resolved value. |
+| `profile_datums(txn, id)` | Return dependency-first copied `(id, packed)` datum rows. |
 | `record_dependencies(packed)` | Fully validate immutable packed-record `bytes`, then return a tuple of copied `(record_type: int, id: bytes)` dependencies in [native semantic order](objects.md#checked-typed-dependency-enumeration), preserving repeats. |
 | `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
 | `uri_canonicalize(value)` | Canonical absolute URI `bytes` from URI input `bytes`; no repository required. |
@@ -932,6 +930,15 @@ the immutable argument until conversion finishes and closes its native cursor on
 success or failure. Results own their IDs and survive input/transaction release.
 Conversion uses memory proportional to the enumerated dependencies, bounded by
 the validated input size; no dependency dereference or repository access occurs.
+Profile observations are plain copied dictionaries with `classification`
+(`ordinary`, `incomplete`, `valid`, `failed`), `role` (empty when unrecognized),
+`node_kind`, 16-byte `node_id`/`datum_id`/`dag_id`, packed `datum` bytes and a
+`bindings` dictionary mapping ASCII strings to copied Node IDs. Incomplete
+observations have empty datum bytes; provenance without an exact source has zero
+IDs and empty data/bindings. All transaction profile methods require a read
+transaction. `PROFILE_MAX_DEPTH`, `PROFILE_MAX_VISITS` and `PROFILE_MAX_BYTES`
+expose the [native query ceilings](profile.md#integrity-errors-and-bounds).
+
 Porcelain, remotes, sync and CLI native-profile names use `name_validate` while
 retaining their host types and error classes; distinct ID, digest, URI, SSH-host
 and S3 bucket/region rules remain separate.
