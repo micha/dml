@@ -1,6 +1,6 @@
 // Independent M4 endpoint workflow contract. The native fixture has three
 // disjoint five-record closures plus one successor commit. GC keeps side's
-// five records after all other live refs/tracking pins are released. A v6 batch
+// five records after all other live refs/tracking pins are released. A v1 batch
 // receipt remains metadata, not a native retention root. Two distinct batch
 // roots share ten pieces and have one union plus two ordinary manifests.
 module remote_native_maintenance_rules {

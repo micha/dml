@@ -60,9 +60,12 @@ class AtomicSyncTests(unittest.TestCase):
         self.assertEqual(set(result["tags"]), {"main"})
         self.assertEqual(self.tips(), {"heads": {"main": self.main.id.hex(), "side": self.side.id.hex()}, "tags": {"main": self.main.id.hex()}})
         info = self.origin.receipts.inspect("mixed")
-        self.assertEqual(info.batch_count, 3)
+        self.assertEqual(len(info.updates), 3)
         self.assertEqual(info.updates_sha256, batch.descriptor_hash(intent["updates"]))
-        self.assertEqual(len(bytes.fromhex(info.token)), 80)
+        from runpy import run_path
+        push_receipt = run_path(str(Path(__file__).with_name('fixture_streams.py')))['push_receipt']
+        self.assertEqual(bytes.fromhex(info.token),
+                         push_receipt(intent["updates"], intent["stream_sha256"], info.created_at))
 
     def test_cli_batch_usage_rejections_precede_repository_and_state(self):
         from daggerml.cli import main

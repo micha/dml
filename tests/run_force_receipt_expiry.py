@@ -48,7 +48,7 @@ def workflow(o, backend):
         rows.append({'backend': backend, 'label': label, 'status': observed['status'], 'code': observed['code'],
                      'tip': next((name for name, value in ids.items() if value.hex() == tip), 'other'),
                      'receipts': [row['operation_id'] for row in receipts],
-                     'force': next((row['force'] for row in receipts if row['operation_id'] == 'forced'), False),
+                     'force': next((row['updates'][0]['op'] == 'force_put' for row in receipts if row['operation_id'] == 'forced'), False),
                      'timestamps': all(type(row['created_at']) is int and row['created_at'] > 0 for row in receipts)})
     def push(label, root, expected, force=False, extra=()):
         call(label, ['push', 'origin', 'review', '--source-id', ids[root].hex(), '--expected',

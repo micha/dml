@@ -29,34 +29,18 @@ dml_status dml_txn_require_stored_object(dml_txn *txn, dml_record_type type,
                                          const dml_object_id *id, dml_bytes record,
                                          dml_error *error);
 
-typedef struct {
-  dml_bytes head;
-  bool tag; /* DMLP v5 kind flag; tags are absent-only. */
-  bool force;
-  uint64_t created_at;
-  const dml_object_id *expected;
-  const dml_object_id *root;
-  uint8_t bundle_hash[DML_SHA256_SIZE];
-} dml_push_intent;
-
-/* The caller has validated the names. Matching is read-only in either mode,
- * never resolves refs or objects, and reports a missing row as no match.
- * Receipted import matches and creates in the same write transaction. */
-dml_status dml_txn_match_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
+/* Shared descriptor/receipt authority. Nonpublication validation permits empty
+ * arrays and tracking tag expectations; the transfer caller restricts tracking
+ * operations to PUT. Receipt bytes supplied to match/create are already encoded
+ * by the native codec. Matching ignores creation time, reads no targets and
+ * reports missing as no match. Import matches/creates in the same writer. */
+dml_status dml_ref_updates_validate(const dml_ref_update *updates, size_t count,
+                                    bool publication, dml_error *error);
+bool dml_push_receipt_valid(dml_bytes bytes);
+dml_status dml_txn_match_push_receipt(dml_txn *txn, dml_bytes id, dml_bytes receipt,
                                       bool *matches, dml_error *error);
-dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, const dml_push_intent *intent,
+dml_status dml_txn_create_push_receipt(dml_txn *txn, dml_bytes id, dml_bytes receipt,
                                        dml_error *error);
-
-/* Fixed DMLP v6 receipt; names/descriptors are validated and hashed by receiver. */
-typedef struct {
-  uint64_t created_at;
-  uint16_t count;
-  uint8_t descriptors_hash[DML_SHA256_SIZE], stream_hash[DML_SHA256_SIZE];
-} dml_batch_push_intent;
-dml_status dml_txn_match_batch_push_receipt(dml_txn *txn, dml_bytes id,
-    const dml_batch_push_intent *intent, bool *matches, dml_error *error);
-dml_status dml_txn_create_batch_push_receipt(dml_txn *txn, dml_bytes id,
-    const dml_batch_push_intent *intent, dml_error *error);
 
 /* Private scan classification only: refs contain raw IDs, never immutable
  * records. Supported metadata/object classifications use dml_record_type values. */

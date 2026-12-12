@@ -57,25 +57,29 @@ class IntegrityReport:
 
 
 @dataclass(frozen=True)
+class ReceiptUpdate:
+    kind: str
+    name: str
+    op: str
+    expected: str | None
+    target: str | None
+
+
+@dataclass(frozen=True)
 class ReceiptInfo:
+    profile: str
     operation_id: str
-    token: str
     created_at: int
-    ref: str | None = None
-    ref_kind: str | None = None
-    expected: str | None = None
-    root: str | None = None
-    stream_sha256: str | None = None
-    force: bool = False
-    batch_count: int | None = None
-    updates_sha256: str | None = None
+    updates: tuple[ReceiptUpdate, ...]
+    updates_sha256: str
+    roots: tuple[str, ...]
+    stream_sha256: str
+    token: str
 
     @classmethod
     def _from_dict(cls, value):
-        value = dict(value)
-        if "batch_count" not in value:
-            value.setdefault("ref_kind", "head")
-        return cls(**value)
+        return cls(**{**value, "updates": tuple(ReceiptUpdate(**row) for row in value["updates"]),
+                      "roots": tuple(value["roots"])})
 
 
 @dataclass(frozen=True)

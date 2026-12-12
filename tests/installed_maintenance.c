@@ -71,9 +71,13 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   CHECK(dml_txn_ref_get(txn, tag, &out, NULL) == DML_NOT_FOUND);
   CHECK(dml_txn_tracking_ref_get(txn, remote, tag, &out, NULL) == DML_NOT_FOUND);
   OK(dml_txn_tag_get(txn, tag, &out, NULL)); OK(dml_txn_tracking_tag_get(txn, remote, tag, &out, NULL));
-  OK(dml_txn_push_receipt_get(txn, operation, &receipt, NULL)); CHECK(receipt.len == 80 && receipt.data[4] == 5 && receipt.data[5] == 2 && receipt.data[6] == 10);
-  dml_txn_abort(&txn); dml_bytes digest = {receipt.data + 46, 32};
+  OK(dml_txn_push_receipt_get(txn, operation, &receipt, NULL));
+  CHECK(receipt.len == 120 && receipt.data[4] == 1 && receipt.data[6] == 1 &&
+    receipt.data[8] == 10 && receipt.data[80] == 1);
+  dml_txn_abort(&txn); dml_bytes digest = {receipt.data + 48, 32};
   OK(dml_repo_lookup_incremental_file_tag_push_receipt(receiver, operation, tag, root, digest, &out, NULL));
+  dml_ref_update single = {DML_REF_TAG, tag, DML_REF_PUT, NULL, root};
+  OK(dml_repo_lookup_batch_push_receipt(receiver, operation, &single, 1, digest, NULL));
   CHECK(dml_repo_lookup_incremental_file_push_receipt(receiver, operation, tag, NULL, root, digest, false, &out, NULL) == DML_INVALID_STATE);
   OK(dml_txn_begin(receiver, DML_TXN_WRITE, &txn, NULL));
   OK(dml_txn_tag_delete_expected(txn, tag, root, NULL));
@@ -118,7 +122,7 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   OK(dml_repo_apply_batch_file_receipt(receiver, wire, scratch, updates, 2, batch, 40, 0, NULL));
   OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
   OK(dml_txn_push_receipt_get(txn, batch, &receipt, NULL));
-  CHECK(receipt.len == 80 && receipt.data[4] == 6 && receipt.data[6] == 40 && receipt.data[14] == 2);
+  CHECK(receipt.len == 166 && receipt.data[4] == 1 && receipt.data[8] == 40 && receipt.data[6] == 2);
   dml_txn_abort(&txn);
   OK(dml_repo_lookup_batch_push_receipt(receiver, batch, updates, 2, (dml_bytes){receipt.data + 48, 32}, NULL));
   CHECK(dml_repo_import_incremental_file_expected_receipt(receiver, wire, scratch, batch, NULL,

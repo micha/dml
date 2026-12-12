@@ -116,10 +116,11 @@ write a distinct destination and are allowed from read-only sources.
 - `repo.receipts` and `origin.receipts` expose `.list()` (sorted list of frozen
   `ReceiptInfo`), `.inspect(operation_id)`, `.prune(operation_id, expected=token)`
   and `.prune_older_than("7d")` (integer removed count). Inspections expose
-  `operation_id`, `token`, `created_at`, scalar `ref`/`ref_kind`/`expected`/`root`/
-  `stream_sha256`/`force`, or batch `batch_count`/`updates_sha256`/`stream_sha256`;
-  inapplicable fields are `None` (batch `force` is `False`). IDs/digests/tokens are
-  lowercase hex strings. The token is the exact serialized receipt, **not** a
+  exactly `profile: "dml-push-receipt-v1"`, `operation_id`, `created_at`, `updates`,
+  `updates_sha256`, `roots`, `stream_sha256`, `token`, on native and CAS endpoints.
+  `updates` is a tuple of frozen descriptors with `kind,name,op,expected,target`;
+  `roots` is a sorted unique tuple of non-null targets. No scalar/batch aliases
+  remain. IDs/digests/tokens are lowercase hex strings. The token is the exact serialized receipt, **not** a
   SHA-256 scan token. Pruning relinquishes acknowledgement, not live refs or data;
   native receipts retain no objects, while CAS receipts pin saved put-root closures.
   [Expiry semantics](incremental-sync.md#guarded-force-push-and-receipt-expiry)
@@ -844,12 +845,12 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_file_tracking(repo, path, scratch_path, remote, name, expected)` | Atomic DMLL tracking-head-only receive; permits rewind/divergence, never changes a local head. |
 | `repo_import_file_tracking_tag(repo, path, scratch_path, remote, name, expected)` | Atomic complete DMLL receive into only the guarded tracking-tag kind; never creates local tags/heads. |
 | `repo_import_file_tracking_remote_expected(repo, path, scratch_path, remote, name, expected, expected_backend, expected_target)`, `repo_import_file_tracking_tag_remote_expected(...)` | Head/tag receive additionally compares the exact named remote definition inside the receiving writer before insertion; backend/target are bytes. Legacy importers remain unchanged. |
-| `repo_import_incremental_file_tag_receipt(repo, path, scratch_path, name, operation_id, now_epoch_s, receipt_ttl_s)` | Atomic create-only tag receive with DMLP v5 receipt; no expected argument, fresh operations require absence even at the same tip. |
+| `repo_import_incremental_file_tag_receipt(repo, path, scratch_path, name, operation_id, now_epoch_s, receipt_ttl_s)` | Atomic create-only tag receive with DMLP v1 receipt; no expected argument, fresh operations require absence even at the same tip. |
 | `repo_lookup_incremental_file_tag_push_receipt(repo, operation_id, name, root, stream_sha256)` | Metadata-only exact tag receipt lookup; digest is exactly 32 raw SHA-256 bytes, result is the historical root. |
-| `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id, force, now_epoch_s, receipt_ttl_s)` | Complete atomic DMLL guarded head receive, with an isolated native [DMLP v5 receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
-| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256, force)` | [Read-only exact DMLP v5 lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
-| `repo_apply_batch_file_receipt(repo, path, scratch_path, updates, operation_id, now_epoch_s[, receipt_ttl_s])` | Atomic mixed-ref DMLL publication and one v6 receipt; optional TTL defaults to `0`. Returns `None`. |
-| `repo_lookup_batch_push_receipt(repo, operation_id, updates, stream_sha256)` | Metadata-only exact v6 batch lookup; digest is 32 raw SHA-256 bytes. Returns `None` on a match, `not_found` for absence and `invalid_state` for an operation-ID collision. |
+| `repo_import_incremental_file_expected_receipt(repo, path, scratch_path, name, expected, operation_id, force, now_epoch_s, receipt_ttl_s)` | Complete atomic DMLL guarded head receive, with an isolated native [DMLP v1 receipt](transfer.md#native-incremental-inventory-and-receipt-isolation); returns the selected root ID. |
+| `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256, force)` | [Read-only exact DMLP v1 lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
+| `repo_apply_batch_file_receipt(repo, path, scratch_path, updates, operation_id, now_epoch_s[, receipt_ttl_s])` | Atomic mixed-ref DMLL publication and one v1 receipt; optional TTL defaults to `0`. Returns `None`. |
+| `repo_lookup_batch_push_receipt(repo, operation_id, updates, stream_sha256)` | Metadata-only exact v1 descriptor-array lookup; digest is 32 raw SHA-256 bytes. Returns `None` on a match, `not_found` for absence and `invalid_state` for an operation-ID collision. |
 | `repo_import_file_tracking_batch_remote_expected(repo, path, scratch_path, remote, updates, expected_backend, expected_target)` | Atomic definition-guarded multi-ref tracking receive; remote/backend/opaque target are `bytes`. Returns `None`. Empty updates are permitted only with an empty v2 stream, still checking the definition. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
@@ -879,8 +880,11 @@ Arguments are positional. Functions without a listed result return `None`.
 | `txn_remote_get(txn, name)` | Owned `(backend_bytes, target_bytes)` tuple. |
 | `txn_remote_list(txn)` | Owned list of `(name_bytes, backend_bytes, target_bytes)` tuples in storage-key order. |
 | `txn_remote_delete_expected(txn, name, backend, target)` | Compare/delete the saved definition; any tracking namespace row blocks deletion. |
-| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP v5 head/tag or v6 batch receipt `bytes`; metadata only. |
-| `txn_push_receipt_list(txn)` | Owned list of `(operation_id_bytes, receipt_bytes)` tuples in storage-key order. |
+| `txn_push_receipt_get(txn, operation_id)` | Owned exact validated DMLP v1 receipt `bytes`; metadata only. |
+| `txn_push_receipt_list(txn)` | Owned list of `(operation_id_bytes, receipt_bytes)` tuples in storage-key order; bounded before copying excessive raw rows. |
+| `push_receipt_inspect(operation_id, receipt_bytes)` | Validates immutable DMLP v1 caller bytes and copies the complete unified inspection dictionary through a native view/cursor; no transaction or target reads. |
+| `ref_updates_inspect(updates)` | Native publication validation and normalization; returns canonical `updates`, `updates_sha256` and sorted unique `roots`. |
+| `ref_updates_digest(updates)` | Native canonical descriptor digest as 32 raw bytes; also permits empty/tracking sets. |
 | `txn_push_receipt_delete_expected(txn, operation_id, expected)` | Guarded metadata deletion in the caller's write transaction. Both operands are immutable `bytes`; `expected` is the complete previously inspected DMLP value. Caller still needs to commit. |
 | `txn_put_datum(txn, packed)`, `txn_put_object(txn, type, packed)` | The stored object's ID. |
 | `txn_get_datum(txn, id)`, `txn_get_object(txn, type, id)` | The packed record. |
@@ -941,9 +945,14 @@ in `0..2**64-1`: wrong types raise `TypeError`, negative/overflow values
 `OverflowError`. Zero TTL disables expiry; these thin primitives never read the
 wall clock themselves.
 
-DMLL capture is application-owned; single-ref publication/matching uses DMLP v5,
-batch publication/matching uses v6, and administration accepts both. Other
-receipt formats remain unsupported. These thin native calls themselves perform
+DMLL capture is application-owned. All native receipt APIs use only DMLP v1,
+normalizing single and batch publication to complete descriptors. Other formats,
+including v5/v6, reject; there is no fallback. The binding copies native validated
+view/cursor results before releasing bytes; inspections survive transaction and
+repository closure. Python does not decode receipt offsets or reconstruct their
+descriptor digest. CAS inspection validates the unchanged stored JSON intent and
+uses native descriptor validation/digest/roots; its token is canonical stored JSON,
+not a synthetic native envelope. These thin native calls themselves perform
 no network IO; the explicit porcelain composes them as described above.
 
 Ref lists work in live read or write transactions and contain copied `bytes`.

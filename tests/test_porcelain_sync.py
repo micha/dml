@@ -66,15 +66,72 @@ class PorcelainSyncTests(unittest.TestCase):
         for bad in ('0s', '01s', '-1s', '1', '1.0s', '1S', ' 1s', '1s ', '18446744073709551616s', '9' * 1000 + 'd', None, True, 1):
             with self.subTest(bad=bad), self.assertRaises(SyncError):
                 duration(bad)
-        value = b'DMLP\x05\x05' + (2**64 - 1).to_bytes(8, 'little') + bytes(64) + b'main'
+        from runpy import run_path
+        push_receipt = run_path(str(Path(__file__).with_name('fixture_streams.py')))['push_receipt']
+        update = dict(kind='head', name='main', op='force_put', expected='00' * 16, target='01' * 16)
+        value = push_receipt([update], '00' * 32, 2**64 - 1)
         info = inspection('op', value)
-        self.assertTrue(info['force'])
+        self.assertEqual(info['updates'], [update])
         self.assertEqual(info['created_at'], 2**64 - 1)
-        for flags in (4, 3, 6, 7, 8, 255):
-            with self.subTest(flags=flags), self.assertRaises(SyncError):
-                inspection('op', value[:5] + bytes([flags]) + value[6:])
-        with self.assertRaises(SyncError):
-            inspection('op', b'DMLP\x01' + value[5:])
+        self.assertEqual(info['profile'], 'dml-push-receipt-v1')
+        for offset, byte in ((4, 5), (4, 6), (4, 2), (5, 0), (6, 0), (7, 2), (16, 1),
+                             (80, 2), (81, 9), (88, 2)):
+            changed = bytearray(value)
+            changed[offset] = byte
+            with self.subTest(offset=offset, byte=byte), self.assertRaises(SyncError):
+                inspection('op', bytes(changed))
+        for bad in (value[:-1], value + b'\0', b'DMLP\x05' + bytes(80), b'DMLP\x06' + bytes(75)):
+            with self.subTest(bad=bad[:8]), self.assertRaises(SyncError):
+                inspection('op', bad)
+
+    def test_receipt_native_cas_projection_and_resource_bounds(self):
+        import hashlib
+        from runpy import run_path
+        fixtures = run_path(str(Path(__file__).with_name('fixture_streams.py')))
+        push_receipt, receipt_descriptors = fixtures['push_receipt'], fixtures['receipt_descriptors']
+        from daggerml import core
+        from daggerml._push_receipts import inspection, token_bytes, validate_inspection, listing
+        from daggerml._sync_files import encoded
+        updates = [dict(kind='tag', name='release', op='put', expected=None, target='02' * 16),
+                   dict(kind='head', name='gone', op='delete', expected='01' * 16, target=None),
+                   dict(kind='head', name='main', op='force_put', expected='01' * 16, target='02' * 16)]
+        stream = '03' * 32
+        native = inspection('op', push_receipt(updates, stream, 17))
+        intent = dict(profile='dml-atomic-sync-v1', action='push', operation_id='op',
+                      target={'backend': 'filesystem', 'repository': str(self.base / 'remote')},
+                      updates=updates, roots=['02' * 16], stream_sha256=stream, manifest_sha256='04' * 32,
+                      pointers=[dict(ref_kind=kind, root='02' * 16, manifest_sha256='04' * 32,
+                                     stream_sha256=stream) for kind in ('head', 'tag')], created_at=17)
+        cas = inspection('op', encoded(intent))
+        self.assertEqual({k: v for k, v in native.items() if k != 'token'},
+                         {k: v for k, v in cas.items() if k != 'token'})
+        self.assertEqual(native['updates_sha256'], hashlib.sha256(receipt_descriptors(updates)).hexdigest())
+        self.assertEqual(core.ref_updates_digest(updates).hex(), native['updates_sha256'])
+        self.assertEqual(token_bytes(cas['token']), encoded(intent))
+        for info in (native, cas):
+            self.assertEqual(validate_inspection(info), info)
+        stamp_one = inspection('op', push_receipt(native['updates'], stream, 1))
+        for stamp in (True, False, 1.0, -1, 2**64):
+            with self.subTest(stamp=stamp), self.assertRaises(SyncError) as caught:
+                validate_inspection({**stamp_one, 'created_at': stamp})
+            self.assertEqual(caught.exception.status, 'protocol_error')
+        for bad in ('', 'AA', '0', '0g', '00' * ((512 << 10) // 2 + 1)):
+            with self.subTest(token=bad[:8]), self.assertRaises(SyncError):
+                token_bytes(bad)
+        for bad in ({**native, 'force': False}, {**native, 'roots': []},
+                    {**native, 'updates': list(reversed(native['updates']))}):
+            with self.subTest(fields=bad.keys()), self.assertRaises(SyncError) as caught:
+                validate_inspection(bad)
+            self.assertEqual(caught.exception.status, 'protocol_error')
+        from unittest.mock import patch
+        with patch('daggerml._push_receipts.LIST_MAX', 10):
+            with self.assertRaises(SyncError) as caught:
+                listing([('op', bytes.fromhex(native['token']))])
+            self.assertEqual(caught.exception.status, 'invalid_bounds')
+        # Returned Python objects own every field after native buffers/views close.
+        del updates, intent
+        self.assertEqual(native['updates'][0]['name'], 'gone')
+        self.assertEqual(native['roots'], ['02' * 16])
 
     def test_force_uses_tracking_lease_and_receipt_age_administration(self):
         initial = self.author()
@@ -94,7 +151,7 @@ class PorcelainSyncTests(unittest.TestCase):
         self.assertEqual(operation.resume().id, fork.id)
         self.assertEqual(self.remote_tip(), fork.id)
         info = self.origin.receipts.inspect('forced')
-        self.assertTrue(info.force)
+        self.assertEqual(info.updates[0].op, 'force_put')
         self.assertGreater(info.created_at, 0)
         self.assertEqual(self.origin.receipts.prune_older_than('36500d'), 0)
         self.origin.receipts.prune('forced', expected=info.token)

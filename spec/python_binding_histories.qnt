@@ -382,7 +382,7 @@ module python_binding_histories {
     check("txn_remote_list", List("txn"), { ...remoteRows,
       items: List(Exact("73757276697665732d7265616473"), Exact("706c7567696e"), Exact("7b7d")) }), abort, close("source")))
 
-  pure val receiptBytes = "444d4c500500000000000000000000000000000000000000000000000000d371ef52cac51307726f79c02f367a5652cd940a9bf2684337190db16f4193c5059a2edaa7cc57b980a08d9a641c563d6d61696e"
+  pure val receiptBytes = "444d4c50010101000000000000000000a6ab2c865aaa16b8d45bcef37df5752cb6ffdfcc73454a241266971a216deb4852cd940a9bf2684337190db16f4193c5059a2edaa7cc57b980a08d9a641c563d000004006d61696e000000000000000000000000000000000001d371ef52cac51307726f79c02f367a56"
   pure val receiptRows = { ...ok, shape: List("list:1", "tuple:2", "bytes", "bytes"), count: 1,
     items: List(Exact("6f70"), Exact(receiptBytes)) }
   pure val receiptBoundary = writer("source").concat(List(check("txn_commit", List("txn"), ok),

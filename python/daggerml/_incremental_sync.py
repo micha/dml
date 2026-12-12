@@ -392,12 +392,12 @@ class LocalEndpoint:
                 core.txn_abort(txn)
 
     def list_receipts(self):
-        from ._push_receipts import inspection
+        from ._push_receipts import listing
         with repository(self.path, self.map_size) as repo:
             txn = core.txn_begin(repo, core.TXN_READ)
             try:
-                return [inspection(name.decode("ascii"), value)
-                        for name, value in core.txn_push_receipt_list(txn)]
+                return listing((name.decode("ascii"), value)
+                               for name, value in core.txn_push_receipt_list(txn))
             finally:
                 core.txn_abort(txn)
 

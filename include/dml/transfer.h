@@ -3,17 +3,7 @@
 
 #include "dml/repo.h"
 
-#define DML_REF_BATCH_MAX 256u
-typedef enum { DML_REF_PUT = 0, DML_REF_FORCE_PUT = 1, DML_REF_DELETE = 2 } dml_ref_update_op;
-typedef struct {
-  dml_ref_kind kind;
-  dml_bytes name;
-  dml_ref_update_op op;
-  const dml_object_id *expected; /* NULL requires absence. */
-  const dml_object_id *target;   /* Required for put; NULL for delete. */
-} dml_ref_update;
-
-/* Atomic 1..256 unique (kind,name) updates and one historical DMLP v6 receipt.
+/* Atomic 1..256 unique (kind,name) updates and one historical DMLP v1 receipt.
  * PUT heads require absence or exact expected + target-specific parent ancestry;
  * FORCE_PUT is heads-only and requires exact expected; tags are create-only.
  * DELETE requires exact expected and NULL target; it compares raw IDs and may
@@ -24,13 +14,13 @@ typedef struct {
  * inserted once. Every failure rolls back refs, objects, receipt and TTL pruning.
  * Names/paths/readiness/limits are as below. Retry identity is SHA256 of canonical
  * sorted descriptors plus whole-stream SHA256, excluding creation time; matching
- * historical receipt bypasses current refs/objects. TTL rules match v5. */
+ * historical receipt bypasses current refs/objects. TTL rules match scalar receive. */
 dml_status dml_repo_apply_batch_file_receipt(dml_repo *repo, const char *path,
     const char *scratch_path, const dml_ref_update *updates, size_t count,
     dml_bytes operation_id, uint64_t now_epoch_s, uint64_t receipt_ttl_s, dml_error *error);
 /* Read-only exact-intent lookup. No current refs/objects or silent expiry.
  * NOT_FOUND is not proof of nonpublication. Never auto-resubmit an unknown
- * outcome. Shares operation-ID namespace with single-ref v5 receipts. */
+ * outcome. Shares operation-ID namespace with single-ref receipts. */
 dml_status dml_repo_lookup_batch_push_receipt(dml_repo *repo, dml_bytes operation_id,
     const dml_ref_update *updates, size_t count, dml_bytes stream_sha256, dml_error *error);
 /* Atomic tracking receive: PUT descriptors only; head/tag rewinds allowed and
@@ -100,7 +90,7 @@ dml_status dml_repo_import_file_expected_force(dml_repo *repo, const char *path,
 dml_status dml_repo_import_file_tracking(dml_repo *repo, const char *path, const char *scratch_path,
                                          dml_bytes remote, dml_bytes name, const dml_object_id *expected,
                                          dml_object_id *out, dml_error *error);
-/* DMLP v5 guarded head publication. operation_id is a repository-wide valid
+/* DMLP v1 guarded head publication. operation_id is a repository-wide valid
  * name. force requires exact expected and relaxes only ancestry as above.
  * Creation time is caller-supplied UTC epoch seconds and excluded from retry
  * identity. ttl=0 disables expiry; otherwise receipts strictly older than
@@ -156,7 +146,7 @@ dml_status dml_repo_import_file_tracking_tag_remote_expected(dml_repo *repo, con
     const char *scratch_path, dml_bytes remote, dml_bytes name, const dml_object_id *expected,
     dml_bytes expected_backend, dml_bytes expected_target, dml_object_id *out, dml_error *error);
 
-/* Absent-only local-tag publication with a DMLP v5 receipt. A fresh operation
+/* Absent-only local-tag publication with a DMLP v1 receipt. A fresh operation
  * rejects ANY existing tag, including the same root. Exact historical receipt
  * retry returns the original root without resolving current refs/objects;
  * only configured TTL pruning may write. Input is fully parsed/validated first.

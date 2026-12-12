@@ -61,6 +61,19 @@ int dml_fault_commit(MDB_txn *txn) {
 }
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 #define OK(c) CHECK((c) == DML_OK)
+static void receipt_codec_faults(void) {
+  dml_object_id root = {{1}}; uint8_t hash[32] = {0}; dml_buffer bytes = {0};
+  dml_ref_update update = {DML_REF_HEAD, {(const uint8_t *)"main", 4}, DML_REF_PUT, NULL, &root};
+  allocation_count = 0; fail_at = 1;
+  CHECK(dml_push_receipt_encode(&update, 1, (dml_bytes){hash, 32}, 0, &bytes, NULL) == DML_OUT_OF_MEMORY);
+  CHECK(bytes.data == NULL && bytes.len == 0); fail_at = 0;
+  OK(dml_push_receipt_encode(&update, 1, (dml_bytes){hash, 32}, 0, &bytes, NULL));
+  dml_push_receipt_view *view = NULL; allocation_count = 0; fail_at = 1;
+  CHECK(dml_push_receipt_view_open((dml_bytes){bytes.data, bytes.len}, &view, NULL) == DML_OUT_OF_MEMORY);
+  CHECK(view == NULL); fail_at = 0;
+  OK(dml_push_receipt_view_open((dml_bytes){bytes.data, bytes.len}, &view, NULL));
+  dml_push_receipt_view_close(&view); dml_buffer_free(&bytes);
+}
 static dml_object_id put(dml_txn *txn, dml_object_input input) {
   dml_buffer packed = {0}; dml_object_id id;
   OK(dml_object_encode(&input, &packed, NULL));
@@ -265,13 +278,14 @@ static void tag_faults(dml_repo *repo, const char *wire, const char *scratch,
   OK(dml_txn_tag_get(txn, stage_ref, &out, NULL)); CHECK(memcmp(out.bytes, root->bytes, 16) == 0);
   CHECK(dml_txn_ref_get(txn, stage_ref, &out, NULL) == DML_NOT_FOUND);
   OK(dml_txn_push_receipt_get(txn, operation, &receipt, NULL));
-  CHECK(receipt.len == 86 && memcmp(receipt.data, "DMLP\5\2", 6) == 0);
-  for (size_t i = 6; i < 30; ++i) CHECK(receipt.data[i] == 0);
+  CHECK(receipt.len == 118 + stage_ref.len && memcmp(receipt.data, "DMLP\1\1", 6) == 0);
+  CHECK(receipt.data[6] == 1 && receipt.data[80] == 1);
+  for (size_t i = 8; i < 16; ++i) CHECK(receipt.data[i] == 0);
   dml_txn_abort(&txn);
   memset(&out, 0xa5, sizeof(out));
   CHECK(dml_repo_import_incremental_file_tag_receipt(repo, wire, scratch, stage_ref, other, 0, 0, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
   CHECK(dml_repo_import_incremental_file_expected_receipt(repo, wire, scratch, stage_ref, NULL, operation, false, 0, 0, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
-  dml_bytes digest = {receipt.data + 46, 32};
+  dml_bytes digest = {receipt.data + 48, 32};
   CHECK(dml_repo_lookup_incremental_file_push_receipt(repo, operation, stage_ref, NULL, root, digest, false, &out, NULL) == DML_INVALID_STATE); sentinel(&out);
   OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
   OK(dml_txn_tag_delete_expected(txn, stage_ref, root, NULL));
@@ -404,7 +418,8 @@ static void batch_faults(dml_repo *repo, const char *wire, const char *scratch,
   dml_txn *tx = NULL; dml_buffer receipt = {0};
   OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
   OK(dml_txn_push_receipt_get(tx, operation, &receipt, NULL));
-  CHECK(receipt.len == 80 && receipt.data[4] == 6 && receipt.data[6] == 10 && receipt.data[14] == 3);
+  CHECK(receipt.len == 80 + 3 * 38 + 2 * a.len + b.len && receipt.data[4] == 1 &&
+    receipt.data[8] == 10 && receipt.data[6] == 3);
   dml_txn_abort(&tx);
   dml_ref_update reversed[] = {updates[2], updates[1], updates[0]};
   OK(dml_repo_lookup_batch_push_receipt(repo, operation, reversed, 3, (dml_bytes){receipt.data + 48, 32}, NULL));
@@ -530,5 +545,6 @@ int main(int argc, char **argv) {
   receipt_faults(dest, wire, scratch, &root, &tree); fault_repo = NULL;
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_close(&source, NULL));
   CHECK(remove(wire) == 0); free(wire); free(scratch);
+  receipt_codec_faults();
   puts("DMLL staging/apply allocation and receiver publication/receipt rollback faults passed"); return 0;
 }

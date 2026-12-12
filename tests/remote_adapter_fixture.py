@@ -452,9 +452,16 @@ def main():
                     reply(None)
             elif op in ("list_receipts", "inspect_receipt", "prune_receipt"):
                 def inspection(name, intent):
-                    return {"operation_id": name, "token": encoded(intent).hex(),
-                            "created_at": intent["created_at"], "force": intent.get("force", False),
-                            **{key: intent[key] for key in ("ref", "expected", "root", "stream_sha256")}}
+                    # Independent fixture projection, not the production codec.
+                    from fixture_streams import receipt_descriptors
+                    updates = [{"kind": intent.get("ref_kind", "head"), "name": intent["ref"],
+                                "op": "force_put" if intent.get("force", False) else "put",
+                                "expected": intent["expected"], "target": intent["root"]}]
+                    return {"profile": "dml-push-receipt-v1", "operation_id": name,
+                            "token": encoded(intent).hex(), "created_at": intent["created_at"],
+                            "updates": updates, "roots": [intent["root"]],
+                            "updates_sha256": sha256(receipt_descriptors(updates)).hexdigest(),
+                            "stream_sha256": intent["stream_sha256"]}
                 if op == "list_receipts":
                     reply([inspection(name, intent) for name, intent in sorted(state["receipts"].items())])
                 else:

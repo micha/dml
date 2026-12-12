@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 
+from fixture_streams import push_receipt
 from replay_core import Suite
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
@@ -46,13 +47,7 @@ def descriptors(rows):
 
 
 def receipt(rows, raw, created):
-    data = bytearray()
-    for r in sorted(rows, key=lambda r: (r['kind'] == 'tag', r['name'].encode())):
-        name = r['name'].encode()
-        data += struct.pack('<BBH', int(r['kind'] == 'tag'), ('put', 'force_put', 'delete').index(r['op']), len(name)) + name
-        for key in ('expected', 'target'):
-            data += bytes([r[key] is not None]) + (bytes.fromhex(r[key]) if r[key] else bytes(16))
-    return b'DMLP\x06\0' + struct.pack('<QH', created, len(rows)) + hashlib.sha256(data).digest() + hashlib.sha256(raw).digest()
+    return push_receipt(rows, hashlib.sha256(raw).hexdigest(), created)
 
 
 def histories():

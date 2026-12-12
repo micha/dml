@@ -180,7 +180,7 @@ def workflow(directory, backend, args):
             wide.append(repo.refs.heads[name])
         observe("wide", repo, lambda: origin.push(wide, state=work / "wide", operation_id="wide"), push=wide)
         info = origin.receipts.inspect("wide")
-        if info.batch_count != 256:
+        if len(info.updates) != 256:
             raise AssertionError("256-descriptor receipt lost operations")
         if backend == "testcas" and len(info.token) <= 64 << 10:
             raise AssertionError("large CAS receipt did not exercise enlarged administration framing")

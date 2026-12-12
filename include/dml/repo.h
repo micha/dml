@@ -55,6 +55,58 @@ typedef enum {
 } dml_remote_action;
 #define DML_TRACKING_UPDATE_MAX 256u
 
+#define DML_REF_BATCH_MAX 256u
+typedef enum { DML_REF_PUT = 0, DML_REF_FORCE_PUT = 1, DML_REF_DELETE = 2 } dml_ref_update_op;
+typedef struct {
+  dml_ref_kind kind;
+  dml_bytes name;
+  dml_ref_update_op op;
+  const dml_object_id *expected; /* NULL requires absence. */
+  const dml_object_id *target;   /* Required for put; NULL for delete. */
+} dml_ref_update;
+
+/* Canonical descriptor digest, sorted by kind then name. Allows 0..256 rows
+ * and present tag PUT expectations for tracking; publication encoding below
+ * requires 1..256 rows and absent-only tag PUT. Output must not overlap any
+ * descriptor array/name/ID input and is unchanged on error. */
+dml_status dml_ref_updates_digest(const dml_ref_update *updates, size_t count,
+                                   uint8_t digest[32], dml_error *error);
+
+/* Sole DMLP v1 publication envelope. Output must be empty, remains empty on
+ * failure, and is released with dml_buffer_free. Output slot must not overlap
+ * descriptor array/name/ID or digest input. No repository access. */
+dml_status dml_push_receipt_encode(const dml_ref_update *updates, size_t count,
+    dml_bytes stream_sha256, uint64_t created_at, dml_buffer *out, dml_error *error);
+typedef struct dml_push_receipt_view dml_push_receipt_view;
+typedef struct {
+  uint64_t created_at;
+  size_t update_count;
+  uint8_t updates_sha256[32], stream_sha256[32];
+  size_t root_count;
+  dml_object_id roots[DML_REF_BATCH_MAX]; /* Sorted unique non-delete targets. */
+} dml_push_receipt_info;
+typedef struct {
+  dml_ref_kind kind;
+  dml_ref_update_op op;
+  dml_bytes name;
+  bool expected_present, target_present;
+  dml_object_id expected, target;
+} dml_push_receipt_update;
+/* Validates complete bytes, descriptor ordering/flags and digest. The empty
+ * output handle borrows immutable input until close; caller bytes are not
+ * copied. Invalid caller bytes return INVALID_ARGUMENT, not INTEGRITY_ERROR.
+ * No repository/transaction is retained. */
+dml_status dml_push_receipt_view_open(dml_bytes bytes, dml_push_receipt_view **out,
+                                      dml_error *error);
+void dml_push_receipt_view_close(dml_push_receipt_view **view);
+/* Info is copied and survives view close. Descriptor names borrow the input;
+ * IDs are copied. Start position at zero; next advances it only on a row.
+ * At the end found=false and the row is unchanged. Errors change no outputs. */
+dml_status dml_push_receipt_view_info(const dml_push_receipt_view *view,
+    dml_push_receipt_info *out, dml_error *error);
+dml_status dml_push_receipt_view_next(const dml_push_receipt_view *view,
+    size_t *position, dml_push_receipt_update *out, bool *found, dml_error *error);
+
 typedef struct {
   size_t refs;
   size_t broken_refs;                /* Malformed refs or invalid/missing commit targets. */
@@ -298,7 +350,7 @@ dml_status dml_txn_remote_get(dml_txn *txn, dml_bytes name, dml_buffer *backend,
  * poison writes. */
 dml_status dml_txn_remote_list(dml_txn *txn, dml_remote_visitor visitor, void *context,
                                 dml_error *error);
-/* Historical DMLP v5 head/tag or v6 batch metadata: no current ref/object access
+/* Historical DMLP v1 publication metadata: no current ref/object access
  * or retention.
  * Get copies the exact validated stored bytes into a required initially empty
  * output buffer; failure leaves it unchanged. List visits operation IDs in
@@ -307,6 +359,8 @@ dml_status dml_txn_remote_list(dml_txn *txn, dml_remote_visitor visitor, void *c
  * errors propagate unchanged; earlier callbacks may have run. Missing get rows
  * return NOT_FOUND; malformed selected metadata returns INTEGRITY_ERROR.
  * Both accept read/write transactions; read failures never poison writes.
+ * Only complete validated DMLP v1 envelopes are accepted; obsolete versions
+ * are integrity damage in storage and invalid caller prune guards.
  * All receipt administration operations reject unsupported database flags. */
 dml_status dml_txn_push_receipt_get(dml_txn *txn, dml_bytes operation_id,
                                      dml_buffer *receipt, dml_error *error);

@@ -474,17 +474,20 @@ Missing optional support returns `unsupported_profile`, never a fallback wipe.
 List is sorted by operation ID. List/inspect read historical metadata only: they
 neither stage payload nor certify current heads, graph integrity or retention.
 
-Head inspection records have exactly `operation_id`, `token`, `ref`, `expected`
-(commit ID or JSON null), `root`, `stream_sha256`, `created_at` (uint64 UTC epoch
-seconds), and `force` (boolean). Native and CAS tag records additionally
-have `ref_kind: "tag"`; their `expected` is always null. The opaque token binds
-kind even for equal names/IDs. The opaque lowercase-hex
-token is the complete native DMLP v5/v6 value or canonical timestamped CAS receipt; it is not
-just a root, hash or operation ID. Treat it as endpoint-specific. Prune requires
-that exact inspected token and compares/deletes atomically. It never changes
-heads, objects, immutable staging or neighboring receipts. Batch inspection instead
-has exactly `operation_id`, `token`, `batch_count`, `updates_sha256`,
-`stream_sha256` and `created_at`; it does not invent one root or ref for a batch.
+Every native and CAS inspection has exactly `profile: "dml-push-receipt-v1"`,
+`operation_id`, `created_at` (uint64 UTC epoch seconds), `updates`,
+`updates_sha256`, `roots`, `stream_sha256`, `token`. Updates contain explicit
+`kind,name,op,expected,target`, canonically sorted heads before tags and then by
+ASCII name; absent IDs are JSON null. Roots are sorted unique non-null targets.
+Single, batch, mixed and delete-only publications use this same schema, without
+scalar or implicit-head aliases. Native code validates descriptors and their
+digest; [receipt metadata](repository.md#push-receipt-metadata) owns the encoding.
+The lowercase-hex token is the complete validated native DMLP v1 value or
+canonical timestamped CAS stored JSON; it is not a root, hash or operation ID.
+Treat it as endpoint-specific. Prune requires that exact inspected token and
+compares/deletes atomically. It never changes heads, objects, immutable staging
+or neighboring receipts. Complete list replies are bounded to 10 MiB and reject
+rather than return partial success.
 Tokens are bounded to 512 KiB of lowercase hexadecimal text. There is no force or
 unconditional exact-row deletion form. `--older-than` instead explicitly removes
 all receipts at or before `now - duration`; it cannot be mixed with an operation

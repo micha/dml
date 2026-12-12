@@ -169,14 +169,14 @@ def exercise(work, args, backend):
                         raise AssertionError("batch recovered with one unreachable root")
                     assert snapshot(receiver) == before
                     rows.append({"label": "one-unreachable-batch-root-rejected", "status": "ok"})
-                    # An unreferenced publication's native v6 receipt survives,
+                    # An unreferenced publication's native v1 receipt survives,
                     # but does not keep its unique commit closure alive.
                     report = cli(receiver_path, "gc", "--remote", "origin", "--inspect", config=config)
                     assert report["clean"]
                     result = cli(receiver_path, "gc", "--remote", "origin", "--collect", config=config)
                     assert result["removed"] > 0
                     info = origin.receipts.inspect("maintenance-batch")
-                    assert info.batch_count == 2
+                    assert len(info.updates) == 2
                     assert operation.lookup()["heads"]["side"] == second.id
                     marker.touch()
                     cli(receiver_path, "gc", "--remote", "origin", "--collect", config=config, expected="outcome_unknown")

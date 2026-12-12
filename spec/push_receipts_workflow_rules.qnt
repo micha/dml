@@ -9,12 +9,15 @@ module push_receipts_workflow_rules {
     stateLifecycle: str, lifecycleValid: bool }
   type Observation = { attempts: List[Attempt] }
   pure val backends = List("filesystem", "ssh", "testrepo", "testnative", "testcas")
-  pure val firstRow = List("created_at=epoch", "expected=null", "force=false", "operation_id=first", "ref=review", "root=base",
-    "stream_sha256=stream-base", "token=token-first")
-  pure val listRow = List("[0].created_at=epoch", "[0].expected=null", "[0].force=false", "[0].operation_id=first", "[0].ref=review", "[0].root=base",
-    "[0].stream_sha256=stream-base", "[0].token=token-first")
-  pure val neighborRow = List("created_at=epoch", "expected=base", "force=false", "operation_id=neighbor", "ref=review", "root=base",
-    "stream_sha256=stream-base", "token=token-neighbor")
+  pure val firstRow = List("created_at=epoch", "operation_id=first", "profile=dml-push-receipt-v1", "roots[0]=base",
+    "stream_sha256=stream-base", "token=token-first", "updates[0].expected=null", "updates[0].kind=head",
+    "updates[0].name=review", "updates[0].op=put", "updates[0].target=base", "updates_sha256=updates-first")
+  pure val listRow = List("[0].created_at=epoch", "[0].operation_id=first", "[0].profile=dml-push-receipt-v1", "[0].roots[0]=base",
+    "[0].stream_sha256=stream-base", "[0].token=token-first", "[0].updates[0].expected=null", "[0].updates[0].kind=head",
+    "[0].updates[0].name=review", "[0].updates[0].op=put", "[0].updates[0].target=base", "[0].updates_sha256=updates-first")
+  pure val neighborRow = List("created_at=epoch", "operation_id=neighbor", "profile=dml-push-receipt-v1", "roots[0]=base",
+    "stream_sha256=stream-base", "token=token-neighbor", "updates[0].expected=base", "updates[0].kind=head",
+    "updates[0].name=review", "updates[0].op=put", "updates[0].target=base", "updates_sha256=updates-neighbor")
   pure def labels(backend: str): List[str] = List("push")
     .concat(if (Set("testrepo", "testnative").contains(backend)) List("unsupported-list", "unsupported-inspect", "unsupported-prune") else List())
     .concat(List("list", "inspect"))
