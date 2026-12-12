@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import os
 
 from . import core
-from ._porcelain_errors import InvalidArgumentError, IntegrityError, StorageError, UnsupportedProfileError, translate
+from ._porcelain_errors import InvalidArgumentError, StorageError, UnsupportedProfileError, translate
 from ._remote_admin import DAMAGE
 
 
@@ -207,31 +207,43 @@ def compact(repo, destination):
         raise StorageError("compact destination is inaccessible") from None
 
 
+@contextmanager
+def _history_cursor(tx, root, all_parents, limit):
+    """Checked native cleanup without replacing a primary host/native failure."""
+    cursor = core.history_open(tx, root, all_parents, limit)
+    try:
+        yield cursor
+    except BaseException as primary:
+        try:
+            core.history_close(cursor)
+        except BaseException as cleanup:
+            try:
+                primary.cleanup_native_code = getattr(cleanup, "cleanup_native_code", 0)
+                primary.cleanup_detail = getattr(cleanup, "cleanup_detail", type(cleanup).__name__)
+            except BaseException:
+                # Reporting failure (including OOM or a hostile exception setter)
+                # must not replace the original operation failure.
+                pass
+        raise
+    else:
+        core.history_close(cursor)
+
+
 def log(repo, start, *, all_parents=False, limit=None):
-    """Iterative DFS in stored parent order, deduplicating shared ancestors."""
+    """Copy native history IDs, without pinning or validating past the limit."""
     from ._porcelain import Commit, _same_commit
     repo._ensure_open()
-    if type(all_parents) is not bool or (limit is not None and (type(limit) is not int or limit < 0)):
+    if type(all_parents) is not bool or (limit is not None and (type(limit) is not int or not 0 <= limit <= (1 << 64) - 1)):
         raise InvalidArgumentError("history requires bool all_parents and nonnegative integer limit")
     root = Commit(repo, start) if type(start) is bytes else _same_commit(repo, start)
-    result, seen, active, pending = [], set(), set(), [(root.id, False)]
+    result = []
     with repo._transaction() as tx:
-        while pending and (limit is None or len(result) < limit):
-            identifier, leaving = pending.pop()
-            if leaving:
-                active.remove(identifier)
-                continue
-            if identifier in active:
-                raise IntegrityError("commit parent cycle")
-            if identifier in seen:
-                continue
-            view, _, count = core.object_decode(core.txn_get_object(tx, core.REC_COMMIT, identifier))
-            parents = [core.object_view_parent(view, i) for i in range(count if all_parents else min(count, 1))]
-            result.append(Commit(repo, identifier))
-            seen.add(identifier)
-            active.add(identifier)
-            pending.append((identifier, True))
-            pending.extend((parent, False) for parent in reversed(parents))
+        with _history_cursor(tx, root.id, all_parents, limit) as cursor:
+            while True:
+                state, row = core.history_next(cursor)
+                if state != "row":
+                    break
+                result.append(Commit(repo, row["id"]))
     return tuple(result)
 
 

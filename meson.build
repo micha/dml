@@ -28,6 +28,10 @@ foreach dep : [
 endforeach
 
 threads_dep = dependency('threads')
+platform_deps = []
+if host_machine.system() == 'windows'
+  platform_deps += meson.get_compiler('c').find_library('advapi32')
+endif
 dml_inc = include_directories('include')
 
 libdml = static_library(
@@ -36,6 +40,9 @@ libdml = static_library(
     'src/dml.c',
     'src/encoding.c',
     'src/error.c',
+    'src/service.c',
+    'src/commit_graph.c',
+    'src/history.c',
     'src/object.c',
     'src/object_id.c',
     'src/record.c',
@@ -51,13 +58,15 @@ libdml = static_library(
   include_directories: dml_inc,
   # Install a complete archive without requiring separate vendor libraries.
   link_whole: vendor_libraries,
-  dependencies: vendor_headers + [threads_dep],
+  dependencies: vendor_headers + [threads_dep] + platform_deps,
   install: true,
 )
 
 install_headers(
   'include/dml/dml.h',
   'include/dml/error.h',
+  'include/dml/service.h',
+  'include/dml/history.h',
   'include/dml/object.h',
   'include/dml/record.h',
   'include/dml/repo.h',
@@ -68,7 +77,7 @@ install_headers(
 dml_dep = declare_dependency(
   link_with: libdml,
   include_directories: dml_inc,
-  dependencies: threads_dep,
+  dependencies: [threads_dep] + platform_deps,
 )
 meson.override_dependency('dml', dml_dep)
 
@@ -79,7 +88,7 @@ import('pkgconfig').generate(
   version: meson.project_version(),
   description: 'DML content-addressed transactional repository',
   libraries: ['-L${libdir}', '-ldml'],
-  libraries_private: threads_dep,
+  libraries_private: [threads_dep] + platform_deps,
   subdirs: '.',
 )
 
@@ -597,6 +606,63 @@ if get_option('quint_tests')
     dependencies: dml_dep,
   )
   test('native-dependencies', dependencies_test, timeout: 120)
+
+  history_fault_header = meson.current_source_dir() / 'tests/history_faults.h'
+  history_force_header = ['-include', history_fault_header]
+  if meson.get_compiler('c').get_id() == 'msvc'
+    history_force_header = ['/FI' + history_fault_header]
+  endif
+  history_binaries = []
+  foreach variant : ['full', 'small-map', 'small-bytes', 'small-count', 'small-edges', 'small-pending', 'memory']
+    history_bounds = []
+    if variant == 'small-map'
+      history_bounds = ['-DDML_GRAPH_MAP_SIZE=65536']
+    elif variant == 'small-bytes'
+      history_bounds = ['-DDML_HISTORY_BYTE_LIMIT=200']
+    elif variant == 'small-count'
+      history_bounds = ['-DDML_HISTORY_VISIT_LIMIT=128']
+    elif variant == 'small-edges'
+      history_bounds = ['-DDML_HISTORY_EDGE_LIMIT=128']
+    elif variant == 'small-pending'
+      history_bounds = ['-DDML_GRAPH_PENDING_LIMIT=128']
+    elif variant == 'memory'
+      history_bounds = ['-DDML_GRAPH_MAP_SIZE=8388608']
+    endif
+    history_subject = static_library(
+      'history_subject_' + variant, 'src/history.c', 'src/commit_graph.c',
+      include_directories: dml_inc,
+      dependencies: vendor_headers,
+      c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_history_malloc', '-Dcalloc=dml_history_calloc', '-Dfree=dml_history_free',
+               '-Dmdb_env_create=dml_history_env_create', '-Dmdb_env_open=dml_history_env_open',
+               '-Dmdb_env_close=dml_history_env_close', '-Dmdb_env_set_mapsize=dml_history_set_mapsize',
+               '-Dmdb_txn_begin=dml_history_txn_begin', '-Dmdb_dbi_open=dml_history_dbi_open',
+               '-Dmdb_get=dml_history_get', '-Dmdb_put=dml_history_put', '-Dmdb_del=dml_history_del',
+               '-Dmdb_txn_commit=dml_history_commit', '-Ddml_txn_borrow_object=dml_history_borrow',
+               '-Dremove=dml_history_remove', '-Drmdir=dml_history_rmdir'] +
+              history_force_header + history_bounds,
+    )
+    history_binary = executable(
+      'history_' + variant, 'tests/history.c',
+      objects: history_subject.extract_all_objects(recursive: false),
+      dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+    )
+    # The memory-check executable runs the full suite with a test-only smaller
+    # map, avoiding repeated 8-GiB shadow-map initialization under Valgrind.
+    if variant != 'memory'
+      history_binaries += history_binary
+    endif
+  endforeach
+  test('native-history', python,
+    args: ['-B', files('tests/run_history_native.py')] + history_binaries,
+    timeout: 120,
+  )
+  test('quint-history', python,
+    args: ['-B', files('tests/run_history.py'), quint.full_path(),
+           files('spec/history_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
 
   receipts_test = executable('receipts', 'tests/installed_receipts.c', dependencies: dml_dep)
   test('native-receipts', receipts_test, timeout: 120)

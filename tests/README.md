@@ -907,7 +907,7 @@ python -B tests/check_installed_c.py "$(command -v quint)"
 python -B tests/check_installed_c.py /path/to/node --quint-script /path/to/cli.js
 ```
 
-The runner verifies the exact C install inventory (archive, six public headers,
+The runner verifies the exact C install inventory (archive, eight public headers,
 `dml.pc`), matching pkg-config/header/library versions, prefix paths containing
 spaces, public-only metadata and no checkout/build/vendor leakage. It clears
 inherited include/link/pkg-config paths. Empty discovery directories, a removed
@@ -939,6 +939,19 @@ design check, not an implementation or transport proof. Binding tests additional
 exercise reentrant integer conversion and bounded host iterable conversion;
 `test_native_primitives.py --allocation-faults` sweeps test-only CPython allocator
 failures through dependency results and the new batch operand conversion.
+
+[`installed_history.c`](installed_history.c) exercises the
+[native history service](../docs/spec/history.md) through installed headers:
+first/all-parent order and deduplication, detached rows, zero/finite/unbounded
+limits and invalid options. `quint-history` observes the direct binding with one
+semantic C call per step; [independent Quint rules](../spec/history_rules.qnt)
+distinguish limit from exhaustion, copied rows and missing roots. Packaging
+repeats this replay against the installed wheel. `native-history` runs separate
+fault-instrumented native objects with allocation/LMDB failures, deep/wide graphs,
+visited cycles and damage, limits before unvisited damage, reduced-map/byte
+ceilings and owned temporary-directory cleanup. These hooks are not installed.
+Porcelain tests additionally compare native copied rows with public Python IDs
+and subprocess CLI output; the CLI workflow checks zero without root access.
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit

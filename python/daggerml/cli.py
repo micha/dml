@@ -95,6 +95,16 @@ def _positive(text):
     return value
 
 
+def _nonnegative(text):
+    try:
+        value = int(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('expected a nonnegative integer') from error
+    if not 0 <= value <= (1 << 64) - 1:
+        raise argparse.ArgumentTypeError('expected a nonnegative 64-bit integer')
+    return value
+
+
 def _timeout(text):
     try:
         value = float(text)
@@ -196,26 +206,15 @@ def _inspect(txn, kind, identifier):
 
 
 def _log(txn, root, args):
-    # Iterative DFS: preserve stored parent order, deduplicate shared ancestors,
-    # reject a traversal back edge, and never recurse on attacker-controlled depth.
-    result, seen, active = [], set(), set()
-    pending = [(root, False)]
-    while pending and len(result) < args.max_count:
-        identifier, leaving = pending.pop()
-        if leaving:
-            active.remove(identifier)
-            continue
-        if identifier in active:
-            _failure('integrity_error', 'commit parent cycle')
-        if identifier in seen:
-            continue
-        record = _inspect(txn, 'commit', identifier)
-        result.append(record)
-        seen.add(identifier)
-        active.add(identifier)
-        pending.append((identifier, True))
-        parents = record['parents'] if args.all_parents else record['parents'][:1]
-        pending.extend((parent, False) for parent in reversed(parents))
+    from ._porcelain_maintenance import _history_cursor
+    result = []
+    with _history_cursor(txn, bytes.fromhex(root), args.all_parents, args.max_count) as cursor:
+        while True:
+            state, row = core.history_next(cursor)
+            if state != 'row':
+                break
+            result.append({'type': 'commit', 'id': row['id'].hex(), 'tree': row['tree'].hex(),
+                           'parents': [parent.hex() for parent in row['parents']]})
     return result
 
 
@@ -812,7 +811,7 @@ def _parser():
     selection.add_argument('--tracking', nargs=2, type=_name, metavar=('REMOTE', 'NAME'))
     selection.add_argument('--commit', type=_id, metavar='ID')
     log.add_argument('--all-parents', action='store_true')
-    log.add_argument('--max-count', type=_positive, default=100)
+    log.add_argument('--max-count', type=_nonnegative, default=100)
     inspect = commands.add_parser('inspect').add_subparsers(dest='inspect_command', required=True)
     for name in ('commit', 'tree', 'dag', 'node', 'datum', 'head', 'tracking'):
         command = inspect.add_parser(name)
@@ -983,6 +982,8 @@ def main(argv=None):
         parser.error(str(error))
     except core.Error as error:
         print(f'repository: {error.args[0]}', file=sys.stderr)
+        if getattr(error, 'cleanup_native_code', 0):
+            print(f'repository cleanup: {error.cleanup_detail} (native {error.cleanup_native_code})', file=sys.stderr)
         return 1
     except SyncError as error:
         print(f'sync: {error.status}', file=sys.stderr)

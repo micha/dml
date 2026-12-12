@@ -84,6 +84,22 @@ They compose the native API without changing native records, CLI initialization,
 
 ### Maintenance and history
 
+The direct `core.history_open(txn, root_id, all_parents, limit)` binding returns an
+owning capsule over a caller-owned read transaction. `core.history_next(cursor)`
+returns `("row", {"id": bytes, "tree": bytes, "parents": tuple[bytes, ...]})`,
+`("end", None)` or `("limit", None)`; all row values are detached copies.
+`core.history_close(cursor)` is idempotent and reports explicit native cleanup
+failure. The capsule retains its transaction;
+ending that transaction while a cursor remains open raises `RuntimeError`.
+Operations use the creating thread; dropping the capsule releases its private
+scratch. Service failures use the existing three-argument `core.Error` shape,
+with service code as status and additional `.cause`/`.stage` diagnostics, plus
+secondary `.cleanup_native_code`/`.cleanup_detail` fields. Porcelain translation
+preserves these attributes. The shared Python/CLI cursor-lifetime wrapper preserves
+a primary exception if explicit close also fails, attaching cleanup diagnostics
+separately. Implicit capsule finalization is best-effort; use explicit close for a
+cleanup result. `dml_status` remains core-only.
+
 `read_only=True` MUST be a boolean, rejects `create=True` with `InvalidStateError`,
 and opens through `core.repo_open_readonly`; it does not extend `data.mdb` or apply
 `map_size`. It still uses LMDB's ordinary lock file. `repo.read_only` exposes the
@@ -107,12 +123,15 @@ write a distinct destination and are allowed from read-only sources.
   Nonempty/live destinations and the source itself reject; it never replaces
   storage, collects objects or copies sidecars/caller state.
 - `repo.log(start, *, all_parents=False, limit=None)` and
-  `commit.history(*, all_parents=False, limit=None)` return tuples of pinned
-  `Commit`s. `start` is a same-Repository `Head`/`Commit` or exact 16-byte ID.
-  Traversal is iterative depth-first, newest first, in stored parent order;
-  the default follows the first parent, while `all_parents=True` visits each
-  ancestor once. Traversed parent cycles reject. `limit` is a nonnegative integer
-  or `None`; zero returns an empty tuple.
+  `commit.history(*, all_parents=False, limit=None)` return tuples of copied-ID
+  `Commit` wrappers; they do not pin objects or write the repository. `start` is a
+  same-Repository `Head`/`Commit` or exact 16-byte ID. Both wrappers use the
+  [native history cursor](history.md), not a Python graph walker. Parent order,
+  deduplication, cycle rejection, bounds and limited-validation scope follow that
+  contract. `all_parents` MUST be boolean; `limit` is a nonnegative integer up to
+  16,777,216, `None` or `UINT64_MAX` for unbounded traversal. Zero returns an empty
+  tuple without dereferencing the root. Returned wrappers do not promise the
+  objects remain stored after later GC.
 - `repo.receipts` and `origin.receipts` expose `.list()` (sorted list of frozen
   `ReceiptInfo`), `.inspect(operation_id)`, `.prune(operation_id, expected=token)`
   and `.prune_older_than("7d")` (integer removed count). Inspections expose
