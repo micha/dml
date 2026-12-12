@@ -10,6 +10,7 @@ This document owns local repository initialization, persisted object, ref and me
 direct reference checks, integrity and reachability, statistics, garbage collection,
 explicit copy-compaction, transaction behavior and repository/transaction handle ownership.
 For bounded read-only commit traversal, see [Native history](history.md).
+For guarded merge plans, ancestry and Tree policy, see [Native merge](merge.md).
 For encoding, IDs, value
 buffers and errors, see [records.md](records.md). For snapshot/history fields and the shared
 name profile, see [objects.md](objects.md). For binary bundles and their transitive

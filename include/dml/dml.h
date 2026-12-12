@@ -5,6 +5,7 @@
 
 #include "dml/error.h"
 #include "dml/history.h"
+#include "dml/merge.h"
 #include "dml/service.h"
 #include "dml/object.h"
 #include "dml/record.h"

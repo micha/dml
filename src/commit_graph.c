@@ -172,7 +172,7 @@ dml_service_code dml_graph_flush(dml_commit_graph *g, dml_service_error *e) {
   return code == MDB_SUCCESS ? DML_SERVICE_OK : scratch_error(e, code);
 }
 
-static dml_service_code graph_get(dml_commit_graph *g, const uint8_t *key, size_t keylen,
+dml_service_code dml_graph_get(dml_commit_graph *g, const uint8_t *key, size_t keylen,
     void *out, size_t len, bool *found, dml_service_error *e) {
   dml_service_code status = ensure_writer(g, e);
   if (status != DML_SERVICE_OK) return status;
@@ -186,7 +186,7 @@ static dml_service_code graph_get(dml_commit_graph *g, const uint8_t *key, size_
   return DML_SERVICE_OK;
 }
 
-static dml_service_code graph_put(dml_commit_graph *g, const uint8_t *key, size_t keylen,
+dml_service_code dml_graph_put(dml_commit_graph *g, const uint8_t *key, size_t keylen,
     const void *data, size_t len, dml_service_error *e) {
   dml_service_code status = ensure_writer(g, e);
   if (status != DML_SERVICE_OK) return status;
@@ -208,13 +208,13 @@ dml_service_code dml_graph_state(dml_commit_graph *g, const dml_object_id *id,
     uint8_t *state, dml_service_error *e) {
   uint8_t key[19]; bool found;
   state_key(key, id); *state = 0;
-  return graph_get(g, key, sizeof(key), state, sizeof(*state), &found, e);
+  return dml_graph_get(g, key, sizeof(key), state, sizeof(*state), &found, e);
 }
 
 dml_service_code dml_graph_mark(dml_commit_graph *g, const dml_object_id *id,
     uint8_t state, dml_service_error *e) {
   uint8_t key[19]; state_key(key, id);
-  return graph_put(g, key, sizeof(key), &state, sizeof(state), e);
+  return dml_graph_put(g, key, sizeof(key), &state, sizeof(state), e);
 }
 
 dml_service_code dml_graph_push(dml_commit_graph *g, dml_graph_task task, dml_service_error *e) {
@@ -223,7 +223,7 @@ dml_service_code dml_graph_push(dml_commit_graph *g, dml_graph_task task, dml_se
         "commit_graph.pending", "pending graph task ceiling exceeded");
   uint8_t key[9], wire[17]; pending_key(key, g->pending);
   memcpy(wire, task.id.bytes, 16); wire[16] = task.exit;
-  dml_service_code status = graph_put(g, key, sizeof(key), wire, sizeof(wire), e);
+  dml_service_code status = dml_graph_put(g, key, sizeof(key), wire, sizeof(wire), e);
   if (status == DML_SERVICE_OK) g->pending++;
   return status;
 }
@@ -231,7 +231,7 @@ dml_service_code dml_graph_push(dml_commit_graph *g, dml_graph_task task, dml_se
 dml_service_code dml_graph_pop(dml_commit_graph *g, dml_graph_task *task, dml_service_error *e) {
   uint8_t key[9], wire[17]; bool found;
   pending_key(key, g->pending - 1);
-  dml_service_code status = graph_get(g, key, sizeof(key), wire, sizeof(wire), &found, e);
+  dml_service_code status = dml_graph_get(g, key, sizeof(key), wire, sizeof(wire), &found, e);
   if (status != DML_SERVICE_OK) return status;
   if (!found) return scratch_error(e, MDB_CORRUPTED);
   MDB_val k = {sizeof(key), key};
@@ -240,4 +240,31 @@ dml_service_code dml_graph_pop(dml_commit_graph *g, dml_graph_task *task, dml_se
   memcpy(task->id.bytes, wire, 16); task->exit = wire[16];
   g->pending--;
   return ++g->dirty >= FLUSH_INTERVAL ? dml_graph_flush(g, e) : DML_SERVICE_OK;
+}
+
+/* Short-lived cursor: no LMDB page/cursor survives an index update. */
+dml_service_code dml_graph_scan(dml_commit_graph *g, uint8_t prefix,
+    uint8_t *key, size_t *keylen, size_t keycap, void *out, size_t len,
+    bool *found, dml_service_error *e) {
+  *found = false;
+  dml_service_code status = ensure_writer(g, e);
+  if (status != DML_SERVICE_OK) return status;
+  MDB_cursor *cursor = NULL;
+  int code = mdb_cursor_open(g->txn, g->dbi, &cursor);
+  if (code != MDB_SUCCESS) return scratch_error(e, code);
+  uint8_t first = prefix;
+  MDB_val k = {*keylen == 0 ? 1 : *keylen, *keylen == 0 ? &first : key}, v;
+  code = mdb_cursor_get(cursor, &k, &v, MDB_SET_RANGE);
+  if (code == MDB_SUCCESS && *keylen != 0 && k.mv_size == *keylen &&
+      memcmp(k.mv_data, key, *keylen) == 0)
+    code = mdb_cursor_get(cursor, &k, &v, MDB_NEXT);
+  if (code == MDB_SUCCESS && k.mv_size != 0 && ((uint8_t *)k.mv_data)[0] == prefix) {
+    if (k.mv_size > keycap || v.mv_size != len) code = MDB_CORRUPTED;
+    else {
+      memcpy(key, k.mv_data, k.mv_size); *keylen = k.mv_size;
+      memcpy(out, v.mv_data, len); *found = true;
+    }
+  }
+  mdb_cursor_close(cursor);
+  return code == MDB_SUCCESS || code == MDB_NOTFOUND ? DML_SERVICE_OK : scratch_error(e, code);
 }

@@ -14,6 +14,7 @@ CORE_RECORD_CONSTANTS = {"REC_DATUM": 2, "REC_NODE": 3, "REC_DAG": 4,
                          "REC_TREE": 5, "REC_COMMIT": 6}
 # The history boundary is shared by installed Python and CLI consumers.
 CORE_HISTORY_METHODS = ("history_open", "history_next", "history_close")
+CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_plan_close")
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",

@@ -74,12 +74,21 @@ rejections, unrelated-history overlay and all-LCAs criss-cross consensus, pinned
 sources, stale/deleted destinations on every path, deep/bounded traversal and
 ordered publication.
 Actual missing-target and map-full failures check authoring rollback; test-only
-post-update and pre-commit faults check merge rollback of real native writes.
-Synthetic retrieval fixtures cover cycles and malformed ancestry, which valid
-content-addressed writes cannot construct. All four-commit acyclic graphs/tip
-pairs and all 64 absent/three-ID Tree triples independently check private helpers.
-Real native histories also check the 64-case unique-base table and 256 two-base
-criss-cross name combinations in both merge directions. Filesystem pull checks
+post-native-apply and pre-commit faults check porcelain rollback of real writes.
+The separate native merge harness covers cycles, malformed ancestry and reduced
+resource ceilings; fault state is never installed. All 1,024 four-commit acyclic
+graph/tip combinations compare real native plans against an independent finite
+path oracle. All 64 absent/three-ID Tree triples run through real native strict
+and default merges, not Python semantic helpers. Real native histories also
+check 256 two-base criss-cross name combinations in both merge directions.
+Public binding checks cover copied plan/results beyond snapshot/repository
+closure, read-plan/write-apply, stale HEAD/INDEX guards, thread affinity and
+idempotent close. [`run_merge.py`](run_merge.py) reports 47 single-call native
+observations to independent [Quint rules](../spec/merge_rules.qnt), including
+publication/readback, policy rejection, stale-before-target precedence and
+poisoned-writer rollback. Deliberate controls reject reversed parents, policy
+bypass and refreshed guards. Packaging audits and exercises the installed merge
+methods and repeats this replay. Filesystem pull checks
 keep fast-forward-only as the default, exercise `ff_only=False` with both merge
 policies, and reject invalid `strict` before fetch. The installed Spike 2 smoke
 repeats these pull policies.
@@ -688,9 +697,10 @@ remote definitions reject resumed receive without changing tracking or the head.
 Desired IDs are constructed from independently declared fixture
 Trees and ordered parents, never command results. Synthetic controls reject wrong
 JSON, effects, local heads, tracking, definitions, statuses and incomplete coverage.
-The existing native merge suite independently exercises genuine LCAs, criss-cross
-consensus, bounds, graph damage and transactional fault rollback through the shared
-[`_merge.py`](../python/daggerml/_merge.py) engine.
+The native merge and public binding suites independently exercise genuine LCAs,
+criss-cross consensus, bounds, graph damage and transactional fault rollback.
+[`_merge.py`](../python/daggerml/_merge.py) only adapts the shared native plan/apply
+service; it contains no graph or Tree policy.
 
 The transport matrix uses filesystem, the actual `dml serve` entry through a
 portable SSH pipe fixture, and the existing `dml-remote-testrepo` and

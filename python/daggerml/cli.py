@@ -784,7 +784,7 @@ def _parser():
     apply.add_argument('--inspected', type=_id, required=True)
     apply.add_argument('head', type=_name)
     apply.add_argument('--expected', type=_expected, required=True)
-    merge = commands.add_parser('merge', help='guarded local merge, sharing the Python Head.merge engine')
+    merge = commands.add_parser('merge', help='guarded local merge using the shared native merge service')
     merge.add_argument('head', type=_name)
     source = merge.add_mutually_exclusive_group(required=True)
     source.add_argument('source', nargs='?', type=_name, metavar='SOURCE_HEAD')

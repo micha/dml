@@ -43,6 +43,7 @@ libdml = static_library(
     'src/service.c',
     'src/commit_graph.c',
     'src/history.c',
+    'src/merge.c',
     'src/object.c',
     'src/object_id.c',
     'src/record.c',
@@ -67,6 +68,7 @@ install_headers(
   'include/dml/error.h',
   'include/dml/service.h',
   'include/dml/history.h',
+  'include/dml/merge.h',
   'include/dml/object.h',
   'include/dml/record.h',
   'include/dml/repo.h',
@@ -129,7 +131,7 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
@@ -663,6 +665,71 @@ if get_option('quint_tests')
     depends: public_python_core,
     timeout: replay_timeout,
   )
+
+  test('quint-merge', python,
+    args: ['-B', files('tests/run_merge.py'), quint.full_path(),
+           files('spec/merge_rules.qnt')] + quint_args,
+    env: binding_env, depends: public_python_core, timeout: replay_timeout)
+
+  merge_fault_header = meson.current_source_dir() / 'tests/merge_faults.h'
+  merge_force_header = ['-include', merge_fault_header]
+  if meson.get_compiler('c').get_id() == 'msvc'
+    merge_force_header = ['/FI' + merge_fault_header]
+  endif
+  merge_repo_subject = static_library('merge_repo_subject', 'src/repo.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-D_XOPEN_SOURCE=700', '-Dmdb_put=dml_merge_repo_put', '-Dmdb_txn_commit=dml_merge_repo_commit'] + merge_force_header)
+  merge_binaries = []
+  foreach variant : ['full', 'memory', 'nodes', 'edges', 'depth', 'bytes', 'pending', 'map', 'names', 'output']
+    merge_bounds = []
+    if variant == 'nodes'
+      merge_bounds = ['-DDML_MERGE_NODE_LIMIT=128']
+    elif variant == 'edges'
+      merge_bounds = ['-DDML_MERGE_EDGE_LIMIT=128']
+    elif variant == 'depth'
+      merge_bounds = ['-DDML_MERGE_DEPTH_LIMIT=128']
+    elif variant == 'bytes'
+      merge_bounds = ['-DDML_MERGE_BYTE_LIMIT=200']
+    elif variant == 'pending'
+      merge_bounds = ['-DDML_GRAPH_PENDING_LIMIT=128']
+    elif variant == 'map'
+      merge_bounds = ['-DDML_GRAPH_MAP_SIZE=16384']
+    elif variant == 'names'
+      merge_bounds = ['-DDML_MERGE_NAME_LIMIT=4']
+    elif variant == 'output'
+      merge_bounds = ['-DDML_MERGE_RECORD_LIMIT=128']
+    elif variant == 'memory'
+      merge_bounds = ['-DDML_GRAPH_MAP_SIZE=8388608']
+    endif
+    merge_fault_args = []
+    merge_objects = []
+    merge_test_source = 'tests/merge_bounds.c'
+    if variant == 'full' or variant == 'memory'
+      merge_fault_args = ['-Dmalloc=dml_merge_malloc', '-Dcalloc=dml_merge_calloc',
+        '-Dmdb_env_create=dml_merge_env_create', '-Dmdb_env_open=dml_merge_env_open',
+        '-Dmdb_env_set_mapsize=dml_merge_set_mapsize', '-Dmdb_txn_begin=dml_merge_txn_begin',
+        '-Dmdb_dbi_open=dml_merge_dbi_open', '-Dmdb_get=dml_merge_get', '-Dmdb_put=dml_merge_put',
+        '-Dmdb_del=dml_merge_del', '-Dmdb_cursor_open=dml_merge_cursor_open',
+        '-Dmdb_cursor_get=dml_merge_cursor_get', '-Dmdb_txn_commit=dml_merge_commit',
+        '-Ddml_txn_borrow_object=dml_merge_borrow'] + merge_force_header
+      merge_objects = [merge_repo_subject.extract_all_objects(recursive: false)]
+      merge_test_source = 'tests/merge.c'
+    endif
+    merge_subject = static_library('merge_subject_' + variant, 'src/merge.c', 'src/commit_graph.c',
+      include_directories: dml_inc, dependencies: vendor_headers, c_args: ['-D_POSIX_C_SOURCE=200809L'] + merge_bounds + merge_fault_args)
+    merge_test_args = variant == 'map' ? ['-DDML_MERGE_TEST_MAP'] : []
+    if variant == 'names' or variant == 'output'
+      merge_test_args += ['-DDML_MERGE_TEST_TREES']
+    endif
+    merge_binary = executable('merge_' + variant, merge_test_source,
+      objects: [merge_subject.extract_all_objects(recursive: false)] + merge_objects,
+      c_args: merge_test_args, dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+    if variant != 'memory'
+      merge_binaries += merge_binary
+    endif
+  endforeach
+  test('native-merge', python,
+    args: ['-B', files('tests/run_merge_native.py')] + merge_binaries, timeout: 180)
 
   receipts_test = executable('receipts', 'tests/installed_receipts.c', dependencies: dml_dep)
   test('native-receipts', receipts_test, timeout: 120)

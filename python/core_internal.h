@@ -1,0 +1,22 @@
+#ifndef DML_PYTHON_CORE_INTERNAL_H
+#define DML_PYTHON_CORE_INTERNAL_H
+
+/* Private CPython glue; never installed with the native C API. */
+#include <Python.h>
+#include "dml/repo.h"
+#include "dml/service.h"
+
+#ifdef DML_PRIVATE_REPLAY
+#define DML_PYTHON_MODULE_NAME "_dml_core"
+#else
+#define DML_PYTHON_MODULE_NAME "daggerml.core"
+#endif
+
+int dml_python_get_txn(PyObject *owner, dml_txn **out);
+int dml_python_read_bytes(PyObject *value, dml_bytes *out);
+int dml_python_read_id(PyObject *value, dml_object_id *out);
+PyObject *dml_python_raise_service(PyObject *module, dml_service_code code,
+    const dml_service_error *error);
+int dml_python_register_services(PyObject *module);
+
+#endif

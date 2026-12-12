@@ -131,7 +131,7 @@ pull REMOTE REF [--into HEAD] [--ff-only | --merge] [--strict]
 
 `merge` selects one existing destination head and one pinned local source snapshot.
 Source selectors are mutually exclusive; tags and tracking heads are not inferred
-from IDs. No endpoint is contacted. It uses the same internal engine as
+from IDs. No endpoint is contacted. It uses the same native plan/apply service as
 [Head.merge](python.md#guarded-local-merge): bounded iterative all-parent validation,
 genuine LCAs, default all-LCAs-consensus `-X ours`, strict fail-closed three-way
 merging, and ordered `(ours, theirs)` parents on divergent success. `--ff-only`
@@ -140,7 +140,8 @@ rejects divergence; `--strict` selects strict merging and cannot be combined wit
 
 The destination guard is the supplied `--expected` commit ID, or the head inspected
 before merging. Every path, including an equal/ancestor no-op, compares that exact
-ID within the same native write transaction as publication. A changed or deleted
+ID before analysis history access and rechecks the original guard during apply,
+within the same native write transaction as publication. A changed or deleted
 head rejects with `invalid_state`; merge-policy rejection also uses `invalid_state`.
 Neither failure writes objects or changes the destination. No lock-free progress,
 generation guard or automatic retry is promised.

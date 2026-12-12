@@ -14,7 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from packaging_audit import CORE_HISTORY_METHODS, CORE_RECORD_CONSTANTS, audit_wheel
+from packaging_audit import CORE_HISTORY_METHODS, CORE_MERGE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
@@ -143,6 +143,9 @@ if sys.argv[3] == 'core':
     for name in __HISTORY_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native history API missing: {name}')
+    for name in __MERGE_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native merge API missing: {name}')
     core.name_validate(b'packaging.valid-name_1')
     if core.record_dependencies(core.datum_encode(core.DATUM_NULL, None)) != ():
         raise RuntimeError('scalar record has unexpected dependencies')
@@ -157,6 +160,7 @@ if sys.argv[3] == 'core':
         root = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree))
         core.txn_ref_update_expected(tx, core.REF_HEAD, b'main', root, None)
         core.txn_ref_check_expected(tx, core.REF_HEAD, None, b'main', root)
+        descendant = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree, root))
         core.txn_remote_create(tx, b'origin', b'filesystem', b'A')
         core.txn_remote_apply_expected(tx, b'origin', (b'filesystem', b'A'), core.REMOTE_KEEP, None,
             [(core.REF_HEAD, b'main', None, core.TRACKING_PUT, root),
@@ -174,13 +178,31 @@ if sys.argv[3] == 'core':
         if core.history_next(cursor) != ('end', None):
             raise RuntimeError('installed history exhaustion differs')
         core.history_close(cursor)
+        plan = core.merge_plan(tx, core.REF_HEAD, b'main', root, descendant, True, False)
+        planned = core.merge_plan_info(plan)
+        expected_merge = {'outcome': 'fast_forward', 'old': root, 'new': descendant,
+                          'parents': (root,), 'bases': ()}
+        if planned != expected_merge:
+            raise RuntimeError('installed merge analysis differs')
+        core.txn_abort(tx)
+        tx = core.txn_begin(repo, core.TXN_WRITE)
+        if core.merge_apply(tx, plan) != expected_merge:
+            raise RuntimeError('installed merge apply differs')
+        core.txn_commit(tx)
+        core.merge_plan_close(plan)
+        core.merge_plan_close(plan)
+        tx = core.txn_begin(repo, core.TXN_READ)
+        if core.txn_ref_get(tx, b'main') != descendant:
+            raise RuntimeError('installed merge did not publish destination')
         core.txn_abort(tx)
         core.repo_close(repo)
+        if planned != expected_merge:
+            raise RuntimeError('installed merge result was not copied')
         if copied['id'] != root:
             raise RuntimeError('installed history row was not copied')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS))
 
 
 def protocol(checks, executable):
@@ -298,6 +320,8 @@ def installed_checks(checks, args, wheels):
                "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
     checks.run("installed-history", [core_python, "-EB", ROOT / "tests/run_history.py",
                *quint, ROOT / "spec/history_rules.qnt", "--evidence", checks.logs / "history-observations.json", *extra])
+    checks.run("installed-merge", [core_python, "-EB", ROOT / "tests/run_merge.py",
+               *quint, ROOT / "spec/merge_rules.qnt", "--evidence", checks.logs / "merge-observations.json", *extra])
     checks.run("installed-guarded-refs", [core_python, "-EB", ROOT / "tests/run_guarded_refs.py",
                *quint, ROOT / "spec/guarded_refs_rules.qnt", *extra])
     checks.run("installed-native-index-error", [core_python, "-EB", ROOT / "tests/run_histories.py",
