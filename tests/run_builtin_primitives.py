@@ -151,14 +151,13 @@ class History:
         self.keep_node(row, alias, result)
 
     def rec_call_observed(self, row, *args):
-        # The two versions intentionally produce identical bytes. Observe entry,
-        # not just the stored version label, while running the real handlers.
+        # Observe entry into the sole keyed getter, not merely its stored URI.
         def observe(name, handler, txn, operands):
             row["events"].append(name)
             return handler(txn, operands)
 
         with ExitStack() as stack:
-            for name in ("_map_get_v1", "_map_get_v2"):
+            for name in ("_map_get",):
                 stack.enter_context(patch.object(builtin, name, partial(observe, name, getattr(builtin, name))))
             self.rec_call(row, *args)
 

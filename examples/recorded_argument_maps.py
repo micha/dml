@@ -78,11 +78,11 @@ def _add(args, get):
     return _as_i64(get(args, b"a")) + _as_i64(get(args, b"b"))
 
 
-def _double(args, get):
+def _double_multiply(args, get):
     return 2 * _as_i64(get(args, b"x"))
 
 
-def _double_v2(args, get):
+def _double_add(args, get):
     value = _as_i64(get(args, b"x"))
     return value + value
 
@@ -90,8 +90,8 @@ def _double_v2(args, get):
 # Fixed callables and return/trace profiles, not a plugin or evaluator API.
 IMPLEMENTATIONS = {
     b"add@1": (b"add", (b"a", b"b"), _add),
-    b"double@1": (b"double", (b"x",), _double),
-    b"double@2": (b"double", (b"x",), _double_v2),
+    b"double.multiply@1": (b"double", (b"x",), _double_multiply),
+    b"double.add@1": (b"double", (b"x",), _double_add),
 }
 INTENTS = (b"add", b"double")
 

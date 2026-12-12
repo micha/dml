@@ -64,7 +64,7 @@ module recorded_calls_supersession_invalid_cases {
 
   pure def definition(name: str, version: str, parents: List[str]): i::Shape =
     { name: name, entry: i::definition, parents: parents, fields: List(("default_implementation", version),
-      ("policy_default", i::execute), ("v1_selection_ref", "slot-v1"), ("v2_selection_ref", "slot-v2")) }
+      ("policy_default", i::execute), ("direct_selection_ref", "slot-v1"), ("decomposed_selection_ref", "slot-v2")) }
   pure val definitions = List(definition("basis", i::v1, List()), definition(unrelated, i::v2, List()),
     definition("promoted", i::v2, List("noted")))
   pure val decisionEntry: i::Entry = ("decision-commit", "decision-tree", "decision-dag")

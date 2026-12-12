@@ -8,32 +8,30 @@ module implementation_bound_rules {
   type Observation = { attempts: List[Attempt], closures: List[Closure] }
 
   pure val uris = Map(
-    "sum-then-double" -> ("urn:dml:example:ordinary:sum-then-double",
-      "urn:dml:example:ordinary:sum-then-double:v1", "urn:dml:example:ordinary:sum-then-double:v2"),
-    "add" -> ("urn:dml:example:ordinary:add", "urn:dml:example:ordinary:add:v1", "urn:dml:example:ordinary:add:v2"),
-    "double" -> ("urn:dml:example:ordinary:double", "urn:dml:example:ordinary:double:v1",
-      "urn:dml:example:ordinary:double:v2"))
+    "sum-then-double" -> ("urn:dml:example:ordinary:sum-then-double", "urn:dml:example:ordinary:sum-then-double:python@1"),
+    "add" -> ("urn:dml:example:ordinary:add", "urn:dml:example:ordinary:add:python@1"),
+    "double" -> ("urn:dml:example:ordinary:double", "urn:dml:example:ordinary:double:python@1"))
   pure def intent(name: str): str = uris.get(name)._1
-  pure def implementation(name: str, version: str): str =
-    if (version == "v1") uris.get(name)._2 else uris.get(name)._3
+  pure def implementation(name: str): str = uris.get(name)._2
   pure def link(name: str, dag: str): ordinary::Edge = { name: name, dag: dag }
-  pure def closureMatches(c: Closure, dag: str, name: str, version: str, deps: List[ordinary::Edge]): bool =
+  pure def closureMatches(c: Closure, dag: str, name: str, deps: List[ordinary::Edge]): bool =
     c.dag == dag and dag != "" and c.roleAtRoot and c.role == "implementation-call-closure-v1" and
     c.fields == deps.length() + 3 and c.intent == intent(name) and
-    c.implementation == implementation(name, version) and c.links == deps
-  pure def captureLinks(closures: List[Closure], env: ordinary::Env, version: str): bool = {
-    val primitiveLinks = List(link("list-get", env.list), link("map-get", env.map))
+    c.implementation == implementation(name) and c.links == deps
+  pure def captureLinks(closures: List[Closure], env: ordinary::Env): bool = {
+    val primitiveLinks = List(link("list-get", env.list), link("map-get", env.map), link("origin", env.origin))
     val outerLinks = List(link("add", env.add), link("double", env.double)).concat(primitiveLinks)
     env.map != "" and env.list != "" and env.addMap == env.map and env.doubleMap == env.map and
-      closures.select(c => closureMatches(c, env.dag, "sum-then-double", version, outerLinks)).length() == 1 and
-      closures.select(c => closureMatches(c, env.add, "add", version, primitiveLinks)).length() == 1 and
-      closures.select(c => closureMatches(c, env.double, "double", version, primitiveLinks)).length() == 1
+      closures.select(c => closureMatches(c, env.dag, "sum-then-double", outerLinks)).length() == 1 and
+      closures.select(c => closureMatches(c, env.add, "add", primitiveLinks)).length() == 1 and
+      closures.select(c => closureMatches(c, env.double, "double", primitiveLinks)).length() == 1
   }
 
   pure def defaultsStep(a: Attempt, old: str, getter: str, main: str): bool = {
     val d = ordinary::record(a, "implementation-defaults")
     a.created.length() == 1 and ordinary::native(d, ordinary::one(old)) and a.commit == d.id and a.head == d.id and
       d.env.dag == d.dag and d.env.mapSource == getter and d.env.listSource == ordinary::listV1 and a.main == main and
+      d.env.origin != "" and d.env.originValue == a.args[2] and
       ordinary::changes(a, Set(ordinary::ref("defaults", old, d.id)))
   }
   pure def captureStep(a: Attempt, d: Attempt, main: str): bool = {
@@ -74,19 +72,19 @@ module implementation_bound_rules {
     val q = ordinary::record(a, "double-request")
     q.id != oldQ.id and q.invocation != oldQ.invocation and q.target != oldQ.target and
       exactInputsDiffer(q.inputs, oldQ.inputs) and
-      ordinary::addChain(a, cap, ordinary::ab(13, 29), ordinary::fresh, "", ordinary::requireSelected, oldT.id) and
+      ordinary::addChain(a, cap, ordinary::ab(29, 13), ordinary::fresh, "", ordinary::requireSelected, oldT.id) and
       ordinary::successChain(a, cap, oldT, true, main) and a.calls == freshDispatch(true)
   }
 
-  pure def reportTarget(a: Attempt, path: str, name: str, version: str, idField: str, id: str, uri: str): bool = {
+  pure def reportTarget(a: Attempt, path: str, name: str, idField: str, id: str, uri: str): bool = {
     ordinary::report(a, path, "intent") == intent(name) and
-      ordinary::report(a, path, "implementation") == implementation(name, version) and
+      ordinary::report(a, path, "implementation") == implementation(name) and
       ordinary::report(a, path, idField) == id and ordinary::report(a, path, "map_source") == uri
   }
-  pure def outerReport(a: Attempt, path: str, c: ordinary::Native, getter: str, version: str): bool =
-    reportTarget(a, path, "sum-then-double", version, "environment", c.env.dag, getter)
-  pure def doubleReport(a: Attempt, path: str, c: ordinary::Native, getter: str, version: str): bool =
-    reportTarget(a, path, "double", version, "target", c.env.double, getter)
+  pure def outerReport(a: Attempt, path: str, c: ordinary::Native, getter: str): bool =
+    reportTarget(a, path, "sum-then-double", "environment", c.env.dag, getter)
+  pure def doubleReport(a: Attempt, path: str, c: ordinary::Native, getter: str): bool =
+    reportTarget(a, path, "double", "target", c.env.double, getter)
   pure def acceptedRead(a: Attempt, main: str): bool = a.unchanged and a.refs == List() and a.created == List() and
     a.profiles == List() and a.calls == List() and a.main == main and a.commit == a.head and a.report != List()
   pure def rejected(a: Attempt, error: str, main: str): bool =
@@ -111,15 +109,13 @@ module implementation_bound_rules {
     } else if (a.code != 0 or a.error != "" or not(a.preserved)) "unexpected_outcome"
     else if (i == 0 or i == 5) {
       val old = if (i == 0) "" else rows[0].commit
-      val v = if (i == 0) ordinary::v1 else ordinary::v2
-      if (defaultsStep(a, old, v, main)) "ok" else "wrong_defaults"
+      if (defaultsStep(a, old, ordinary::v1, main)) "ok" else "wrong_defaults"
     } else if (i == 1 or i == 6) {
       val e = ordinary::record(a, "capture").env
-      val v = if (i == 1) "v1" else "v2"
       if (not(captureStep(a, rows[i - 1], main))) "wrong_capture"
-      else if (not(captureLinks(row.closures, e, v))) "wrong_closure_links"
-      else if (i == 6 and (e.list != ca.env.list or e.map == ca.env.map or e.dag == ca.env.dag or
-          e.add == ca.env.add or e.double == ca.env.double)) "wrong_version_change"
+      else if (not(captureLinks(row.closures, e))) "wrong_closure_links"
+      else if (i == 6 and (e.list != ca.env.list or e.map != ca.env.map or e.dag == ca.env.dag or
+          e.origin == ca.env.origin or e.add == ca.env.add or e.double == ca.env.double)) "wrong_capture_change"
       else "ok"
     } else if (i == 2 or i == 9 or i == 13) {
       val cap = if (i == 9) cb else ca
@@ -147,16 +143,16 @@ module implementation_bound_rules {
       val doubleVersion = if (i == 10) cb else ca
       if (acceptedRead(a, main) and ordinary::terminalReport(a, route, producer, doubleProducer,
           if (i == 8) "hit" else "finished") and
-          outerReport(a, "/requested", generation, generation.env.mapSource, if (i == 3) "v1" else "v2") and
-          outerReport(a, "/producing", producing, producing.env.mapSource, if (i == 3 or i == 8) "v1" else "v2") and
-          doubleReport(a, "/double/requested", producing, producing.env.mapSource, if (i == 3 or i == 8) "v1" else "v2") and
-          doubleReport(a, "/double/producing", doubleVersion, doubleVersion.env.mapSource, if (i == 10) "v2" else "v1")) "ok"
+          outerReport(a, "/requested", generation, generation.env.mapSource) and
+          outerReport(a, "/producing", producing, producing.env.mapSource) and
+          doubleReport(a, "/double/requested", producing, producing.env.mapSource) and
+          doubleReport(a, "/double/producing", doubleVersion, doubleVersion.env.mapSource)) "ok"
       else "wrong_exact_producer_report"
     } else if (i == 14) {
       if (acceptedRead(a, main) and ordinary::report(a, "", "status") == "finished" and
           ordinary::report(a, "", "value") == "86" and a.commit == rows[13].commit and
-          outerReport(a, "/requested", ca, ordinary::v1, "v1") and
-          outerReport(a, "/producing", ca, ordinary::v1, "v1")) "ok" else "wrong_pinned_a_readback"
+          outerReport(a, "/requested", ca, ordinary::v1) and
+          outerReport(a, "/producing", ca, ordinary::v1)) "ok" else "wrong_pinned_a_readback"
     } else if (i == 17) {
       if (ordinary::forge(a, rows[11], first, false, main)) "ok" else "wrong_source_graft"
     } else if (i == 19) {
@@ -186,11 +182,11 @@ module implementation_bound_rules {
     args: List({ name: "a", value: 13 }) }
   pure val testPrior = { ...testMap, dag: "old", sources: List(link("a", "old-source")) }
   pure val testClosure: Closure = { dag: "A", fields: 3, roleAtRoot: true, role: "implementation-call-closure-v1",
-    intent: intent("add"), implementation: implementation("add", "v1"), links: List() }
+    intent: intent("add"), implementation: implementation("add"), links: List() }
   pure val controlsPass = exactInputsDiffer(testMap, testPrior) and
     not(exactInputsDiffer(testMap, { ...testPrior, datum: "different" })) and
     not(exactInputsDiffer(testMap, { ...testPrior, sources: testMap.sources })) and
-    closureMatches(testClosure, "A", "add", "v1", List()) and
-    not(closureMatches({ ...testClosure, roleAtRoot: false }, "A", "add", "v1", List())) and
-    not(closureMatches(testClosure, "A", "add", "v2", List()))
+    closureMatches(testClosure, "A", "add", List()) and
+    not(closureMatches({ ...testClosure, roleAtRoot: false }, "A", "add", List())) and
+    not(closureMatches({ ...testClosure, implementation: "urn:dml:example:ordinary:add:v2" }, "A", "add", List()))
 }

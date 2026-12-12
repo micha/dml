@@ -17,7 +17,7 @@ module live_scope_rules {
     else all {
       a.trace[0] != "", a.calls[0].dag == a.trace[0], prepared != "", getter != "",
       a.calls[0].inputs == prepared, a.calls[0].binding == getter,
-      a.calls[0].sourceUri == h::getter2, a.calls[0].func == h::mapGet,
+      a.calls[0].sourceUri == h::getter, a.calls[0].func == h::mapGet,
     }
   pure def datumMatches(a: Attempt, kind: int, payload: str): bool =
     a.datumKind == kind and a.datumPayload == payload

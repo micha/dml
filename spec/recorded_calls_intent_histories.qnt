@@ -2,8 +2,8 @@ module recorded_calls_intent_cases {
   import recorded_calls_fixtures.* from "./recorded_calls_fixtures"
   import recorded_calls_adoption_fixture as adoption from "./recorded_calls_adoption_fixture"
 
-  pure val v1 = "example.scale@1"
-  pure val v2 = "example.scale@2"
+  pure val v1 = "example.scale.direct@1"
+  pure val v2 = "example.scale.decomposed@1"
   pure val reuse = "reuse-by-default"
   pure val execute = "execute-by-default"
   pure val definition = "scale-intent-definition-v1"
@@ -33,7 +33,7 @@ module recorded_calls_intent_cases {
   type Shape = { name: str, entry: str, parents: List[str], fields: List[(str, str)] }
   pure def intentShape(name: str, parents: List[str], impl: str, mode: str, v1Slot: str): Shape =
     { name: name, entry: definition, parents: parents, fields: List(("default_implementation", impl),
-      ("policy_default", mode), ("v1_selection_ref", v1Slot), ("v2_selection_ref", "chosen-b")) }
+      ("policy_default", mode), ("direct_selection_ref", v1Slot), ("decomposed_selection_ref", "chosen-b")) }
   pure def decisionShape(name: str, parents: List[str], impl: str, reason: str, bindings: List[(str, str)]): Shape =
     { name: name, entry: decision, parents: parents, fields: List(("decision_id", adoption::firstUuid),
       ("override", "default"), ("implementation_override", impl), ("implementation_reason", reason)).concat(bindings) }
@@ -75,7 +75,7 @@ module recorded_calls_intent_cases {
     (intentShape("changed-policy", List("basis-id"), v2, execute, "chosen"), "inspect: an intent version must preserve its reuse default and selection slots"),
     (intentShape("changed-slot", List("basis-id"), v2, reuse, "another"), "inspect: an intent version must preserve its reuse default and selection slots"),
     (intentShape("aliased-slots", List("basis-id"), v2, reuse, "chosen-b"), "inspect: intent operation refs, selection slots, and main must be distinct"),
-    (intentShape("unknown-version", List("basis-id"), "typo", reuse, "chosen"), "inspect: unsupported scale implementation b'typo'; use example.scale@1 or example.scale@2"),
+    (intentShape("unknown-version", List("basis-id"), "typo", reuse, "chosen"), "inspect: unsupported scale implementation b'typo'; use example.scale.direct@1 or example.scale.decomposed@1"),
     (intentShape("wrong-ancestor", List("producer-id"), v2, reuse, "chosen"),
       "inspect: expected a scale-intent-definition-v1 commit with an optional intent parent or a scale supersession declaration"))
   pure def missFields(planPin: str, slot: str): List[(str, str)] =

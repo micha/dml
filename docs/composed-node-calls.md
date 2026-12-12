@@ -14,8 +14,9 @@ protocol.
 The example has two fixed ordinary funcs: `urn:example:node-add` takes exact I64
 arguments `a` and `b`, and `urn:example:node-double` takes exact I64 argument `x`.
 Each gets a recorded argument-map node and returns a recorded value node. The
-funcs read named arguments through pinned `map/get/v1` operations and perform
-arithmetic in Python. I64 overflow fails work; it does not publish a result.
+funcs read named arguments through the sole keyed `map/get/v1` operations and
+perform arithmetic in Python. The configuration accepts only the exact current
+map and list getter bindings, without historical execution alternatives. I64 overflow fails work; it does not publish a result.
 
 Each fresh request pins its input node. `work` records the return DAG, including
 the actual ordered getters, in a result commit whose parent is the request. A

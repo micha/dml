@@ -54,8 +54,8 @@ module recorded_tracked_scale_receipt_histories {
     f::seed(worker, "main", "worker-main", "99", List()),
     f::seed(local, "independent", "local-tip", "81", List()),
     h::cli(local, "record-sum", "sum", List("producer", "7", "5")),
-    h::plan("pending", "plan", "example.scale@2"),
-    h::plan("decoy-plan", "decoy-plan-id", "example.scale@1"),
+    h::plan("pending", "plan", "example.scale.decomposed@1"),
+    h::plan("decoy-plan", "decoy-plan-id", "example.scale.direct@1"),
     h::planReport("pending", "plan", "request"), h::planReport("decoy-plan", "decoy-plan-id", "decoy-request"),
     { ...h::push("pending", "plan", "scale-stage", "absent"), output: List(List(f::id("request"))) },
     { ...h::push("decoy-plan", "decoy-plan-id", "decoy-stage", "absent"), output: List(List(f::id("decoy-request"))) },
@@ -78,7 +78,7 @@ module recorded_tracked_scale_receipt_histories {
     // Having main at the requested result is not a receipt or a live plan match.
     localMain("result"), rejected("stale-main-rolls-back", key, staleMain),
     h::missing("no-receipt-after-failure", "ref", List(local, key, "")),
-    localMain("local-tip"), h::plan("recaptured", "new-plan", "example.scale@2"),
+    localMain("local-tip"), h::plan("recaptured", "new-plan", "example.scale.decomposed@1"),
     localMain("private"), h::point(local, "pending", "new-plan"),
     rejected("stale-plan", key, "plan ref does not point to the expected plan commit"),
     h::point(local, "pending", "plan"),
@@ -136,7 +136,7 @@ module recorded_tracked_scale_receipt_histories {
   )
 
   pure val oneShot = List(
-    h::plan("oneshot", "oneshot-plan", "example.scale@1"),
+    h::plan("oneshot", "oneshot-plan", "example.scale.direct@1"),
     { ...attempt("oneshot", "oneshot-plan", "peer", "scale-result", "decoy", ""), label: "oneshot-published",
       output: List(List(f::id("decoy"))) },
     h::ref(local, "main", "", "decoy"), h::missing("ok", "ref", List(local, "oneshot", "")),

@@ -112,7 +112,7 @@ python -c 'from daggerml import core; print(core.TXN_READ)'
 ```
 
 The wheel targets the CPython ABI and platform used to build it. It includes
-[fixed versioned built-ins](docs/internal-builtins.md) and
+[fixed current built-ins](docs/internal-builtins.md) and
 [implementation-bound call scopes](docs/implementation-bound-calls.md), the
 [unified `dml` CLI](docs/spec/cli.md) for filesystem, restricted SSH and
 executable-adapter incremental sync. Daggerml has zero third-party runtime
@@ -428,7 +428,7 @@ python examples/recorded_calls.py inspect ./origin
 ```
 
 `request-scale` checks the exact producer selection, records the implementation
-(`example.scale@1` by default) and the typed factor in a portable request commit,
+(`example.scale.direct@1` by default) and the typed factor in a portable request commit,
 and creates a new source-local plan ref. The request has the producer as its sole parent. The
 plan points to the request and, if `main` exists, to the exact `main` commit at
 request creation; one parent means `main` was absent. `inspect ./origin pending` shows the saved
@@ -486,29 +486,28 @@ proof against someone who can write arbitrary refs or objects in the source.
 Omitting `--receipt-ref` keeps one-shot behavior; you cannot add a receipt to
 recover a publication that already committed without one.
 
-#### Select a scale implementation version
+#### Select a current scale implementation
 
-To plan the same scale under a different version, choose it explicitly when
-creating the plan:
+Choose the implementation explicitly when creating the plan:
 
 ```sh
 plan=$(python examples/recorded_calls.py request-scale ./origin producer "$producer" next-plan 3 \
-  --implementation example.scale@2)
+  --implementation example.scale.decomposed@1)
 python examples/recorded_calls.py inspect ./origin next-plan
 ```
 
-The example supports `example.scale@1` and `example.scale@2`. Both use the same
-signed 64-bit multiplication, but their requests and results have different
-commit IDs even when the producer, factor, and output are identical. `inspect`
-reports the plan's saved version, and `work-scale` uses that exact version from
-the portable request. Planning and work reject unsupported versions rather than
-falling back. The defaults and layouts of existing `@1` records are unchanged.
-
-Publication and reuse require an explicitly pinned result with the exact
-request parent and a recorded implementation that matches that request. A
-result from the other version cannot substitute, even if both results share the
-same output node. The version is an application label, not a code fingerprint
-or proof of execution.
+Both implementations are current v1 identities. Direct scale multiplies the
+captured sum's returned scalar; decomposed scale splits the signed factor with
+`(half, remainder) = divmod(factor, 2)` and computes
+`value * half + value * (half + remainder)` from that same stored scalar.
+Both require a final signed-I64 result.
+Their requests and results have different commit IDs even for identical
+producer, factor and output. `work-scale` uses the exact saved identity.
+Publication and exact-request reuse cannot substitute the other implementation's
+result, even if the output node agrees. Unsupported selectors reject without
+fallback. See [current scale implementations](docs/spec/recorded-scale-transfer.md#current-scale-implementations)
+for the identities and retained role shapes; the identity is not a code
+fingerprint or proof of execution.
 
 #### Hand off a saved scale request by filesystem path
 
@@ -522,7 +521,7 @@ python examples/recorded_calls.py record ./path-origin 20 22 1
 python examples/recorded_calls.py record-sum ./path-worker worker-seed 1 2
 producer=$(python examples/recorded_calls.py record-sum ./path-origin producer 7 5)
 plan=$(python examples/recorded_calls.py request-scale ./path-origin producer "$producer" pending 3 \
-  --implementation example.scale@2)
+  --implementation example.scale.decomposed@1)
 request=$(python examples/recorded_calls.py push-scale-request-path ./path-origin pending "$plan" \
   ./path-worker scale-incoming absent)
 dml -R ./path-worker ref get scale-incoming
@@ -537,7 +536,7 @@ file is needed. Fetch rejects a different worker result ID before importing.
 
 Inspection and publication now need only `./path-origin`. Move the worker out
 of the way to demonstrate this (use a fresh destination path). Check the
-inspection report for `example.scale@2`, value `36`, and the exact producer
+inspection report for `example.scale.decomposed@1`, value `36`, and the exact producer
 and request. Keep a local receipt and repeat the same publication to retry:
 
 ```sh
@@ -568,13 +567,13 @@ python examples/recorded_calls.py record-sum "$worker_repo" worker-seed 1 2
 ```
 
 On the requester, configure `dml-worker` as the trusted SSH host alias. Create
-an unrelated local `main`, record the sum, and save a plan for version `@2`:
+an unrelated local `main`, record the sum, and save a plan for decomposed scale:
 
 ```sh
 python examples/recorded_calls.py record ./origin 20 22 1
 producer=$(python examples/recorded_calls.py record-sum ./origin producer 7 5)
 plan=$(python examples/recorded_calls.py request-scale ./origin producer "$producer" pending 3 \
-  --implementation example.scale@2)
+  --implementation example.scale.decomposed@1)
 request=$(python examples/recorded_calls.py push-scale-request ./origin pending "$plan" \
   dml-worker scale-incoming absent)
 printf '%s\n' "$request"
@@ -604,7 +603,7 @@ python examples/recorded_calls.py fetch-scale-result dml-worker scale-result ./o
 python examples/recorded_calls.py inspect-tracked-scale ./origin pending "$plan" worker scale-result "$result"
 ```
 
-Check that the report shows `example.scale@2`, value `36`, and the exact
+Check that the report shows `example.scale.decomposed@1`, value `36`, and the exact
 producer and request. Then publish and inspect the new `main`:
 
 ```sh
@@ -615,7 +614,7 @@ python examples/recorded_calls.py inspect ./origin
 Publication checks current `main` against the saved expectation and rechecks the
 exact plan, tracked tip, and lineage. Publication consumes
 `pending` and leaves tracking in place. A same-valued result for the other
-request version cannot substitute. See the
+request implementation cannot substitute. See the
 [tracked scale contract](docs/spec/recorded-scale-transfer.md)
 for guards and retention, and the [loopback smoke](tests/README.md#installed-named-remote-cli-loopbacks-opt-in)
 for a private end-to-end test without deploying a service.
@@ -708,7 +707,7 @@ implementation, factor, and producer edge. It creates only the fresh `chosen`
 ref and does not check or update `main` or consume either input pin. The new
 commit has the portable request and selected result as ordered parents. Keeping
 `chosen` retains both through collection; it adds no edge to the original plan
-or its saved `main`. Inspection reports the saved request, version, and result
+or its saved `main`. Inspection reports the saved request, implementation, and result
 IDs and the historical result ref name; it does not resolve that name.
 
 To publish from the saved selection, supply its exact ref and commit ID. The
@@ -722,12 +721,12 @@ python examples/recorded_calls.py publish-selected-scale ./origin next-plan "$ne
 python examples/recorded_calls.py inspect ./origin reuse-001
 ```
 
-This example uses the default implementation; keep the original version when
+This example uses the default implementation; keep that exact identity when
 creating the new plan. Publication rechecks the exact selection, request and
 implementation and the new plan's saved `main`. In one transaction it sets
 `main` to the original result, consumes only the publishing plan, and creates a
 fresh reuse record with that plan and the selection as ordered parents. A
-stale pin, mismatched request or version, changed `main`, or occupied output ref
+stale pin, mismatched request or implementation, changed `main`, or occupied output ref
 rejects without changes. For each command the three supplied ref names must be
 distinct from one another and from `main`. Even an identical occupied output
 rejects; neither command is a retry receipt.
@@ -868,7 +867,7 @@ result IDs. The legacy commands do not consult policies.
 
 #### Choose an implementation from a pinned intent definition
 
-Continue with the v1 selection at `adopted` from
+Continue with the direct implementation's selection at `adopted` from
 [versioned attempt selection](#record-a-new-version-of-an-attempt-selection).
 An intent definition pins the reuse mode, a default scale implementation, and
 one named selection slot per implementation. Publish a new version to change
@@ -876,25 +875,25 @@ the default without moving the old definition or changing either slot:
 
 ```sh
 calls() { python examples/recorded_calls.py "$@"; }
-intent_v1=$(calls define-scale-intent ./origin intent-v1 example.scale@1 \
-  --reuse-default reuse-by-default --v1-selection adopted --v2-selection selected-v2)
-intent_v2=$(calls define-scale-intent ./origin intent-v2 example.scale@2 \
-  --basis-ref intent-v1 --basis-commit "$intent_v1")
+intent_direct=$(calls define-scale-intent ./origin intent-direct example.scale.direct@1 \
+  --reuse-default reuse-by-default --direct-selection adopted --decomposed-selection selected-decomposed)
+intent_decomposed=$(calls define-scale-intent ./origin intent-decomposed example.scale.decomposed@1 \
+  --basis-ref intent-direct --basis-commit "$intent_direct")
 
-# v2 is the default. Its slot is absent, so this creates a fresh v2 plan.
-calls request-intent-scale ./origin producer "$producer" intent-v2 "$intent_v2" plan-v2 decision-v2 3
-calls inspect ./origin decision-v2
+# Decomposed is the default. Its absent slot creates a fresh decomposed plan.
+calls request-intent-scale ./origin producer "$producer" intent-decomposed "$intent_decomposed" plan-decomposed decision-decomposed 3
+calls inspect ./origin decision-decomposed
 
-# Explicitly choose v1 without overriding the reuse mode.
-calls request-intent-scale ./origin producer "$producer" intent-v2 "$intent_v2" unused-v1 decision-v1 3 \
-  --implementation example.scale@1 --selection-commit "$adopted"
-calls inspect ./origin decision-v1
+# Explicitly choose direct without overriding the reuse mode.
+calls request-intent-scale ./origin producer "$producer" intent-decomposed "$intent_decomposed" unused-direct decision-direct 3 \
+  --implementation example.scale.direct@1 --selection-commit "$adopted"
+calls inspect ./origin decision-direct
 ```
 
-Pinning `intent-v1` and omitting `--implementation` still chooses v1. The
+Pinning `intent-direct` and omitting `--implementation` still chooses direct. The
 implementation override is independent of `--override default|fresh|reuse-selected`.
 When the reuse path consults a slot, supply the exact `--selection-commit`, or
-omit it to require absence. A v1 selection in the v2 slot is an error, even if
+omit it to require absence. A direct selection in the decomposed slot is an error, even if
 both implementations return the same value. Fresh-only paths read neither
 slot, and a reuse path never reads the other implementation's slot.
 
@@ -911,35 +910,35 @@ layouts of portable requests and results.
 
 Continue from [the pinned intent example](#choose-an-implementation-from-a-pinned-intent-definition).
 Record an operational replacement, using the earlier recorded attempt as
-example evidence. Both scale implementations still multiply the same way;
-this example does not claim a defect.
+example evidence. Direct and decomposed scale implement the same arithmetic
+contract through distinct compositions; this example does not claim a defect.
 
 ```sh
-noted=$(calls declare-scale-supersession ./origin intent-v1 "$intent_v1" noted \
-  example.scale@1 example.scale@2 operational-replacement worker-a "$first_attempt")
-calls inspect ./origin noted  # v1 is still the default
+noted=$(calls declare-scale-supersession ./origin intent-direct "$intent_direct" noted \
+  example.scale.direct@1 example.scale.decomposed@1 operational-replacement worker-a "$first_attempt")
+calls inspect ./origin noted  # direct is still the default
 
-# The old decision knew no declaration. This supplies a separate knowledge view.
-calls inspect ./origin decision-v1 --knowledge-commit "$noted"
+# The earlier decision knew no declaration. Supply a separate knowledge view.
+calls inspect ./origin decision-direct --knowledge-commit "$noted"
 
-# Promote v2 explicitly on the branch carrying the declaration.
-promoted=$(calls define-scale-intent ./origin promoted example.scale@2 \
+# Choose decomposed explicitly on the branch carrying the declaration.
+promoted=$(calls define-scale-intent ./origin promoted example.scale.decomposed@1 \
   --basis-ref noted --basis-commit "$noted")
-calls request-intent-scale ./origin producer "$producer" promoted "$promoted" next-v2 decision-promoted 3
+calls request-intent-scale ./origin producer "$producer" promoted "$promoted" next-decomposed decision-promoted 3
 calls inspect ./origin decision-promoted
 ```
 
 The declaration is an intent version with ordered parents `(exact basis,
 exact evidence)`. The two input refs must match their supplied IDs, the IDs
 must differ, and the output ref must be new. All three refs must differ from
-each other, `main`, and both selection slots. The endpoints must be distinct supported versions; the
+each other, `main`, and both selection slots. The endpoints must be distinct current implementations; the
 reason is `correctness-fix` or `operational-replacement`. Evidence is an ordinary
 commit with a nonempty tree. Its link retains the evidence, but does not certify
 its relevance or the recorded assessment. A branch inherits its declaration
 and cannot add a second one; a sibling from an undeclared basis can record its
 own. Declaring does not move existing refs, promote a default, execute work,
-or affect which results are eligible for reuse. You can still explicitly select v1 under
-`promoted` and reuse a matching result from the v1 slot.
+or affect which results are eligible for reuse. You can still explicitly select direct under
+`promoted` and reuse a matching result from the direct slot.
 
 Decision inspection reports `as_known_then` from the exact intent parent, not
 from a current ref or a claim that the requester consulted the declaration.
@@ -953,16 +952,16 @@ and unrelated knowledge are errors, not absence.
 #### Keep reusable results for multiple scale requests
 
 Continue from [versioned attempt selection](#record-a-new-version-of-an-attempt-selection)
-with `chosen` and `adopted` for factor `3` and an intent such as `intent-v1`
+with `chosen` and `adopted` for factor `3` and an intent such as `intent-direct`
 from [the pinned intent example](#choose-an-implementation-from-a-pinned-intent-definition).
 A reuse table is separate from the intent's single-selection slots:
 
 ```sh
-empty=$(calls define-scale-reuse-table ./origin intent-v1 "$intent_v1" example.scale@1 table-empty)
+empty=$(calls define-scale-reuse-table ./origin intent-direct "$intent_direct" example.scale.direct@1 table-empty)
 one=$(calls update-scale-reuse-table ./origin table-empty "$empty" chosen "$chosen" table-one insert)
 
 # This exact request has no entry yet. The decision leaves a fresh plan.
-calls request-table-scale ./origin producer "$producer" intent-v1 "$intent_v1" plan-two miss-two 2 \
+calls request-table-scale ./origin producer "$producer" intent-direct "$intent_direct" plan-two miss-two 2 \
   --table table-one --table-commit "$one"
 calls inspect ./origin miss-two
 ```
@@ -977,9 +976,9 @@ two=$(calls update-scale-reuse-table ./origin table-one "$one" selected-two "$se
 new=$(calls update-scale-reuse-table ./origin table-two "$two" adopted "$adopted" table-new adopt)
 
 # Reuse the newer factor-3 attempt or the unchanged factor-2 attempt.
-calls request-table-scale ./origin producer "$producer" intent-v1 "$intent_v1" unused-three hit-three 3 \
+calls request-table-scale ./origin producer "$producer" intent-direct "$intent_direct" unused-three hit-three 3 \
   --table table-new --table-commit "$new"
-calls request-table-scale ./origin producer "$producer" intent-v1 "$intent_v1" unused-two hit-two 2 \
+calls request-table-scale ./origin producer "$producer" intent-direct "$intent_direct" unused-two hit-two 2 \
   --table table-new --table-commit "$new"
 calls inspect ./origin hit-three
 calls inspect ./origin table-two   # still selects the original factor-3 attempt
@@ -987,7 +986,7 @@ calls inspect ./origin table-new
 ```
 
 The key is the exact **portable request commit** (producer commit,
-implementation version, and factor), not the caller's plan, result value, or
+implementation identity, and factor), not the caller's plan, result value, or
 attempt ID. An empty table retains its defining intent version and is scoped to
 that intent's lineage and one implementation. Each update retains the exact
 previous table and an attempt selection as ordered parents. `insert` requires
@@ -1030,34 +1029,34 @@ proof that the implementations are equivalent. The exact key is the producer
 **commit** and signed factor. Matching output values do not make two producer
 commits interchangeable.
 
-Continue with `intent-v1`, `producer`, and the factor-3 v1 attempt selection
+Continue with `intent-direct`, `producer`, and the factor-3 direct attempt selection
 `chosen` from the previous example:
 
 ```sh
-intent_empty=$(calls define-scale-intent-reuse-table ./origin intent-v1 "$intent_v1" shared-empty)
+intent_empty=$(calls define-scale-intent-reuse-table ./origin intent-direct "$intent_direct" shared-empty)
 shared=$(calls update-scale-intent-reuse-table ./origin shared-empty "$intent_empty" shared insert \
   --selection chosen --selection-commit "$chosen")
 
-calls request-intent-table-scale ./origin producer "$producer" intent-v1 "$intent_v1" unused-v2 shared-hit 3 \
-  --implementation example.scale@2 --table shared --table-commit "$shared"
+calls request-intent-table-scale ./origin producer "$producer" intent-direct "$intent_direct" unused-decomposed shared-hit 3 \
+  --implementation example.scale.decomposed@1 --table shared --table-commit "$shared"
 calls inspect ./origin shared-hit
 calls inspect ./origin main
 
 removed=$(calls update-scale-intent-reuse-table ./origin shared "$shared" shared-removed remove \
   --producer-commit "$producer" --factor 3)
-calls request-intent-table-scale ./origin producer "$producer" intent-v1 "$intent_v1" next-v2 shared-miss 3 \
-  --implementation example.scale@2 --table shared-removed --table-commit "$removed"
+calls request-intent-table-scale ./origin producer "$producer" intent-direct "$intent_direct" next-decomposed shared-miss 3 \
+  --implementation example.scale.decomposed@1 --table shared-removed --table-commit "$removed"
 calls inspect ./origin shared-miss
-calls inspect ./origin shared-hit  # still explains the original v1 reuse
+calls inspect ./origin shared-hit  # still explains the original direct reuse
 ```
 
-On the hit, the plan retained by the decision describes the requested v2
-work; `main` points to the original v1 result. `inspect` reports
+On the hit, the plan retained by the decision describes the requested decomposed
+work; `main` points to the original direct result. `inspect` reports
 `request_commit` and `request_implementation` separately from
-`producing_request_commit` and `producing_implementation`. No v2 attempt ran.
+`producing_request_commit` and `producing_implementation`. No decomposed attempt ran.
 The exact intent, plan, and consulted table are retained, so inspection doesn't
 need the original refs. Advisory supersession does not block reuse; the
-historical and supplied knowledge views still describe the requested version.
+historical and supplied knowledge views still describe the requested implementation.
 
 Updates are create-only: `insert` requires an absent key, `adopt` requires a
 present key and a different attempt, and `remove` requires a present key and
@@ -1079,13 +1078,13 @@ implementation-scoped commands still require an exact implementation match.
 For reuse across different derivations of the same typed value, see the separate
 [recorded argument maps example](docs/recorded-argument-maps.md). It keeps both
 constructions and distinguishes the new request from the attempt that ran.
-For shipped built-in operations on recorded nodes, see the [versioned built-ins
-walkthrough](docs/internal-builtins.md#example-promote-a-getter-and-reuse-an-ordinary-result).
+For shipped built-in operations on recorded nodes, see the [current built-ins
+walkthrough](docs/internal-builtins.md#example-pin-a-getter-and-reuse-an-ordinary-result).
 The [composed node calls walkthrough](docs/composed-node-calls.md#walkthrough)
 passes the recorded result of one call to the next and reuses downstream work
 without losing the distinction between the requested and original producers.
 The [closure-bound dependencies walkthrough](docs/closure-bound-dependencies.md#walkthrough)
-pins getter versions and a scale source before invocation, then reuses by
+pins current getter bindings and a scale-source origin before invocation, then reuses by
 captured value without replacing the producer's capture.
 The [captured ordinary calls walkthrough](docs/captured-ordinary-calls.md#walkthrough)
 lets the callable itself invoke captured add and double, with separate reuse

@@ -12,9 +12,9 @@ module recorded_closures_design {
   type Report = { request: Decision, producer: Attempt }
 
   // Fixed intent and builtin func URIs: the only varying key field is the
-  // I64 scale datum. Exact sources and equivalent getter versions are not keys.
+  // I64 scale datum. Exact scale-source origins are not keys.
   pure val envs = Map(1 -> { source: 11, scale: 2, getter: 1 },
-    2 -> { source: 12, scale: 2, getter: 2 }, 3 -> { source: 13, scale: 3, getter: 2 })
+    2 -> { source: 12, scale: 2, getter: 1 }, 3 -> { source: 13, scale: 3, getter: 1 })
   pure val noEnv: Env = { source: 0, scale: 0, getter: 0 }
   pure val noCapture: Capture = { basis: 0, env: noEnv, key: 0 }
   pure val noDecision: Decision = { q: 0, capture: noCapture, inputs: 0, selected: 0, hit: false }
@@ -126,7 +126,7 @@ module recorded_closures_design {
     val b = before.capture.basis
     (accepted iff fault == "") and repo == (if (accepted) { ...before, main: 17,
       executions: 2, getters: 4, attempt: { t: 7, q: before.decision.q, capture: capture(b),
-      getter: if (b == 1) 1 else 2, result: 17, value: if (b == 3) 126 else 84 } } else before)
+      getter: 1, result: 17, value: if (b == 3) 126 else 84 } } else before)
   }
   invariant offlinePreservesBothChains = phase != "offline" or {
     val hit = repo.decision.hit
@@ -142,7 +142,7 @@ module recorded_closures_design {
   observation equivalentNewCaptureHit = phase == "offline" and accepted and report.request.hit
     and report.request.capture.basis == 2 and report.producer.capture.basis == 1
   observation equivalentNewCaptureFresh = phase == "offline" and accepted and mode == "fresh"
-    and report.producer.capture.basis == 2 and report.producer.getter == 2 and report.producer.value == 84
+    and report.producer.capture.basis == 2 and report.producer.getter == 1 and report.producer.value == 84
   observation changedScaleMiss = phase == "offline" and accepted and mode == "try-selected" and live == 8
     and report.request.inputs == 41 and report.producer.value == 126
   observation fullMapMiss = phase == "worked" and accepted and repo.attempt.capture.basis == 2

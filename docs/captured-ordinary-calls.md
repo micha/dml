@@ -14,8 +14,11 @@ opt-in intent-keyed profile, see [implementation-bound calls](implementation-bou
 
 A capture retains its exact defaults snapshot and links that snapshot's
 immutable environment: the outer getter binding and the two fixed leaf
-closures for `add(a,b)` and `double(x)`. Each leaf descriptor pins its getter
-binding and identifies the fixed Python implementation by its versioned role.
+closures for `add(a,b)` and `double(x)`. Each leaf descriptor pins the sole
+keyed `map/get/v1` binding and a nonempty STRING origin node, and identifies the
+fixed current Python implementation by its v1 role. The environment retains
+the same origin as both leaves; changing origin creates a distinct capture
+without introducing another executable getter.
 Changing the defaults ref only changes future captures. This example does not
 capture arbitrary Python source or interpreter state.
 
@@ -82,12 +85,12 @@ run from the checkout in Bash. Choose a new repository path.
 ```sh
 repo=./ordinary-demo
 ordinary() { python examples/recorded_ordinary_calls.py "$1" "$repo" "${@:2}"; }
-initial=$(ordinary defaults defaults 1)
+initial=$(ordinary defaults defaults origin-a)
 captured=$(ordinary capture defaults "$initial" cap)
 first=$(ordinary invoke cap "$captured" first 13 29)
 double=$(ordinary select-double first "$first" selected-double)
 
-ordinary defaults defaults 2 --expected "$initial"
+ordinary defaults defaults origin-b --expected "$initial"
 ordinary invoke cap "$captured" outer-hit 13 29 \
   --mode require-selected --selected-ref first --selected "$first"
 ordinary invoke cap "$captured" inner-hit 29 13 \
@@ -95,15 +98,15 @@ ordinary invoke cap "$captured" inner-hit 29 13 \
   --double-mode require-selected --double-selected-ref selected-double --double-selected "$double"
 ordinary inspect inner-hit
 
-ordinary invoke cap "$captured" still-v1 13 29
-ordinary inspect still-v1
+ordinary invoke cap "$captured" still-a 13 29
+ordinary inspect still-a
 ```
 
 All four requests return `84`. `outer-hit` skips both leaves. `inner-hit` runs a
 new add because the outer MAP differs. Its double input still has value
 `{x:42}`. In the report, `double.requested.upstream_attempt` identifies the new
-add, and `double.producing.upstream_attempt` identifies the old one. `still-v1`
-executes both captured v1 leaves despite the defaults having moved to v2.
+add, and `double.producing.upstream_attempt` identifies the old one. `still-a`
+executes both leaves with origin-a despite the defaults having moved to origin-b.
 
 To see a durable prefix, invoke with `4611686018427387904` and `0` under a new
 output ref. Double fails, but `inspect` shows the successful add and no outer

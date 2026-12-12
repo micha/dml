@@ -2,8 +2,9 @@
 module recorded_implementation_default_design {
   // Definitions 1 and 2 share a reuse mode and slot declarations, with
   // different defaults. Definition 3 has its own execute-default lineage.
-  // Definition 4 is malformed. Slot 0 is absent; 1/3 are two versions of
-  // the same v1 selection, 2 selects v2 (same numeric result as v1),
+  // Implementations 1/2 mean current direct/decomposed scale, both v1.
+  // Definition 4 is malformed. Slot 0 is absent; 1/3 are two revisions of
+  // the same direct selection, 2 selects decomposed (same numeric result),
   // 4 is malformed, 5 has a different producer/factor. Portable request
   // identity is represented by the implementation for one producer/factor.
   // Each invocation is atomic. Ref names/framing, worker execution, hashing,

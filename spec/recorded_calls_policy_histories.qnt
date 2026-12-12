@@ -62,7 +62,7 @@ module recorded_calls_policy_histories {
 
   // Pin the portable request by its native plan parent, not by CLI inspection.
   pure val setup = List(markStep(source("record_sum", List("producer", "7", "5")), "recorded", "producer"),
-    markStep(source("request_scale", List("producer", "producer", "plan", "3", "--implementation", "example.scale@2")), "recorded", "plan"),
+    markStep(source("request_scale", List("producer", "producer", "plan", "3", "--implementation", "example.scale.decomposed@1")), "recorded", "plan"),
     markStep(definePolicy, "recorded", "policy"))
     .concat(write(native(snapshotAt("plan:plan", "old-plan-view", "old-plan-tree", "request-dag", ""))
       .append(markStep(parent("old-plan-view", 0, "request-id"), "native_ok", "request-id"))

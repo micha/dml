@@ -5,6 +5,13 @@ uses ordinary DAGs and commits through [`daggerml.core`](spec/python.md).
 It does not change native records, add a general evaluator, or change the
 [scale example's exact-input policies](../README.md#share-selected-scale-results-across-implementations-of-one-intent).
 
+## Authority boundary
+
+This page owns the checkout example's argument-map roles and implementation
+identities. [Records](spec/records.md#datum-model) owns native datum validity;
+[implementation-bound calls](implementation-bound-calls.md) owns the installed
+closure and call-scope API. This example is not an installed dispatcher.
+
 ## Reuse equal arguments without losing their origins
 
 Run from the repository root with the [Python binding installed](../README.md#install-the-python-binding).
@@ -14,7 +21,7 @@ Use a new repository path, such as `./maps-demo`:
 maps() { python examples/recorded_argument_maps.py "$@"; }
 repo=./maps-demo
 
-maps request "$repo" literal literal-decision double@1 --arg x=i64:42
+maps request "$repo" literal literal-decision double.multiply@1 --arg x=i64:42
 # `request` prints a decision ID. Read the exact pending request ID before working it.
 literal=$(maps inspect "$repo" literal | python -c 'import json, sys; print(json.load(sys.stdin)["requested"]["request"])')
 first=$(maps work "$repo" literal "$literal" first)
@@ -25,14 +32,14 @@ maps request "$repo" sum sum-decision add@1 --arg a=i64:13 --arg b=i64:29
 sum=$(maps inspect "$repo" sum | python -c 'import json, sys; print(json.load(sys.stdin)["requested"]["request"])')
 computed=$(maps work "$repo" sum "$sum" computed)
 
-maps request "$repo" unused hit double@2 --arg "x=from:computed:$computed" \
+maps request "$repo" unused hit double.add@1 --arg "x=from:computed:$computed" \
   --mode try-selected --table-ref selected --table-commit "$selected"
 maps inspect "$repo" hit
 ```
 
 The hit reports `outcome: "reuse"` and `value: 84`. `requested` describes a
-new `double@2` request whose `x` comes from the selected addition attempt.
-`producing` describes the old `double@1` request whose `x` was a literal. Their
+new `double.add@1` request whose `x` comes from the selected addition attempt.
+`producing` describes the earlier `double.multiply@1` request whose `x` was a literal. Their
 `argument_map` IDs agree; request and construction IDs differ. `map_gets`
 belongs to the old result. The hit moves `main` to that result and leaves
 `unused` absent: there is no new result, attempt, or getter trace. Using a
@@ -67,7 +74,7 @@ that request has a different map and can be run with `work`.
   attempt, and `remove --key MAP_ID` removes one existing key without a selection.
   Prior versions stay immutable. Readers validate all edits, even ones on other
   keys or later removed. Selection authorizes reuse; it does not establish
-  equivalence between implementation versions.
+  equivalence between implementations.
 - `fresh` ignores the table. `try-selected` leaves a pending request on a miss;
   `require-selected` rejects a miss with no publication. Both reuse modes
   require a table ref and either its exact commit or expected absence (omit
@@ -81,6 +88,13 @@ This profile supports at most 16 named arguments (canonical STRING keys with
 no duplicates), 16 live table entries, and 64 reached attempts in a returned
 source walk. Sources are inline I64 or STRING literals, or I64 returns from
 successful attempts in this profile; arbitrary DAG roots and legacy results
-are not sources. The fixed `add@1`, `double@1`, and `double@2` callables read
-I64 arguments and return I64. For canonical map values and their closure, see
+are not sources. The fixed `add@1`, `double.multiply@1`, and `double.add@1`
+callables read I64 arguments and return I64. The multiply implementation computes
+`2 * x`; the add implementation computes `x + x`. Both are current v1 callables,
+not historical versions. Their requests and getter traces retain the exact
+producing implementation and construction even when reuse crosses implementations.
+The obsolete `double@1` and `double@2` selectors reject; they are not aliases.
+Unknown strings remain ordinary native data, not executable fallbacks. All
+`argument-map-*-v1` role structures and resource limits are unchanged.
+For canonical map values and their closure, see
 [records](spec/records.md#datum-model) and [transfer](spec/transfer.md).

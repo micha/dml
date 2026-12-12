@@ -21,12 +21,12 @@ module ordinary_histories {
     { op: "replicate", args: List("replica", original, output) }
 
   pure val story: List[Request] = List(
-    sourceStep("defaults", List("defaults", "1")),                                               // 0
+    sourceStep("defaults", List("defaults", "origin-a")),                                               // 0
     sourceStep("capture", List("defaults", "@defaults", "capture-one")),                         // 1
     fromOne("first", "13", "29", List()),                                                        // 2
     inspect("source", "first", "@first"),                                                        // 3
     sourceStep("select_double", List("first", "@first", "old-double")),                           // 4
-    sourceStep("defaults", List("defaults", "2", "--expected", "@defaults")),                      // 5
+    sourceStep("defaults", List("defaults", "origin-b", "--expected", "@defaults")),                      // 5
     sourceStep("capture", List("defaults", "@defaults", "capture-two")),                         // 6
     fromOne("still-pinned", "13", "29", List()),                                                 // 7
     fromOne("outer-hit", "13", "29", outer("require-selected", "first", "@first")),               // 8
@@ -62,7 +62,7 @@ module ordinary_histories {
   )
 
   pure val pinning: List[Request] = List(
-    sourceStep("defaults", List("defaults", "1")),
+    sourceStep("defaults", List("defaults", "origin-a")),
     sourceStep("capture", List("defaults", "@defaults", "capture-one")),
     fromOne("first", "13", "29", List()),
     sourceStep("select_double", List("first", "@first", "selected")),
@@ -78,7 +78,7 @@ module ordinary_histories {
   )
 
   pure val execution: List[Request] = List(
-    sourceStep("defaults", List("defaults", "1")),                                              // 0
+    sourceStep("defaults", List("defaults", "origin-a")),                                              // 0
     sourceStep("capture", List("defaults", "@defaults", "capture-one")),                        // 1
     invokeObserved("owned", "13", "29", noSelection, noSelection),                             // 2
     inspect("source", "owned", "@owned"),                                                      // 3
@@ -102,7 +102,7 @@ module ordinary_histories {
   pure val requestIdentity: List[Request] = {
     val reuse = outer("require-selected", "producer", "@producer")
     List(
-      sourceStep("defaults", List("defaults", "1")),
+      sourceStep("defaults", List("defaults", "origin-a")),
       sourceStep("capture", List("defaults", "@defaults", "capture-one")),
       fromOne("producer", "13", "29", List("--invocation", producerInvocation)),
       fromOne("later", "13", "30", List()),
@@ -113,7 +113,7 @@ module ordinary_histories {
   }
 
   pure val refAliases: List[Request] = List(
-    sourceStep("defaults", List("defaults", "1")),
+    sourceStep("defaults", List("defaults", "origin-a")),
     sourceStep("capture", List("defaults", "@defaults", "capture-one")),
     fromOne("first", "13", "30", List()),
     // Both slots expect absence, so pin checks alone cannot reject the alias.

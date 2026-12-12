@@ -12,7 +12,7 @@ module recorded_calls_rules {
   type SelectedPublication = { mode: str, planRef: str, plan: str, selectionRef: str, selection: str, result: str }
   type Occurrence = { id: str, commit: str, result: str, historicalRef: str }
   type Policy = { defaultMode: str, previous: str }
-  type Intent = { implementation: str, defaultMode: str, v1Selection: str, v2Selection: str, previous: str }
+  type Intent = { implementation: str, defaultMode: str, directSelection: str, decomposedSelection: str, previous: str }
   type Declaration = { commit: str, basis: str, evidence: str, predecessor: str, successor: str, reason: str }
   type Advisory = { intent: str, relation: str, declaration: Declaration }
   type Decision = { id: str, canonicalId: bool, policy: str, intent: str, defaultMode: str, override: str, route: str,
@@ -50,8 +50,9 @@ module recorded_calls_rules {
       summed.resultValue == s.a._2 + s.b._2
     }
 
-  pure val scaleV1 = "example.scale@1"
-  pure val scaleV2 = "example.scale@2"
+  // Both identities are current v1 implementations, not historical versions.
+  pure val scaleV1 = "example.scale.direct@1"
+  pure val scaleV2 = "example.scale.decomposed@1"
 
   pure def checkCalls(s: Scenario, calls: List[Call], implementation: str): bool = {
     if (calls.length() != 2) false
@@ -229,7 +230,7 @@ module recorded_calls_rules {
   pure val writeRejectionDiagnostics = List(
     "record-sum: ('invalid_state', -30799, 'ref already exists')",
     refExistsDiagnostic, refExistsDiagnostic,
-    "record-scale: example.scale@1 result is not a signed 64-bit integer"
+    "record-scale: example.scale.direct@1 result is not a signed 64-bit integer"
   )
 
   pure def writeRejectionVerdicts(attempts: List[Attempt]): List[str] = {
@@ -272,7 +273,7 @@ module recorded_calls_rules {
 
   pure val rangeDiagnostic = "record: a is not a signed 64-bit integer"
   pure val sumOverflowDiagnostic = "record: example.sum@1 result is not a signed 64-bit integer"
-  pure val scaleOverflowDiagnostic = "record: example.scale@1 result is not a signed 64-bit integer"
+  pure val scaleOverflowDiagnostic = "record: example.scale.direct@1 result is not a signed 64-bit integer"
 
   pure def rejectionVerdicts(index: int, attempts: List[Attempt]): List[str] =
     if (not(rejectionRequests.indices().contains(index))) List("missing_history")
@@ -1210,8 +1211,8 @@ module recorded_calls_rules {
     val basis = attempts[2].commit
     val left = attempts[3].commit
     val right = attempts[4].commit
-    val aDefinition: Intent = { implementation: scaleV1, defaultMode: "reuse-by-default", v1Selection: "chosen-a",
-      v2Selection: "chosen-b", previous: basis }
+    val aDefinition: Intent = { implementation: scaleV1, defaultMode: "reuse-by-default", directSelection: "chosen-a",
+      decomposedSelection: "chosen-b", previous: basis }
     val aPlan = attempts[8].decision.plan
     val aRequest = attempts[9].commit
     val aAttempt = attempts[11].commit
@@ -1347,8 +1348,8 @@ module recorded_calls_rules {
       val basis = attempts[2].commit
       val left = attempts[3].commit
       val right = attempts[4].commit
-      val aDefinition: Intent = { implementation: scaleV1, defaultMode: "reuse-by-default", v1Selection: "chosen-a",
-        v2Selection: "chosen-b", previous: basis }
+      val aDefinition: Intent = { implementation: scaleV1, defaultMode: "reuse-by-default", directSelection: "chosen-a",
+        decomposedSelection: "chosen-b", previous: basis }
       val aRequest = attempts[9].commit
       val aAttempt = attempts[11].commit
       val aSelection = attempts[14].commit
@@ -2527,7 +2528,7 @@ module recorded_calls_rules {
   pure val input: Argument = { name: "input", node: "source-node", value: 12, producer: "sum-call" }
   pure val summed: Call = { dag: "sum-call", implementation: "example.sum@1", resultNode: "literal-12",
     resultValue: 12, arguments: List(a, b) }
-  pure val scaled: Call = { dag: "scale-call", implementation: "example.scale@1", resultNode: "literal-36",
+  pure val scaled: Call = { dag: "scale-call", implementation: "example.scale.direct@1", resultNode: "literal-36",
     resultValue: 36, arguments: List(factor, input) }
   pure val recorded: Attempt = { op: "record", args: List("source", "7", "5", "3"), code: 0,
     quiet: true, diagnosed: false, missingRef: false, stderr: "", stdoutEmpty: false,
@@ -2544,7 +2545,7 @@ module recorded_calls_rules {
     selection: { resultRef: "", result: "" },
     selectedPublication: { mode: "", planRef: "", plan: "", selectionRef: "", selection: "", result: "" },
     occurrence: noOccurrence, policy: { defaultMode: "", previous: "" }, expectedPolicy: "",
-    intent: { implementation: "", defaultMode: "", v1Selection: "", v2Selection: "", previous: "" }, expectedIntent: "",
+    intent: { implementation: "", defaultMode: "", directSelection: "", decomposedSelection: "", previous: "" }, expectedIntent: "",
     expectedEvidence: "", definitionAdvisory: false, supersession: noDeclaration, asKnownThen: noAdvisory,
     knowledgeView: noAdvisory, expectedTable: "", tableRef: "", tableCommit: "",
     reuseTable: { intent: "", implementation: "", previous: "", entries: List() },

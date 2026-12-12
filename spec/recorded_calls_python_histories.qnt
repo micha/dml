@@ -88,7 +88,7 @@ module recorded_calls_python_histories {
   pure val producer = source("record_sum", List("producer", "7", "5"))
   pure val knowledge: Story = {
     setup: List(producer,
-      source("define_scale_intent", List("basis", "example.scale@1", "execute-by-default", "slot-v1", "slot-v2")),
+      source("define_scale_intent", List("basis", "example.scale.direct@1", "execute-by-default", "slot-v1", "slot-v2")),
       source("request_intent_scale", List("producer", "producer", "basis", "basis", "pending", "decision", "3",
         "default", "default", "-")), source("inspect", List("decision"))),
     rejected: List(reject("inspect", List("bytes:decision", "keyword:knowledge_commit", "hex:696e76616c6964"),
@@ -107,12 +107,22 @@ module recorded_calls_python_histories {
         "request commit must be a 16-byte ID"))
   }
 
+  // Obsolete and unknown executable selectors reject before a repository open;
+  // generic datum/stream fixtures retain unknown strings as ordinary data.
+  pure val retiredImplementations: Story = beforeOpen(List(
+    reject("request_scale", List("bytes:producer", zero, "bytes:plan", "int:3", "keyword:implementation", "bytes:example.scale@1"),
+      "unsupported scale implementation b'example.scale@1'; use example.scale.direct@1 or example.scale.decomposed@1"),
+    reject("request_scale", List("bytes:producer", zero, "bytes:plan", "int:3", "keyword:implementation", "bytes:example.scale@2"),
+      "unsupported scale implementation b'example.scale@2'; use example.scale.direct@1 or example.scale.decomposed@1"),
+    reject("request_scale", List("bytes:producer", zero, "bytes:plan", "int:3", "keyword:implementation", "bytes:example.scale.unknown@1"),
+      "unsupported scale implementation b'example.scale.unknown@1'; use example.scale.direct@1 or example.scale.decomposed@1")))
+
   pure val stories = List(
     reuse("stage_reused_scale", "destination ref must be a valid ASCII ref name in bytes",
       "plan, result, destination, and main refs must be distinct"),
     reuse("publish_reused_scale", "reuse ref must be a valid ASCII ref name in bytes",
       "plan, result, reuse, and main refs must be distinct"),
-    adoption, abandon, receipt, publish, knowledge, attempt)
+    adoption, abandon, receipt, publish, knowledge, attempt, retiredImplementations)
   pure def requests(story: Story): List[Request] =
     story.rejected.foldl(story.setup, (out, row) => out.append(row.req))
   var histories: List[List[Request]]

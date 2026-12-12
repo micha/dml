@@ -1,4 +1,4 @@
-# Internal versioned built-ins
+# Internal built-ins
 
 ## Authority boundary
 
@@ -17,7 +17,7 @@ source; a nested getter can take the node returned by a previous getter directly
 | --- | --- | --- | --- |
 | `map/empty` | none | Empty MAP | `map/empty/v1` |
 | `map/insert` | `map`, `key`, `value` | New MAP; leaves the input unchanged | `map/insert/v1` |
-| `map/get` | `map`, `key` | Selected datum | `map/get/v1`, `map/get/v2` |
+| `map/get` | `map`, `key` | Selected datum by keyed lookup | `map/get/v1` |
 | `list/get` | `list`, `index` | Selected datum | `list/get/v1` |
 
 Map operations accept MAPs of at most 16 STRING keys. Inserting an existing
@@ -27,8 +27,8 @@ negative indexing and coercion are not supported. A selected value can itself
 be a collection. Native collection formats and limits are unchanged.
 
 The exact func and source URI pair selects a shipped handler. `map/get/v1`
-uses linear lookup and `map/get/v2` uses keyed lookup, with the same results and
-errors. No URI is fetched or imported, and an unsupported pair never falls back.
+is the sole shipped map getter and uses keyed lookup. `map/get/v2` is not
+executable. No URI is fetched or imported, and an unsupported pair never falls back.
 An unknown canonical source URI can be stored and inspected without being
 executable. There is no mutable registry or implicit default lookup.
 
@@ -49,7 +49,7 @@ executable. There is no mutable registry or implicit default lookup.
   operation. `dag(node)` returns the node's native DAG ID for trusted publication.
 - `operations(map_binding=..., list_binding=...)` gives trusted logical Python
   code `map_get`, `list_get` and scalar `literal` (I64 or STRING) conveniences.
-  Getters prepare their own argument nodes and use the same versioned dispatch.
+  Getters prepare their own argument nodes and use the same exact-pair dispatch.
   They do not offer raw datum-ID lookup. This is a cooperative interface, not a
   sandbox against Python introspection or a proof that a call ran.
 - `trace()` returns the DAG ID of the ordered successful call positions.
@@ -86,7 +86,7 @@ value-bearing profile binds the literal root as `value`:
 | `trace` | Contiguous `call-00`, `call-01`, … operation links |
 | `return` | `inputs`, `returned`, `trace` |
 
-## Example: promote a getter and reuse an ordinary result
+## Example: pin a getter and reuse an ordinary result
 
 **Informative.** With the [wheel installed](../README.md#install-the-python-binding), run
 [`recorded_builtins.py`](../examples/recorded_builtins.py) from the checkout:
@@ -97,23 +97,20 @@ repo=./builtins-demo                       # Use a new path.
 initial=$(builtins define-choice "$repo" initial)
 builtins request "$repo" initial "$initial" pending first 42
 request=$(builtins inspect "$repo" first | python -c 'import json,sys; print(json.load(sys.stdin)["requested"]["request"])')
-promoted=$(builtins promote "$repo" initial "$initial" promoted)
-builtins compatibility "$repo" promoted "$promoted" versions
-builtins inspect "$repo" versions
 old=$(builtins work "$repo" pending "$request" old)
-builtins request "$repo" promoted "$promoted" unused hit 42 --source named \
+builtins request "$repo" initial "$initial" unused hit 42 --source named --getter map \
   --mode require-selected --selected-ref old --selected "$old"
 builtins inspect "$repo" hit
 ```
 
-The compatibility record links both versions applied to the same argument node;
-its report follows their `map/insert` and `map/empty` dependencies. The old
-request was pinned before promotion, so `work` still uses `map/get/v1` followed
-by `list/get/v1` to return the first list item. The hit requests `map/get/v2`
-and uses a different list source, but the argument MAP values match. The
-reader reports both constructions and only the old producing trace. No `unused`
+The immutable choice pins the current map and list bindings. `work` uses keyed
+`map/get/v1` followed by `list/get/v1` to return the first list item. The hit
+uses a different list source, but the argument MAP values match. The reader
+reports both constructions and only the original producing trace. No `unused`
 ref or fresh attempt is created. Transfer the hit decision to inspect its
 closure under a different ref without the original refs or any ordinary work.
+The former `promote` and `compatibility` commands and compatibility record
+profile are not supported; `--getter` accepts only `map`.
 
 Use `43` with `--mode try-selected` to record a miss. `require-selected`
 rejects a miss; `fresh` ignores selection. When consulting a selection, pass the

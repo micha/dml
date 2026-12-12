@@ -68,7 +68,7 @@ module argument_map_poison_rules {
       else "wrong_attempt_publication"
     } else if (i == 2 or i == 5) {
       if (inspectRead(before, a) and a.attempt == a.commit and a.producingRequest == ref(before, rows[i - 1].args[1]) and
-        a.producingInput != "" and a.producingImplementation == "double@1" and a.result != "" and
+        a.producingInput != "" and a.producingImplementation == "double.multiply@1" and a.result != "" and
         a.nativeParents == List(a.producingRequest, a.result) and a.value == (if (i == 2) 84 else 86) and
         (i == 2 or a.producingInput != one.producingInput)) "ok"
       else "wrong_fixture_attempt"
@@ -93,7 +93,7 @@ module argument_map_poison_rules {
     else {
       if (inspectRead(before, a) and a.outcome == "pending" and a.table == "" and a.attempt == "" and a.result == "" and
         a.request == ref(before, before.args[1]) and a.input == one.producingInput and a.construction != "" and
-        a.implementation == "double@1" and a.keyHex == List("78") and a.sources == List("") and
+        a.implementation == "double.multiply@1" and a.keyHex == List("78") and a.sources == List("") and
         a.nativeParents == List(a.request)) "ok"
       else "wrong_fresh_bypass"
     }

@@ -2111,20 +2111,23 @@ publishes a stored result whose execution would overflow. It checks the exact
 `main` move and stored proof graph, sweeps an unpinned alternate, and verifies
 rollback even when the occupied ref holds the proof the caller would create.
 
-The [version selection history](../README.md#select-a-scale-implementation-version)
-checks that the default and explicit `@1` plans have the same ID, then runs `@1`
-and `@2` through separate worker commands. The recorded calls share arguments
-and an output node, not request, call, or result IDs. Replay checks rejection
-without writes for an unsupported version and for cross-version publication
-and reuse, then publishes and reuses the matching `@2` result. The durable
-entry rejects execution of an imported future request. The reuse entry
-exercises the exact request parent with a wrong implementation in the body.
+The [implementation selection history](../README.md#select-a-current-scale-implementation)
+checks that the default and explicit direct plans have the same ID, then runs
+`example.scale.direct@1` and `example.scale.decomposed@1` in separate worker
+commands. The recorded calls share arguments and an output node, not request,
+call, or result IDs. Replay checks rejection without writes for unsupported
+implementations and cross-implementation publication and exact-request reuse,
+then publishes and reuses the matching decomposed result. The durable entry
+preserves an unknown selector through native transfer but rejects its execution.
+The reuse entry checks an exact request parent with the wrong implementation
+in the body. The Python boundary suite rejects obsolete `example.scale@1` and
+`example.scale@2` and an unknown selector before opening a repository.
 
 The [durable selection history](../README.md#save-a-result-selection-before-publication)
 checks that selection works with stale `main`, and that publication through a
 new plan still uses the original result after its pin disappears and collection
 runs. It distinguishes two selection IDs for the same request and result,
-rejects cross-version reuse and occupied outputs without writes, and inspects
+rejects cross-implementation reuse and occupied outputs without writes, and inspects
 both the selection and the completed reuse record. The
 [`recorded-calls-selection` entry](../spec/recorded_calls_selection_histories.qnt)
 transfers a choice without its private plan or prior tip, publishes without
@@ -2133,7 +2136,7 @@ collection. It also runs select, inspect, and publish against malformed
 persisted records with a valid counterpart.
 
 The [execution attempt history](../README.md#distinguish-two-executions-of-the-same-request)
-executes the same saved `@2` request twice in separate worker processes and
+executes the same saved decomposed-scale request twice in separate worker processes and
 transfers the two distinct attempt commits. Both retain the same result ID
 printed by `work-scale`. The runner uses exact native ref deletions as fixture
 steps to simulate another writer. Quint checks rejection without writes after
@@ -2196,7 +2199,7 @@ entry and the old branch. It covers routing, rollback, and pinned inspection
 after collection and after transfer to a replica without input refs. The
 [`recorded-calls-table-capacity` entry](../spec/recorded_calls_table_capacity_histories.qnt)
 checks a full table, a one-row adoption, and rejection of result-only and
-cross-version selections. It builds oversized and mismatched table deltas with
+cross-implementation selections. It builds oversized and mismatched table deltas with
 native writes, then checks reader rejection and explicit fresh bypass. The
 [`recorded-calls-table-scope` entry](../spec/recorded_calls_table_scope_histories.qnt)
 distinguishes intent ancestry from equal fields, tests when a table is
@@ -2204,7 +2207,7 @@ consulted, and checks a forged decision whose historical table lacks the key.
 
 The [intent-scoped history](../README.md#share-selected-scale-results-across-implementations-of-one-intent)
 checks requested and producing identities independently, exact producer and
-signed-factor matching, cross-version adoption, and one-key removal. Replay
+signed-factor matching, cross-implementation adoption, and one-key removal. Replay
 checks historical inspection on a replica without the original refs. The
 [`recorded-calls-intent-table-edit` entry](../spec/recorded_calls_intent_table_edit_histories.qnt)
 checks that removal frees capacity without changing the previous table, that
@@ -2216,8 +2219,8 @@ parents, and checks rollback on occupied decision and table-edit outputs.
 
 The [recorded argument maps example](../docs/recorded-argument-maps.md) uses a
 [separate Quint history](../spec/argument_maps_histories.qnt). The same typed map from
-literal `42` and returned `42` reuses the original `double@1` result for a new
-`double@2` request. Changed keys, types, values, and stale pins are tested
+literal `42` and returned `42` reuses the original `double.multiply@1` result for a new
+`double.add@1` request. Changed keys, types, values, and stale pins are tested
 separately. The runner collects CLI reports and an independent LMDB inventory;
 Quint checks request, result, attempt, and getter counts, exact ref effects,
 and both constructions on a replica containing only the transferred hit ref.
@@ -2225,14 +2228,14 @@ A late decision-ref collision must report the exact `ref already exists`
 diagnostic without changing the full native inventory. The fresh request leaves no pending
 ref; the selected hit leaves `main` absent. Retrying each with the same
 invocation ID and a free decision ref publishes the pending request or the reused result.
-The same history then adopts a `double@2` attempt for the `42` map. Its getter
-reads the returned `42`, not the literal read by `double@1`. Quint checks both
+The same history then adopts a `double.add@1` attempt for the `42` map. Its getter
+reads the returned `42`, not the literal read by `double.multiply@1`. Quint checks both
 rows before and after adoption. An attempt to re-adopt the current selection
 must fail without changing the native inventory. Removing `42` leaves a pending miss on that key; `43`
 still routes to its original producer. After both edits and `main` updates,
 inspecting the old hit must reproduce its complete pre-edit report.
 
-Pending requests then exercise `work` failures. `double@1` rejects a missing
+Pending requests then exercise `work` failures. `double.multiply@1` rejects a missing
 or STRING `x`, or a result outside the signed I64 range. `add@1` reads a valid
 `a` before encountering a missing or STRING `b`. Quint checks each diagnostic
 and the unchanged full native inventory: the pending request, its decision, and
@@ -2253,7 +2256,9 @@ also yields two attempts with the same result commit. Neither alternative attemp
 can pin the original ref. Both stale pins must report the exact mismatch and roll
 back the preceding literal insert without changing the full native inventory.
 Changing only the pin to the original attempt lets the request succeed. Quint checks
-that the inspected `x` argument and the subsequent `double@1` getter name that attempt.
+that the inspected `x` argument and the subsequent `double.multiply@1` getter name that attempt.
+The same history rejects obsolete `double@1` and `double@2`, unknown double
+implementations, and unsupported `add@2` without changing objects or refs.
 
 At the request-size boundary, a fresh `add@1` decision retains all sixteen named
 literal arguments and points to the published pending request. Adding a new
@@ -2316,18 +2321,27 @@ inspecting the tip. It also copies a getter trace to a request with the same
 MAP but a different construction, then requires `inspect` to reject the
 stored mismatch without changing the native inventory.
 
-The [versioned built-ins replay](../spec/builtins_histories.qnt) runs the
-[installed-module workflow](../docs/internal-builtins.md): a pinned v1 request
-still works after promotion, v1 and v2 return the same value from the same
-argument node with different operation IDs, equal MAPs reuse only the original
-ordinary result, and a changed MAP runs a new attempt. Quint checks native
+The [current scale identity replay](../spec/recorded_calls_identity_histories.qnt)
+checks both direct and split-factor decomposed implementations against literal
+independent expectations. It retains a deliberately non-arithmetic sum record
+(`a=2`, `b=3`, stored result `-17`), signed-I64 bounds, zero/negative factors,
+and overflow rollback. Matching result nodes do not erase distinct exact
+request and result commits.
+
+The [current built-ins replay](../spec/builtins_histories.qnt) runs the
+[installed-module workflow](../docs/internal-builtins.md): the immutable choice
+pins the sole keyed `map/get/v1`, equal MAPs with different source nodes reuse
+only the original ordinary result, and a changed MAP runs a new attempt. Quint checks native
 commit counts, full-inventory rollback on late ref collisions, and distinct
 requested and producing edges. A read-only CLI verifies the transferred hit
-closure and rejects two equal-value trace grafts.
+closure and rejects an equal-value source-trace graft. Unit controls reject
+the removed promotion and compatibility commands and historical ordinary
+implementation pairs without creating aliases.
 
 The separate [built-in primitives replay](../spec/builtin_primitive_histories.qnt)
 requests Recorder, NodeOperations and Inspector calls on the public Python
-binding. It checks version-specific handler entry, exact stored and reported
+binding. It checks sole keyed-handler entry, rejection of `map/get/v2` and
+unknown executable pairs while preserving inspectable URI data, exact stored and reported
 edges, and independent profile forgeries written by single-call native steps.
 Other histories check typed argument rejection, canonical keys and NaN bytes,
 transaction rollback, and distinct profile IDs versus repeated call positions.
@@ -2385,8 +2399,8 @@ mkdir -p build/recorded-composition-tlc
 
 The [closure-bound dependency replay](../spec/closure_histories.qnt) checks eight
 requests and four successful fresh attempts in the [scaled-sum example](../docs/closure-bound-dependencies.md).
-It distinguishes captured source and getter version from the full-MAP reuse
-key, validates a selected attempt even on a miss, and inspects transferred
+It distinguishes captured scale-source origins from the full-MAP reuse
+key, while both captures retain the sole keyed getter, validates a selected attempt even on a miss, and inspects transferred
 history while rejecting capture and original-history grafts. Replay rejects a
 reuse request with the producer's invocation ID, work with an occupied attempt
 ref, and separate I64 subtotal and product overflows. Each rejection leaves
@@ -2394,8 +2408,8 @@ native storage unchanged. After the collision, replay retries with the same
 attempt ID at a free ref and checks the result and getter trace. For overflow,
 replay checks the exact stored operands and the distinct CLI diagnostics.
 A separate history checks two stored records: invocation arguments that
-try to override the captured scale, and a producing trace that uses equivalent
-but unpinned getters. The trace mismatch must reject even on a capture-key
+try to override the captured scale, and a producing trace for swapped inputs
+that uses the same current getter. The trace mismatch must reject even on a capture-key
 miss; the genuine selection gives a pending request at the same output refs.
 The no-bind history observes the binder and logical callable enter during
 work, then inspects the same attempt. Inspection returns the stored 84
@@ -2452,7 +2466,7 @@ Direct Python invocation rejects bool, float, and both out-of-range I64 values
 before path conversion, with inventory unchanged.
 
 The [finite ordinary call model](../spec/recorded_ordinary_design.qnt) bounds each
-path to one new outer request, two call slots, two capture versions, four MAP
+path to one new outer request, two call slots, two capture origins, four MAP
 values, and one historical success. It checks pinning, ordered publication,
 rollback to the last committed phase, and requested versus producing history.
 It uses symbolic IDs and an overflow sentinel; it does not model encoding,
@@ -2466,9 +2480,10 @@ mkdir -p build/recorded-ordinary-tlc
 ```
 
 The [implementation-bound replay](../spec/implementation_bound_histories.qnt) opts in
-through the same CLI. Quint checks exact A and B closure links and getter
-versions, B reusing A despite new input sources, B running fresh, B requesting
-double but reusing A's double, and A still running after promotion. It verifies
+through the same CLI. Quint checks exact A and B closure links and distinct
+origin captures with the same keyed getter, B reusing A despite new input
+sources, B running fresh, B requesting double but reusing A's double, and A
+still running after defaults move. It verifies
 actual entries into the common facade and adapters, exact pin and MAP-miss
 rejections, rejection of a grafted equal-value source, and identical read-only
 inspection of the transferred hit without its source repository.
@@ -2478,7 +2493,7 @@ adapter entries, checks poisoned and ended scopes, and matches the recorded
 call to the exact prepared argument DAG and pinned getter binding.
 
 The [finite routing model](../spec/recorded_implementation_bound_design.qnt) covers two
-implementation versions, three MAP values, two source ledgers, one retained A
+capture origins of the current implementation, three MAP values, two source ledgers, one retained A
 success, and one new call with two leaf positions. It assumes atomic batches
 and validated native histories, and does not model native encoding or resource
 limits. Run with Java and Quint 0.34.0 or newer and confirm all nine observations
@@ -2665,11 +2680,12 @@ Observations include reuse without a change to the `main` target, rollback after
 each tentative write, rejection under an occupied ref at the exact record ID,
 and readback with the reuse ref as the sole root. Run this separately from CI.
 
-#### Check the version selection design with TLC
+#### Check the implementation selection design with TLC
 
-The [version selection model](../spec/recorded_version_selection_design.qnt) bounds
-planning and work to two supported versions and one unsupported version, with
-one ref per role. It checks that dispatch uses the saved version and that each
+The [implementation selection model](../spec/recorded_version_selection_design.qnt) bounds
+planning and work to direct/decomposed current implementations and one unsupported
+selector, with one ref per role. Its numeric labels 1/2 distinguish implementations,
+not executable versions. It checks that dispatch uses the saved identity and that each
 publication or reuse path requires both the exact request ID and its recorded
 implementation. The model also covers stale selections, abandonment, and retry
 of a retained receipt. It abstracts bundles, GC, native faults, and ref aliases,
@@ -2686,7 +2702,7 @@ mkdir -p build/recorded-version-selection-tlc
 #### Check the durable result selection design with TLC
 
 The [durable selection model](../spec/recorded_durable_selection_design.qnt) has one
-name per ref role, two supported versions, and valid and malformed selection
+name per ref role, two current implementations, and valid and malformed selection
 records. Other writers can move refs between transactions. The model checks
 exact pin and request matching, separation of selection from publication,
 and atomic publication or rejection. It fixes the historical result-ref name
@@ -2702,7 +2718,7 @@ mkdir -p build/recorded-durable-selection-tlc
 
 #### Check the execution attempt design with TLC
 
-The [attempt model](../spec/recorded_attempt_design.qnt) uses two supported versions,
+The [attempt model](../spec/recorded_attempt_design.qnt) uses two current implementations,
 two canonical UUID symbols, two worker outputs, and one origin ref per role
 plus a second staged attempt. It checks that distinct occurrences can keep the
 same result ID, that exact pins and nested request/implementation checks govern
@@ -2789,7 +2805,7 @@ mkdir -p build/recorded-supersession-tlc
 
 #### Check the multi-input reuse design with TLC
 
-The [multi-input model](../spec/recorded_multi_input_design.qnt) uses two versions,
+The [multi-input model](../spec/recorded_multi_input_design.qnt) uses two current implementations,
 separate intent lineages, exact request and attempt IDs, and a two-key cap to
 check insertion, one-key adoption, atomic routing, rollback and pinned
 inspection. It abstracts record framing, transfer, collection and worker
@@ -2803,7 +2819,7 @@ mkdir -p build/recorded-multi-input-tlc
 
 The [intent-scoped model](../spec/recorded_intent_reuse_design.qnt) uses two
 implementations, three exact input keys, a two-key cap, and a history of up to
-four deltas. It checks cross-version provenance, one-key updates and rollback,
+four deltas. It checks cross-implementation provenance, one-key updates and rollback,
 pinned routing, and historical inspection independent of ref movement. Native
 framing, transfer, collection, and worker execution are not modeled. Use Java
 and Quint 0.34.0:

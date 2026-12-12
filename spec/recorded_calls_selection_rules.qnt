@@ -45,10 +45,10 @@ module recorded_calls_selection_checks {
         if (op == "work_scale_attempt") "work-scale-attempt: ('invalid_state', -30799, 'ref already exists')"
         else "publish-selected-scale: ('invalid_state', -30799, 'ref already exists')"
       } else if (cause == h::wrongVersion) {
-        if (inspect) "inspect: expected recorded implementation example.scale@2"
-        else if (selectResult) "select-scale-result: expected recorded implementation example.scale@2"
-        else if (selectAttempt) "select-scale-attempt: expected recorded implementation example.scale@2"
-        else "publish-selected-scale: expected recorded implementation example.scale@2"
+        if (inspect) "inspect: expected recorded implementation example.scale.decomposed@1"
+        else if (selectResult) "select-scale-result: expected recorded implementation example.scale.decomposed@1"
+        else if (selectAttempt) "select-scale-attempt: expected recorded implementation example.scale.decomposed@1"
+        else "publish-selected-scale: expected recorded implementation example.scale.decomposed@1"
       } else if (cause == h::wrongResult) {
         if (inspect) "inspect: result does not retain the expected request commit"
         else if (selectAttempt) "select-scale-attempt: result does not retain the expected request commit"
@@ -87,7 +87,7 @@ module recorded_calls_selection_checks {
       } else if (cause == "alias") "work-scale-attempt: incoming, attempt, and main refs must be distinct"
       else if (cause == "name") "work-scale-attempt: attempt ref must be a valid ASCII ref name in bytes"
       else if (cause == "stale") "work-scale-attempt: incoming ref does not point to the expected request commit"
-      else if (cause == "overflow") "work-scale-attempt: example.scale@1 result is not a signed 64-bit integer"
+      else if (cause == "overflow") "work-scale-attempt: example.scale.direct@1 result is not a signed 64-bit integer"
       else ""
     expected != "" and diagnostic == expected
   }

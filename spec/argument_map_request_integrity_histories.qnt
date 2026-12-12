@@ -2,7 +2,7 @@ module argument_map_request_integrity_histories {
   type Request = { op: str, args: List[str] }
   pure def source(op: str, args: List[str]): Request = { op: op, args: List("source").concat(args) }
   pure def request(pending, decision, arg, id) = source("request",
-    List(pending, decision, "double@1", "--arg", arg, "--invocation", id))
+    List(pending, decision, "double.multiply@1", "--arg", arg, "--invocation", id))
   pure def inspect(name) = source("inspect", List(name))
 
   pure val requestIntegrityHistory = List(

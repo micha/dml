@@ -297,8 +297,8 @@ module recorded_calls_histories {
     source("record_sum", List("producer", "7", "5")),
     source("inspect", List("producer")),
     source("request_scale", List("producer", "producer", "v1", "3")),
-    source("request_scale", List("producer", "producer", "explicit-v1", "3", "--implementation", "example.scale@1")),
-    source("request_scale", List("producer", "producer", "v2", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "explicit-v1", "3", "--implementation", "example.scale.direct@1")),
+    source("request_scale", List("producer", "producer", "v2", "3", "--implementation", "example.scale.decomposed@1")),
     source("request_scale", List("producer", "producer", "v3", "3", "--implementation", "example.scale@3")),
     source("export_request", List("v1", "v1", "v1-request.bundle")),
     source("export_request", List("v2", "v2", "v2-request.bundle")),
@@ -318,7 +318,7 @@ module recorded_calls_histories {
     source("publish_reused_scale", List("v2", "v2", "older", "v1-result", "proof")),
     source("stage_reused_scale", List("v2", "v2", "saved", "v2-result", "returned")),
     source("publish_requested_scale", List("v2", "v2", "returned", "v2-result", "ack")),
-    source("request_scale", List("producer", "producer", "next", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "next", "3", "--implementation", "example.scale.decomposed@1")),
     source("publish_reused_scale", List("next", "next", "saved", "v2-result", "proof")),
     source("inspect", List()),
     source("inspect", List("proof")),
@@ -345,10 +345,10 @@ module recorded_calls_histories {
     source("publish_selected_scale", List("v2", "v2", "chosen-v2", "chosen-v2", "proof")),
     source("inspect", List("proof")),
     source("abandon_scale_request", List("v2", "v2")),
-    source("request_scale", List("producer", "producer", "v2-bridge", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "v2-bridge", "3", "--implementation", "example.scale.decomposed@1")),
     source("select_scale_result", List("v2-bridge", "v2", "saved", "v2-result", "stale-plan-choice")),
     source("publish_requested_scale", List("v2-bridge", "v2-bridge", "also-saved", "v2-result")),
-    source("request_scale", List("producer", "producer", "v2-current", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "v2-current", "3", "--implementation", "example.scale.decomposed@1")),
     source("publish_requested_scale", List("v2-current", "v2-current", "saved", "v2-result")),
     source("inspect", List("saved")),
     source("request_scale", List("producer", "producer", "v1-bridge", "3")),
@@ -356,7 +356,7 @@ module recorded_calls_histories {
     source("publish_requested_scale", List("v1-bridge", "v1-bridge", "older", "v1-result")),
     source("collect", List()),
     source("inspect", List("chosen-v2")),
-    source("request_scale", List("producer", "producer", "fresh-v2", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "fresh-v2", "3", "--implementation", "example.scale.decomposed@1")),
     // Same request and result as chosen-v2, but a different selection ID.
     source("publish_selected_scale", List("fresh-v2", "fresh-v2", "stale-main-choice", "chosen-v2", "saved")),
     source("publish_selected_scale", List("fresh-v2", "fresh-v2", "chosen-v2", "chosen-v2", "chosen-v1")),
@@ -379,7 +379,7 @@ module recorded_calls_histories {
   pure val attemptRequests: List[Request] = List(
     source("record_sum", List("producer", "7", "5")),
     source("inspect", List("producer")),
-    source("request_scale", List("producer", "producer", "plan", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "plan", "3", "--implementation", "example.scale.decomposed@1")),
     source("export_request", List("plan", "plan", "request.bundle")),
     worker("stage_input", List("incoming", "request.bundle")),
     worker("work_scale", List("incoming", "plan", "legacy-result")),
@@ -402,7 +402,7 @@ module recorded_calls_histories {
     source("drop_ref", List("returned", "attempt", "attempt-b")),
     source("collect", List()),
     source("inspect", List("chosen")),
-    source("request_scale", List("producer", "producer", "parallel", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "parallel", "3", "--implementation", "example.scale.decomposed@1")),
     source("publish_selected_scale", List("plan", "plan", "chosen", "second-choice", "reuse")),
     source("publish_selected_scale", List("parallel", "parallel", "chosen", "second-choice", "another-reuse")),
     source("inspect", List()),
@@ -446,10 +446,10 @@ module recorded_calls_histories {
     source("publish_selected_scale", List("plan", "plan", "reverted", "base", "old-reuse")),
     source("publish_selected_scale", List("plan", "plan", "base", "base", "old-reuse")),
     source("inspect", List("old-reuse")),
-    source("request_scale", List("producer", "producer", "left-plan", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "left-plan", "3", "--implementation", "example.scale.decomposed@1")),
     source("publish_selected_scale", List("left-plan", "left-plan", "left", "left", "left-reuse")),
     source("inspect", List("left-reuse")),
-    source("request_scale", List("producer", "producer", "right-plan", "3", "--implementation", "example.scale@2")),
+    source("request_scale", List("producer", "producer", "right-plan", "3", "--implementation", "example.scale.decomposed@1")),
     source("publish_selected_scale", List("right-plan", "right-plan", "right", "right", "right-reuse")),
     source("inspect", List("right-reuse")),
     source("inspect", List("old-reuse")),
@@ -519,11 +519,11 @@ module recorded_calls_histories {
       implementation, override, selection))
 
   // Fork the default from one basis, but keep both separately declared slots.
-  // Both versions compute 36 with the same inputs; the requests are not interchangeable.
+  // Both current implementations compute 36; their exact requests are not interchangeable.
   pure val implementationIntentRequests: List[Request] = attemptRequests.slice(0, 2).concat(List(
-    source("define_scale_intent", List("basis", "example.scale@1", "reuse-by-default", "chosen-a", "chosen-b")),
-    source("define_scale_intent", List("left", "example.scale@1", "basis", "basis")),
-    source("define_scale_intent", List("right", "example.scale@2", "basis", "basis")),
+    source("define_scale_intent", List("basis", "example.scale.direct@1", "reuse-by-default", "chosen-a", "chosen-b")),
+    source("define_scale_intent", List("left", "example.scale.direct@1", "basis", "basis")),
+    source("define_scale_intent", List("right", "example.scale.decomposed@1", "basis", "basis")),
     source("inspect", List("left")),
     source("inspect", List("right")),
     implementationIntent("left", "left", "plan-a", "fresh-a", "default", "default", "-"),
@@ -536,8 +536,8 @@ module recorded_calls_histories {
     source("select_scale_attempt", List("plan-a", "plan-a", "returned-a", "attempt-a", "chosen-a")),
     source("select_scale_attempt", List("plan-a", "plan-a", "returned-a", "attempt-a", "chosen-b", "foreign")),
     implementationIntent("right", "right", "no-b-plan", "reuse-b", "default", "default", "foreign"),
-    implementationIntent("right", "right", "no-a-plan", "reuse-a", "example.scale@1", "default", "-"),
-    implementationIntent("right", "right", "no-a-plan", "reuse-a", "example.scale@1", "default", "chosen-a"),
+    implementationIntent("right", "right", "no-a-plan", "reuse-a", "example.scale.direct@1", "default", "-"),
+    implementationIntent("right", "right", "no-a-plan", "reuse-a", "example.scale.direct@1", "default", "chosen-a"),
     source("inspect", List("reuse-a")),
     source("inspect", List()),
     implementationIntent("left", "basis", "plan-b", "fresh-b", "default", "default", "chosen-a"),
@@ -576,7 +576,7 @@ module recorded_calls_histories {
   ))
 
   pure def declareSupersession(basis: str, receipt: str, output: str, evidence: str): Request =
-    source("declare_scale_supersession", List(basis, receipt, output, "example.scale@1", "example.scale@2",
+    source("declare_scale_supersession", List(basis, receipt, output, "example.scale.direct@1", "example.scale.decomposed@1",
       "operational-replacement", "audit", evidence))
 
   // Keep every definition available. A declaration does not choose v2;
@@ -596,7 +596,7 @@ module recorded_calls_histories {
     source("inspect", List("before-decision", "assertion")),
     implementationIntent("assertion", "assertion", "no-a-plan", "annotated-decision", "default", "default", "chosen-a"),
     source("inspect", List("annotated-decision", "right")),
-    source("define_scale_intent", List("promoted", "example.scale@2", "assertion", "assertion")),
+    source("define_scale_intent", List("promoted", "example.scale.decomposed@1", "assertion", "assertion")),
     source("inspect", List("promoted")),
     implementationIntent("promoted", "promoted", "plan-b", "default-b", "default", "default", "chosen-a"),
     implementationIntent("promoted", "promoted", "plan-b", "default-b", "default", "default", "-"),
@@ -614,7 +614,7 @@ module recorded_calls_histories {
     source("inspect", List("reuse-b")),
     implementationIntent("left", "left", "no-a-plan", "retained-a", "default", "default", "chosen-a"),
     source("inspect", List("retained-a", "promoted")),
-    implementationIntent("promoted", "promoted", "no-a-plan", "explicit-a", "example.scale@1", "default", "chosen-a"),
+    implementationIntent("promoted", "promoted", "no-a-plan", "explicit-a", "example.scale.direct@1", "default", "chosen-a"),
     source("inspect", List("explicit-a"))
   )
   pure val implementationIntentSetupLength = 15
@@ -637,7 +637,7 @@ module recorded_calls_histories {
     worker("inspect", List("attempt-a")),
     source("record_sum", List("decoy", "8", "4")),
     source("inspect", List("decoy")),
-    source("define_scale_reuse_table", List("left", "left", "example.scale@1", "empty")),
+    source("define_scale_reuse_table", List("left", "left", "example.scale.direct@1", "empty")),
     source("inspect", List("empty")),
     editTable("empty", "chosen-a", "table-a", "insert"),
     fromTable("decoy", "table-plan-b", "miss-b", "table-a"),
@@ -655,7 +655,7 @@ module recorded_calls_histories {
 
   pure val tableRoutingRequests: List[Request] = List(
     tableRequest("producer", "right", "unused", "wrong-version", "table-ab", "table-ab", "default", "default"),
-    tableRequest("producer", "right", "unused", "hit-a", "table-ab", "table-ab", "example.scale@1", "default"),
+    tableRequest("producer", "right", "unused", "hit-a", "table-ab", "table-ab", "example.scale.direct@1", "default"),
     source("inspect", List("hit-a")),
     source("inspect", List()),
     fromTable("decoy", "unused", "hit-b", "table-ab"),
@@ -744,7 +744,7 @@ module recorded_calls_histories {
     source("define_scale_intent_reuse_table", List("left", "left", "empty-intent-table")),
     source("inspect", List("empty-intent-table")),
     editIntentTable("empty-intent-table", "intent-table-a", "insert", "chosen-a"),
-    source("define_scale_reuse_table", List("left", "left", "example.scale@1", "legacy-table"))
+    source("define_scale_reuse_table", List("left", "left", "example.scale.direct@1", "legacy-table"))
   )
   // Same scalar on a different producer, then a different signed factor on the original producer.
   pure val intentTableDecoy = List(
@@ -771,7 +771,7 @@ module recorded_calls_histories {
     intentTableRequest("producer", intent, plan, decision, "3", table, table, override)
 
   pure val intentTableFlow = List(
-    source("define_scale_intent", List("unrelated", "example.scale@2", "reuse-by-default", "unrelated-a", "unrelated-b")),
+    source("define_scale_intent", List("unrelated", "example.scale.decomposed@1", "reuse-by-default", "unrelated-a", "unrelated-b")),
     intentTableA("unrelated", "unused", "bad-intent", "intent-table-adn", "default"),
     intentTableA("left", "unused", "wrong-role", "legacy-table", "default"),
     fromTable("producer", "unused", "wrong-legacy-role", "intent-table-adn"),
@@ -850,7 +850,7 @@ module recorded_calls_histories {
   type StoredLiteral = { node: str, target: str, kind: int, payload: str }
   pure val combinedLiterals: List[StoredLiteral] = List(
     { node: "sum-implementation", target: "sum-version", kind: 6, payload: "6578616d706c652e73756d4031" },
-    { node: "scale-implementation", target: "scale-version", kind: 6, payload: "6578616d706c652e7363616c654031" },
+    { node: "scale-implementation", target: "scale-version", kind: 6, payload: "6578616d706c652e7363616c652e6469726563744031" },
     { node: "sum-a", target: "a-value", kind: 3, payload: "e9ffffffffffffff" },
     { node: "sum-b", target: "b-value", kind: 3, payload: "1000000000000000" },
     { node: "scale-factor", target: "factor-value", kind: 3, payload: "fdffffffffffffff" },

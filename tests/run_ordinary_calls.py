@@ -34,7 +34,7 @@ from workflow_python import evidence_text, observe_call
 PREFIX, SUFFIX = "ordinary-example-", "-v1"
 NO_MAP = {"dag": "", "datum": "", "sources": [], "args": []}
 NO_RETURN = {"dag": "", "inputs": "", "returned": "", "value": 0, "trace": []}
-NO_ENV = {"dag": "", "map": "", "mapSource": "", "list": "", "listSource": "",
+NO_ENV = {"dag": "", "origin": "", "originValue": "", "map": "", "mapSource": "", "list": "", "listSource": "",
           "add": "", "addMap": "", "double": "", "doubleMap": ""}
 EMPTY = {"op": "", "args": [], "commit": "", "code": 0, "error": "", "head": "", "main": "",
          "refs": [], "created": [], "profiles": [], "report": [], "unchanged": True, "preserved": True,
@@ -140,7 +140,9 @@ class Inventory(ClosureInventory):
         list_getter = self.link(txn, dag, b"list-get")
         add = self.link(txn, dag, b"add")
         double = self.link(txn, dag, b"double")
-        return {"dag": dag.hex(), "map": getter.hex(), "mapSource": self.binding_source(txn, getter),
+        origin = self.link(txn, dag, b"origin")
+        return {"dag": dag.hex(), "origin": origin.hex(), "originValue": self.string(txn, origin, b"value"),
+                "map": getter.hex(), "mapSource": self.binding_source(txn, getter),
                 "list": list_getter.hex(), "listSource": self.binding_source(txn, list_getter),
                 "add": add.hex(), "addMap": self.link(txn, add, b"map-get").hex(),
                 "double": double.hex(), "doubleMap": self.link(txn, double, b"map-get").hex()}

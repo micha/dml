@@ -2,12 +2,40 @@
 
 ## Authority boundary
 
-This document owns the tracked scale handoff in `examples/recorded_calls.py`,
-including offline inspection and publication and optional local receipts.
+This document owns the current scale implementation identities and tracked
+handoff in `examples/recorded_calls.py`, including offline inspection,
+publication and optional local receipts.
 [Commit transfer](transfer.md) owns native record streams and atomic receive;
 [incremental sync](incremental-sync.md) owns filesystem/SSH exchange and failure
 semantics. [Repository and transactions](repository.md) owns the head
 and tracking namespaces.
+
+## Current scale implementations
+
+The example executes only two current implementations, both v1:
+
+- `example.scale.direct@1` multiplies the captured sum's stored returned
+  scalar by the requested factor: `value * factor`.
+- `example.scale.decomposed@1` splits the signed factor with
+  `(half, remainder) = divmod(factor, 2)` and composes two products:
+  `value * half + value * (half + remainder)`. It uses the same stored scalar,
+  not a recomputed sum of its original operands. Python intermediates are
+  unbounded; only the final result must fit signed I64.
+
+Both retain the existing `implementation`, `input` and `factor` result bindings.
+The `input` SUBDAG links the complete sum, including its operand literals; no
+lookup by numeric result substitutes a different producer. The request captures
+one exact implementation identity. Equal numeric results do not make the two
+requests interchangeable. Explicit intent-scoped reuse retains the producing
+request and implementation rather than claiming that the requested one ran.
+
+Initial intent definitions use `--direct-selection` and
+`--decomposed-selection`, stored as `direct_selection_ref` and
+`decomposed_selection_ref`. Later definition revisions inherit both slots.
+All application role markers remain v1. The obsolete `example.scale@1` and
+`example.scale@2` selectors and old selection-option spellings are not execution
+aliases or accepted definition layouts. Unknown implementation strings can
+still be stored and transferred as ordinary native data, but cannot execute.
 
 ## Exact request and result transfer
 

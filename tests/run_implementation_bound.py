@@ -43,9 +43,9 @@ class BoundInventory(Inventory):
     def read_environment(self, txn, dag):
         env = super().read_environment(txn, dag)
         for identifier, names in (
-            (env["dag"], (b"add", b"double", b"list-get", b"map-get")),
-            (env["add"], (b"list-get", b"map-get")),
-            (env["double"], (b"list-get", b"map-get")),
+            (env["dag"], (b"add", b"double", b"list-get", b"map-get", b"origin")),
+            (env["add"], (b"list-get", b"map-get", b"origin")),
+            (env["double"], (b"list-get", b"map-get", b"origin")),
         ):
             if identifier not in self.closures:
                 self.closures[identifier] = self.describe_closure(txn, bytes.fromhex(identifier), names)

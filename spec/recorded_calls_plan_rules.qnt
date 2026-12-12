@@ -127,10 +127,10 @@ module recorded_calls_plan_rules {
       if (a.bundlePresent or not(a.bundleUnchanged)) "wrong_bundle"
       else reject(marked("plan").commit, "export-request: plan ref does not point to the expected plan commit")
     } else if (r.op == "work_scale") {
-      if (mark == "worker-overflow") reject(marked("request-export").commit, "work-scale: example.scale@1 result is not a signed 64-bit integer")
+      if (mark == "worker-overflow") reject(marked("request-export").commit, "work-scale: example.scale.direct@1 result is not a signed 64-bit integer")
       else if (not(futureLayout(rows, producer))) "wrong_future_fixture"
       else reject(storedObject(rows, "future-request"),
-        "work-scale: unsupported scale implementation b'example.scale@3'; use example.scale@1 or example.scale@2")
+        "work-scale: unsupported scale implementation b'example.scale@3'; use example.scale.direct@1 or example.scale.decomposed@1")
     } else if (r.op == "publish_scale") {
       val result = storedObject(rows, "returned-id")
       if (a.expectedResult != result or a.expectedMain != "-") "wrong_selection"

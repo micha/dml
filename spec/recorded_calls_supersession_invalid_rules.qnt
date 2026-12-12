@@ -66,7 +66,7 @@ module recorded_calls_supersession_invalid_rules {
       val annotated = name == "noted" or name == "promoted"
       val previous = if (name == "noted") ids("basis") else if (name == "promoted") ids("noted") else ""
       val intent: r::Intent = { implementation: if (name == "basis" or name == "noted") i::v1 else i::v2,
-        defaultMode: i::execute, v1Selection: "slot-v1", v2Selection: "slot-v2", previous: previous }
+        defaultMode: i::execute, directSelection: "slot-v1", decomposedSelection: "slot-v2", previous: previous }
       r::advisoryDefinitionVerdict(a, req, ids(name), intent, if (annotated) declaration else r::noDeclaration)
     }
   }

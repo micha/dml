@@ -65,8 +65,8 @@ module recorded_calls_table_scope_rules {
     val sameFields = rows[1].commit
     val promoted = rows[2].commit
     val decision = rows[16].commit
-    val definition: r::Intent = { implementation: t::v1, defaultMode: t::reuse, v1Selection: "legacy-v1",
-      v2Selection: "legacy-v2", previous: "" }
+    val definition: r::Intent = { implementation: t::v1, defaultMode: t::reuse, directSelection: "legacy-v1",
+      decomposedSelection: "legacy-v2", previous: "" }
     val wrongScope = "request-table-scale: reuse table does not match the intent lineage and selected implementation"
     List(if (other == s.intent) "wrong_intent_lineage" else r::scaleWriteVerdict(rows[0], req[0], ""),
       r::scaleWriteVerdict(rows[1], req[1], other),

@@ -53,7 +53,7 @@ module argument_map_returned_source_rules {
   pure def consumerRead(before: Attempt, a: Attempt, exact: Attempt): bool = {
     val native = a.nativeRequest
     // Native datum tags: MAP = 10, STRING = 6, I64 = 3 (`include/dml/record.h`).
-    acceptedRead(before, a) and a.request == a.commit and a.implementation == "double@1" and
+    acceptedRead(before, a) and a.request == a.commit and a.implementation == "double.multiply@1" and
       a.input == native.input and native.input != "" and a.construction == native.construction.dag and
       a.sources == List(exact.attempt) and a.keyHex == List("78") and
       snapshotIs(native.request, "argument-map-request-v1", List(exact.attempt), 3) and

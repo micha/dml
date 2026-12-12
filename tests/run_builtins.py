@@ -1,4 +1,4 @@
-"""Collect native inventory and CLI evidence for the versioned builtin replay."""
+"""Collect native inventory and CLI evidence for the current builtin replay."""
 
 import argparse
 from contextlib import nullcontext
@@ -94,7 +94,7 @@ class History:
         self.scanner = scanner
         self.receipts = {}
         self.operations = {op: self.command(op) for op in (
-            "define_choice", "promote", "compatibility", "request", "work", "inspect")}
+            "define_choice", "request", "work", "inspect")}
         self.operations.update(replicate=self.replicate, fixture=self.fixture)
 
     def inventory(self, repo):
@@ -150,27 +150,13 @@ class History:
             _, (requested, historical) = ex._snapshot(txn, decision, ex.DECISION)
             inspector = builtin.Inspector(txn)
             produced = ex._read_attempt(txn, inspector, historical)
-            new_map, list_binding, new_args = ex._read_request(txn, inspector, requested)
-            used_map, used_args = ((produced.binding, new_args) if name == "source-graft"
-                                  else (new_map, produced.args))
+            _, list_binding, new_args = ex._read_request(txn, inspector, requested)
+            used_map, used_args = produced.binding, new_args
             with builtin.Recorder(txn) as recorder:
                 owner = recorder.load(produced.args.dag)
                 actual = recorder.load(used_args.dag)
                 result = ex._first(actual, recorder.operations(map_binding=used_map.dag, list_binding=list_binding.dag))
                 forged = recorder.dag(recorder.returned(result, inputs=owner))
-            if name == "version-graft":
-                # Hide the equal-valued v2 operation in the second getter's source;
-                # the two visible trace positions still have the v1/list bindings.
-                form = inspector.returned(forged)
-                trace_role = ex.records._put_literal(txn, core.DATUM_STRING, b"builtin-trace-v1")
-                trace = ex._put_dag(txn, trace_role, {b"role": trace_role,
-                    b"call-00": ex._link(txn, produced.returned.trace[0].dag),
-                    b"call-01": ex._link(txn, form.trace[1].dag)})
-                value = ex.records._put_object(txn, core.REC_NODE, core.NODE_LITERAL, form.datum)
-                return_role = ex.records._put_literal(txn, core.DATUM_STRING, b"builtin-return-v1")
-                forged = ex._put_dag(txn, value, {b"role": return_role, b"value": value,
-                    b"inputs": ex._link(txn, form.inputs.dag), b"returned": ex._link(txn, form.returned.dag),
-                    b"trace": ex._link(txn, trace)})
             # Check this control really parses natively, returns the same value,
             # and carries the expected bindings before testing workflow rejection.
             actual = inspector.returned(forged)

@@ -23,7 +23,7 @@ module builtins_profile_rules {
     all {
       a.value != "", a.value == out(rows, "rec_dag", "result-dag").value,
       a.inputs == out(rows, "rec_dag", "get-input-dag").value, a.returned == ids[5], a.trace == ids,
-      ids.foldl(Set(), (seen, id) => seen.union(Set(id))).size() == 6, a.events == [],
+      ids.foldl(Set(), (seen, id) => seen.union(Set(id))).size() == 5, a.events == [],
       a.datumKind == 3, a.datumPayload == "2a00000000000000",
       a.datum == nativeOut(rows, "txn_put_datum", "answer-datum").value,
       sameValue(a, out(rows, "rec_call", "answer")),
@@ -35,8 +35,7 @@ module builtins_profile_rules {
   pure def graphStep(rows: List[Attempt], i: int): str = {
     val a = rows[i]
     if (a.op == "rec_call_observed") {
-      val handler = if (a.args[2] == "get1-binding") "_map_get_v1" else "_map_get_v2"
-      if (exactEntry(a.events, handler)) "ok" else "wrong_handler_entry"
+      if (exactEntry(a.events, "_map_get")) "ok" else "wrong_handler_entry"
     } else if (a.op == "inspect_offline") {
       val expected = story::graphOperations.foldl(List(), (calls, o) => calls.append(expectedCall(rows, o)))
       if (not(graphReturn(rows, a))) "wrong_stored_return_graph"
@@ -65,8 +64,8 @@ module builtins_profile_rules {
     } else "ok"
   }
   pure def profileExpected(scenario: int, a: Attempt): str = {
-    if ((scenario == 1 or scenario == 2) and a.op == "rec_call") "unsupported builtin func/source pairing"
-    else if ((scenario == 1 or scenario == 2) and a.op == "rec_exit") "caught error poisoned builtin recording scope"
+    if ((scenario == 1 or scenario == 2 or scenario == 5) and a.op == "rec_call") "unsupported builtin func/source pairing"
+    else if ((scenario == 1 or scenario == 2 or scenario == 5) and a.op == "rec_exit") "caught error poisoned builtin recording scope"
     else if (scenario == 3 and a.op == "inspect")
       story::badBindings.foldl("", (reason, b) => if (a.args[2] == b._1) b._5 else reason)
     else if (scenario == 4 and a.op == "inspect")
@@ -103,8 +102,8 @@ module builtins_profile_rules {
     else if (expected == "" and not(accepted(a))) "unexpected_failure"
     else if (a.op == "compare" and not(a.unchanged)) "changed_committed_inventory"
     else if (scenario == 0) graphStep(rows, i)
-    else if ((scenario == 1 or scenario == 2) and a.op == "inspect") {
-      val uri = if (scenario == 1) story::unknownUri else story::listUri
+    else if ((scenario == 1 or scenario == 2 or scenario == 5) and a.op == "inspect") {
+      val uri = if (scenario == 1) story::unknownUri else if (scenario == 5) story::obsoleteUri else story::listUri
       if (a.value != "" and a.value == out(rows, "binding_put", "candidate").value and a.sourceUri == uri)
         "ok" else "wrong_inspectable_binding"
     } else if (scenario == 3 and a.op == "inspect") malformedBinding(rows, a)
@@ -116,6 +115,6 @@ module builtins_profile_rules {
     else range(0, rows.length()).foldl(List(), (out, i) => out.append(profileStep(scenario, rows, i)))
 
   pure val profileControls = exactEdge("aa", "aa") and not(exactEdge("", "")) and not(exactEdge("aa", "bb"))
-    and exactEntry(List("_map_get_v2"), "_map_get_v2") and not(exactEntry(List("_map_get_v1"), "_map_get_v2"))
-    and not(exactEntry(List("_map_get_v1", "_map_get_v2"), "_map_get_v2"))
+    and exactEntry(List("_map_get"), "_map_get") and not(exactEntry(List("obsolete"), "_map_get"))
+    and not(exactEntry(List("_map_get", "_map_get"), "_map_get"))
 }

@@ -1,4 +1,5 @@
-// Intent-scoped scale reuse: two implementations, two intent lineages, and
+// Intent-scoped scale reuse: two current implementations (1=direct,
+// 2=decomposed; both v1), two intent lineages, and
 // three exact (producer commit, signed factor) keys with a two-key table cap.
 // Requests are (key, implementation); selections retain the producing request
 // and attempt. Immutable IDs, side effects and ref pins are modeled; native

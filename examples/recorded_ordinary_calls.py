@@ -27,13 +27,14 @@ DEFAULT_ROLES = (DEFAULTS, IMPLEMENTATION_DEFAULTS)
 OUTER_Q, START, FINISHED, HIT = map(_role, (b"outer-request", b"start", b"finished", b"hit"))
 ADD, ADD_Q, ADD_T = map(_role, (b"add", b"add-request", b"add-attempt"))
 DOUBLE, DOUBLE_Q, DOUBLE_T, DOUBLE_HIT = map(_role, (b"double", b"double-request", b"double-attempt", b"double-hit"))
-MAP_SOURCES = {1: layout.SOURCES[b"v1"], 2: layout.SOURCES[b"v2"]}
+MAP_SOURCE = layout.SOURCES[b"map"]
 LIST_SOURCE = layout.SOURCES[b"list"]
 INTENTS = {
     kind: b"urn:dml:example:ordinary:" + name
     for kind, name in ((ENV, b"sum-then-double"), (ADD, b"add"), (DOUBLE, b"double"))
 }
-GETTER_SLOTS = (b"map-get", b"list-get")
+IMPLEMENTATIONS = {kind: intent + b":python@1" for kind, intent in INTENTS.items()}
+GETTER_SLOTS = (b"map-get", b"list-get", b"origin")
 OUTER_SLOTS = (*GETTER_SLOTS, b"add", b"double")
 MODES = (FRESH, TRY, REQUIRE)
 MAX_HISTORY_RECORDS = 128
@@ -230,10 +231,6 @@ def _double_matches(request):
     return old is not None and _reuse_key(old.request.target, old.request.args) == _reuse_key(request.target, request.args)
 
 
-def _implementation_uri(kind, version):
-    return INTENTS[kind] + b":v" + str(version).encode("ascii")
-
-
 def _selection_key_label(target, legacy):
     return legacy if target.closure is None else "intent"
 
@@ -279,12 +276,13 @@ class Reader:
             raise ValueError("incorrect ordinary history parent count")
 
     def _leaf(self, dag, kind):
-        _check_role(self.txn, dag, kind, 2)
+        _check_role(self.txn, dag, kind, 3)
+        self._origin(dag)
         return Leaf(dag, self._map_binding(dag))
 
     def _map_binding(self, dag):
         binding = self.builtins.binding(layout._target(self.txn, dag, b"map-get"))
-        if binding.source_uri not in MAP_SOURCES.values():
+        if binding.source_uri != MAP_SOURCE:
             raise ValueError("unsupported captured map getter")
         return binding
 
@@ -297,29 +295,36 @@ class Reader:
     def _implementation_closure(self, dag, kind, names):
         closure = calls.inspect_closure(self.txn, dag, names=names)
         binding = self._map_binding(dag)
-        version = next(version for version, uri in MAP_SOURCES.items() if uri == binding.source_uri)
-        if (closure.intent, closure.implementation) != (INTENTS[kind], _implementation_uri(kind, version)):
-            raise ValueError("implementation closure does not match its intent or captured getter version")
-        return closure, binding, self._list_binding(dag), version
+        if (closure.intent, closure.implementation) != (INTENTS[kind], IMPLEMENTATIONS[kind]):
+            raise ValueError("implementation closure does not match its current intent or implementation")
+        return closure, binding, self._list_binding(dag), self._origin(dag)
 
-    def _implementation_leaf(self, dag, kind, version):
-        closure, binding, _, actual_version = self._implementation_closure(dag, kind, GETTER_SLOTS)
-        if actual_version != version:
-            raise ValueError("outer implementation does not capture its declared leaf version")
+    def _origin(self, dag):
+        origin = self.builtins.node(layout._target(self.txn, dag, b"origin"))
+        if type(origin) is not builtin.Description or origin.value.kind != core.DATUM_STRING or not origin.value.payload:
+            raise ValueError("capture origin must be a nonempty STRING literal")
+        return origin.dag
+
+    def _implementation_leaf(self, dag, kind, origin):
+        closure, binding, _, actual_origin = self._implementation_closure(dag, kind, GETTER_SLOTS)
+        if actual_origin != origin:
+            raise ValueError("outer implementation does not capture its declared leaf origin")
         return Leaf(dag, binding, closure)
 
     def _defaults(self, _commit, role, dag, parents):
         if len(parents) > 1 or (parents and _snapshot(self.txn, parents[0])[0] != role):
             raise ValueError("defaults must descend from a defaults snapshot of the same profile")
         if role == IMPLEMENTATION_DEFAULTS:
-            closure, binding, listed, version = self._implementation_closure(dag, ENV, OUTER_SLOTS)
+            closure, binding, listed, origin = self._implementation_closure(dag, ENV, OUTER_SLOTS)
             dependencies = dict(closure.captures)
-            add = self._implementation_leaf(dependencies[b"add"], ADD, version)
-            double = self._implementation_leaf(dependencies[b"double"], DOUBLE, version)
+            add = self._implementation_leaf(dependencies[b"add"], ADD, origin)
+            double = self._implementation_leaf(dependencies[b"double"], DOUBLE, origin)
             return Environment(dag, binding, listed, add, double, closure)
-        _check_role(self.txn, dag, ENV, 5)
+        _check_role(self.txn, dag, ENV, 6)
         add = self._leaf(layout._target(self.txn, dag, b"add"), ADD)
         double = self._leaf(layout._target(self.txn, dag, b"double"), DOUBLE)
+        if self._origin(add.dag) != self._origin(dag) or self._origin(double.dag) != self._origin(dag):
+            raise ValueError("outer capture does not retain its declared leaf origin")
         return Environment(dag, self._map_binding(dag), self._list_binding(dag), add, double)
 
     def _capture(self, commit, role, dag, parents):
@@ -448,30 +453,33 @@ class Reader:
         return Finish(commit, double)
 
 
-def _put_environment(txn, version, role):
-    map_binding = builtin.put_binding(txn, MAP_SOURCES[version])
+def _put_environment(txn, origin, role):
+    map_binding = builtin.put_binding(txn, MAP_SOURCE)
     list_binding = builtin.put_binding(txn, LIST_SOURCE)
+    with builtin.Recorder(txn) as recorder:
+        origin_dag = recorder.dag(recorder.literal(core.DATUM_STRING, origin))
     if role == IMPLEMENTATION_DEFAULTS:
-        getters = {b"map-get": map_binding, b"list-get": list_binding}
+        getters = {b"map-get": map_binding, b"list-get": list_binding, b"origin": origin_dag}
 
         def put(kind, captures):
-            return calls.put_closure(txn, intent=INTENTS[kind], implementation=_implementation_uri(kind, version),
+            return calls.put_closure(txn, intent=INTENTS[kind], implementation=IMPLEMENTATIONS[kind],
                                      captures=captures)
 
         return put(ENV, {**getters, b"add": put(ADD, getters), b"double": put(DOUBLE, getters)})
     map_link = layout._link(txn, map_binding)
+    captures = {b"map-get": map_link, b"origin": layout._link(txn, origin_dag)}
     return _put_role(txn, ENV, {
-        b"map-get": map_link,
+        **captures,
         b"list-get": layout._link(txn, list_binding),
-        b"add": layout._link(txn, _put_role(txn, ADD, {b"map-get": map_link})),
-        b"double": layout._link(txn, _put_role(txn, DOUBLE, {b"map-get": map_link})),
+        b"add": layout._link(txn, _put_role(txn, ADD, captures)),
+        b"double": layout._link(txn, _put_role(txn, DOUBLE, captures)),
     })
 
 
-def defaults(path, ref, version, *, expected=None, implementation_bound=False):
+def defaults(path, ref, origin, *, expected=None, implementation_bound=False):
     records._check_intent_refs(("defaults", ref))
-    if type(version) is not int or version not in MAP_SOURCES:
-        raise ValueError("getter version must be 1 or 2")
+    if not isinstance(origin, bytes) or not origin:
+        raise ValueError("capture origin must be nonempty bytes")
     with records._write_transaction(path, create=expected is None) as txn:
         layout._pin(txn, ref, expected, "defaults")
         role = IMPLEMENTATION_DEFAULTS if implementation_bound else DEFAULTS
@@ -481,7 +489,7 @@ def defaults(path, ref, version, *, expected=None, implementation_bound=False):
                 role = IMPLEMENTATION_DEFAULTS
             elif implementation_bound:
                 raise ValueError("cannot change a defaults ref to another invocation profile")
-        env = _put_environment(txn, version, role)
+        env = _put_environment(txn, origin, role)
         if expected is None:
             return records._publish(txn, ref, role, env)
         commit = records._put_snapshot(txn, role, env, expected)
@@ -895,9 +903,9 @@ def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     converters = dict.fromkeys(("defaults_commit", "capture_commit", "finished"), layout._commit_id)
-    converters.update(version=int, a=int, b=int)
+    converters.update(a=int, b=int)
     for name, handler, fields in (
-        ("defaults", defaults, ("ref", "version")),
+        ("defaults", defaults, ("ref", "origin")),
         ("capture", capture, ("defaults_ref", "defaults_commit", "capture_ref")),
         ("invoke", invoke, ("capture_ref", "capture_commit", "output_ref", "a", "b")),
         ("select-double", select_double, ("finished_ref", "finished", "output_ref")),

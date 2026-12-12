@@ -27,7 +27,7 @@ FUNC = b"urn:example:captured-scaled-sum"
 IMPLEMENTATION = b"scaled-sum-python-v1"
 FRESH, TRY, REQUIRE = b"fresh", b"try-selected", b"require-selected"
 PENDING, REUSE = b"pending", b"reuse"
-MAP_SOURCES = {1: layout.SOURCES[b"v1"], 2: layout.SOURCES[b"v2"]}
+MAP_SOURCE = layout.SOURCES[b"map"]
 LIST_SOURCE = layout.SOURCES[b"list"]
 
 
@@ -92,7 +92,7 @@ def _read_defaults(txn, inspector, commit):
     _check_role(txn, dag, ENVIRONMENT, 4)
     map_binding = inspector.binding(layout._target(txn, dag, b"map-get"))
     list_binding = inspector.binding(layout._target(txn, dag, b"list-get"))
-    if map_binding.source_uri not in MAP_SOURCES.values() or list_binding.source_uri != LIST_SOURCE:
+    if map_binding.source_uri != MAP_SOURCE or list_binding.source_uri != LIST_SOURCE:
         raise ValueError("unsupported captured getter binding")
     scale = inspector.node(layout._target(txn, dag, b"scale"))
     scale.value.as_i64()
@@ -104,11 +104,9 @@ def _read_defaults(txn, inspector, commit):
     return Environment(dag, map_binding, list_binding, scale, origin)
 
 
-def defaults(path, ref, map_version, scale, origin, *, expected=None):
+def defaults(path, ref, scale, origin, *, expected=None):
     records._check_intent_refs(("defaults", ref))
     records._check_i64(scale, "captured scale")
-    if type(map_version) is not int or map_version not in MAP_SOURCES:
-        raise ValueError("map getter version must be 1 or 2")
     with records._write_transaction(path, create=expected is None) as txn:
         layout._pin(txn, ref, expected, "defaults")
         if expected is not None:
@@ -120,7 +118,7 @@ def defaults(path, ref, map_version, scale, origin, *, expected=None):
         with builtin.Recorder(txn) as recorder:
             scale_dag = recorder.dag(recorder.source(source, b"value"))
         env = _put_role(txn, ENVIRONMENT, {
-            b"map-get": layout._link(txn, builtin.put_binding(txn, MAP_SOURCES[map_version])),
+            b"map-get": layout._link(txn, builtin.put_binding(txn, MAP_SOURCE)),
             b"list-get": layout._link(txn, builtin.put_binding(txn, LIST_SOURCE)),
             b"scale": layout._link(txn, scale_dag),
         })
@@ -405,9 +403,9 @@ def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     converters = dict.fromkeys(("defaults_commit", "closure_commit", "pending"), layout._commit_id)
-    converters.update(a=int, b=int, scale=int, map_version=int)
+    converters.update(a=int, b=int, scale=int)
     for name, handler, fields in (
-        ("defaults", defaults, ("ref", "map_version", "scale", "origin")),
+        ("defaults", defaults, ("ref", "scale", "origin")),
         ("capture", capture, ("defaults_ref", "defaults_commit", "closure_ref")),
         ("request", request, ("closure_ref", "closure_commit", "pending_ref", "decision_ref", "a", "b")),
         ("work", work, ("pending_ref", "pending", "attempt_ref")),

@@ -51,7 +51,7 @@ and separate incremental manifest/SSH/S3 workflow checks (including all-publishe
 preflight, control-cache/dedup and selected-source integrity),
 recorded scale handoff and local publication retry
 [by filesystem path](../tests/README.md#recorded-scale-request-by-filesystem-path)
-and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), versioned
+and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), current
 built-ins, composed node calls, closure-bound dependencies, captured ordinary
 calls, and implementation-bound reuse.
 

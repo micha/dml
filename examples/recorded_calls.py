@@ -24,7 +24,7 @@ advisory evidence to a new intent version without promoting a default.
 Use `define-scale-reuse-table`, `update-scale-reuse-table`, and
 `request-table-scale` to keep selected attempts for several exact requests.
 Use `define-scale-intent-reuse-table`, `update-scale-intent-reuse-table`, and
-`request-intent-table-scale` to reuse across versions or remove a selected input.
+`request-intent-table-scale` to reuse across implementations or remove a selected input.
 These layouts are not core record types or execution APIs.
 """
 
@@ -63,7 +63,7 @@ POLICY_ENTRY = b"scale-intent-policy-v1"
 DECISION_ENTRY = b"scale-request-decision-v1"
 INTENT_ENTRY = b"scale-intent-definition-v1"
 INTENT_DECISION_ENTRY = b"scale-intent-decision-v1"
-INTENT_FIELDS = (b"default_implementation", b"policy_default", b"v1_selection_ref", b"v2_selection_ref")
+INTENT_FIELDS = (b"default_implementation", b"policy_default", b"direct_selection_ref", b"decomposed_selection_ref")
 SUPERSESSION_ENTRY = b"scale-implementation-supersession-v1"
 SUPERSESSION_FIELDS = (b"predecessor", b"successor", b"reason")
 TABLE_ENTRY = b"scale-reuse-table-v1"
@@ -84,8 +84,8 @@ REF_NAME = re.compile(rb"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 COMMIT_HEX = re.compile(rb"[0-9a-f]{32}")
 UUID4 = re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 SUM = b"example.sum@1"
-SCALE_V1 = b"example.scale@1"
-SCALE_V2 = b"example.scale@2"
+SCALE_DIRECT = b"example.scale.direct@1"
+SCALE_DECOMPOSED = b"example.scale.decomposed@1"
 MAIN = b"main"
 # Preserve the example's original capacity for every local open. On Windows,
 # a larger writable LMDB map extends data.mdb even with only read transactions.
@@ -119,8 +119,8 @@ class _ScaleSelection(NamedTuple):
 class _ScaleIntent(NamedTuple):
     default_implementation: bytes
     policy_default: bytes
-    v1_selection_ref: bytes
-    v2_selection_ref: bytes
+    direct_selection_ref: bytes
+    decomposed_selection_ref: bytes
 
 
 class _Supersession(NamedTuple):
@@ -254,15 +254,26 @@ def _record_sum(txn, a, b):
 
 
 def _check_scale_implementation(implementation):
-    if type(implementation) is not bytes or implementation not in (SCALE_V1, SCALE_V2):
-        raise ValueError(f"unsupported scale implementation {implementation!r}; use example.scale@1 or example.scale@2")
+    if type(implementation) is not bytes or implementation not in (SCALE_DIRECT, SCALE_DECOMPOSED):
+        raise ValueError(f"unsupported scale implementation {implementation!r}; "
+                         "use example.scale.direct@1 or example.scale.decomposed@1")
 
 
-def _record_scale(txn, sum_call, factor, *, implementation=SCALE_V1):
+def _decomposed_scale(value, factor):
+    # Distribute the stored scalar over two factor parts, not the sum's original
+    # operands: a recorded sum is shape-checked, never arithmetically recomputed.
+    # divmod also handles negative and minimum-I64 factors without abs overflow.
+    half, remainder = divmod(factor, 2)
+    return add(mul(value, half), mul(value, half + remainder))
+
+
+def _record_scale(txn, sum_call, factor, *, implementation=SCALE_DIRECT):
+    _check_scale_implementation(implementation)
     source = _put_object(txn, core.REC_NODE, core.NODE_SUBDAG, sum_call)
     multiplier = _put_literal(txn, core.DATUM_I64, factor)
-    # The two supported versions deliberately share the same arithmetic.
-    return _record_call(txn, implementation, mul, ((b"input", source), (b"factor", multiplier)), call_input=b"input")
+    operation = mul if implementation == SCALE_DIRECT else _decomposed_scale
+    return _record_call(txn, implementation, operation, ((b"input", source), (b"factor", multiplier)),
+                        call_input=b"input")
 
 
 def _put_snapshot(txn, entry, dag, *parents):
@@ -339,8 +350,8 @@ def _optional_ref(txn, ref):
         return None
 
 
-def request_scale(path, producer_pin, producer_commit, plan_pin, factor, *, implementation=SCALE_V1):
-    """Pin the versioned portable request and current main in a local plan."""
+def request_scale(path, producer_pin, producer_commit, plan_pin, factor, *, implementation=SCALE_DIRECT):
+    """Pin the implementation-bound portable request and current main in a local plan."""
     _check_commit_id(producer_commit)
     _check_i64(factor, "factor")
     _check_scale_implementation(implementation)
@@ -404,8 +415,8 @@ def _check_intent_refs(*refs):
         raise ValueError("intent operation refs, selection slots, and main must be distinct")
 
 
-def define_scale_intent(path, intent_ref, default_implementation, *, policy_default=None, v1_selection_ref=None,
-                        v2_selection_ref=None, basis_ref=None, basis_commit=None):
+def define_scale_intent(path, intent_ref, default_implementation, *, policy_default=None, direct_selection_ref=None,
+                        decomposed_selection_ref=None, basis_ref=None, basis_commit=None):
     """Pin a scale definition, or version just the default implementation of an exact basis."""
     _check_scale_implementation(default_implementation)
     if (basis_ref is None) != (basis_commit is None):
@@ -413,20 +424,21 @@ def define_scale_intent(path, intent_ref, default_implementation, *, policy_defa
     refs = [("intent", intent_ref)]
     if basis_ref is None:
         _check_policy_default(policy_default)
-        refs.extend((("v1 selection", v1_selection_ref), ("v2 selection", v2_selection_ref)))
+        refs.extend((("direct selection", direct_selection_ref), ("decomposed selection", decomposed_selection_ref)))
     else:
         _check_commit_id(basis_commit, "intent basis commit")
-        if any(value is not None for value in (policy_default, v1_selection_ref, v2_selection_ref)):
+        if any(value is not None for value in (policy_default, direct_selection_ref, decomposed_selection_ref)):
             raise ValueError("an intent version inherits its reuse default and selection slots from its basis")
         refs.append(("intent basis", basis_ref))
     _check_intent_refs(*refs)
     with _write_transaction(path, create=False) as txn:
         if basis_ref is not None:
             basis = _selected_intent(txn, basis_ref, basis_commit).definition
-            _check_intent_refs(*refs, ("v1 selection", basis.v1_selection_ref), ("v2 selection", basis.v2_selection_ref))
+            _check_intent_refs(*refs, ("direct selection", basis.direct_selection_ref),
+                               ("decomposed selection", basis.decomposed_selection_ref))
             intent = basis._replace(default_implementation=default_implementation)
         else:
-            intent = _ScaleIntent(default_implementation, policy_default, v1_selection_ref, v2_selection_ref)
+            intent = _ScaleIntent(default_implementation, policy_default, direct_selection_ref, decomposed_selection_ref)
         nodes = [_put_literal(txn, core.DATUM_STRING, value) for value in intent]
         bindings = [field for pair in zip(INTENT_FIELDS, nodes) for field in pair]
         dag = _put_object(txn, core.REC_DAG, nodes[0], *bindings)
@@ -463,7 +475,8 @@ def declare_scale_supersession(path, basis_ref, basis_commit, output_ref, predec
     with _write_transaction(path, create=False) as txn:
         basis = _selected_intent(txn, basis_ref, basis_commit)
         intent = basis.definition
-        _check_intent_refs(*refs, ("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+        _check_intent_refs(*refs, ("direct selection", intent.direct_selection_ref),
+                           ("decomposed selection", intent.decomposed_selection_ref))
         if basis.supersession is not None:
             raise ValueError("intent ancestry already has a supersession declaration")
         if core.txn_ref_get(txn, evidence_ref) != evidence_commit:
@@ -483,7 +496,8 @@ def define_scale_reuse_table(path, intent_ref, intent_commit, implementation, ta
     _check_intent_refs(*refs)
     with _write_transaction(path, create=False) as txn:
         intent = _selected_intent(txn, intent_ref, intent_commit).definition
-        _check_intent_refs(*refs, ("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+        _check_intent_refs(*refs, ("direct selection", intent.direct_selection_ref),
+                           ("decomposed selection", intent.decomposed_selection_ref))
         root = _put_literal(txn, core.DATUM_STRING, implementation)
         dag = _put_object(txn, core.REC_DAG, root, b"implementation", root)
         return _publish(txn, table_ref, TABLE_ENTRY, dag, intent_commit)
@@ -502,7 +516,8 @@ def update_scale_reuse_table(path, basis_ref, basis_commit, selection_ref, selec
             raise ValueError("selection ref does not point to the expected commit")
         table = _read_scale_reuse_table(txn, basis_commit)
         intent = table.intent.definition
-        _check_intent_refs(*refs, ("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+        _check_intent_refs(*refs, ("direct selection", intent.direct_selection_ref),
+                           ("decomposed selection", intent.decomposed_selection_ref))
         selection = _read_scale_selection(txn, selection_commit)
         key = selection.request.commit
         _check_table_update(table, operation, key, selection)
@@ -519,7 +534,8 @@ def define_scale_intent_reuse_table(path, intent_ref, intent_commit, table_ref):
     _check_intent_refs(*refs)
     with _write_transaction(path, create=False) as txn:
         intent = _selected_intent(txn, intent_ref, intent_commit).definition
-        _check_intent_refs(*refs, ("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+        _check_intent_refs(*refs, ("direct selection", intent.direct_selection_ref),
+                           ("decomposed selection", intent.decomposed_selection_ref))
         root = _put_literal(txn, core.DATUM_STRING, b"intent")
         dag = _put_object(txn, core.REC_DAG, root, b"scope", root)
         return _publish(txn, table_ref, INTENT_TABLE_ENTRY, dag, intent_commit)
@@ -551,7 +567,8 @@ def update_scale_intent_reuse_table(path, basis_ref, basis_commit, output_ref, o
             raise ValueError("table basis ref does not point to the expected commit")
         table = _read_scale_intent_reuse_table(txn, basis_commit)
         intent = table.intent.definition
-        _check_intent_refs(*refs, ("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+        _check_intent_refs(*refs, ("direct selection", intent.direct_selection_ref),
+                           ("decomposed selection", intent.decomposed_selection_ref))
         selection = None
         parents = (basis_commit,)
         if not removing:
@@ -577,7 +594,7 @@ def _resolve_intent_implementation(intent, requested):
 
 
 def _intent_slot(intent, implementation):
-    return intent.v1_selection_ref if implementation == SCALE_V1 else intent.v2_selection_ref
+    return intent.direct_selection_ref if implementation == SCALE_DIRECT else intent.decomposed_selection_ref
 
 
 def _check_policy_request_refs(producer_pin, policy_ref, plan_pin, decision_ref, selection_ref, selection_commit):
@@ -646,7 +663,7 @@ def _decide_scale(txn, producer, factor, implementation, plan_pin, decision_ref,
 
 
 def request_policy_scale(path, producer_pin, producer_commit, policy_ref, policy_commit, plan_pin, decision_ref,
-                         factor, *, implementation=SCALE_V1, override=USE_DEFAULT, selection_ref=None,
+                         factor, *, implementation=SCALE_DIRECT, override=USE_DEFAULT, selection_ref=None,
                          selection_commit=None):
     """Prepare a fresh plan or publish exact reuse, atomically retaining a decision commit."""
     _check_commit_id(producer_commit)
@@ -679,7 +696,8 @@ def request_intent_scale(path, producer_pin, producer_commit, intent_ref, intent
     with _write_transaction(path, create=False) as txn:
         _selected_sum(txn, producer_pin, producer_commit)
         intent = _selected_intent(txn, intent_ref, intent_commit).definition
-        _check_intent_refs(*refs, ("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+        _check_intent_refs(*refs, ("direct selection", intent.direct_selection_ref),
+                           ("decomposed selection", intent.decomposed_selection_ref))
         chosen, reason = _resolve_intent_implementation(intent, implementation)
         fields = {b"implementation_override": implementation, b"implementation_reason": reason}
         return _decide_scale(
@@ -729,7 +747,7 @@ def request_table_scale(path, producer_pin, producer_commit, intent_ref, intent_
 
 def request_intent_table_scale(path, producer_pin, producer_commit, intent_ref, intent_commit, plan_pin, decision_ref,
                                factor, *, table_ref, table_commit=None, implementation=USE_DEFAULT, override=USE_DEFAULT):
-    """Apply the pinned intent's routing policy with cross-version reuse of exact inputs."""
+    """Apply the pinned intent's routing policy with cross-implementation reuse of exact inputs."""
     return _request_table_scale(path, producer_pin, producer_commit, intent_ref, intent_commit, plan_pin, decision_ref,
                                 factor, table_ref, table_commit, implementation, override, INTENT_TABLE_DECISION_ENTRY)
 
@@ -749,7 +767,8 @@ def _request_table_scale(path, producer_pin, producer_commit, intent_ref, intent
         _selected_sum(txn, producer_pin, producer_commit)
         historical = _selected_intent(txn, intent_ref, intent_commit)
         intent = historical.definition
-        _check_intent_refs(*refs, ("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+        _check_intent_refs(*refs, ("direct selection", intent.direct_selection_ref),
+                           ("decomposed selection", intent.decomposed_selection_ref))
         chosen, implementation_reason = _resolve_intent_implementation(intent, implementation)
         fields = {b"override": override, b"implementation_override": implementation,
                   b"implementation_reason": implementation_reason}
@@ -1339,7 +1358,8 @@ def _read_intent_definition(txn, dag):
     intent = _ScaleIntent(*(_read_string_field(txn, dag, name) for name in INTENT_FIELDS))
     _check_scale_implementation(intent.default_implementation)
     _check_policy_default(intent.policy_default)
-    _check_intent_refs(("v1 selection", intent.v1_selection_ref), ("v2 selection", intent.v2_selection_ref))
+    _check_intent_refs(("direct selection", intent.direct_selection_ref),
+                       ("decomposed selection", intent.decomposed_selection_ref))
     return intent
 
 
@@ -1476,7 +1496,7 @@ def _inspect_scale_decision(txn, commit, view, parents, entry, dag, *, knowledge
               "expected_main": expected_main.hex() if expected_main is not None else None}
     names = {MAIN}
     if intent is not None:
-        names.update((intent.v1_selection_ref, intent.v2_selection_ref))
+        names.update((intent.direct_selection_ref, intent.decomposed_selection_ref))
     if not reusing:
         plan_ref = read_field(b"plan_ref")
         if not REF_NAME.fullmatch(plan_ref) or plan_ref in names:
@@ -1843,7 +1863,7 @@ def _inspect_snapshot(txn, commit, *, expected_request=None, knowledge_commit=No
         if expected_request is not None and expected_request.commit != parent:
             raise ValueError("result does not retain the expected request commit")
         request = expected_request if expected_request is not None else _read_request(txn, parent)
-    implementation = SCALE_V1 if request is None else request.implementation
+    implementation = SCALE_DIRECT if request is None else request.implementation
     scale, producer = _inspect_call(txn, terminal, implementation, (b"input", b"factor"), call_input=b"input")
     if entry == SCALE_ENTRY:
         parent = core.object_view_parent(view, 0)
@@ -1987,8 +2007,8 @@ def main(argv=None, *, ssh_command=("ssh",)):
     planner.add_argument("producer_commit")
     planner.add_argument("plan_pin")
     planner.add_argument("factor", type=int)
-    planner.add_argument("--implementation", default=SCALE_V1.decode("ascii"),
-                         help="exact scale implementation version (default: %(default)s)")
+    planner.add_argument("--implementation", default=SCALE_DIRECT.decode("ascii"),
+                         help="exact current scale implementation (default: %(default)s)")
     policy = commands.add_parser("define-scale-policy", help="pin a version of the scale intent default")
     policy.add_argument("repo", type=Path)
     policy.add_argument("policy_ref")
@@ -2000,7 +2020,7 @@ def main(argv=None, *, ssh_command=("ssh",)):
     for name in ("producer_pin", "producer_commit", "policy_ref", "policy_commit", "plan_pin", "decision_ref"):
         policy_request.add_argument(name)
     policy_request.add_argument("factor", type=int)
-    policy_request.add_argument("--implementation", default=SCALE_V1.decode("ascii"))
+    policy_request.add_argument("--implementation", default=SCALE_DIRECT.decode("ascii"))
     policy_request.add_argument("--override", choices=("default", "fresh", "reuse-selected"), default="default")
     policy_request.add_argument("--selection", help="explicit slot for a reuse path")
     policy_request.add_argument("--selection-commit", help="expected slot commit; omit to expect absence")
@@ -2009,8 +2029,8 @@ def main(argv=None, *, ssh_command=("ssh",)):
     intent.add_argument("intent_ref")
     intent.add_argument("default_implementation")
     intent.add_argument("--reuse-default", choices=("reuse-by-default", "execute-by-default"))
-    intent.add_argument("--v1-selection", help="v1 selection slot for an initial definition")
-    intent.add_argument("--v2-selection", help="v2 selection slot for an initial definition")
+    intent.add_argument("--direct-selection", help="direct implementation's slot for an initial definition")
+    intent.add_argument("--decomposed-selection", help="decomposed implementation's slot for an initial definition")
     intent.add_argument("--basis-ref")
     intent.add_argument("--basis-commit")
     supersession = commands.add_parser("declare-scale-supersession", help="add an advisory declaration to an intent")
@@ -2023,7 +2043,7 @@ def main(argv=None, *, ssh_command=("ssh",)):
     for name in ("producer_pin", "producer_commit", "intent_ref", "intent_commit", "plan_pin", "decision_ref"):
         intent_request.add_argument(name)
     intent_request.add_argument("factor", type=int)
-    intent_request.add_argument("--implementation", default="default", help="override the pinned default version")
+    intent_request.add_argument("--implementation", default="default", help="override the pinned default implementation")
     intent_request.add_argument("--override", choices=("default", "fresh", "reuse-selected"), default="default")
     intent_request.add_argument("--selection-commit", help="expected commit in the resolved slot, or omit for absence")
     table = commands.add_parser("define-scale-reuse-table", help="create an empty table for a pinned intent version")
@@ -2056,7 +2076,7 @@ def main(argv=None, *, ssh_command=("ssh",)):
         table_request.add_argument("factor", type=int)
         table_request.add_argument("--table", required=True, help="explicit table ref on reuse paths")
         table_request.add_argument("--table-commit", help="expected commit in the table ref, or omit for absence")
-        table_request.add_argument("--implementation", default="default", help="override the pinned default version")
+        table_request.add_argument("--implementation", default="default", help="override the pinned default implementation")
         table_request.add_argument("--override", choices=("default", "fresh", "reuse-selected"), default="default")
     request_exporter = commands.add_parser("export-request", help="export only the portable request from a plan")
     request_exporter.add_argument("repo", type=Path)
@@ -2193,8 +2213,8 @@ def main(argv=None, *, ssh_command=("ssh",)):
             definition = define_scale_intent(
                 args.repo, args.intent_ref.encode("ascii"), args.default_implementation.encode("utf-8"),
                 policy_default=args.reuse_default.encode("ascii") if args.reuse_default is not None else None,
-                v1_selection_ref=args.v1_selection.encode("ascii") if args.v1_selection is not None else None,
-                v2_selection_ref=args.v2_selection.encode("ascii") if args.v2_selection is not None else None,
+                direct_selection_ref=args.direct_selection.encode("ascii") if args.direct_selection is not None else None,
+                decomposed_selection_ref=args.decomposed_selection.encode("ascii") if args.decomposed_selection is not None else None,
                 basis_ref=args.basis_ref.encode("ascii") if args.basis_ref is not None else None,
                 basis_commit=basis_commit,
             )

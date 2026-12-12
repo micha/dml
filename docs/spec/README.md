@@ -26,7 +26,7 @@ or current validation gates.
 | Executable adapters, process lifecycle, shared CAS validation/GC and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
-| Exact scale request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
+| Current scale implementation identities, exact request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
 | Local/remote Python maintenance porcelain, caller-state classification/cleanup, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
 | Fixed built-ins, value nodes, recorded call profiles | [Internal built-ins](../internal-builtins.md) |
 | Implementation closures and synchronous call scopes | [Implementation-bound calls](../implementation-bound-calls.md) |

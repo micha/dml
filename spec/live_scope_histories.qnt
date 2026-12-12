@@ -14,7 +14,7 @@ module live_scope_histories {
   pure val recPoison = "caught error poisoned builtin recording scope"
   pure val recInactive = "builtin recording scope is inactive or poisoned"
   pure val recReentered = "builtin recording scope cannot be reentered"
-  pure val getter2 = "dml://source/builtin/map/get/v2"
+  pure val getter = "dml://source/builtin/map/get/v1"
   pure val mapGet = "dml://builtin/map/get"
   pure val getter1 = "dml://source/builtin/map/get/v1"
   pure val listGet = "dml://source/builtin/list/get/v1"
@@ -76,7 +76,7 @@ module live_scope_histories {
     .concat(plain(close("txn_commit")))
 
   pure def builtinTarget(copy: bool): List[Step] = plain(writer).concat(List(
-    tagged(binding(getter2, "getter"), "getter"),
+    tagged(binding(getter, "getter"), "getter"),
     requestStep("rec_new", List("snapshot", "rec")), requestStep("rec_enter", List("rec")),
     requestStep("rec_literal", List("rec", "i64", "int:42", "answer")),
     requestStep("rec_args", List("rec", "map", "text:x", "answer")),

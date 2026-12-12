@@ -5,7 +5,7 @@ module ordinary_rules {
   type Edge = { name: str, dag: str }
   type Input = { name: str, value: int }
   type InputMap = { dag: str, datum: str, sources: List[Edge], args: List[Input] }
-  type Env = { dag: str, map: str, mapSource: str, list: str, listSource: str,
+  type Env = { dag: str, origin: str, originValue: str, map: str, mapSource: str, list: str, listSource: str,
     add: str, addMap: str, double: str, doubleMap: str }
   type Getter = { dag: str, func: str, binding: str, source: str, map: str, key: str, value: int }
   type Result = { dag: str, inputs: str, returned: str, value: int, trace: List[Getter] }
@@ -22,12 +22,11 @@ module ordinary_rules {
 
   pure val none: Native = { id: "", role: "", dag: "", parents: List(), target: "", selected: "",
     doubleSelected: "", mode: "", doubleMode: "", invocation: "", attempt: "", trace: List(),
-    env: { dag: "", map: "", mapSource: "", list: "", listSource: "", add: "", addMap: "", double: "", doubleMap: "" },
+    env: { dag: "", origin: "", originValue: "", map: "", mapSource: "", list: "", listSource: "", add: "", addMap: "", double: "", doubleMap: "" },
     inputs: { dag: "", datum: "", sources: List(), args: List() },
     result: { dag: "", inputs: "", returned: "", value: 0, trace: List() } }
   pure val mapGet = "dml://builtin/map/get"
   pure val v1 = "dml://source/builtin/map/get/v1"
-  pure val v2 = "dml://source/builtin/map/get/v2"
   pure val listV1 = "dml://source/builtin/list/get/v1"
   pure val fresh = "fresh"
   pure val trySelected = "try-selected"
@@ -60,6 +59,7 @@ module ordinary_rules {
     a.created.length() == 1 and native(d, one(old)) and a.commit == d.id and a.head == d.id
       and e.dag == d.dag and e.map != "" and e.list != "" and e.add != "" and e.double != "" and e.add != e.double
       and e.addMap == e.map and e.doubleMap == e.map and e.mapSource == getter and e.listSource == listV1
+      and e.origin != "" and e.originValue == a.args[2]
       and changes(a, Set(ref("defaults", old, d.id)))
   }
   pure def captureStep(a: Attempt, d: Attempt, previous: str): bool = {
@@ -254,9 +254,10 @@ module ordinary_rules {
     } else if (i == 3) terminalReport(a, first, first, first, "finished")
     else if (i == 4) a.created == List() and a.profiles == List() and a.commit == oldDouble.id
       and published(a, "old-double", oldDouble.id, previous, previous)
-    else if (i == 5) defaultsStep(a, rows[0].commit, v2) and a.main == previous
+    else if (i == 5) defaultsStep(a, rows[0].commit, v1) and a.main == previous
     else if (i == 6) captureStep(a, rows[5], previous) and c2.env.add != c1.env.add and c2.env.double != c1.env.double
-      and c2.env.map != c1.env.map and c2.env.list == c1.env.list
+      and c2.env.map == c1.env.map and c2.env.list == c1.env.list
+      and c2.env.origin != c1.env.origin and c2.env.originValue == "origin-b"
     else if (i == 8) outerHit(a, c1, first, previous)
     else if (i == 9) terminalReport(a, outer, first, first, "hit")
     else if (i == 10) innerHit(a, c1, first, trySelected, first.commit, previous)
@@ -265,7 +266,7 @@ module ordinary_rules {
       and successChain(a, c1, none, false, previous) and returns(a) == 2
       and record(a, "double-request").inputs.datum != pastDoubleQ.inputs.datum
     else if (i == 13) addChain(a, c2, ab(13, 29), trySelected, first.commit, trySelected, oldDouble.id)
-      and successChain(a, c2, none, false, previous) and returns(a) == 2
+      and successChain(a, c2, none, false, previous) and returns(a) == 0
       and record(a, "outer-request").inputs.datum == record(first, "outer-request").inputs.datum
       and record(a, "double-request").inputs.datum == pastDoubleQ.inputs.datum
       and record(a, "double-request").target != pastDoubleQ.target

@@ -1,8 +1,8 @@
 module recorded_calls_table_fixture {
   import recorded_calls_fixtures.* from "./recorded_calls_fixtures"
 
-  pure val v1 = "example.scale@1"
-  pure val v2 = "example.scale@2"
+  pure val v1 = "example.scale.direct@1"
+  pure val v2 = "example.scale.decomposed@1"
   pure val reuse = "reuse-by-default"
   pure val execute = "execute-by-default"
   pure val producer = source("record_sum", List("producer", "7", "5"))

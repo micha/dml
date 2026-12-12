@@ -1226,7 +1226,7 @@ with tempfile.TemporaryDirectory() as tmp:
   # replay (the main recorded-calls suite timed out on Windows).
   adoption_fixture_modules = files('spec/recorded_calls_adoption_fixture.qnt', 'spec/recorded_calls_adoption_checks.qnt')
   foreach suite : ['reuse', 'selection', 'adoption', 'policy', 'intent', 'supersession', 'supersession-invalid',
-                   'table-capacity', 'table-scope', 'intent-table-edit', 'intent-table-route', 'python']
+                   'table-capacity', 'table-scope', 'intent-table-edit', 'intent-table-route', 'python', 'identity']
     extra_modules = []
     if suite in ['adoption', 'intent', 'supersession-invalid']
       extra_modules += adoption_fixture_modules
@@ -1324,6 +1324,14 @@ with tempfile.TemporaryDirectory() as tmp:
     args: ['-B', files('tests/run_builtins.py'), quint.full_path(),
            files('examples/recorded_builtins.py'), lmdb_inventory,
            files('spec/builtins_histories.qnt', 'spec/builtins_rules.qnt')] + quint_args,
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+
+  test(
+    'builtin-identities', python,
+    args: ['-B', files('tests/test_builtin_identities.py')],
     env: binding_env,
     depends: public_python_core,
     timeout: replay_timeout,

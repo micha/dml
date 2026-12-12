@@ -1,8 +1,8 @@
 module recorded_calls_supersession_cases {
   import recorded_calls_fixtures.* from "./recorded_calls_fixtures"
 
-  pure val v1 = "example.scale@1"
-  pure val v2 = "example.scale@2"
+  pure val v1 = "example.scale.direct@1"
+  pure val v2 = "example.scale.decomposed@1"
   pure val reuse = "reuse-by-default"
   pure val execute = "execute-by-default"
   pure val fix = "correctness-fix"
@@ -61,7 +61,7 @@ module recorded_calls_supersession_cases {
     reject(declare("basis", "basis", "unused", v1, v1, fix, "producer", "producer"),
       "declare-scale-supersession: supersession endpoints must be distinct implementations"),
     reject(declare("basis", "basis", "unused", v1, "example.scale@3", fix, "producer", "producer"),
-      "declare-scale-supersession: unsupported scale implementation b'example.scale@3'; use example.scale@1 or example.scale@2"),
+      "declare-scale-supersession: unsupported scale implementation b'example.scale@3'; use example.scale.direct@1 or example.scale.decomposed@1"),
     reject(declare("basis", "basis", "unused", v1, v2, "typo", "producer", "producer"),
       "declare-scale-supersession: supersession reason must be correctness-fix or operational-replacement"),
     reject(declare("basis", "basis", "empty", v1, v2, fix, "producer", "producer"), occupied))
