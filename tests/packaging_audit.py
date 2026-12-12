@@ -24,6 +24,7 @@ CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "pro
 CORE_BUILTIN_METHODS = ("builtin_supports", "builtin_inspect", "builtin_evaluate", "builtin_recompute")
 CORE_STRUCTURED_METHODS = ("structured_canonicalize", "structured_encode", "structured_target")
 CORE_OPERATION_METHODS = ("operation_canonicalize", "operation_digest")
+CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_validate", "cas_snapshot_close")
 CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",
                       "calls_load", "calls_literal", "calls_source", "calls_arguments",

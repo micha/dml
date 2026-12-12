@@ -1,0 +1,82 @@
+#ifndef DML_CAS_H
+#define DML_CAS_H
+
+#include "dml/manifest.h"
+
+#define DML_CAS_METADATA_MAX_SIZE (1024u * 1024u)
+#define DML_CAS_ETAG_MAX_SIZE 256u
+
+typedef struct dml_cas_snapshot dml_cas_snapshot;
+typedef struct {
+  dml_ref_kind ref_kind;
+  dml_object_id root;
+  uint8_t manifest_sha256[32], stream_sha256[32];
+} dml_cas_pointer;
+typedef enum {
+  DML_CAS_MANIFEST = 0,
+  DML_CAS_PIECE = 1
+} dml_cas_object;
+
+/* Parse the sole canonical metadata v1 (<=1 MiB), retaining copied original
+ * ETag, canonical target selector and complete metadata. target is JSON with
+ * an explicit backend selector, validated by the current target codec. Stored
+ * receipts must be current push receipts for exactly that target and map key.
+ * Absent metadata is {NULL,0} with absent ETag, yielding the current empty state.
+ * Present metadata requires the original quoted ASCII ETag (2..256 bytes).
+ * Unknown fields, unsupported versions, implicit ref kinds, noncanonical JSON
+ * and incomplete/foreign receipt pointers reject. Distinct typed pointer plans
+ * are bounded to 256, including retained receipt-only roots. Inputs are borrowed
+ * only during this call. *out starts NULL and stays unchanged on failure; input,
+ * output and error storage must be disjoint. No repository or network IO. */
+dml_service_code dml_cas_snapshot_open(dml_bytes metadata, dml_bytes etag,
+    dml_bytes target, dml_cas_snapshot **out, dml_service_error *error);
+void dml_cas_snapshot_close(dml_cas_snapshot *snapshot);
+
+/* Owned copies, released with dml_buffer_free. out starts empty and remains
+ * unchanged on failure. An absent original ETag copies as an empty buffer. */
+dml_service_code dml_cas_snapshot_metadata(const dml_cas_snapshot *snapshot,
+    dml_buffer *out, dml_service_error *error);
+dml_service_code dml_cas_snapshot_etag(const dml_cas_snapshot *snapshot,
+    dml_buffer *out, dml_service_error *error);
+dml_service_code dml_cas_snapshot_target(const dml_cas_snapshot *snapshot,
+    dml_buffer *out, dml_service_error *error);
+size_t dml_cas_snapshot_pointer_count(const dml_cas_snapshot *snapshot);
+/* Copies one pointer in deterministic (kind,root,manifest,stream) order. out
+ * starts zero initialized and remains unchanged on failure. */
+dml_service_code dml_cas_snapshot_pointer(const dml_cas_snapshot *snapshot,
+    size_t index, dml_cas_pointer *out, dml_service_error *error);
+
+/* Read-only host transport bridge: stream the requested immutable object into
+ * the fresh destination path and close it before returning. Native owns that
+ * path and removes it on success/failure, including a partially written failure.
+ * expected_size is zero for a manifest (bounded by 2 GiB), exact for a piece.
+ * Inputs borrow this callback only. Do not reenter this snapshot; callbacks may
+ * fail with a service error. No repository or scratch transaction spans a call.
+ * SDKs, credentials, remote availability checks and byte transport stay in host
+ * code; it must not stage, publish or repair the remote as part of this fetch. */
+typedef dml_service_code (*dml_cas_fetch_fn)(void *context, dml_cas_object object,
+    const uint8_t sha256[32], uint64_t expected_size, const char *destination,
+    dml_service_error *error);
+
+/* Optional availability probe for distinct immutable objects, in groups of at
+ * most 256. Rows contain digest/size; piece rows also contain native typed IDs.
+ * Manifest kind/ID are zero. A cache must not hide absent remote objects. */
+typedef dml_service_code (*dml_cas_probe_fn)(void *context, dml_cas_object object,
+    const dml_manifest_row *rows, size_t count, dml_service_error *error);
+
+/* Validate every retained publication closure, including receipt-only roots
+ * and all parents, through native manifest/piece checks, full typed assembly
+ * and scratch import. Hashes alone are not a closure verdict. Cross-pointer
+ * manifest identity conflicts reject before scratch creation or callbacks;
+ * metadata-only parsing permits exact raw deletion without dereferencing them.
+ * Uses private bounded LMDB indexes (8 GiB 64-bit POSIX; 256 MiB Windows/32-bit), no growth
+ * or fallback; scratch_parent NULL selects system temp. import_map_size is an
+ * explicit separate repository map size (>=1 MiB). Limits otherwise match
+ * manifest/transfer. No user repository mutation, PUT, list or delete callback.
+ * Only owned temporary files/directories are removed; cleanup diagnostics do
+ * not replace the first failure. Snapshot/ETag never refresh or change. */
+dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *snapshot,
+    dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, void *context, const char *scratch_parent,
+    size_t import_map_size, dml_service_error *error);
+
+#endif

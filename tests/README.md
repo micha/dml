@@ -1039,6 +1039,18 @@ with at most 4096 bytes of retained Python-managed growth. These complement
 native Valgrind, not an interpreter-wide leak claim. Packaging repeats the
 binding vectors against the isolated installed wheel.
 
+[`installed_cas.c`](installed_cas.c) exercises the installed
+[native CAS metadata API](../docs/spec/cas.md), copied original-ETag identity,
+bounded typed roots and callback-driven complete scratch validation without
+Python. `native-cas-metadata` adds parser/allocation, scratch LMDB and reduced-map
+fault checks through test-only objects. `test_cas_binding` uses independent
+stdlib metadata/receipt and manifest vectors, callback failure/cleanup and busy
+handle checks. Separate `cas-binding-allocation` and `cas-binding-memory` modes
+check CPython allocation recovery and bounded retained Python growth; native
+Valgrind is separate. Packaging repeats the binding vectors. The installed-C
+runner requires the exact 17-header/22-artifact manifest and 28 checks on POSIX
+(27 on Windows, where the `nm` symbol audit does not run).
+
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit
 include both automatically. Packaging repeats the installed-C runner and requires

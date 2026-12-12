@@ -1066,6 +1066,30 @@ repeating validation policy. Already-published CAS closure damage remains an
 integrity failure even when native assembly rejects before import. No Python
 implementation of the production DMLM codec remains.
 
+### Native CAS snapshots
+
+`cas_snapshot_open(metadata, etag, target)` accepts bytes, with `None` for both
+metadata and ETag only when metadata is absent. Target is JSON bytes with an
+explicit backend. The owning capsule delegates metadata, receipt identity and
+bounds to the [native CAS service](cas.md). `cas_snapshot_info(handle)` returns
+detached `metadata`/`target` bytes, original `etag` bytes or `None`, and a
+`pointers` tuple of dictionaries with `ref_kind`, hexadecimal `root`,
+`manifest_sha256` and `stream_sha256`. `cas_snapshot_close(handle)` is idempotent;
+use after close raises `RuntimeError`.
+
+`cas_snapshot_validate(handle, fetch, probe, scratch_parent, import_map_size)`
+returns `None` after complete native scratch-import closure validation. `fetch`
+receives `(kind, digest_hex, expected_size, fresh_destination_path)` and must
+write/close that file and return `None`; kind is `"manifests"` or `"pieces"`,
+and expected size is zero only for manifests. Optional `probe` receives
+`(kind, tuple_of_digest_size_pairs)` in batches of at most 256 and returns
+`None` after host availability checks. Callback exceptions propagate unchanged;
+callbacks cannot close or reenter a busy snapshot. All callback I/O runs without
+a native transaction, and native cleanup owns partial destination files.
+Scratch-parent PathLike conversion precedes handle revalidation. Map size is an
+exact non-boolean integer; it is separate from the fixed native index ceiling.
+`CAS_METADATA_MAX_SIZE` is 1 MiB. These calls perform no publication or sweep.
+
 `name_validate` and `record_dependencies` reject non-`bytes` inputs with `TypeError`;
 invalid native inputs raise `core.Error` with the unchanged native status. The
 dependency call accepts datum, node, DAG, tree and commit records, not metadata or

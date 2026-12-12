@@ -3,8 +3,9 @@
 ## Authority boundary
 
 This document owns the installed `daggerml.remote_adapter` executable protocol,
-subprocess lifecycle, shared CAS-store validator, and standalone `dml-remote-s3`
-IO adapter. [Saved-operation identity](operation.md) owns intent/seal/binding/state
+subprocess lifecycle, shared CAS publication/administration, and standalone `dml-remote-s3`
+IO adapter. [Native CAS](cas.md) owns metadata parsing, copied identity and bounded
+callback-driven closure planning. [Saved-operation identity](operation.md) owns intent/seal/binding/state
 codecs and receipt-intent identity. [Incremental sync](incremental-sync.md) owns manifests,
 selection and native publication. [Repository metadata](repository.md#named-remotes)
 owns saved named remotes; [native structured data](structured.md) owns canonical
@@ -317,17 +318,12 @@ not an atomic sweep. Missing replies, malformed responses and failed close remai
 
 ### Shared repository authority
 
-`_object_store.ObjectStoreEndpoint` owns the incremental metadata profile, strict
-JSON/ETag validation, target-bound exact typed receipts and separate head/tag
-selection. Its only accepted metadata layout has profile
-`dml-cas-typed-refs-v1`, integer version **1**, inventory scope `typed-sha256`,
-and exactly `profile, inventory_scope, version, heads, tags, receipts`, plus
-optional positive uint64 `receipt_ttl_seconds`. Omission disables TTL; JSON null
-is not a stored policy. Metadata is canonical ASCII JSON, at most 1 MiB.
-Both ref maps contain exact `{ref_kind,root,manifest_sha256,stream_sha256}`
-pointers; `ref_kind` MUST match the containing map (`head` or `tag`). Manifests
-are ref-kind agnostic. A missing metadata object is initialized by successful
-publication or explicit CAS receipt-TTL policy configuration.
+`_object_store.ObjectStoreEndpoint` delegates strict metadata/ETag parsing,
+target-bound receipt identity and bounded typed root/closure planning to the
+installed [native CAS service](cas.md). Its sole accepted metadata shape remains
+`dml-cas-typed-refs-v1` version **1**; this changes authority, not layout.
+Manifests are ref-kind agnostic. A missing metadata object is initialized by
+successful publication or explicit CAS receipt-TTL policy configuration.
 
 Each receipt is exactly `{intent,created_at}` under its matching operation-ID
 key; the native [receipt-intent codec](operation.md#cas-receipt-identity) validates
@@ -340,9 +336,11 @@ are `integrity_error`; invalid caller intents remain `invalid_argument`. Every
 operation requires the sole [DMLM v1 grammar](manifest.md). Older clients cannot
 interpret or overwrite this layout through a conforming shared engine.
 
-Before any staging PUT it checks **all** published heads, tags and every retained
-historical receipt, using
-verified manifests and a disposable SQLite dedup index with a 1-MiB page cache.
+Before any staging PUT the native service checks **all** published heads, tags
+and every retained historical receipt, using verified manifests, bounded private
+LMDB deduplication and complete typed scratch import. Transport callbacks run
+without an open repository or scratch transaction. The distinct typed root plan
+is bounded to 256; larger complete plans reject, never truncate.
 Distinct piece HEADs are issued in groups of at most `min(batch_max,256)`.
 The explicit manifest cache is rehashed locally and independently checked remotely.
 Every immutable PUT receives an independent full GET readback.

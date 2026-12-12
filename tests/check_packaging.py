@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from packaging_audit import (
     CORE_AUTHOR_METHODS, CORE_BUILTIN_METHODS, CORE_CALLS_METHODS, CORE_HISTORY_METHODS, CORE_MANIFEST_METHODS,
     CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, CORE_STRUCTURED_METHODS,
-    CORE_OPERATION_METHODS, audit_wheel,
+    CORE_OPERATION_METHODS, CORE_CAS_METHODS, audit_wheel,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,6 +162,18 @@ if sys.argv[3] == 'core':
     for name in __OPERATION_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native operation API missing: {name}')
+    for name in __CAS_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native CAS API missing: {name}')
+    cas_target = b'{"backend":"plugin","label":"installed"}'
+    cas = core.cas_snapshot_open(None, None, cas_target)
+    try:
+        cas_info = core.cas_snapshot_info(cas)
+        if cas_info['etag'] is not None or cas_info['target'] != cas_target or cas_info['pointers'] != ():
+            raise RuntimeError('installed native CAS identity differs')
+        core.cas_snapshot_validate(cas, lambda *args: None, None, None, 8 << 20)
+    finally:
+        core.cas_snapshot_close(cas)
     structured_value = {'z': [1, 1.0, -0.0, 5e-324], 'é': 'e\\u0301'}
     structured_expected = json.dumps(structured_value, sort_keys=True, separators=(',', ':'),
                                      ensure_ascii=True, allow_nan=False).encode('ascii')
@@ -381,7 +393,7 @@ elif sys.argv[3] == 'adapter':
                               ensure_ascii=True, allow_nan=False).encode('ascii')
         if adapter.encoded(value) != expected:
             raise RuntimeError('independent installed S3 canonical parity differs')
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MANIFEST_METHODS__', repr(CORE_MANIFEST_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__OPERATION_METHODS__', repr(CORE_OPERATION_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MANIFEST_METHODS__', repr(CORE_MANIFEST_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__OPERATION_METHODS__', repr(CORE_OPERATION_METHODS)).replace('__CAS_METHODS__', repr(CORE_CAS_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
 
 
 def protocol(checks, executable):
@@ -457,7 +469,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_structured_binding.py", "test_operation_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
+    for suite in ("test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):
@@ -640,7 +652,7 @@ def run(args, work):
                args.quint, "--log-dir", checks.logs / "installed-c",
                *(["--quint-script", args.quint_script] if args.quint_script else [])], timeout=900)
     results = installed_checks(checks, args, wheels)
-    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json")
+    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=27 if os.name == "nt" else 28)
     (args.log_dir / "result.json").write_text(json.dumps({"ok": True, "platform": sys.platform, **results}, indent=2) + "\n",
                                              encoding="utf-8")
     print("Installed wheel packaging verification passed (no real AWS/IAM/TLS coverage).", flush=True)

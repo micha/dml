@@ -6,7 +6,7 @@ foreach name : ['__init__', '_operation', '_state_admin', '_porcelain_maintenanc
   package_sources += configure_file(input: name + '.py', output: name + '.py', copy: true)
 endforeach
 public_python_core = python.extension_module(
-  'core', '../dml_core.c', '../core_services.c', '../core_author_wip.c', '../core_builtin.c', '../core_structured.c', '../core_operation.c', '../core_calls.c', '../core_transfer.c', '../core_manifest.c',
+  'core', '../dml_core.c', '../core_services.c', '../core_author_wip.c', '../core_builtin.c', '../core_structured.c', '../core_operation.c', '../core_cas.c', '../core_calls.c', '../core_transfer.c', '../core_manifest.c',
   dependencies: [python_dep, dml_dep],
   subdir: 'daggerml',
   install: get_option('python_bindings'),

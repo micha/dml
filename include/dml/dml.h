@@ -6,6 +6,7 @@
 #include "dml/author.h"
 #include "dml/builtin.h"
 #include "dml/calls.h"
+#include "dml/cas.h"
 #include "dml/error.h"
 #include "dml/history.h"
 #include "dml/manifest.h"
