@@ -31,6 +31,79 @@ static void encoded(dml_author_plan *plan, size_t index, dml_datum_input input) 
   CHECK(same(id, *dml_author_plan_value_id(plan, index)));
   dml_buffer_free(&expected);
 }
+static dml_object_id object(dml_txn *tx, dml_object_input input) {
+  dml_buffer bytes = {0}; dml_object_id id = {0};
+  OK(dml_object_encode(&input, &bytes, NULL));
+  OK(dml_txn_put_object(tx, input.type, bytes.data, bytes.len, &id, NULL));
+  dml_buffer_free(&bytes); return id;
+}
+static void captured_wip(dml_repo *repo, dml_object_id scalar, dml_object_id key) {
+  dml_txn *tx = NULL;
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  dml_object_id tree = object(tx, (dml_object_input){.type = DML_REC_TREE});
+  dml_object_id base = object(tx, (dml_object_input){.type = DML_REC_COMMIT, .value.commit.tree = tree});
+  OK(dml_txn_ref_create(tx, B("main"), &base, NULL));
+  OK(dml_txn_commit(&tx, NULL));
+  dml_author_capture *initial = NULL, *current = NULL, *next = NULL;
+  OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+  SERVICE(dml_author_capture_create(tx, B("main"), &base, B("work"), B("installed"), &initial, NULL));
+  dml_txn_abort(&tx);
+  CHECK(same(*dml_author_capture_base(initial), base) && !dml_author_capture_wip(initial));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  SERVICE(dml_author_wip_start(tx, initial, &current, NULL));
+  OK(dml_txn_commit(&tx, NULL));
+  CHECK(!dml_author_capture_wip(initial));
+  dml_author_node row = {.kind = DML_AUTHOR_NODE_STORED, .target = scalar};
+  dml_author_nodes_plan *plan = NULL;
+  SERVICE(dml_author_nodes_plan_create(&row, 1, 0, NULL, 0, &plan, NULL));
+  /* Mutating caller input cannot change the captured staged identity. */
+  row.target = key;
+  dml_author_nodes_result nodes = {0};
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  SERVICE(dml_author_wip_append(tx, current, plan, NULL, &next, &nodes, NULL));
+  CHECK(nodes.count == 1 && same(nodes.root, scalar));
+  OK(dml_txn_commit(&tx, NULL));
+  dml_author_nodes_result_free(&nodes); dml_author_nodes_plan_free(plan); plan = NULL;
+  dml_author_capture_free(current); current = next; next = NULL;
+  SERVICE(dml_author_nodes_plan_create(&row, 1, 0, NULL, 0, &plan, NULL));
+  dml_bytes binding = B("answer");
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  SERVICE(dml_author_wip_append(tx, current, plan, &binding, &next, &nodes, NULL));
+  CHECK(same(nodes.root, key)); OK(dml_txn_commit(&tx, NULL));
+  dml_author_nodes_result_free(&nodes); dml_author_nodes_plan_free(plan); plan = NULL;
+  dml_author_capture_free(current); current = next; next = NULL;
+  row.target = scalar;
+  SERVICE(dml_author_nodes_plan_create(&row, 1, 0, NULL, 0, &plan, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  SERVICE(dml_author_wip_append(tx, current, plan, &binding, &next, &nodes, NULL));
+  OK(dml_txn_commit(&tx, NULL)); dml_author_nodes_result_free(&nodes);
+  size_t count = 0;
+  const dml_object_id *pins = dml_author_capture_pins(next, &count);
+  CHECK(count == 2 && (same(pins[0], scalar) || same(pins[1], scalar)) &&
+        (same(pins[0], key) || same(pins[1], key)));
+  const dml_dag_binding *bindings = dml_author_capture_bindings(next, &count);
+  CHECK(count == 1 && same(bindings[0].node, scalar));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  size_t removed = 0;
+  OK(dml_txn_collect_garbage(tx, &removed, NULL)); OK(dml_txn_commit(&tx, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+  dml_buffer packed = {0}; dml_object_view view;
+  OK(dml_txn_get_object(tx, DML_REC_COMMIT, dml_author_capture_wip(next), &packed, NULL));
+  OK(dml_object_decode(packed.data, packed.len, &view, NULL));
+  dml_object_id parent;
+  OK(dml_object_view_parent(&view, 0, &parent, NULL));
+  CHECK(view.count == 1 && same(parent, base)); dml_buffer_free(&packed);
+  OK(dml_txn_get_object(tx, DML_REC_NODE, &key, &packed, NULL)); dml_buffer_free(&packed);
+  dml_txn_abort(&tx);
+  /* Original expectation cannot silently adopt a successor index. */
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  dml_author_capture *rejected = NULL;
+  CHECK(dml_author_wip_append(tx, current, plan, NULL, &rejected, &nodes, NULL) == DML_SERVICE_CONFLICT);
+  CHECK(!rejected && !nodes.ids && nodes.count == 0);
+  CHECK(dml_txn_commit(&tx, NULL) == DML_INVALID_STATE && !tx);
+  dml_author_nodes_plan_free(plan); dml_author_capture_free(initial);
+  dml_author_capture_free(current); dml_author_capture_free(next);
+}
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   size_t list[] = {0, 1, 0}, set[] = {1, 0}, map[] = {1, 2};
@@ -124,7 +197,9 @@ int main(int argc, char **argv) {
   dml_bytes selector = dml_author_plan_value_packed(plan, 8);
   SERVICE(dml_profile_provenance(tx, DML_REC_DAG, &collection[0].dag_id, selector, false, &provenance, NULL));
   CHECK(same(provenance.node_id, scalar));
-  dml_txn_abort(&tx); OK(dml_repo_close(&repo, NULL));
+  dml_txn_abort(&tx);
+  captured_wip(repo, scalar, key);
+  OK(dml_repo_close(&repo, NULL));
   CHECK(same(*dml_author_plan_root(plan), output));
   CHECK(provenance.datum.len != 0); dml_profile_result_free(&provenance);
   dml_author_plan_free(plan);

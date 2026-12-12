@@ -101,6 +101,16 @@ int dml_python_get_txn(PyObject *owner, dml_txn **out) {
   return 1;
 }
 
+PyObject *dml_python_txn_repo(PyObject *owner) {
+  txn_handle *handle = get_txn(owner);
+  if (handle == NULL) return NULL;
+  if (handle->txn == NULL || handle->repo == NULL) {
+    PyErr_SetString(PyExc_ValueError, "transaction is closed");
+    return NULL;
+  }
+  return handle->repo;
+}
+
 static void reap_abandoned(repo_handle *handle) {
   if (handle->abandoned == NULL) return;
   dml_txn_abort(&handle->abandoned);

@@ -6,9 +6,11 @@ import time
 
 from . import core
 from ._porcelain import Commit, _name, _put, _write_tree
-from ._porcelain_datums import Error, _collection, _encode, _freeze, _packed, _scalar, _write_datum
-from ._porcelain_errors import (ConflictError, DagExecutionError, IntegrityError,
-                                InvalidArgumentError, InvalidStateError, NotFoundError)
+from ._porcelain_datums import (Error, _collection, _encode, _freeze, _packed,
+                                _prepare_native, _scalar, _write_datum)
+from ._porcelain_errors import (ConflictError, DagExecutionError,
+                                InvalidArgumentError, InvalidStateError, NotFoundError,
+                                translate)
 from ._porcelain_nodes import Node, _ACTIVE_BUILDER
 from ._porcelain_profiles import COLLECTION_ROLES, ROLE_IDS, WIP_ROLE, _is_wip_root, _source_names
 
@@ -24,10 +26,12 @@ class DagBuilder(Mapping):
         self._bindings, self._pins = {}, frozenset()
         self._active, self._entered, self._token = True, False, None
         self._index_name = f"{time.time_ns():020d}-{secrets.token_hex(12)}"
+        with self._repo._transaction() as tx:
+            capture = core.author_capture(tx, _name(head.name), self._base.id,
+                                          _name(name), _name(self.index_name))
         with self._repo._transaction(write=True) as tx:
-            identifier = self._write_wip(tx, {}, self._pins)
-            core.txn_index_create(tx, _name(self.index_name), identifier)
-        self._wip_id = identifier
+            capture, identifier = core.author_wip_start(tx, capture)
+        self._capture, self._wip_id = capture, identifier
 
     @property
     def index_name(self):
@@ -104,9 +108,10 @@ class DagBuilder(Mapping):
             current._check()
             if current._owner is not None and current._owner is not self:
                 raise InvalidStateError("Node belongs to another active DAG builder")
-            if current._id is not None or current._dag_id is not None:
+            identifier, dag_id = current._id, current._dag_id
+            if identifier is not None or dag_id is not None:
                 with self._repo._transaction() as tx:
-                    if _is_wip_root(tx, current._id, current._dag_id):
+                    if _is_wip_root(tx, identifier, dag_id):
                         raise InvalidStateError("DAG is still in progress")
             if current._op is not None:
                 pending.extend(child for _, child in current._op[1])
@@ -145,49 +150,52 @@ class DagBuilder(Mapping):
         _packed(node._datum)
         return node
 
-    def _write_node(self, tx, node):
-        written, datums = {}, {}
-        if node._datum is not None:
-            # Publish one native recursive plan, not one re-encoded suffix per
-            # staged member. The native graph already includes every datum.
-            _write_datum(tx, node._datum, datums)
-        pending, active = [(node, False)], set()
+    def _plan_node(self, node):
+        """Freeze wrapper topology without a writer; native owns dependencies."""
+        originals, indices, pending = [], {}, [node]
         while pending:
-            current, leaving = pending.pop()
-            if current in written:
+            current = pending.pop()
+            if current in indices:
                 continue
-            if not leaving:
-                if current in active:
-                    raise IntegrityError("cycle in staged Node provenance")
-                current._check()
-                if current._dag_id is not None:
-                    core.txn_get_object(tx, core.REC_DAG, current._dag_id)
-                    written[current] = _put(tx, core.REC_NODE, core.NODE_SUBDAG, current._dag_id)
-                    continue
-                if current._id is not None:
-                    core.txn_get_object(tx, core.REC_NODE, current._id)
-                    written[current] = current._id
-                    continue
-                if current._op is not None:
-                    active.add(current)
-                    pending.append((current, True))
-                    pending.extend((child, False) for _, child in reversed(current._op[1]))
-                    continue
-            datum_id = _write_datum(tx, current._datum, datums)
-            if current._op is None:
-                written[current] = _put(tx, core.REC_NODE, current._kind, datum_id)
-                continue
-            role, links = current._op
-            result = core.author_profile(tx, ROLE_IDS[role], current._kind, datum_id,
-                                         tuple(written[child] for _, child in links))
-            written[current] = result["node_id"]
-            active.remove(current)
-        return written[node], written
+            current._check()
+            indices[current] = len(originals)
+            originals.append(current)
+            if current._id is None and current._dag_id is None and current._op is not None:
+                pending.extend(child for _, child in reversed(current._op[1]))
+        rows, datums, covered = [], {}, set()
+        for current in originals:
+            if current._dag_id is not None:
+                row = core.AUTHOR_NODE_DAG, current._dag_id, 0, 0, ()
+            elif current._id is not None:
+                row = core.AUTHOR_NODE_STORED, current._id, 0, 0, ()
+            else:
+                datum = current._datum
+                if datum.key not in covered:
+                    plan = getattr(datum, "_native_plan", None) or _prepare_native(datum)
+                    datums[id(plan)] = plan
+                    covered.update(datum._native_ids)
+                if current._op is None:
+                    row = core.AUTHOR_NODE_DATUM, datum.key, current._kind, 0, ()
+                else:
+                    role, links = current._op
+                    row = (core.AUTHOR_NODE_PROFILE, datum.key, current._kind,
+                           ROLE_IDS[role], tuple(indices[child] for _, child in links))
+            rows.append(row)
+        try:
+            plan = core.author_nodes_plan(tuple(rows), indices[node], tuple(datums.values()))
+        except core.Error as error:
+            raise translate(error) from error
+        return plan, originals
+
+    @staticmethod
+    def _write_node(tx, plan, originals):
+        ids = core.author_nodes_write(tx, plan)
+        return ids[0], tuple(zip(originals, ids))
 
     @staticmethod
     def _promote(written):
         # No wrapper or builder state changes before native txn_commit succeeds.
-        for node, identifier in written.items():
+        for node, identifier in written:
             node._id = identifier
             node._owner = node._datum = node._op = node._source = None
 
@@ -210,19 +218,18 @@ class DagBuilder(Mapping):
     def _store(self, value, binding=None):
         self._check()
         root = self._prepare(value)
-        fields = {name: node._id for name, node in self._bindings.items()}
-        with self._repo._transaction(write=True) as tx:
-            self._guard_index(tx)
-            identifier, written = self._write_node(tx, root)
-            pins = self._pins.union(written.values())
-            if binding is not None:
-                fields[binding] = identifier
-            wip = self._write_wip(tx, fields, pins)
-            core.txn_ref_update_expected(tx, core.REF_INDEX, _name(self.index_name), wip, self._wip_id)
-        self._promote(written)
-        self._pins, self._wip_id = pins, wip
+        plan, originals = self._plan_node(root)
+        bindings = dict(self._bindings)
         if binding is not None:
-            self._bindings[binding] = root
+            bindings[binding] = root
+        with self._repo._transaction(write=True) as tx:
+            capture, wip, ids = core.author_wip_append(
+                tx, self._capture, plan, None if binding is None else _name(binding))
+            written = tuple(zip(originals, ids))
+            pins = frozenset(core.author_capture_info(capture)[3])
+        self._promote(written)
+        self._capture, self._pins, self._wip_id = capture, pins, wip
+        self._bindings = bindings
         return root
 
     def put(self, value):
@@ -250,12 +257,13 @@ class DagBuilder(Mapping):
         return len(self._bindings)
 
     def _publish(self, root):
+        plan, originals = self._plan_node(root)
+        fields = [(name.encode("ascii"), node._id) for name, node in self._bindings.items()]
         with self._repo._transaction(write=True) as tx:
             self._head._guard(tx, self._base.id)
             self._guard_index(tx)
             core.txn_index_delete_expected(tx, _name(self.index_name), self._wip_id)
-            identifier, written = self._write_node(tx, root)
-            fields = [(name.encode("ascii"), node._id) for name, node in self._bindings.items()]
+            identifier, written = self._write_node(tx, plan, originals)
             dag = _put(tx, core.REC_DAG, identifier, *(part for pair in fields for part in pair))
             entries = self._base._tree(tx)
             entries[self._name] = dag
@@ -291,11 +299,12 @@ class DagBuilder(Mapping):
 
     def _retain_error(self, error):
         root = self._error_node(error)
+        plan, originals = self._plan_node(root)
+        fields = {name: node._id for name, node in self._bindings.items()}
         with self._repo._transaction(write=True) as tx:
             self._guard_index(tx)
-            identifier, written = self._write_node(tx, root)
-            pins = self._pins.union(written.values())
-            fields = {name: node._id for name, node in self._bindings.items()}
+            identifier, written = self._write_node(tx, plan, originals)
+            pins = self._pins.union(identifier for _, identifier in written)
             wip = self._write_wip(tx, fields, pins, identifier)
             core.txn_ref_update_expected(tx, core.REF_INDEX, _name(self.index_name), wip, self._wip_id)
         self._pins, self._wip_id = pins, wip

@@ -5,6 +5,7 @@
 #include <Python.h>
 #include "dml/repo.h"
 #include "dml/service.h"
+#include "dml/author.h"
 
 #ifdef DML_PRIVATE_REPLAY
 #define DML_PYTHON_MODULE_NAME "_dml_core"
@@ -13,10 +14,14 @@
 #endif
 
 int dml_python_get_txn(PyObject *owner, dml_txn **out);
+/* Borrowed repository capsule for owning service handles; never retain a txn. */
+PyObject *dml_python_txn_repo(PyObject *owner);
 int dml_python_read_bytes(PyObject *value, dml_bytes *out);
 int dml_python_read_id(PyObject *value, dml_object_id *out);
 PyObject *dml_python_raise_service(PyObject *module, dml_service_code code,
     const dml_service_error *error);
 int dml_python_register_services(PyObject *module);
+int dml_python_register_author_wip(PyObject *module);
+const dml_author_plan *dml_python_get_author_plan(PyObject *owner);
 
 #endif

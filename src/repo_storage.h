@@ -9,6 +9,7 @@
 struct dml_repo {
   MDB_env *env;
   MDB_dbi dbi;
+  uint64_t instance_id; /* Process-local generation; never serialized. */
   uint32_t schema;
   size_t active_txns;
   bool readonly;

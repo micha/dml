@@ -18,7 +18,9 @@ CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_pla
 CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "profile_operation",
                         "profile_select", "profile_provenance", "profile_datums")
 CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "author_profile",
-                       "author_error", "author_roles", "author_source_names")
+                       "author_error", "author_roles", "author_source_names",
+                       "author_nodes_plan", "author_nodes_write", "author_capture",
+                       "author_capture_info", "author_wip_start", "author_wip_append")
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",

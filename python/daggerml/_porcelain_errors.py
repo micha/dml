@@ -88,6 +88,8 @@ def translate(error):
         "invalid_utf8": InvalidArgumentError,
         "unsupported_schema": IntegrityError,
         "invalid_state": InvalidStateError,
+        "conflict": ConflictError,
+        "unsupported_profile": UnsupportedProfileError,
         "integrity_error": IntegrityError,
         "map_full": MapFullError,
         "storage_error": StorageError,

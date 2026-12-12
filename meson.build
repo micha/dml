@@ -47,6 +47,7 @@ libdml = static_library(
     'src/checked_dag.c',
     'src/profile.c',
     'src/author.c',
+    'src/author_wip.c',
     'src/object.c',
     'src/object_id.c',
     'src/record.c',
@@ -136,14 +137,14 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_author_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_author_binding', 'test_author_wip_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -818,6 +819,43 @@ if get_option('quint_tests')
   endforeach
   test('native-author', python,
     args: ['-B', files('tests/run_author_native.py')] + author_binaries, timeout: 180)
+
+  author_wip_fault_header = meson.current_source_dir() / 'tests/author_wip_faults.h'
+  author_wip_force_header = ['-include', author_wip_fault_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    author_wip_force_header = ['/FI' + author_wip_fault_header]
+  endif
+  author_wip_repo_subject = static_library('author_wip_repo_subject', 'src/repo.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-D_XOPEN_SOURCE=700', '-Dmdb_txn_commit=dml_author_wip_repo_commit'] + author_wip_force_header)
+  author_wip_subject = static_library('author_wip_subject',
+    'src/author_wip.c', 'src/author.c', 'src/profile.c', 'src/checked_dag.c', 'src/commit_graph.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_author_wip_malloc',
+      '-Dcalloc=dml_author_wip_calloc', '-Drealloc=dml_author_wip_realloc',
+      '-Ddml_datum_encode=dml_author_wip_datum_encode', '-Ddml_object_encode=dml_author_wip_object_encode',
+      '-Ddml_txn_put_datum=dml_author_wip_put_datum', '-Ddml_txn_put_object=dml_author_wip_put_object',
+      '-Ddml_txn_ref_update_expected=dml_author_wip_update'] + author_wip_force_header)
+  author_wip_binaries = [executable('author_wip_full', 'tests/author_wip.c',
+    objects: [author_wip_subject.extract_all_objects(recursive: false),
+      author_wip_repo_subject.extract_all_objects(recursive: false)],
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])]
+  foreach variant : ['values', 'members', 'depth', 'bytes', 'record', 'pins']
+    author_wip_kind = variant.to_upper().replace('VALUES', 'VALUE').replace('MEMBERS', 'MEMBER').replace('BYTES', 'BYTE')
+    author_wip_kind = variant == 'pins' ? 'PIN' : author_wip_kind
+    author_wip_limit = variant == 'bytes' ? '512' : '32'
+    if variant == 'pins'
+      author_wip_limit = '2'
+    endif
+    author_wip_bounds_subject = static_library('author_wip_subject_' + variant, 'src/author_wip.c',
+      include_directories: dml_inc, dependencies: vendor_headers,
+      c_args: ['-DDML_AUTHOR_' + author_wip_kind + '_LIMIT=' + author_wip_limit])
+    author_wip_binaries += executable('author_wip_' + variant, 'tests/author_wip_bounds.c',
+      objects: author_wip_bounds_subject.extract_all_objects(recursive: false),
+      c_args: ['-DDML_AUTHOR_TEST_' + variant.to_upper()], dependencies: dml_dep)
+  endforeach
+  test('native-author-wip', python,
+    args: ['-B', files('tests/run_author_wip_native.py')] + author_wip_binaries, timeout: 240)
 
   receipts_test = executable('receipts', 'tests/installed_receipts.c', dependencies: dml_dep)
   test('native-receipts', receipts_test, timeout: 120)

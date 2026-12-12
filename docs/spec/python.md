@@ -7,8 +7,8 @@ module's Python arguments, results, errors and handle lifetime, and the installe
 `daggerml.remotes` helpers. The [C core contracts](README.md#concept-ownership)
 own repository and encoding semantics; [native profiles](profile.md) own exact
 porcelain recognition, resolution, selection and provenance, and
-[native authoring](author.md) owns frozen datum plans, profile construction and
-the canonical porcelain Error payload. The [unified CLI](cli.md) owns the
+[native authoring](author.md) owns frozen datum/staged-node plans, captured WIP
+append/retention, profile construction and the canonical porcelain Error payload. The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
@@ -498,9 +498,11 @@ origin.
 
 `dag = head.dag(name)` constructs an immediately active, single-use `DagBuilder`
 mapping over named bindings; `with head.dag(name) as dag:` is optional. Construction
-captures `base = head.commit`, creates a unique chronological/random ASCII
-`dag.index_name` (read-only), and atomically creates its initial
-`refs/index/<index_name>` WIP Commit. No native transaction spans user Python.
+captures `base = head.commit` through the native captured-authoring service,
+creates a unique chronological/random ASCII `dag.index_name` (read-only), and
+atomically creates its initial `refs/index/<index_name>` WIP Commit. Both capture
+and start check the original head expectation; a stale Head cannot start a new
+builder. No native transaction spans user Python.
 Names use the native name profile.
 
 #### Write-through snapshots
@@ -512,9 +514,12 @@ Names use the native name profile.
   edge to its complete selected DAG boundary. Inputs must belong to the same
   `Repository`; already-persisted nodes from other active or aborted builders
   are reusable while still retained. WIP-root Nodes are rejected.
-- Each write compares the index ref with the builder's last WIP ID and updates
-  it atomically with the objects. A deleted/moved index raises `ConflictError`
-  without changing the builder's bindings or durable snapshot. Reassignment
+- Each ordinary write compares the head with the original captured base and the
+  index ref with the builder's last WIP ID, then updates the index atomically with
+  the objects. A deleted/moved head or index raises `ConflictError` without
+  changing the builder's bindings or durable snapshot. Guards are never refreshed
+  or retried. This does not change the separate stale-exit error-retention path
+  below, which deliberately guards only its index. Reassignment
   replaces only the current binding; iteration yields sorted binding names.
 - Every WIP Commit, including the initial snapshot and a retained stale-exit
   error snapshot, has exactly one parent, `base.id`, never an earlier WIP Commit.
@@ -772,8 +777,11 @@ Python responsibilities. Frozen host selectors and authored values use native
 indexed datum plans for recursive encoding, canonical duplicate checks and Error
 schema handling; read-only selection never writes the repository. Collection,
 projection, map-key and WIP envelopes are constructed by the native author service,
-not by a second Python profile schema. Python still owns captured bases, pin
-selection, short-transaction WIP append and terminal publication workflows.
+not by a second Python profile schema. Native immutable captures and staged-node
+plans own base guards, dependency writes, pin retention and short-transaction WIP
+append. Python freezes host values and topology, opens/commits the short caller
+writer, and adopts the returned capture/wrapper IDs only after commit. Terminal
+publication and stale-exit error-retention workflows remain Python-owned.
 
 ### Direct native author binding
 
@@ -800,6 +808,24 @@ context)` with owned UTF-8 diagnostic bytes and optional copied IDs. The graph
 is an exact tuple of `(id, packed)` rows. Plans retain no repository or writer;
 release them by dropping the capsule. Write failures preserve the native
 [poisoned rollback contract](author.md#ownership-failures-and-bounds).
+
+`core.author_nodes_plan(rows, root, datums)` copies frozen staged topology and a
+tuple of datum-plan capsules. Each exact row is `(kind, target_id, node_kind,
+role, sources)`, with `AUTHOR_NODE_STORED`, `AUTHOR_NODE_DAG`, `AUTHOR_NODE_DATUM`
+or `AUTHOR_NODE_PROFILE`; source indices and numeric tags are exact ints.
+`core.author_nodes_write(writer, plan)` returns copied IDs in input-row order.
+
+`core.author_capture(snapshot, head_name, base_id, dag_name, index_name)` returns
+an owning, thread-affine capture bound to the originating repository instance,
+not its transaction. Names are bytes. `core.author_capture_info(capture)` returns
+`(base_id, wip_id_or_None, bindings, pins)`, with copied `(name, node_id)` binding
+rows and copied pin IDs. `core.author_wip_start(writer, capture)` returns
+`(successor, wip_id)`; `core.author_wip_append(writer, capture, nodes, binding)`
+returns `(successor, wip_id, node_ids)`, with `binding` a byte name or `None` for
+an anonymous append. All Python return storage is allocated before native
+mutation. Adopt a successor only after caller commit. These operations follow
+the [captured WIP contract](author.md#captured-wip-append-and-retention), never
+refresh expectations, and leave the original capture unchanged on every result.
 
 ### Typed errors
 

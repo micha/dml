@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "dml/author.h"
+#include "author_internal.h"
 #include "checked_dag.h"
 #include "encoding.h"
 #include "profile_internal.h"
@@ -314,7 +315,7 @@ static dml_service_code close_graph(dml_checked_dag *g,dml_service_code code,dml
   }
   return code;
 }
-static bool plan_overlap(const dml_author_plan *p,const void *ptr,size_t size) {
+bool dml_author_plan_aliases(const dml_author_plan *p,const void *ptr,size_t size) {
   if (!p) return false;
   if (overlap(ptr,size,p,sizeof(*p)) || overlap(ptr,size,p->ids,p->count*sizeof(*p->ids)) ||
       overlap(ptr,size,p->external,p->count*sizeof(*p->external)) || overlap(ptr,size,p->error_refs,p->count*sizeof(*p->error_refs)) ||
@@ -322,13 +323,19 @@ static bool plan_overlap(const dml_author_plan *p,const void *ptr,size_t size) {
   for (size_t i=0;i<p->graph.count;i++) if (overlap(ptr,size,p->graph.items[i].packed.data,p->graph.items[i].packed.len)) return true;
   return false;
 }
+size_t dml_author_plan_value_count(const dml_author_plan *p) { return p?p->count:0; }
+const dml_object_id *dml_author_plan_external(const dml_author_plan *p,size_t i,bool *require_error) {
+  if (!p || i>=p->count || !p->external[i]) return NULL;
+  if (require_error) *require_error=p->error_refs[i];
+  return &p->ids[i];
+}
 dml_service_code dml_author_plan_write(dml_txn *t,const dml_author_plan *p,
     dml_object_id *out,dml_service_error *e) {
   if (overlap(e,e?sizeof(*e):0,out,out?sizeof(*out):0) || overlap(e,e?sizeof(*e):0,t,t?sizeof(*t):0) ||
-      overlap(e,e?sizeof(*e):0,t?t->repo:NULL,t?sizeof(*t->repo):0) || plan_overlap(p,e,e?sizeof(*e):0)) return poison(t,DML_SERVICE_INVALID_ARGUMENT);
+      overlap(e,e?sizeof(*e):0,t?t->repo:NULL,t?sizeof(*t->repo):0) || dml_author_plan_aliases(p,e,e?sizeof(*e):0)) return poison(t,DML_SERVICE_INVALID_ARGUMENT);
   if (!t || t->mode!=DML_TXN_WRITE || t->poisoned || !p || !out || !empty(out,sizeof(*out)) ||
       overlap(out,sizeof(*out),t,sizeof(*t)) || overlap(out,sizeof(*out),t->repo,sizeof(*t->repo)) ||
-      plan_overlap(p,out,sizeof(*out)))
+      dml_author_plan_aliases(p,out,sizeof(*out)))
     return poison(t,invalid(e,"unpoisoned caller writer, plan and separate output required"));
   dml_checked_dag g={.txn=t}; dml_service_code code=DML_SERVICE_OK; bool external=false;
   for (size_t i=0;i<p->count && code==DML_SERVICE_OK;i++) if (p->external[i]) {
