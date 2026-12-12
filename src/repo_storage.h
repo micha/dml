@@ -4,7 +4,8 @@
 #include <lmdb.h>
 #include "dml/repo.h"
 
-/* Private storage representation shared only by repository modules. */
+/* Private storage representation for repository modules and transaction-scoped
+ * service argument-alias validation. Never exposed through installed headers. */
 struct dml_repo {
   MDB_env *env;
   MDB_dbi dbi;

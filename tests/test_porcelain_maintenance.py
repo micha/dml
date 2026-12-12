@@ -4,7 +4,9 @@ import argparse
 from dataclasses import FrozenInstanceError, fields
 from io import BytesIO
 from hashlib import sha256
+import json
 import os
+import subprocess
 from pathlib import Path
 import shutil
 import sys
@@ -120,7 +122,31 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(tuple(item.id for item in self.repo.log(merged.id, all_parents=True)), all_ids)
         self.assertEqual(self.repo.log(self.main, limit=0), ())
         self.assertEqual(len(merged.history(limit=2)), 2)
-        for options in ({"limit": -1}, {"limit": True}, {"limit": 1.5}, {"all_parents": 1}):
+        before = self.repo.stats()
+        with patch.object(core, "object_decode", side_effect=AssertionError("Python history walker")):
+            self.assertEqual(tuple(item.id for item in self.repo.log(merged, all_parents=True)), all_ids)
+        self.assertEqual(self.repo.stats().last_txn_id, before.last_txn_id)
+        self.assertEqual(self.repo.stats().index, before.index)
+        rows = []
+        with self.repo._transaction() as tx:
+            cursor = core.history_open(tx, merged.id, True, None)
+            try:
+                while True:
+                    state, row = core.history_next(cursor)
+                    if state != "row":
+                        break
+                    rows.append(row)
+            finally:
+                core.history_close(cursor)
+        cli = subprocess.run([sys.executable, "-B", "-m", "daggerml", "-R", str(self.repo._path),
+                              "--json", "log", "--commit", merged.id.hex(), "--all-parents",
+                              "--max-count", str((1 << 64) - 1)],
+                             capture_output=True, text=True, check=True)
+        expected = [{"type": "commit", "id": row["id"].hex(), "tree": row["tree"].hex(),
+                     "parents": [parent.hex() for parent in row["parents"]]} for row in rows]
+        self.assertEqual(json.loads(cli.stdout), expected)
+        self.assertEqual(tuple(row["id"] for row in rows), all_ids)
+        for options in ({"limit": -1}, {"limit": True}, {"limit": 1.5}, {"limit": 1 << 64}, {"all_parents": 1}):
             with self.subTest(options=options), self.assertRaises(dml.InvalidArgumentError):
                 self.repo.log(merged, **options)
         with dml.open(self.remote_path) as other:
@@ -129,6 +155,50 @@ class MaintenanceTests(unittest.TestCase):
         self.repo.close()
         with self.assertRaises(dml.InvalidStateError):
             merged.history()
+
+    def test_history_cleanup_reports_secondary_failure_without_replacing_primary(self):
+        close = core.history_close
+
+        def refusing(cursor):
+            close(cursor)
+            error = core.Error("resource_error", 5, "private scratch cleanup refused")
+            error.cause, error.stage = "storage_error", "history.cleanup"
+            error.cleanup_native_code, error.cleanup_detail = 5, "private scratch cleanup refused"
+            raise error
+
+        with patch.object(core, "history_close", side_effect=refusing):
+            with self.assertRaises(dml.DmlError) as success_cleanup:
+                self.repo.log(self.main)
+            self.assertEqual(success_cleanup.exception.status, "resource_error")
+            self.assertEqual(success_cleanup.exception.cleanup_native_code, 5)
+            with self.assertRaises(dml.NotFoundError) as primary:
+                self.repo.log(bytes(16))
+            self.assertEqual(primary.exception.cause, "not_found")
+            self.assertEqual(primary.exception.stage, "history.read")
+            self.assertEqual(primary.exception.cleanup_native_code, 5)
+            self.assertEqual(primary.exception.cleanup_detail, "private scratch cleanup refused")
+        # Both checked-close paths still release the parent snapshot ownership.
+        self.assertEqual(len(self.repo.log(self.main)), 1)
+
+        class LockedError(Exception):
+            def __setattr__(self, name, value):
+                if name in {"cleanup_native_code", "cleanup_detail"}:
+                    raise RuntimeError("diagnostic assignment refused")
+                super().__setattr__(name, value)
+
+        def memory_failure(cursor):
+            close(cursor)
+            raise MemoryError("cleanup result conversion")
+
+        for error in (LookupError("primary"), LockedError("primary")):
+            with patch.object(core, "history_close", side_effect=memory_failure), \
+                    patch.object(core, "history_next", side_effect=error):
+                with self.assertRaises(type(error)) as caught:
+                    self.repo.log(self.main)
+                self.assertIs(caught.exception, error)
+            if type(error) is LookupError:
+                self.assertEqual(error.cleanup_detail, "MemoryError")
+        self.assertEqual(len(self.repo.log(self.main)), 1)
 
     def test_local_and_remote_receipt_reports_exact_prune_and_age(self):
         self.author()

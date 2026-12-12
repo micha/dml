@@ -14,7 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from packaging_audit import CORE_RECORD_CONSTANTS, audit_wheel
+from packaging_audit import CORE_HISTORY_METHODS, CORE_RECORD_CONSTANTS, audit_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
@@ -140,6 +140,9 @@ if sys.argv[3] == 'core':
                  'txn_tracking_tag_delete_expected', 'txn_tracking_tag_advance_expected'):
         if not hasattr(core, name):
             raise RuntimeError(f'current native stream API missing: {name}')
+    for name in __HISTORY_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native history API missing: {name}')
     core.name_validate(b'packaging.valid-name_1')
     if core.record_dependencies(core.datum_encode(core.DATUM_NULL, None)) != ():
         raise RuntimeError('scalar record has unexpected dependencies')
@@ -164,11 +167,20 @@ if sys.argv[3] == 'core':
             raise RuntimeError('raw absent ref returned an ID')
         if core.txn_ref_read_raw(tx, core.REF_TAG, b'origin', b'main') != root:
             raise RuntimeError('installed atomic typed tracking update missing')
+        cursor = core.history_open(tx, root, True, None)
+        state, copied = core.history_next(cursor)
+        if state != 'row' or copied != {'id': root, 'tree': tree, 'parents': ()}:
+            raise RuntimeError('installed history row differs')
+        if core.history_next(cursor) != ('end', None):
+            raise RuntimeError('installed history exhaustion differs')
+        core.history_close(cursor)
         core.txn_abort(tx)
         core.repo_close(repo)
+        if copied['id'] != root:
+            raise RuntimeError('installed history row was not copied')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS))
 
 
 def protocol(checks, executable):
@@ -284,6 +296,8 @@ def installed_checks(checks, args, wheels):
                ROOT / "spec/python_binding_histories.qnt", ROOT / "spec/python_binding_rules.qnt",
                "--python-boundary", "--quint-module", ROOT / "spec/python_binding_fixture.qnt",
                "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
+    checks.run("installed-history", [core_python, "-EB", ROOT / "tests/run_history.py",
+               *quint, ROOT / "spec/history_rules.qnt", "--evidence", checks.logs / "history-observations.json", *extra])
     checks.run("installed-guarded-refs", [core_python, "-EB", ROOT / "tests/run_guarded_refs.py",
                *quint, ROOT / "spec/guarded_refs_rules.qnt", *extra])
     checks.run("installed-native-index-error", [core_python, "-EB", ROOT / "tests/run_histories.py",

@@ -524,11 +524,13 @@ inspect head NAME
 inspect tracking REMOTE NAME
 ```
 
-Log uses one read snapshot, emits the selected commit first and walks first
+Log uses the [native history cursor](history.md) in one read snapshot, emits the selected commit first and walks first
 parents by default. `--all-parents` uses depth-first preorder in stored parent
 order, emitting shared ancestors once. Every item contains the ID, tree and
 **all ordered parents**, including in first-parent mode. The default bound is
-100 commits; `--max-count` is positive. Traversal is iterative and detects back
+100 commits; `--max-count` accepts zero, a finite limit up to 16,777,216, or
+18446744073709551615 for unbounded traversal. Zero does not read a literal root.
+Traversal is iterative and detects back
 edges encountered within the bound, rejecting damage rather than looping. The
 bound does not promise to diagnose unvisited history; use `check` for a complete
 scan. A selected missing/damaged record fails without partial stdout.

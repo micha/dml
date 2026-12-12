@@ -91,4 +91,10 @@ def translate(error):
         "map_full": MapFullError,
         "storage_error": StorageError,
     }.get(status, DmlError)
-    return cls(detail, status=status, native_code=native_code)
+    result = cls(detail, status=status, native_code=native_code)
+    if hasattr(error, "cause"):
+        result.cause, result.stage = error.cause, error.stage
+    if hasattr(error, "cleanup_native_code"):
+        result.cleanup_native_code = error.cleanup_native_code
+        result.cleanup_detail = error.cleanup_detail
+    return result

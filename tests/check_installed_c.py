@@ -15,9 +15,9 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADERS = ("dml.h", "error.h", "object.h", "record.h", "repo.h", "transfer.h")
+HEADERS = ("dml.h", "error.h", "history.h", "object.h", "record.h", "repo.h", "service.h", "transfer.h")
 SOURCES = ("tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
-           "tests/installed_guarded_refs.c", "tests/installed_receipts.c",
+           "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
            "examples/handoff_request.h", "examples/transfer_stream.h",
            "examples/transfer_example.h", "examples/lineage.h")
@@ -37,6 +37,7 @@ executable('installed_maintenance', 'tests/installed_maintenance.c', dependencie
 executable('installed_dependencies', 'tests/dependencies.c', dependencies: dml)
 executable('installed_guarded_refs', 'tests/installed_guarded_refs.c', dependencies: dml)
 executable('installed_receipts', 'tests/installed_receipts.c', dependencies: dml)
+executable('installed_history', 'tests/installed_history.c', dependencies: dml)
 executable('provenance_handoff', 'examples/provenance_handoff.c', dependencies: dml)
 executable('handoff_fixture', 'tests/handoff_fixture.c', dependencies: dml)
 """
@@ -165,6 +166,7 @@ def run(args, work):
     require(discovery.stdout.strip() == version, "pkg-config/header/library versions disagree")
     commands.run("installed-dependencies", [executable("installed_dependencies")], env=env)
     commands.run("installed-receipts", [executable("installed_receipts")], env=env)
+    commands.run("installed-history", [executable("installed_history"), work / "history"], env=env)
     maintenance = work / "maintenance"
     maintenance.mkdir()
     commands.run("installed-maintenance", [executable("installed_maintenance"), maintenance], env=env)
@@ -176,7 +178,7 @@ def run(args, work):
     report = {"ok": True, "platform": sys.platform, "version": os.fsdecode(version),
               "installed": sorted(installed), "checks": commands.rows}
     (args.log_dir / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Installed C-only discovery, dependencies, guarded refs, receipts, maintenance and Quint process handoff passed.", flush=True)
+    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, maintenance and Quint process handoff passed.", flush=True)
 
 
 def main():

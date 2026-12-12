@@ -192,6 +192,7 @@ def administrative(o):
     o.observe("log-first", ["log", "merge"], path)
     o.observe("log-all", ["log", "--commit", ids["merge"].hex(), "--all-parents"], path)
     o.observe("log-max", ["log", "merge", "--all-parents", "--max-count", "2"], path)
+    o.observe("log-zero", ["log", "--commit", bytes(16).hex(), "--max-count", "0"], path)
     # Literal ID-only reads are immutable even when a named ref later changes.
     with transaction(path) as txn:
         _, tree, _ = core.object_decode(core.txn_get_object(txn, core.REC_COMMIT, ids["merge"]))

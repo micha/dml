@@ -7,6 +7,7 @@
 #include "dml/dml.h"
 #include "dml/repo.h"
 #include "dml/transfer.h"
+#include "dml/history.h"
 
 #ifdef Py_GIL_DISABLED
 #error "DML requires a GIL-enabled CPython build"
@@ -23,6 +24,7 @@
 #define REPO_CAPSULE MODULE_NAME ".repo"
 #define TXN_CAPSULE MODULE_NAME ".txn"
 #define VIEW_CAPSULE MODULE_NAME ".object_view"
+#define HISTORY_CAPSULE MODULE_NAME ".history"
 
 typedef struct {
   PyObject *error;
@@ -39,7 +41,14 @@ typedef struct {
   dml_txn *txn;
   PyObject *repo;
   uint64_t owner_thread;
+  size_t histories;
 } txn_handle;
+
+typedef struct {
+  dml_history_cursor *cursor;
+  PyObject *txn;
+  uint64_t owner_thread;
+} history_handle;
 
 typedef struct {
   dml_object_view view;
@@ -133,6 +142,23 @@ static void destroy_txn(PyObject *capsule) {
     }
   }
   Py_XDECREF(handle->repo);
+  PyMem_Free(handle);
+}
+
+static dml_service_code release_history(history_handle *handle, dml_service_error *error) {
+  dml_service_code code = dml_history_close(&handle->cursor, error);
+  if (handle->txn != NULL) {
+    txn_handle *txn = PyCapsule_GetPointer(handle->txn, TXN_CAPSULE);
+    --txn->histories;
+    Py_CLEAR(handle->txn);
+  }
+  return code;
+}
+
+static void destroy_history(PyObject *capsule) {
+  history_handle *handle = PyCapsule_GetPointer(capsule, HISTORY_CAPSULE);
+  /* Scratch uses MDB_NOTLS; closing it never touches the caller's snapshot. */
+  (void)release_history(handle, NULL);
   PyMem_Free(handle);
 }
 
@@ -346,6 +372,10 @@ static PyObject *txn_begin(PyObject *self, PyObject *args) {
 static PyObject *txn_commit(PyObject *self, PyObject *capsule) {
   txn_handle *handle = get_txn(capsule);
   if (handle == NULL) return NULL;
+  if (handle->histories != 0) {
+    PyErr_SetString(PyExc_RuntimeError, "close history cursors before ending their transaction");
+    return NULL;
+  }
   dml_error error = {0};
   dml_status status = dml_txn_commit(&handle->txn, &error);
   if (handle->repo != NULL) detach_txn(handle);
@@ -357,8 +387,118 @@ static PyObject *txn_abort(PyObject *self, PyObject *capsule) {
   (void)self;
   txn_handle *handle = get_txn(capsule);
   if (handle == NULL) return NULL;
+  if (handle->histories != 0) {
+    PyErr_SetString(PyExc_RuntimeError, "close history cursors before ending their transaction");
+    return NULL;
+  }
   dml_txn_abort(&handle->txn);
   if (handle->repo != NULL) detach_txn(handle);
+  Py_RETURN_NONE;
+}
+
+/* Semantic service errors retain their core cause without extending dml_status. */
+static PyObject *raise_service(PyObject *module, dml_service_code code,
+                               const dml_service_error *error) {
+  module_state *state = PyModule_GetState(module);
+  PyObject *args = Py_BuildValue("(sis)", dml_service_code_name(code), error->native_code, error->detail);
+  if (args == NULL) return NULL;
+  PyObject *exception = PyObject_CallObject(state->error, args);
+  Py_DECREF(args);
+  if (exception == NULL) return NULL;
+  PyObject *cause = PyUnicode_FromString(dml_status_name(error->cause));
+  PyObject *stage = PyUnicode_FromString(error->stage);
+  PyObject *cleanup_code = PyLong_FromLong(error->cleanup_native_code);
+  PyObject *cleanup_detail = PyUnicode_FromString(error->cleanup_detail);
+  if (cause != NULL && stage != NULL && cleanup_code != NULL && cleanup_detail != NULL &&
+      PyObject_SetAttrString(exception, "cause", cause) == 0 &&
+      PyObject_SetAttrString(exception, "stage", stage) == 0 &&
+      PyObject_SetAttrString(exception, "cleanup_native_code", cleanup_code) == 0 &&
+      PyObject_SetAttrString(exception, "cleanup_detail", cleanup_detail) == 0) {
+    PyErr_SetObject(state->error, exception);
+  }
+  Py_XDECREF(cause);
+  Py_XDECREF(stage);
+  Py_XDECREF(cleanup_code);
+  Py_XDECREF(cleanup_detail);
+  Py_DECREF(exception);
+  return NULL;
+}
+
+static PyObject *history_open(PyObject *self, PyObject *args) {
+  PyObject *owner, *root_obj, *all_obj, *limit_obj;
+  if (!PyArg_ParseTuple(args, "OOOO:history_open", &owner, &root_obj, &all_obj, &limit_obj)) return NULL;
+  txn_handle *txn = get_txn(owner);
+  if (txn == NULL) return NULL;
+  dml_object_id root;
+  if (!read_id(root_obj, &root)) return NULL;
+  if (!PyBool_Check(all_obj)) {
+    PyErr_SetString(PyExc_TypeError, "all_parents must be a bool");
+    return NULL;
+  }
+  if (limit_obj != Py_None && (!PyLong_Check(limit_obj) || PyBool_Check(limit_obj))) {
+    PyErr_SetString(PyExc_TypeError, "history limit must be an integer or None");
+    return NULL;
+  }
+  dml_history_options options = {
+    .mode = all_obj == Py_True ? DML_HISTORY_ALL_PARENTS : DML_HISTORY_FIRST_PARENT,
+    .limit = UINT64_MAX,
+  };
+  if (limit_obj != Py_None && !read_epoch(limit_obj, &options.limit)) return NULL;
+  history_handle *handle = PyMem_Calloc(1, sizeof(*handle));
+  if (handle == NULL) return PyErr_NoMemory();
+  handle->owner_thread = txn->owner_thread;
+  PyObject *capsule = PyCapsule_New(handle, HISTORY_CAPSULE, destroy_history);
+  if (capsule == NULL) {
+    PyMem_Free(handle);
+    return NULL;
+  }
+  dml_service_error error = {0};
+  dml_service_code code = dml_history_open(txn->txn, &root, &options, &handle->cursor, &error);
+  if (code != DML_SERVICE_OK) {
+    Py_DECREF(capsule);
+    return raise_service(self, code, &error);
+  }
+  handle->txn = Py_NewRef(owner);
+  ++txn->histories;
+  return capsule;
+}
+
+static PyObject *history_next(PyObject *self, PyObject *capsule) {
+  history_handle *handle = get_handle(capsule, HISTORY_CAPSULE);
+  if (handle == NULL || !on_owner_thread(handle->owner_thread)) return NULL;
+  dml_history_row row = {0};
+  dml_history_state state = DML_HISTORY_END;
+  dml_service_error error = {0};
+  dml_service_code code = dml_history_next(handle->cursor, &row, &state, &error);
+  if (code != DML_SERVICE_OK) return raise_service(self, code, &error);
+  if (state != DML_HISTORY_ROW) {
+    return Py_BuildValue("(sO)", state == DML_HISTORY_LIMIT ? "limit" : "end", Py_None);
+  }
+  PyObject *parents = PyTuple_New((Py_ssize_t)row.parent_count);
+  if (parents != NULL) {
+    for (size_t i = 0; i < row.parent_count; ++i) {
+      PyObject *id = PyBytes_FromStringAndSize((const char *)row.parents[i].bytes, 16);
+      if (id == NULL) { Py_CLEAR(parents); break; }
+      PyTuple_SET_ITEM(parents, (Py_ssize_t)i, id);
+    }
+  }
+  PyObject *value = parents == NULL ? NULL : Py_BuildValue("{s:y#,s:y#,s:O}",
+    "id", row.id.bytes, (Py_ssize_t)16, "tree", row.tree.bytes, (Py_ssize_t)16,
+    "parents", parents);
+  dml_history_row_free(&row);
+  Py_XDECREF(parents);
+  if (value == NULL) return NULL;
+  PyObject *result = Py_BuildValue("(sO)", "row", value);
+  Py_DECREF(value);
+  return result;
+}
+
+static PyObject *history_close(PyObject *self, PyObject *capsule) {
+  history_handle *handle = get_handle(capsule, HISTORY_CAPSULE);
+  if (handle == NULL || !on_owner_thread(handle->owner_thread)) return NULL;
+  dml_service_error error = {0};
+  dml_service_code code = release_history(handle, &error);
+  if (code != DML_SERVICE_OK) return raise_service(self, code, &error);
   Py_RETURN_NONE;
 }
 
@@ -1801,6 +1941,9 @@ static PyMethodDef methods[] = {
   {"txn_put_datum", txn_put_datum, METH_VARARGS, NULL},
   {"txn_put_object", txn_put_object, METH_VARARGS, NULL},
   {"txn_get_object", txn_get_object, METH_VARARGS, NULL},
+  {"history_open", history_open, METH_VARARGS, NULL},
+  {"history_next", history_next, METH_O, NULL},
+  {"history_close", history_close, METH_O, NULL},
   {"txn_index_create", txn_index_create, METH_VARARGS, NULL},
   {"txn_index_update", txn_index_update, METH_VARARGS, NULL},
   {"txn_index_get", txn_index_get, METH_VARARGS, NULL},
