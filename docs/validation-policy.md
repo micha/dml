@@ -55,6 +55,15 @@ and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), versioned
 built-ins, composed node calls, closure-bound dependencies, captured ordinary
 calls, and implementation-bound reuse.
 
+The gate also runs the [installed-C consumer suite](../tests/README.md#installed-c-consumers):
+a separate C-only install, public pkg-config discovery, external C compilation,
+negative discovery/missing-artifact controls, native maintenance and the installed
+process handoff. Packaging repeats this boundary check and requires its report;
+Python wheels continue to exclude C development artifacts, including `dml.pc`.
+Grow this suite whenever shared public C services are added. It requires
+`pkg-config` as well as the existing build/Quint tools. Running its Python
+orchestrator does not give the consumer binaries a Python dependency.
+
 Without `--quint`, the command only compiles the C core; that does not validate
 runtime behavior. See [Quint behavior checks](../README.md#quint-behavior-checks)
 for tooling. CI does not measure coverage. The Packaging job audits both wheel

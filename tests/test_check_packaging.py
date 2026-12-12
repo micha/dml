@@ -129,7 +129,8 @@ class WheelAuditTests(unittest.TestCase):
                     self.audit(contents)
 
     def test_development_and_test_file_leaks_rejected(self):
-        for leak in ("include/dml/dml.h", "lib/libdml.a", "lib/dml.lib",
+        for leak in ("include/dml/dml.h", "lib/libdml.a", "lib/dml.lib", "lib/pkgconfig/dml.pc",
+                     "daggerml-0.1.0.dist-info/licenses/leaked.PC",
                      "daggerml/INTERNAL.H", "tests/test_adapter.py", "daggerml/test_fault.py",
                      "daggerml/fault_launcher.py", "daggerml/helper_test.py", "daggerml/wire_fixture.py",
                      "daggerml/packaging_audit.py", "daggerml-0.1.0.dist-info/licenses/leaked.h"):

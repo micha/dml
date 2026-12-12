@@ -65,7 +65,7 @@ def audit_wheel(path, kind):
                          and all(part not in {"", ".", ".."} and ":" not in part
                                  for part in name.rstrip("/").split("/")),
                          f"unsafe wheel archive member: {name}")
-                _require(not name.lower().endswith((".h", ".a", ".lib", "_test.py"))
+                _require(not name.lower().endswith((".h", ".a", ".lib", ".pc", "_test.py"))
                          and not any(part.lower() in {"test", "tests", "check_packaging.py", "packaging_audit.py"}
                                      or part.lower().lstrip("_").startswith(("test_", "fault_"))
                                      or part.lower().endswith("_fixture.py") for part in parts),

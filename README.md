@@ -14,8 +14,8 @@ That package and its application layers are not maintained or run on this branch
 
 ## Build and validation
 
-Use a C11 compiler, Meson 1.4 or newer, and Ninja. Meson uses the pinned dependency
-wraps from `subprojects/`. When updating an existing checkout that already has
+Use a C11 compiler, Meson 1.4 or newer, and Ninja. Installed-C validation also
+requires `pkg-config`. Meson uses the pinned dependency wraps from `subprojects/`. When updating an existing checkout that already has
 an unpacked LMDB subproject, preserve any local vendor edits, then refresh its
 maintained overlay before reconfiguring:
 
@@ -65,9 +65,9 @@ DML_QUINT_SCRIPT=build/quint-tool/node_modules/@informalsystems/quint/dist/src/c
 ```
 
 Pass `DML_QUINT_SCRIPT=` to switch an existing build back to `quint` on `PATH`.
-Windows CI distributes the complete inventory over two jobs using
-`./scripts/check.sh --quint --slice 1/2` and `--slice 2/2` (Meson 1.8+).
-Both are required; neither slice alone is a full gate. The
+Windows CI is currently disabled in the validation matrix. Its retained sharding
+support uses `./scripts/check.sh --quint --slice 1/2` and `--slice 2/2`
+(Meson 1.8+); when re-enabled, both are required and neither alone is a full gate. The
 [inventory audit](tests/README.md#ci-orchestration-and-process-watchdog) verifies
 selection and actual completion. Local final validation uses the unsliced command.
 
@@ -76,7 +76,8 @@ This builds the test executables in `build/core-check-quint/` and runs
 `quint-maintenance-core`, `workflow-maintenance`, `quint-python-binding`, the
 [filesystem, SSH and S3 transfer, provenance handoff, and recorded workflow integrations](tests/README.md#process-integration),
 [independent interpreter conformance](tests/README.md#interpreter-conformance),
-and focused native integrity, boundary, and fault tests.
+focused native integrity, boundary, and fault tests, and the automated
+[installed-C consumer suite](tests/README.md#installed-c-consumers).
 Quint modules live in [`spec/`](spec/). The [shared trace interpreter](tests/README.md)
 replays one core function per native request. Ref and Python boundary replay use
 public `daggerml.core`; the other core replay suites use a private test binding.
@@ -92,11 +93,11 @@ retention after releasing `incoming`. The staging suite checks that a staged
 result survives collection even when publication is stale, and that a rejected
 import leaves no new objects or refs. The collection suite checks ref ordering,
 rollback, and exact persisted removals. Native checks exercise damaged repositories,
-allocation failures, and deletion failures. These checks run in CI on Linux
-(x86-64 and ARM64), macOS (ARM64), and Windows (x86-64). CI also builds/audits the
+allocation failures, and deletion failures. Active CI covers Linux (x86-64 and
+ARM64) and macOS; Windows jobs are currently disabled. CI also builds/audits the
 core and S3 adapter wheels and checks their isolated installed consumers in the
-parallel Packaging matrix. Its real SDK S3 loopback runs on Unix only; Windows
-still runs installed protocol, CLI and native/CAS conformance checks. CI does not
+parallel Packaging matrix. Its real SDK S3 loopback runs on Unix only. Retained
+portable Windows checks are not evidence of a Windows run while jobs are disabled. CI does not
 measure coverage or establish real AWS/IAM/TLS coverage.
 
 ### Install the Python binding
@@ -1132,7 +1133,19 @@ meson compile -C build/release
 meson install -C build/release
 ```
 
-The archive includes the pinned vendor libraries. The
+The archive includes the pinned vendor libraries. Meson also installs `dml.pc`
+for external discovery; consumers need only the public include directory, archive
+and platform thread linkage, not vendor headers/libraries:
+
+```sh
+export PKG_CONFIG_PATH="$PWD/build/install/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --modversion dml
+cc consumer.c $(pkg-config --cflags --libs --static dml) -o consumer
+```
+
+Use a build-system pkg-config dependency rather than shell word splitting for
+prefixes containing spaces. The automated [installed-C checks](tests/README.md#installed-c-consumers)
+exercise that case and failed discovery/missing artifacts. The
 [provenance handoff](examples/provenance_handoff.c) below uses only the installed
 public API; its caller-side helper assembles native record streams rather than
 using a whole-stream exporter. Diagnose without mutation using the
