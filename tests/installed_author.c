@@ -101,8 +101,77 @@ static void captured_wip(dml_repo *repo, dml_object_id scalar, dml_object_id key
   CHECK(dml_author_wip_append(tx, current, plan, NULL, &rejected, &nodes, NULL) == DML_SERVICE_CONFLICT);
   CHECK(!rejected && !nodes.ids && nodes.count == 0);
   CHECK(dml_txn_commit(&tx, NULL) == DML_INVALID_STATE && !tx);
+  /* Finalize and independently assemble its exact ordinary records. */
+  dml_author_result terminal = {0}; dml_author_capture *sealed = NULL;
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  SERVICE(dml_author_finalize(tx, next, plan, &sealed, &terminal, &nodes, NULL));
+  dml_dag_binding field = {B("answer"), scalar};
+  dml_object_id expected_dag = object(tx, (dml_object_input){.type = DML_REC_DAG,
+      .value.dag = {scalar, &field, 1}});
+  dml_tree_entry expected_entry = {B("work"), expected_dag};
+  dml_object_id expected_tree = object(tx, (dml_object_input){.type = DML_REC_TREE,
+      .value.tree = {&expected_entry, 1}});
+  dml_object_id expected_commit = object(tx, (dml_object_input){.type = DML_REC_COMMIT,
+      .value.commit = {expected_tree, {&base, 1}}});
+  CHECK(same(terminal.dag, expected_dag) && same(terminal.commit, expected_commit));
+  CHECK(terminal.head_updated && !terminal.index_present && same(terminal.index, (dml_object_id){0}));
+  CHECK(dml_author_capture_terminal(sealed) && !dml_author_capture_terminal(next));
+  OK(dml_txn_commit(&tx, NULL));
+  dml_author_nodes_result_free(&nodes); dml_author_result_free(&terminal);
+  dml_author_capture_free(sealed);
   dml_author_nodes_plan_free(plan); dml_author_capture_free(initial);
   dml_author_capture_free(current); dml_author_capture_free(next);
+
+  for (unsigned operation = 0; operation < 3; ++operation) {
+    initial = current = next = NULL; plan = NULL;
+    OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+    OK(dml_txn_ref_get(tx, B("main"), &base, NULL));
+    SERVICE(dml_author_capture_create(tx, B("main"), &base, B("terminal"), B("installed"), &initial, NULL));
+    dml_txn_abort(&tx);
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+    SERVICE(dml_author_wip_start(tx, initial, &current, NULL)); OK(dml_txn_commit(&tx, NULL));
+    dml_author_plan *failure = NULL;
+    dml_author_value error_value = {.kind = DML_AUTHOR_ERROR, .value.error = {
+        B("Failure"), B("installed"), B(""), DML_AUTHOR_ABSENT, DML_AUTHOR_ABSENT}};
+    SERVICE(dml_author_plan_create(&error_value, 1, 0, &failure, NULL));
+    dml_author_node failed = {.kind = DML_AUTHOR_NODE_DATUM,
+        .target = *dml_author_plan_root(failure), .node_kind = DML_NODE_ERROR};
+    SERVICE(dml_author_nodes_plan_create(&failed, 1, 0,
+        (const dml_author_plan *const *)&failure, 1, &plan, NULL));
+    dml_author_plan_free(failure);
+    OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+    if (operation == 0) SERVICE(dml_author_promote(tx, current, &scalar, &next, &terminal, NULL));
+    else if (operation == 1) SERVICE(dml_author_abort(tx, current, &next, &terminal, NULL));
+    else SERVICE(dml_author_retain_error(tx, current, plan, &next, &terminal, &nodes, NULL));
+    OK(dml_txn_commit(&tx, NULL));
+    CHECK(dml_author_capture_terminal(next));
+    CHECK(terminal.head_updated == (operation == 0) && terminal.index_present == (operation == 2));
+    OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+    bool present = false; dml_object_id tip;
+    OK(dml_txn_ref_read_raw(tx, DML_REF_HEAD, NULL, B("main"), &present, &tip, NULL));
+    CHECK(present && same(tip, operation == 0 ? terminal.commit : base));
+    present = false; tip = (dml_object_id){0};
+    OK(dml_txn_ref_read_raw(tx, DML_REF_INDEX, NULL, B("installed"), &present, &tip, NULL));
+    CHECK(present == (operation == 2));
+    if (operation == 2) {
+      CHECK(same(tip, terminal.index)); dml_profile_result failed_profile = {0};
+      SERVICE(dml_profile_resolve(tx, DML_REC_DAG, &terminal.dag, &failed_profile, NULL));
+      CHECK(failed_profile.classification == DML_PROFILE_INCOMPLETE);
+      dml_profile_result_free(&failed_profile);
+      dml_object_id envelope = terminal.dag;
+      const dml_record_type types[] = {DML_REC_DAG, DML_REC_NODE, DML_REC_DAG, DML_REC_NODE};
+      for (size_t i = 0; i < 4; ++i) {
+        OK(dml_txn_get_object(tx, types[i], &envelope, &packed, NULL));
+        OK(dml_object_decode(packed.data, packed.len, &view, NULL));
+        if (i == 1) CHECK(view.node_kind == DML_NODE_SUBDAG);
+        if (i == 3) CHECK(view.node_kind == DML_NODE_ERROR);
+        envelope = view.reference; dml_buffer_free(&packed);
+      }
+    }
+    dml_txn_abort(&tx);
+    dml_author_capture_free(initial); dml_author_capture_free(current); dml_author_capture_free(next);
+    dml_author_nodes_plan_free(plan); dml_author_nodes_result_free(&nodes); dml_author_result_free(&terminal);
+  }
 }
 int main(int argc, char **argv) {
   CHECK(argc == 2);

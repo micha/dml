@@ -20,7 +20,9 @@ CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "pro
 CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "author_profile",
                        "author_error", "author_roles", "author_source_names",
                        "author_nodes_plan", "author_nodes_write", "author_capture",
-                       "author_capture_info", "author_wip_start", "author_wip_append")
+                       "author_capture_info", "author_wip_start", "author_wip_append",
+                       "author_capture_terminal", "author_finalize", "author_promote",
+                       "author_abort", "author_retain_error")
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",

@@ -226,7 +226,47 @@ if sys.argv[3] == 'core':
         if core.txn_ref_get(tx, b'main') != descendant:
             raise RuntimeError('installed merge did not publish destination')
         core.txn_abort(tx)
+        terminal_base = descendant
+        stored_plan = core.author_nodes_plan(((core.AUTHOR_NODE_STORED, literal, 0, 0, ()),), 0, ())
+        failed_plan = core.author_nodes_plan(((core.AUTHOR_NODE_DATUM, error_inputs[0][0],
+                                               core.NODE_ERROR, 0, ()),), 0, (error_plan,))
+        for operation in ('author_finalize', 'author_promote', 'author_abort', 'author_retain_error'):
+            tx = core.txn_begin(repo, core.TXN_READ)
+            captured = core.author_capture(tx, b'main', terminal_base, b'work', b'packaging')
+            core.txn_abort(tx)
+            tx = core.txn_begin(repo, core.TXN_WRITE)
+            current, _ = core.author_wip_start(tx, captured)
+            core.txn_commit(tx)
+            tx = core.txn_begin(repo, core.TXN_WRITE)
+            if operation == 'author_abort':
+                terminal, outcome = core.author_abort(tx, current)
+            elif operation == 'author_promote':
+                terminal, outcome = core.author_promote(tx, current, literal)
+            else:
+                terminal, outcome, _ = getattr(core, operation)(tx, current,
+                    failed_plan if operation == 'author_retain_error' else stored_plan)
+            core.txn_commit(tx)
+            if not core.author_capture_terminal(terminal) or core.author_capture_terminal(current):
+                raise RuntimeError('installed terminal capture is not immutable')
+            if outcome['head_name'] != b'main' or outcome['index_name'] != b'packaging':
+                raise RuntimeError('installed terminal ref names differ')
+            tx = core.txn_begin(repo, core.TXN_READ)
+            published = operation in ('author_finalize', 'author_promote')
+            retained = operation == 'author_retain_error'
+            expected_head = outcome['commit'] if published else terminal_base
+            if (core.txn_ref_get(tx, b'main') != expected_head or
+                core.txn_ref_read_raw(tx, core.REF_INDEX, None, b'packaging') !=
+                    (outcome['index'] if retained else None) or
+                outcome['head_updated'] != published or outcome['index_present'] != retained):
+                raise RuntimeError('installed author terminal publication differs')
+            if published and core.txn_get_object(tx, core.REC_DAG, outcome['dag']) != core.object_encode(core.REC_DAG, literal):
+                raise RuntimeError('installed author final DAG differs from generic encoding')
+            core.txn_abort(tx)
+            terminal_base = expected_head
+        terminal_info = core.author_capture_info(terminal)
         core.repo_close(repo)
+        if core.author_capture_info(terminal) != terminal_info or not core.author_capture_terminal(terminal):
+            raise RuntimeError('installed author terminal outcome borrowed a live repository')
         if core.author_plan_info(authored) != (author_inputs, author_graph):
             raise RuntimeError('installed native author plan retained a transaction')
         if planned != expected_merge:

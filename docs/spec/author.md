@@ -3,13 +3,14 @@
 ## Authority boundary
 
 This document owns frozen native datum and staged-node plans, captured authoring
-bases, dependency writes, WIP append/retention, exact porcelain profile
-construction, and canonical porcelain Error payload construction/inspection.
+bases, dependency writes, WIP append, finalization/promotion, guarded abort and
+explicit failure retention, exact porcelain profile construction, and canonical
+porcelain Error payload construction/inspection.
 [Records](records.md) own generic encoders and ERROR datum validity;
 [native profiles](profile.md) own recognition, selection and provenance;
-[Python APIs](python.md) own host conversion, wrappers, context managers and the
-current finalize/promote/abort/error-retention workflow. Native WIP operations
-neither finalize a DAG nor publish its result to a head.
+[Python APIs](python.md) own host conversion, wrappers, context managers and
+exception handling. Hosts select explicit native lifecycle operations; they do
+not assemble publication or retention records.
 
 The installed [`dml/author.h`](../../include/dml/author.h) is part of the single
 `libdml` archive. It introduces no record kinds, LMDB keys or Python dependency.
@@ -113,9 +114,49 @@ Start/append return a **new** immutable capture; the old capture never changes.
 The successor is provisional until caller commit. On abort or commit failure,
 callers discard it and retain the original capture. Getters borrow copied base,
 WIP, binding and pin storage until `dml_author_capture_free`. Neither operation
-starts a writer, commits it, calls host code or changes a head. Finalization,
-promotion, abort and explicit stale-exit error retention remain separate host
-lifecycle operations; their behavior is not inferred from WIP append.
+starts a writer, commits it, calls host code or changes a head. Terminal operations
+below are explicit; they are never inferred from append or a host exception.
+
+## Finalization, promotion, abort and failure retention
+
+`dml_author_finalize(writer, capture, nodes, next, out, written, error)` checks
+both the original head and captured index expectations before dependency access.
+It writes the staged root and a final DAG containing only the current bindings,
+without a WIP envelope. The final Tree preserves every captured sibling DAG ID
+and replaces only the selected DAG. One Commit, with the captured base as its
+sole parent, is published by atomically updating the head and deleting the index.
+`dml_author_promote` applies the same policy to an already-stored Node ID.
+Neither operation refreshes guards or adopts a newer head. Explicit finalization
+accepts a failed root as well as a successful one; hosts select it deliberately.
+A literal ERROR datum does not imply a failed Node.
+
+`dml_author_abort` compares and deletes only the captured index. It does not
+require the head to remain present or unchanged and never changes the head.
+Persisted objects are not deleted; they remain readable until ordinary GC.
+
+`dml_author_retain_error` accepts an explicit staged root resolving to
+`NODE_ERROR`. It checks only the captured index, so a caller may retain a failure
+after the head moved or disappeared. It preserves current bindings and all prior
+pins, unions every staged Node ID into the pins, and writes an error-valued WIP
+envelope. The full captured Tree and sole captured-base parent are preserved.
+The index is conditionally updated, never recreated after deletion or overwritten
+after movement. A successful root is rejected; arbitrary host exceptions do not
+implicitly become durable computation failures.
+
+Each operation returns a new terminal capture. `dml_author_capture_terminal`
+identifies it; start, append and every terminal operation reject terminal
+captures. The original capture is unchanged, including on failure or caller
+rollback. Adopt a successor only after caller commit. A retained-error successor
+is terminal even though its index remains present; later explicit index release
+uses the repository ref API. No operation automatically removes retained errors.
+
+`dml_author_result` owns copied `head_name` and `index_name` buffers plus copied
+`commit`, `dag` and `index` IDs. `head_updated` reports publication;
+`index_present` reports retained failure state. Abort returns zero Commit/DAG/Index
+IDs. Finalization/promotion return zero Index IDs after release; retention returns
+the retained snapshot IDs. Free the result with `dml_author_result_free`, and any
+staged-node IDs with `dml_author_nodes_result_free`. These provisional copied
+results create no retention root and survive transaction/repository close.
 
 ## Canonical porcelain Error
 

@@ -430,16 +430,6 @@ class Head(Mapping):
         self._repo._ensure_writable()
         return DagBuilder(self, name)
 
-    def _publish_dag(self, name, base, writer):
-        with self._repo._transaction(write=True) as tx:
-            self._guard(tx, base.id)
-            entries = base._tree(tx)
-            entries[name] = writer(tx)
-            new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries), base.id)
-            core.txn_ref_update_expected(tx, core.REF_HEAD, _name(self.name), new_id, base.id)
-        self._commit = Commit(self._repo, new_id)
-        return self.commit
-
     def __delitem__(self, name):
         _name(name)
         base = self.commit

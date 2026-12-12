@@ -48,6 +48,7 @@ libdml = static_library(
     'src/profile.c',
     'src/author.c',
     'src/author_wip.c',
+    'src/author_finalize.c',
     'src/object.c',
     'src/object_id.c',
     'src/record.c',
@@ -829,7 +830,7 @@ if get_option('quint_tests')
     include_directories: dml_inc, dependencies: vendor_headers,
     c_args: ['-D_XOPEN_SOURCE=700', '-Dmdb_txn_commit=dml_author_wip_repo_commit'] + author_wip_force_header)
   author_wip_subject = static_library('author_wip_subject',
-    'src/author_wip.c', 'src/author.c', 'src/profile.c', 'src/checked_dag.c', 'src/commit_graph.c',
+    'src/author_wip.c', 'src/author_finalize.c', 'src/author.c', 'src/profile.c', 'src/checked_dag.c', 'src/commit_graph.c',
     include_directories: dml_inc, dependencies: vendor_headers,
     c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_author_wip_malloc',
       '-Dcalloc=dml_author_wip_calloc', '-Drealloc=dml_author_wip_realloc',
@@ -856,6 +857,30 @@ if get_option('quint_tests')
   endforeach
   test('native-author-wip', python,
     args: ['-B', files('tests/run_author_wip_native.py')] + author_wip_binaries, timeout: 240)
+
+  author_finalize_binaries = []
+  foreach variant : ['parents', 'values', 'bytes', 'pins']
+    terminal_kind = 'PIN'
+    terminal_limit = '0'
+    if variant == 'parents'
+      terminal_kind = 'PARENT'
+    elif variant == 'values'
+      terminal_kind = 'VALUE'
+      terminal_limit = '2'
+    elif variant == 'bytes'
+      terminal_kind = 'BYTE'
+      terminal_limit = '128'
+    endif
+    terminal_subject = static_library('author_finalize_subject_' + variant,
+      'src/author_wip.c', 'src/author_finalize.c',
+      include_directories: dml_inc, dependencies: vendor_headers,
+      c_args: ['-DDML_AUTHOR_' + terminal_kind + '_LIMIT=' + terminal_limit])
+    author_finalize_binaries += executable('author_finalize_' + variant,
+      'tests/author_finalize_bounds.c', objects: terminal_subject.extract_all_objects(recursive: false),
+      c_args: ['-DDML_AUTHOR_TEST_' + variant.to_upper()], dependencies: dml_dep)
+  endforeach
+  test('native-author-finalize-bounds', python,
+    args: ['-B', files('tests/run_author_finalize_native.py')] + author_finalize_binaries, timeout: 120)
 
   receipts_test = executable('receipts', 'tests/installed_receipts.c', dependencies: dml_dep)
   test('native-receipts', receipts_test, timeout: 120)

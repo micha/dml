@@ -326,6 +326,18 @@ dml_service_code dml_profile_validate_source(dml_txn *txn,
         "author.source", "DAG is still in progress");
   return finish(&g, code, e);
 }
+dml_service_code dml_profile_require_error(dml_txn *txn,
+    const dml_object_id *id,dml_object_id *datum,dml_service_error *e) {
+  dml_checked_dag g={.txn=txn}; size_t steps=0; resolved r={0};
+  dml_service_code code=dml_checked_dag_require(&g,DML_REC_NODE,id,e);
+  if (code==DML_SERVICE_OK) code=resolve(&g,DML_REC_NODE,*id,&r,&steps,e);
+  if (code==DML_SERVICE_OK && (r.incomplete || r.kind!=DML_NODE_ERROR))
+    code=dml_service_fail(e,DML_SERVICE_INVALID_ARGUMENT,DML_INVALID_ARGUMENT,0,
+        "author.retained_error","explicit retention requires a failed NODE_ERROR root");
+  code=finish(&g,code,e);
+  if (code==DML_SERVICE_OK) *datum=r.datum;
+  return code;
+}
 static dml_service_code operation(dml_checked_dag *g, dml_record_type type,
     dml_object_id id, dml_object_id *dag, dml_profile_role *role,
     size_t *steps, dml_service_error *e) {

@@ -10,25 +10,6 @@
 #include "repo_storage.h"
 #include "service_internal.h"
 
-#ifndef DML_AUTHOR_VALUE_LIMIT
-#define DML_AUTHOR_VALUE_LIMIT DML_AUTHOR_MAX_VALUES
-#endif
-#ifndef DML_AUTHOR_MEMBER_LIMIT
-#define DML_AUTHOR_MEMBER_LIMIT DML_AUTHOR_MAX_MEMBERS
-#endif
-#ifndef DML_AUTHOR_PIN_LIMIT
-#define DML_AUTHOR_PIN_LIMIT DML_AUTHOR_MEMBER_LIMIT
-#endif
-#ifndef DML_AUTHOR_DEPTH_LIMIT
-#define DML_AUTHOR_DEPTH_LIMIT DML_AUTHOR_MAX_DEPTH
-#endif
-#ifndef DML_AUTHOR_BYTE_LIMIT
-#define DML_AUTHOR_BYTE_LIMIT DML_AUTHOR_MAX_BYTES
-#endif
-#ifndef DML_AUTHOR_RECORD_LIMIT
-#define DML_AUTHOR_RECORD_LIMIT DML_AUTHOR_MAX_RECORD
-#endif
-
 typedef struct { dml_object_id id; size_t index; } datum_lookup;
 typedef struct { dml_object_id id; bool error; } external_datum;
 struct dml_author_nodes_plan {
@@ -39,18 +20,6 @@ struct dml_author_nodes_plan {
   external_datum *external;
   size_t external_count, *datum_order, datum_order_count, constructed_records;
   uint64_t constructed_bytes;
-};
-struct dml_author_capture {
-  uint64_t repository;
-  dml_object_id base, wip;
-  bool started;
-  uint8_t head[DML_NAME_MAX_SIZE], dag[DML_NAME_MAX_SIZE], index[DML_NAME_MAX_SIZE];
-  size_t head_len, dag_len, index_len;
-  dml_buffer tree;
-  dml_dag_binding *bindings;
-  size_t binding_count;
-  dml_object_id *pins;
-  size_t pin_count;
 };
 static bool overlap(const void *a,size_t n,const void *b,size_t m) {
   if (!a || !b || !n || !m) return false;
@@ -457,14 +426,15 @@ static dml_service_code name(dml_bytes b,dml_service_error *e) {
   return dml_name_validate(b,&c)==DML_OK?DML_SERVICE_OK:
     dml_service_fail(e,DML_SERVICE_INVALID_ARGUMENT,c.code,c.native_code,"author.name",c.detail);
 }
-static dml_service_code guards(dml_txn *t,const dml_author_capture *p,dml_service_error *e) {
+dml_service_code dml_author_private_guards(dml_txn *t,const dml_author_capture *p,bool check_head,dml_service_error *e) {
   bool has_head=false,has_index=false; dml_object_id head={{0}},index={{0}}; dml_error c={0};
-  /* Validate BOTH stored row shapes before comparing original expectations. */
-  if (dml_txn_ref_read_raw(t,DML_REF_HEAD,NULL,(dml_bytes){p->head,p->head_len},&has_head,&head,&c)!=DML_OK)
+  /* Validate BOTH selected row shapes before comparing original expectations.
+   * Explicit abort/retention intentionally do not inspect HEAD at all. */
+  if (check_head && dml_txn_ref_read_raw(t,DML_REF_HEAD,NULL,(dml_bytes){p->head,p->head_len},&has_head,&head,&c)!=DML_OK)
     return core(e,&c,"author.head_guard",true);
   if (dml_txn_ref_read_raw(t,DML_REF_INDEX,NULL,(dml_bytes){p->index,p->index_len},&has_index,&index,&c)!=DML_OK)
     return core(e,&c,"author.index_guard",true);
-  if (!has_head || memcmp(&head,&p->base,sizeof(head)))
+  if (check_head && (!has_head || memcmp(&head,&p->base,sizeof(head))))
     return dml_service_fail(e,DML_SERVICE_CONFLICT,DML_INVALID_STATE,0,"author.head_guard","HEAD no longer matches captured base");
   if (has_index!=p->started || (has_index && memcmp(&index,&p->wip,sizeof(index))))
     return dml_service_fail(e,DML_SERVICE_CONFLICT,DML_INVALID_STATE,0,"author.index_guard","INDEX no longer matches captured WIP");
@@ -485,7 +455,7 @@ dml_service_code dml_author_capture_create(dml_txn *t,dml_bytes head,
   dml_author_capture initial={.repository=t->repo->instance_id,.base=*base,
     .head_len=head.len,.dag_len=dag.len,.index_len=index.len};
   memcpy(initial.head,head.data,head.len); memcpy(initial.dag,dag.data,dag.len); memcpy(initial.index,index.data,index.len);
-  code=guards(t,&initial,e);
+  code=dml_author_private_guards(t,&initial,true,e);
   dml_bytes packed={0}; dml_error c={0}; dml_object_view commit;
   if (code==DML_SERVICE_OK && dml_txn_borrow_object(t,DML_REC_COMMIT,base,DML_AUTHOR_RECORD_LIMIT,&packed,&c)!=DML_OK) code=core(e,&c,"author.base",true);
   if (code==DML_SERVICE_OK) {
@@ -575,8 +545,51 @@ static dml_service_code retain(dml_author_capture *p,const dml_author_nodes_resu
   memcpy(text,binding->data,binding->len);
   rows[p->binding_count++]=(dml_dag_binding){{text,binding->len},nodes->root}; return DML_SERVICE_OK;
 }
-static dml_service_code write_wip(dml_txn *t,dml_author_capture *p,
-    uint64_t previous_bytes,size_t previous_records,dml_service_error *e) {
+dml_service_code dml_author_private_snapshot(dml_txn *t,const dml_author_capture *p,
+    const dml_object_id *root,uint64_t previous_bytes,size_t previous_records,
+    dml_object_id *dag_out,dml_object_id *commit_out,dml_service_error *e) {
+  if (DML_AUTHOR_PARENT_LIMIT<1) return bounds(e,"author parent ceiling exceeded");
+  if (DML_AUTHOR_VALUE_LIMIT<3 || previous_records>DML_AUTHOR_VALUE_LIMIT-3) return bounds(e,"snapshot constructed record ceiling exceeded");
+  uint64_t bytes=40+56; /* Outer DAG prefix and one-parent COMMIT. */
+  size_t outer=40;
+  for (size_t i=0;i<p->binding_count;i++) {
+    size_t add=20+p->bindings[i].name.len;
+    if (outer>DML_AUTHOR_RECORD_LIMIT || add>DML_AUTHOR_RECORD_LIMIT-outer) return bounds(e,"snapshot binding record ceiling exceeded");
+    outer+=add; bytes+=add;
+  }
+  if (DML_AUTHOR_RECORD_LIMIT<56) return bounds(e,"snapshot fixed record ceiling exceeded");
+  dml_object_view base_tree={0}; (void)dml_object_decode(p->tree.data,p->tree.len,&base_tree,NULL);
+  bool found=false;
+  for (size_t i=0;i<base_tree.count;i++) {
+    dml_tree_entry entry; (void)dml_object_view_entry(&base_tree,i,&entry,NULL);
+    if (entry.name.len==p->dag_len && !memcmp(entry.name.data,p->dag,p->dag_len)) found=true;
+  }
+  size_t extra=found?0:1,tree_extra=extra?(20+p->dag_len):0;
+  if (p->tree.len>DML_AUTHOR_RECORD_LIMIT || tree_extra>DML_AUTHOR_RECORD_LIMIT-p->tree.len) return bounds(e,"snapshot tree record ceiling exceeded");
+  bytes+=p->tree.len+tree_extra;
+  if (previous_bytes>DML_AUTHOR_BYTE_LIMIT || bytes>DML_AUTHOR_BYTE_LIMIT-previous_bytes) return bounds(e,"snapshot constructed byte ceiling exceeded");
+  size_t count=base_tree.count;
+  if (count>DML_AUTHOR_VALUE_LIMIT-extra || count>SIZE_MAX/sizeof(dml_tree_entry)-extra) return bounds(e,"captured tree entry ceiling exceeded");
+  dml_tree_entry *entries=calloc(count+extra,sizeof(*entries));
+  if (!entries) return memory(e);
+  dml_object_id dag,tree,commit;
+  dml_service_code code=put(t,&(dml_object_input){.type=DML_REC_DAG,.value.dag={*root,p->bindings,p->binding_count}},&dag,e);
+  for (size_t i=0;i<count && code==DML_SERVICE_OK;i++) {
+    (void)dml_object_view_entry(&base_tree,i,&entries[i],NULL);
+    if (entries[i].name.len==p->dag_len && !memcmp(entries[i].name.data,p->dag,p->dag_len)) entries[i].dag=dag;
+  }
+  if (code==DML_SERVICE_OK) {
+    if (!found) entries[count++]=(dml_tree_entry){{p->dag,p->dag_len},dag};
+    code=put(t,&(dml_object_input){.type=DML_REC_TREE,.value.tree={entries,count}},&tree,e);
+  }
+  free(entries);
+  if (code==DML_SERVICE_OK) code=put(t,&(dml_object_input){.type=DML_REC_COMMIT,.value.commit={tree,{&p->base,1}}},&commit,e);
+  if (code==DML_SERVICE_OK) { *dag_out=dag; *commit_out=commit; }
+  return code;
+}
+dml_service_code dml_author_private_write_wip(dml_txn *t,dml_author_capture *p,
+    uint64_t previous_bytes,size_t previous_records,const dml_object_id *error_value,
+    dml_object_id *dag_out,dml_service_error *e) {
   if (DML_AUTHOR_VALUE_LIMIT<9 || previous_records>DML_AUTHOR_VALUE_LIMIT-9) return bounds(e,"WIP constructed record ceiling exceeded");
   uint64_t bytes=0; dml_service_code budget=profile_bytes(DML_PROFILE_WIP,p->pin_count,&bytes,e);
   if (budget!=DML_SERVICE_OK) return budget;
@@ -598,43 +611,29 @@ static dml_service_code write_wip(dml_txn *t,dml_author_capture *p,
   if (p->tree.len>DML_AUTHOR_RECORD_LIMIT || tree_extra>DML_AUTHOR_RECORD_LIMIT-p->tree.len) return bounds(e,"WIP tree record ceiling exceeded");
   bytes+=p->tree.len+tree_extra;
   if (previous_bytes>DML_AUTHOR_BYTE_LIMIT || bytes>DML_AUTHOR_BYTE_LIMIT-previous_bytes) return bounds(e,"WIP constructed byte ceiling exceeded");
-  dml_buffer packed={0}; dml_error c={0}; dml_object_id value;
-  dml_datum_input null={.kind=DML_DATUM_NULL};
-  dml_status s=dml_datum_encode(&null,&packed,&c);
-  if (s==DML_OK) s=dml_txn_put_datum(t,packed.data,packed.len,&value,&c);
-  dml_buffer_free(&packed);
+  dml_buffer packed={0}; dml_error c={0}; dml_object_id value={{0}};
+  dml_status s=DML_OK;
+  if (error_value) value=*error_value;
+  else {
+    dml_datum_input null={.kind=DML_DATUM_NULL};
+    s=dml_datum_encode(&null,&packed,&c);
+    if (s==DML_OK) s=dml_txn_put_datum(t,packed.data,packed.len,&value,&c);
+    dml_buffer_free(&packed);
+  }
   if (s!=DML_OK) return core(e,&c,"author.wip",false);
   dml_author_profile_result envelope={0};
-  dml_service_code code=dml_author_profile_build(t,DML_PROFILE_WIP,DML_NODE_LITERAL,&value,p->pins,p->pin_count,&envelope,e);
-  dml_object_id dag,tree,commit;
-  if (code==DML_SERVICE_OK) code=put(t,&(dml_object_input){.type=DML_REC_DAG,.value.dag={envelope.node_id,p->bindings,p->binding_count}},&dag,e);
-  dml_object_view base_tree={0};
-  if (code==DML_SERVICE_OK) (void)dml_object_decode(p->tree.data,p->tree.len,&base_tree,NULL);
-  size_t count=base_tree.count; bool found=false;
-  for (size_t i=0;i<count && code==DML_SERVICE_OK;i++) {
-    dml_tree_entry entry; (void)dml_object_view_entry(&base_tree,i,&entry,NULL);
-    if (entry.name.len==p->dag_len && !memcmp(entry.name.data,p->dag,p->dag_len)) found=true;
-  }
-  size_t extra=found?0:1;
-  if (code==DML_SERVICE_OK && (count>DML_AUTHOR_VALUE_LIMIT-extra || count>SIZE_MAX/sizeof(dml_tree_entry)-extra)) code=bounds(e,"captured tree entry ceiling exceeded");
-  dml_tree_entry *entries=code==DML_SERVICE_OK?calloc(count+extra,sizeof(*entries)):NULL;
-  if (code==DML_SERVICE_OK && !entries) code=memory(e);
-  for (size_t i=0;i<count && code==DML_SERVICE_OK;i++) {
-    (void)dml_object_view_entry(&base_tree,i,&entries[i],NULL);
-    if (entries[i].name.len==p->dag_len && !memcmp(entries[i].name.data,p->dag,p->dag_len)) entries[i].dag=dag;
-  }
-  if (code==DML_SERVICE_OK) {
-    if (!found) entries[count++]=(dml_tree_entry){{p->dag,p->dag_len},dag};
-    code=put(t,&(dml_object_input){.type=DML_REC_TREE,.value.tree={entries,count}},&tree,e);
-  }
-  free(entries);
-  if (code==DML_SERVICE_OK) code=put(t,&(dml_object_input){.type=DML_REC_COMMIT,.value.commit={tree,{&p->base,1}}},&commit,e);
+  dml_service_code code=dml_author_profile_build(t,DML_PROFILE_WIP,error_value?DML_NODE_ERROR:DML_NODE_LITERAL,&value,p->pins,p->pin_count,&envelope,e);
+  dml_object_id dag,commit;
+  uint64_t profile_size=0;
+  if (code==DML_SERVICE_OK) code=profile_bytes(DML_PROFILE_WIP,p->pin_count,&profile_size,e);
+  if (code==DML_SERVICE_OK) code=dml_author_private_snapshot(t,p,&envelope.node_id,
+      previous_bytes+profile_size+(error_value?0:40),previous_records+(error_value?5:6),&dag,&commit,e);
   if (code==DML_SERVICE_OK) {
     dml_ref_expected expected={.present=p->started,.id=p->wip};
     if (dml_txn_ref_update_expected(t,DML_REF_INDEX,(dml_bytes){p->index,p->index_len},&commit,&expected,&c)!=DML_OK)
       code=core(e,&c,"author.index",true);
   }
-  if (code==DML_SERVICE_OK) { p->wip=commit; p->started=true; }
+  if (code==DML_SERVICE_OK) { p->wip=commit; p->started=true; if (dag_out) *dag_out=dag; }
   return code;
 }
 static dml_service_code writer_arguments(dml_txn *t,const dml_author_capture *p,
@@ -650,14 +649,25 @@ static dml_service_code writer_arguments(dml_txn *t,const dml_author_capture *p,
 dml_service_code dml_author_wip_start(dml_txn *t,const dml_author_capture *p,
     dml_author_capture **next,dml_service_error *e) {
   dml_service_code code=writer_arguments(t,p,next,e);
-  if (code==DML_SERVICE_OK && p->started) code=invalid(e,"author capture already started");
-  if (code==DML_SERVICE_OK) code=guards(t,p,e);
+  if (code==DML_SERVICE_OK && (p->started || p->terminal)) code=invalid(e,"author capture already started or terminal");
+  if (code==DML_SERVICE_OK) code=dml_author_private_guards(t,p,true,e);
   dml_author_capture *r=NULL;
   if (code==DML_SERVICE_OK) code=clone(p,&r,e);
-  if (code==DML_SERVICE_OK) code=write_wip(t,r,0,0,e);
+  if (code==DML_SERVICE_OK) code=dml_author_private_write_wip(t,r,0,0,NULL,NULL,e);
   if (code==DML_SERVICE_OK) { *next=r; dml_service_error_clear(e); }
   else dml_author_capture_free(r);
   return poison(t,code);
+}
+bool dml_author_capture_terminal(const dml_author_capture *p) { return p && p->terminal; }
+bool dml_author_private_capture_aliases(const dml_author_capture *p,const void *v,size_t n) { return capture_overlap(p,v,n); }
+bool dml_author_private_nodes_aliases(const dml_author_nodes_plan *p,const void *v,size_t n) { return plan_overlap(p,v,n); }
+dml_service_code dml_author_private_arguments(dml_txn *t,const dml_author_capture *p,dml_author_capture **next,dml_service_error *e) {
+  return writer_arguments(t,p,next,e);
+}
+dml_service_code dml_author_private_clone(const dml_author_capture *p,dml_author_capture **out,dml_service_error *e) { return clone(p,out,e); }
+dml_service_code dml_author_private_retain(dml_author_capture *p,const dml_author_nodes_result *r,dml_service_error *e) { return retain(p,r,NULL,e); }
+void dml_author_private_nodes_budget(const dml_author_nodes_plan *p,uint64_t *bytes,size_t *records) {
+  *bytes=p->constructed_bytes; *records=p->constructed_records;
 }
 dml_service_code dml_author_wip_append(dml_txn *t,const dml_author_capture *p,
     const dml_author_nodes_plan *nodes,const dml_bytes *binding,dml_author_capture **next,
@@ -675,16 +685,16 @@ dml_service_code dml_author_wip_append(dml_txn *t,const dml_author_capture *p,
        overlap(next,next?sizeof(*next):0,binding->data,binding->len) || overlap(out,out?sizeof(*out):0,binding->data,binding->len))))
     return poison(t,invalid(e,"append inputs and outputs must be separate"));
   dml_service_code code=writer_arguments(t,p,next,e);
-  if (code==DML_SERVICE_OK && (!p->started || !nodes || !out || !zero(out,sizeof(*out)))) code=invalid(e,"started capture, nodes and empty node result required");
+  if (code==DML_SERVICE_OK && (!p->started || p->terminal || !nodes || !out || !zero(out,sizeof(*out)))) code=invalid(e,"active started capture, nodes and empty node result required");
   if (code==DML_SERVICE_OK && binding && (txn_overlap(t,binding,sizeof(*binding)) || txn_overlap(t,binding->data,binding->len)))
     code=invalid(e,"binding overlaps transaction state");
   if (code==DML_SERVICE_OK && binding) code=name(*binding,e);
-  if (code==DML_SERVICE_OK) code=guards(t,p,e);
+  if (code==DML_SERVICE_OK) code=dml_author_private_guards(t,p,true,e);
   dml_author_capture *r=NULL; dml_author_nodes_result written={0};
   if (code==DML_SERVICE_OK) code=clone(p,&r,e);
   if (code==DML_SERVICE_OK) code=dml_author_nodes_write(t,nodes,&written,e);
   if (code==DML_SERVICE_OK) code=retain(r,&written,binding,e);
-  if (code==DML_SERVICE_OK) code=write_wip(t,r,nodes->constructed_bytes,nodes->constructed_records,e);
+  if (code==DML_SERVICE_OK) code=dml_author_private_write_wip(t,r,nodes->constructed_bytes,nodes->constructed_records,NULL,NULL,e);
   if (code==DML_SERVICE_OK) { *next=r; *out=written; dml_service_error_clear(e); }
   else { dml_author_capture_free(r); dml_author_nodes_result_free(&written); }
   return poison(t,code);
