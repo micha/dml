@@ -14,36 +14,47 @@ PROFILE = "dml-incremental-sync-v1"
 TAG_PROFILE = "dml-incremental-tags-v1"
 
 
-class Manifest(StreamManifest):
+class CanonicalManifest(StreamManifest):
+    """Sole DMLM v1 grammar; ref kind is explicit in operations and pointers."""
+
     def __init__(self, path, digest=None):
         self.path = Path(path)
         self.digest, self.size = file_hash(path, MANIFEST_MAX)
         require(digest is None or self.digest == digest, "manifest digest")
         with self.path.open("rb") as source:
             line = source.readline(257)
-        parts = line.removesuffix(b"\n").split(b" ")
-        self.ref_kind = "head"
-        if parts[:3] == [b"DMLM", b"3", b"tag"]:
-            self.ref_kind = "tag"
-            parts = [b"DMLM", b"2", *parts[3:]]
-        require(line.endswith(b"\n") and len(line) <= 256 and len(parts) == 7
-                and parts[:2] == [b"DMLM", b"2"], "incremental manifest header")
-        self.root, self.stream_hash = parts[2].decode("ascii"), parts[6].decode("ascii")
-        checked_id(self.root)
-        checked_digest(self.stream_hash)
-        require(all(DECIMAL.fullmatch(parts[i]) for i in (3, 4, 5)), "manifest counts")
-        self.count, self.total, self.frames_size = (int(parts[i]) for i in (3, 4, 5))
-        require(0 < self.count <= COUNT_MAX and 32 < self.total <= TOTAL_MAX
-                and self.frames_size == self.total - HEADER.size, "manifest limits")
+            parts = line.removesuffix(b"\n").split(b" ")
+            require(line.endswith(b"\n") and len(line) <= 256 and len(parts) == 6
+                    and parts[:2] == [b"DMLM", b"1"], "incremental manifest header")
+            require(all(DECIMAL.fullmatch(part) for part in parts[2:5]), "manifest counts")
+            root_count, self.count, self.total = map(int, parts[2:5])
+            self.stream_hash = checked_digest(parts[5].decode("ascii"))
+            require(root_count <= 256 and self.count <= COUNT_MAX
+                    and HEADER.size + 16 * root_count <= self.total <= TOTAL_MAX
+                    and ((root_count == 0) == (self.count == 0)), "manifest limits")
+            self.roots = []
+            for _ in range(root_count):
+                line = source.readline(257)
+                require(len(line) == 38 and line.startswith(b"root ") and line.endswith(b"\n"),
+                        "manifest root")
+                root = line[5:-1].decode("ascii")
+                checked_id(root)
+                self.roots.append(root)
+            require(self.roots == sorted(set(self.roots)), "canonical manifest roots")
+            self._rows_offset = source.tell()
+        # Parsing must reject trailing/invalid rows even when no consumer iterates.
+        for _ in self.records():
+            pass
 
-    def check_intent(self, intent):
-        require(self.ref_kind == intent.get("ref_kind", "head"), "manifest ref kind")
-        super().check_intent(intent)
+    @property
+    def root(self):
+        require(len(self.roots) == 1, "single-root manifest")
+        return self.roots[0]
 
     def records(self):
-        total = HEADER.size
+        total = HEADER.size + 16 * len(self.roots)
         with self.path.open("rb") as source:
-            source.readline(257)
+            source.seek(self._rows_offset)
             for _ in range(self.count):
                 line = source.readline(257)
                 parts = line.removesuffix(b"\n").split(b" ")
@@ -74,13 +85,26 @@ class Manifest(StreamManifest):
         super().assemble(files, path)
 
 
-def split_stream(path, files, manifest_path, ref_kind="head"):
+class Manifest(CanonicalManifest):
+    """Scalar/pointer boundary: exactly one root of the canonical grammar."""
+
+    def __init__(self, path, digest=None):
+        super().__init__(path, digest)
+        require(len(self.roots) == 1, "single-root manifest")
+
+
+def split_stream(path, files, manifest_path, ref_kind="head", *, scalar=True):
     require(ref_kind in ("head", "tag"), "manifest ref kind", "invalid_argument")
     with open(path, "rb") as source:
         header = read_exact(source, HEADER.size)
-        magic, version, root, count = HEADER.unpack(header)
-        require(magic == b"DMLL" and version == 1 and 0 < count <= COUNT_MAX, "stream header")
-        total, stream_hash = HEADER.size, hashlib.sha256(header)
+        magic, version, root_count, reserved, count = HEADER.unpack(header)
+        require(magic == b"DMLL" and version == 1 and reserved == 0 and root_count <= 256
+                and count <= COUNT_MAX and ((root_count == 0) == (count == 0))
+                and (not scalar or root_count == 1), "stream header")
+        roots = read_exact(source, 16 * root_count)
+        names = [roots[index:index + 16].hex() for index in range(0, len(roots), 16)]
+        require(names == sorted(set(names)), "canonical stream roots")
+        total, stream_hash = HEADER.size + len(roots), hashlib.sha256(header + roots)
         with TemporaryDirectory(prefix="dml-inventory-", dir=Path(manifest_path).parent) as tmp:
             rows = Path(tmp) / "rows"
             with rows.open("wb") as index:
@@ -103,10 +127,11 @@ def split_stream(path, files, manifest_path, ref_kind="head"):
                     index.write(f"{kind} {identifier.hex()} {digest} {FRAME.size + length}\n".encode("ascii"))
             require(not source.read(1), "stream trailing bytes")
             with open(manifest_path, "xb") as out, rows.open("rb") as index:
-                prefix = "DMLM 3 tag" if ref_kind == "tag" else "DMLM 2"
-                out.write(f"{prefix} {root.hex()} {count} {total} {total - HEADER.size} {stream_hash.hexdigest()}\n".encode("ascii"))
+                out.write(f"DMLM 1 {root_count} {count} {total} {stream_hash.hexdigest()}\n".encode("ascii"))
+                for root in names:
+                    out.write(f"root {root}\n".encode("ascii"))
                 copy_bytes(index, out, rows.stat().st_size)
-            result = Manifest(manifest_path)
+            result = Manifest(manifest_path) if scalar else CanonicalManifest(manifest_path)
             with open(manifest_path, "rb") as manifest:
                 files.put("manifests", result.digest, result.size, manifest)
     return result

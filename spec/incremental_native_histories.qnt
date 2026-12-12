@@ -1,7 +1,7 @@
 module incremental_native_histories {
   import transfer_histories as h from "./transfer_histories"
   pure def call(op: str, args: List[str]): h::Request = h::call(op, args)
-  pure val digest = "857eae0495acd04ecec1dc3a2714f057fd82ec6f738b5179cfbb8e2bdc7c500e"
+  pure val digest = "b3febef981563464e91b68fc03710af6898668079f3c100d61cf4a08d9b9aa53"
   pure val receive = "repo_import_incremental_file_expected_receipt"
   pure val inspect = "repo_lookup_incremental_file_push_receipt"
   pure def publish(wire: str, expected: str, operation: str, out: str): h::Request =

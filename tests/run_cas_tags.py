@@ -247,12 +247,12 @@ def workflow(work):
     observe("wrong-pointer-kind", lambda: endpoint().capabilities())
     store.replace_metadata(good)
     wrong = json.loads(encoded(good))
-    # The head manifest has already been accepted/indexed when the tag alias
-    # repeats its digest. Deduplication must still compare the ref kind.
-    wrong["tags"]["alias"] = {"ref_kind": "tag", **{key: head[key] for key in ("root", "manifest_sha256", "stream_sha256")}}
+    # A canonical manifest may be shared across ref kinds, but never roots.
+    wrong["tags"]["alias"] = {"ref_kind": "tag", **{key: head[key] for key in ("root", "manifest_sha256", "stream_sha256")},
+                              "root": ids["tag-merge"].hex()}
     store.replace_metadata(wrong)
-    observe("dedup-kind-alias-preflight", lambda: publish(fresh))
-    observe("dedup-kind-alias-gc", lambda: endpoint().gc_inspect())
+    observe("dedup-root-alias-preflight", lambda: publish(fresh))
+    observe("dedup-root-alias-gc", lambda: endpoint().gc_inspect())
     store.replace_metadata(good)
     for label in ("receipt-missing-kind", "receipt-nonabsent", "receipt-foreign-target", "receipt-invalid-id", "pointer-missing-kind"):
         malformed = json.loads(encoded(good))
@@ -275,14 +275,14 @@ def workflow(work):
 
     # Digest-valid, typed, correctly sized stream with a missing commit parent.
     original_manifest = manifests["tag"].path.read_bytes().splitlines()
-    header, entries = original_manifest[0].split(), original_manifest[1:]
+    header, root, entries = original_manifest[0].split(), original_manifest[1], original_manifest[2:]
     entries = [line for line in entries if line.split()[1] != ids["tag-parent"].hex().encode()]
-    total = HEADER.size + sum(int(line.split()[3]) for line in entries)
-    stream_hash = sha256(HEADER.pack(b"DMLL", 1, ids["tag-merge"], len(entries)))
+    total = HEADER.size + 16 + sum(int(line.split()[3]) for line in entries)
+    stream_hash = sha256(HEADER.pack(b"DMLL", 1, 1, 0, len(entries)) + ids["tag-merge"])
     for line in entries:
         stream_hash.update(store.path("pieces/" + line.split()[2].decode()).read_bytes())
-    header[4:8] = [str(len(entries)).encode(), str(total).encode(), str(total - HEADER.size).encode(), stream_hash.hexdigest().encode()]
-    data = b" ".join(header) + b"\n" + b"\n".join(entries) + b"\n"
+    header[3:6] = [str(len(entries)).encode(), str(total).encode(), stream_hash.hexdigest().encode()]
+    data = b" ".join(header) + b"\n" + root + b"\n" + b"\n".join(entries) + b"\n"
     digest = sha256(data).hexdigest()
     (store.path("manifests") / digest).write_bytes(data)
     broken = {**tag, "operation_id": "broken", "ref": "broken", "manifest_sha256": digest,

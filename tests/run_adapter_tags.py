@@ -102,7 +102,7 @@ class Observer:
                "output": output, "operations": [request["op"] for request in requests],
                "stateExists": bool(state and state.exists()), "cacheExists": bool(cache and cache.exists()),
                "savedKind": saved.get("ref_kind", "head") if saved else "",
-               "manifestKind": Manifest(manifest).ref_kind if manifest and manifest.exists() else "",
+               "manifestRoots": len(Manifest(manifest).roots) if manifest and manifest.exists() else 0,
                "remoteChanged": before != self.durable(), "localChanged": local_before != (self.local / "data.mdb").read_bytes(),
                "remote": self.remote_state(), "local": snapshot(self.local, self.aliases),
                "piecePuts": sum(request["op"] == "put" and request.get("kind") == "pieces" or
@@ -173,13 +173,13 @@ def run(work, backend, launcher, *, smoke=False):
         with transaction(local, True) as txn:
             core.txn_tracking_tag_advance_expected(txn, b"upstream", b"moving", ids["side"], None)
         o.observe("concurrent-fetch-stale", ["resume", concurrent], at=local, state=concurrent)
-        # Wrong-kind DMLM2 must never become a typed tag, even with valid record IDs.
+        # A valid canonical manifest for another root must not match this tag intent.
         wrong = work / "wrong-manifest"
         wrong.mkdir()
-        head_manifest = capture(o.source, ids["merge"], Files(wrong / "data"), MAP_SIZE)
+        other_manifest = capture(o.source, ids["base"], Files(wrong / "data"), MAP_SIZE)
         intent = json.loads((state / "intent.json").read_bytes())
-        app.save_state(wrong, {**intent, "operation_id": "wrong", "ref": "wrong", "manifest_sha256": head_manifest.digest})
-        o.observe("head-manifest-rejected", ["resume", wrong], state=wrong)
+        app.save_state(wrong, {**intent, "operation_id": "wrong", "ref": "wrong", "manifest_sha256": other_manifest.digest})
+        o.observe("wrong-root-manifest-rejected", ["resume", wrong], state=wrong)
         # Same operation ID and root but opposite kind is not historical recovery.
         collision = work / "collision"
         prepare("collision-prepare", collision, kind="head", name="release", operation="release")

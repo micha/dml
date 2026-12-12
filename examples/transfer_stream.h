@@ -97,12 +97,12 @@ static inline dml_status example_export_stream(dml_repo *repo, const dml_object_
     w.file = fopen(path, "wbx");
     if (w.file == NULL) s = DML_STORAGE_ERROR;
   }
-  uint8_t header[32] = {'D', 'M', 'L', 'L', 1};
-  memcpy(header + 8, root->bytes, 16);
+  uint8_t header[40] = {'D', 'M', 'L', 'L', 1, 0, 0, 0, 1};
+  memcpy(header + 24, root->bytes, 16);
   if (s == DML_OK && fwrite(header, 1, sizeof(header), w.file) != sizeof(header)) s = DML_STORAGE_ERROR;
   if (s == DML_OK) s = stream_visit(&w, DML_REC_COMMIT, root, 0);
   if (s == DML_OK) {
-    stream_le(header + 24, w.count, 8);
+    stream_le(header + 16, w.count, 8);
     if (fseek(w.file, 0, SEEK_SET) != 0 || fwrite(header, 1, sizeof(header), w.file) != sizeof(header)) s = DML_STORAGE_ERROR;
   }
   if (w.file != NULL) {

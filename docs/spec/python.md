@@ -437,7 +437,7 @@ with `profile`, absolute `path`, immutable `entries`, exact scan `token`, and
 wire `profile`, `operation_id`, and immutable path/reason `issues`. Unknown files
 and directories are opaque; links, reparse points, hardlinks, malformed data,
 invalid intent seals/envelopes/lifecycle markers are `corrupt_or_foreign`. Both
-single-ref and atomic batch envelopes and DMLM4 data are validated. Any foreign or
+single-ref and atomic batch envelopes and canonical DMLM v1 data are validated. Any foreign or
 corrupt entry blocks the **entire** cleanup and suppresses the token.
 
 Runtime lifecycle evidence is intent-bound and checksummed. Classification is:
@@ -926,7 +926,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_lookup_incremental_file_push_receipt(repo, operation_id, name, expected, root, stream_sha256, force)` | [Read-only exact DMLP v1 lookup](transfer.md#read-only-push-receipt-lookup). Digest is exactly 32 raw whole-stream SHA-256 bytes. Returns the historical root, not the current head. |
 | `repo_apply_batch_file_receipt(repo, path, scratch_path, updates, operation_id, now_epoch_s[, receipt_ttl_s])` | Atomic mixed-ref DMLL publication and one v1 receipt; optional TTL defaults to `0`. Returns `None`. |
 | `repo_lookup_batch_push_receipt(repo, operation_id, updates, stream_sha256)` | Metadata-only exact v1 descriptor-array lookup; digest is 32 raw SHA-256 bytes. Returns `None` on a match, `not_found` for absence and `invalid_state` for an operation-ID collision. |
-| `repo_import_file_tracking_batch_remote_expected(repo, path, scratch_path, remote, updates, expected_backend, expected_target)` | Atomic definition-guarded multi-ref tracking receive; remote/backend/opaque target are `bytes`. Returns `None`. Empty updates are permitted only with an empty v2 stream, still checking the definition. |
+| `repo_import_file_tracking_batch_remote_expected(repo, path, scratch_path, remote, updates, expected_backend, expected_target)` | Atomic definition-guarded multi-ref tracking receive; remote/backend/opaque target are `bytes`. Returns `None`. Requires 1–256 updates and their nonempty canonical DMLL v1 union. Empty inventory fetch uses a separate definition-only plan, not a transfer stream. |
 | `repo_apply_tracking(repo, remote, tracking_name, expected_tracking, head_name, expected_head)` | [Guarded local apply](transfer.md#guarded-local-apply). `expected_tracking` is the inspected commit ID; `expected_head` is the current head ID or `None` to require absence. Returns `None` on success. |
 | `txn_begin(repo, mode)` | `TXN_READ` or `TXN_WRITE`; returns a transaction handle. |
 | `txn_commit(txn)`, `txn_abort(txn)` | End a storage transaction. |

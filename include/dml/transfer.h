@@ -8,9 +8,9 @@
  * FORCE_PUT is heads-only and requires exact expected; tags are create-only.
  * DELETE requires exact expected and NULL target; it compares raw IDs and may
  * release dangling refs. ALL guards and PUT/FORCE old-target damage checks
- * precede insertion. One dependency-first DMLL v2 stream contains exactly
- * the unique put targets' closures (0 roots/frames for delete-only). v1 remains
- * accepted when its one root equals the complete target set. Shared objects are
+ * precede insertion. One dependency-first DMLL v1 stream contains exactly
+ * the unique put targets' closures (0 roots/frames for delete-only). Roots are
+ * sorted unique commit IDs; no alternate single-root header is accepted. Shared objects are
  * inserted once. Every failure rolls back refs, objects, receipt and TTL pruning.
  * Names/paths/readiness/limits are as below. Retry identity is SHA256 of canonical
  * sorted descriptors plus whole-stream SHA256, excluding creation time; matching
@@ -27,7 +27,8 @@ dml_status dml_repo_lookup_batch_push_receipt(dml_repo *repo, dml_bytes operatio
  * tag expected may be present. Validate pinned backend/target and ALL expected
  * tracking tips in one writer before insertion, then advance all refs together.
  * No local heads/tags, receipts or remote IO. Stream roots exactly equal targets.
- * count=0 is permitted only for empty-stream definition-guarded ACK validation. */
+ * Requires 1..256 updates; empty streams are reserved for delete-only publication.
+ * Use dml_txn_remote_apply_expected() for definition-only validation without a stream. */
 dml_status dml_repo_import_file_tracking_batch_remote_expected(dml_repo *repo,
     const char *path, const char *scratch_path, dml_bytes remote,
     const dml_ref_update *updates, size_t count, dml_bytes expected_backend,
@@ -53,7 +54,7 @@ dml_status dml_txn_export_record_file(dml_txn *txn, dml_record_type type,
                                        const dml_object_id *id, const char *path,
                                        dml_error *error);
 
-/* Disk-backed single-root DMLL v1/v2 import. Paths are trusted local C strings. The repository
+/* Disk-backed single-root DMLL v1 import. Paths are trusted local C strings. The repository
  * must have no active transactions. Scratch must not exist: it is an ephemeral
  * private LMDB index (8 GiB map on 64-bit POSIX; 256 MiB on Windows or 32-bit),
  * removed on return. Windows can reserve map capacity on disk. Validated bytes
@@ -61,7 +62,7 @@ dml_status dml_txn_export_record_file(dml_txn *txn, dml_record_type type,
  * Transfer heap data and dirty payload pages are record-bounded; native spill-ID
  * metadata/page cache are separate, not constant-RSS promises. Limits: 16,777,216
  * frames, 16 MiB packed record, 1 TiB encoded bytes. Input must be the complete
- * exact dependency-first closure of its selected commit (last for v1). Failures leave objects,
+ * exact dependency-first closure of its sole selected commit. Failures leave objects,
  * refs and out unchanged. The root output is required and set only on success. */
 dml_status dml_repo_import_file(dml_repo *repo, const char *path, const char *scratch_path,
                                  dml_object_id *out, dml_error *error);

@@ -45,7 +45,7 @@ guarded cleanup (including paused filesystem/SSH push recovery, local fetch nati
 rematerialization, reachable-only SSH/adapter single and distinct-batch recovery,
 privilege-gated native remote GC/staging administration, no-follow containment and
 partial deletion/reinspection), and metadata-capacity/concurrent-CAS/recovery workflows, atomic mixed multi-ref
-push/delete and all-ref tracking fetch (DMLL v2, DMLP v1, complete-batch rollback,
+push/delete and all-ref tracking fetch (DMLL v1, DMLP v1, complete-batch rollback,
 exact-intent recovery, original-ETag publication and definition/ALL-tracking CAS),
 and separate incremental manifest/SSH/S3 workflow checks (including all-published
 preflight, control-cache/dedup and selected-source integrity),

@@ -56,7 +56,7 @@ module staging_boundary_rules {
     else if (inspect and (a.keys != inspectionKeys or not(a.profile) or not(a.path))) "wrong_inspect_shape"
     else if (caseInspection(a) and (a.issues != List(expectedIssue(a)) or a.allowed or not(a.nullToken))) "unsafe_not_reported"
     else if (inspect and not(caseInspection(a)) and (a.issues != List() or not(a.allowed) or not(a.token))) "safe_not_reported"
-    else if (a.label == "valid" and (a.pieces != 1 or a.pieceBytes != 25 or a.manifests != 1 or a.manifestBytes != 216)) "wrong_valid_counts"
+    else if (a.label == "valid" and (a.pieces != 1 or a.pieceBytes != 25 or a.manifests != 1 or a.manifestBytes != 220)) "wrong_valid_counts"
     else if (Set("absent", "empty", "held-inspect", "released-inspect").contains(a.label) and
       (a.pieces != 0 or a.pieceBytes != 0 or a.manifests != 0 or a.manifestBytes != 0)) "wrong_empty_counts"
     else if (a.label == "absent" and a.present or Set("valid", "empty", "held-inspect", "released-inspect").contains(a.label) and not(a.present)) "wrong_presence"

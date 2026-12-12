@@ -109,7 +109,7 @@ class ObjectStoreEndpoint:
             with path.open("rb") as source:
                 files.put("manifests", digest, path.stat().st_size, source)
         manifest = _manifest_from_remote(self, digest, files)
-        require(isinstance(manifest, Manifest), "S3 published pointer requires a single-root manifest")
+        require(len(manifest.roots) == 1, "S3 published pointer requires a single-root manifest")
         manifest.check_intent(pointer)
         if self.manifest_cache is not None and not self.manifest_cache.has("manifests", digest, manifest.size):
             with manifest.path.open("rb") as source:
@@ -145,14 +145,14 @@ class ObjectStoreEndpoint:
                 index.execute("PRAGMA cache_size=-1024")
                 index.execute("PRAGMA temp_store=FILE")
                 index.execute("PRAGMA journal_mode=OFF")
-                index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT, ref_kind TEXT)")
+                index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT)")
                 index.execute("CREATE TABLE pieces (digest TEXT PRIMARY KEY, size INTEGER, kind INTEGER, id BLOB)")
                 for pointer in self._roots(state):
                     digest = pointer["manifest_sha256"]
-                    row = (digest, pointer["root"], pointer["stream_sha256"], pointer.get("ref_kind", "head"))
-                    added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?, ?, ?, ?)", row).rowcount
+                    row = (digest, pointer["root"], pointer["stream_sha256"])
+                    added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?, ?, ?)", row).rowcount
                     if not added:
-                        require(index.execute("SELECT root, stream, ref_kind FROM manifests WHERE digest=?", (digest,)).fetchone() == row[1:],
+                        require(index.execute("SELECT root, stream FROM manifests WHERE digest=?", (digest,)).fetchone() == row[1:],
                                 "S3 published manifest identity")
                         continue
                     manifest = self._manifest(pointer, files)
@@ -193,7 +193,7 @@ class ObjectStoreEndpoint:
                     index.execute("PRAGMA journal_mode=OFF")
                     index.execute("CREATE TABLE objects (key TEXT PRIMARY KEY, size INTEGER, kind TEXT, live INTEGER DEFAULT 0)")
                     index.execute("CREATE TABLE continuations (token TEXT PRIMARY KEY)")
-                    index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT, ref_kind TEXT)")
+                    index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT)")
                     index.execute("CREATE TABLE pieces (digest TEXT PRIMARY KEY, size INTEGER, kind INTEGER, id BLOB)")
                     token = hashlib.sha256(encoded({"profile": GC_PROFILE, "target": self.target,
                                                    "metadata_etag": etag, "metadata": state}))
@@ -240,10 +240,10 @@ class ObjectStoreEndpoint:
                     from ._incremental_sync import _manifest_from_remote
                     for pointer in self._roots(state):
                         digest = pointer["manifest_sha256"]
-                        identity = (pointer["root"], pointer["stream_sha256"], pointer.get("ref_kind", "head"))
-                        added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?,?,?,?)", (digest, *identity)).rowcount
+                        identity = (pointer["root"], pointer["stream_sha256"])
+                        added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?,?,?)", (digest, *identity)).rowcount
                         if not added:
-                            require(index.execute("SELECT root,stream,ref_kind FROM manifests WHERE digest=?", (digest,)).fetchone() == identity,
+                            require(index.execute("SELECT root,stream FROM manifests WHERE digest=?", (digest,)).fetchone() == identity,
                                     "GC published manifest identity")
                             continue
                         manifest = _manifest_from_remote(self, digest, files)

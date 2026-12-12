@@ -179,7 +179,7 @@ fetch REMOTE --all --state DIR
 `{"kind":"head"|"tag","name":NAME,"op":"put"|"force_put"|"delete","expected":ID|null,"target":ID|null}`.
 The [atomic batch contract](incremental-sync.md#atomic-typed-batches) owns guards,
 1–256 unique typed destinations, create-only tags, exact-lease head force,
-DMLL v2 union capture and one receipt. Local plan validation precedes endpoint IO;
+DMLL v1 union capture and one receipt. Local plan validation precedes endpoint IO;
 invalid plans are usage errors. `atomic_batch` is negotiated before fresh state
 or capture. Explicit plan IDs are lowercase; null is absence, not a blind guard.
 

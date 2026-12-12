@@ -20,7 +20,7 @@ from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_c
 SIDECAR = ".dml-incremental-sync-v1"
 PIECE = FRAME.pack(2, 0, 1, bytes(16)) + b"\0"
 PIECE_HASH = hashlib.sha256(PIECE).hexdigest()
-MANIFEST = (f"DMLM 2 {'0' * 32} 1 {HEADER.size + len(PIECE)} {len(PIECE)} {'0' * 64}\n"
+MANIFEST = (f"DMLM 1 1 1 {HEADER.size + 16 + len(PIECE)} {'0' * 64}\nroot {'0' * 32}\n"
             f"2 {'0' * 32} {PIECE_HASH} {len(PIECE)}\n").encode()
 MANIFEST_HASH = hashlib.sha256(MANIFEST).hexdigest()
 
@@ -156,9 +156,9 @@ def workflow(o):
         elif label.startswith("bad-manifest"):
             original = sidecar / "manifests" / MANIFEST_HASH
             original.unlink()
-            data = {"bad-manifest-header": MANIFEST.replace(b"DMLM 2", b"DMLM 1"),
+            data = {"bad-manifest-header": MANIFEST.replace(b"DMLM 1", b"DMLM 2"),
                     "bad-manifest-row": MANIFEST.replace(b"\n2 ", b"\n1 "),
-                    "bad-manifest-total": MANIFEST.replace(b" 57 25 ", b" 58 26 ")}[label]
+                    "bad-manifest-total": MANIFEST.replace(b" 65 ", b" 66 ")}[label]
             digest = hashlib.sha256(data).hexdigest()
             o.aliases[digest] = "BAD"
             (original.parent / digest).write_bytes(data)

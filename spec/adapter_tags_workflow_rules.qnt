@@ -5,14 +5,14 @@ module adapter_tags_workflow_rules {
   type Snapshot = { heads: List[str], tags: List[str], trackingHeads: List[str],
     trackingTags: List[str], receipts: List[str], reachable: int, objects: int, damage: int }
   type Attempt = { label: str, code: int, status: str, output: str, operations: List[str],
-    stateExists: bool, cacheExists: bool, savedKind: str, manifestKind: str,
+    stateExists: bool, cacheExists: bool, savedKind: str, manifestRoots: int,
     remoteChanged: bool, localChanged: bool, remote: Remote, local: Snapshot, piecePuts: int }
   type Observation = { backend: str, attempts: List[Attempt] }
   pure def mapList(xs: List[a], f: a => b): List[b] = xs.foldl(List(), (out, x) => out.append(f(x)))
   pure val common = List("tag-prepare", "tag-paused", "tag-resume-no-source", "same-tip-rejected-prepare",
     "same-tip-rejected", "head-tip", "tag-tip", "typed-list", "fetch-paused", "fetch-resume", "stale-fetch",
     "dedup-prepare", "dedup-push", "concurrent-prepare", "concurrent-push", "concurrent-fetch-paused", "concurrent-fetch-stale",
-    "head-manifest-rejected", "collision-prepare", "kind-collision",
+    "wrong-root-manifest-rejected", "collision-prepare", "kind-collision",
     "nonabsent-before-launch", "bad-name-before-launch", "bad-source-before-launch",
     "bad-operation-before-launch", "bad-kind-before-launch")
   pure val ending = List("corrupt-selected-source", "unknown-prepare", "lost-reply", "historical-lookup",
@@ -24,7 +24,7 @@ module adapter_tags_workflow_rules {
   pure def status(label: str): str =
     if (Set("tag-paused", "fetch-paused", "concurrent-fetch-paused").contains(label)) "paused"
     else if (Set("same-tip-rejected", "stale-fetch", "kind-collision", "concurrent-fetch-stale").contains(label)) "invalid_state"
-    else if (Set("head-manifest-rejected", "corrupt-selected-source").contains(label)) "integrity_error"
+    else if (Set("wrong-root-manifest-rejected", "corrupt-selected-source").contains(label)) "integrity_error"
     else if (Set("nonabsent-before-launch", "bad-name-before-launch", "bad-source-before-launch", "bad-operation-before-launch", "bad-kind-before-launch").contains(label)) "invalid_argument"
     else if (Set("old-capabilities", "old-capabilities-fetch", "old-layout").contains(label)) "unsupported_profile"
     else if (Set("failed-close", "malformed-capabilities").contains(label)) "transport_error"
@@ -44,8 +44,8 @@ module adapter_tags_workflow_rules {
     else if (Set("tag-prepare", "old-capabilities", "old-capabilities-fetch", "malformed-capabilities", "old-layout", "failed-close").contains(a.label) and
       a.operations.indices().exists(i => not(Set("capabilities", "get_metadata", "close").contains(a.operations[i])))) "prepare_not_readonly"
     else if (a.operations.indices().exists(i => Set("list_page", "delete_object").contains(a.operations[i]))) "routine_sync_used_gc_io"
-    else if (a.label == "tag-prepare" and (not(a.stateExists) or a.savedKind != "tag" or a.manifestKind != "tag")) "lost_kind_identity"
-    else if (a.label == "head-prepare-offline" and (a.savedKind != "head" or a.manifestKind != "head")) "head_artifact_retyped"
+    else if (a.label == "tag-prepare" and (not(a.stateExists) or a.savedKind != "tag" or a.manifestRoots != 1)) "lost_kind_identity"
+    else if (a.label == "head-prepare-offline" and (a.savedKind != "head" or a.manifestRoots != 1)) "head_artifact_retyped"
     else if (a.label == "tag-paused" and (a.piecePuts != 1 or a.remote.tags != List())) "early_tag_or_wrong_budget"
     else if (a.label == "tag-resume-no-source" and a.remote.tags != List("release=merge")) "wrong_tag_publication"
     else if (a.label == "head-tip" and a.output != "base") "head_tag_alias"
@@ -74,13 +74,14 @@ module adapter_tags_workflow_rules {
     trackingHeads: List("upstream/release=base"), trackingTags: List(), receipts: List(), reachable: 5, objects: 5, damage: 0 }
   pure val sample: Attempt = { label: "tag-prepare", code: 0, status: "", output: "merge",
     operations: List("capabilities", "close"), stateExists: true, cacheExists: false,
-    savedKind: "tag", manifestKind: "tag", remoteChanged: false, localChanged: false,
+    savedKind: "tag", manifestRoots: 1, remoteChanged: false, localChanged: false,
     remote: { heads: List("release=base"), tags: List(), receipts: List() }, local: empty, piecePuts: 0 }
   pure val controlsPass = and {
     verdict(sample) == "ok",
     verdict({ ...sample, remoteChanged: true }) == "wrong_remote_atomic_effect",
     verdict({ ...sample, operations: List("capabilities", "put", "close") }) == "prepare_not_readonly",
     verdict({ ...sample, savedKind: "head" }) == "lost_kind_identity",
+    verdict({ ...sample, manifestRoots: 2 }) == "lost_kind_identity",
     verdict({ ...sample, label: "same-tip-rejected", code: 0 }) == "wrong_outcome",
     verdict({ ...sample, localChanged: true }) == "wrong_local_atomic_effect",
     verdict({ ...sample, local: { ...empty, tags: List() } }) == "tag_fetch_adopted_or_aliased"

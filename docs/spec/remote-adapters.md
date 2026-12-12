@@ -326,9 +326,9 @@ single batch root, participates in preflight and full-closure GC retention.
 Previous CAS version-1 layouts, unknown fields/profiles and mixed kinds reject
 before staging without migration, upgrade or metadata mutation. Malformed retained
 receipt fields or foreign-target identity are `integrity_error`; invalid caller
-intents remain `invalid_argument`. Head saved
-intents/DMLM 2 remain head-only within this new layout; tag intents/DMLM 3 retain
-the explicit typed identity from the incremental contract. Older clients cannot
+intents remain `invalid_argument`. Head saved intents remain head-only; tag
+intents retain explicit typed operation/pointer identity. Both require the sole
+[DMLM v1 grammar](incremental-sync.md#manifest-and-bounded-inventory). Older clients cannot
 interpret or overwrite this layout through a conforming shared engine.
 
 Before any staging PUT it checks **all** published heads, tags and every retained

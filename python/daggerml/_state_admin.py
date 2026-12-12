@@ -160,7 +160,7 @@ class _Scan(staging._Scan):
             elif name == "data" and stat.S_ISDIR(info.st_mode):
                 data = self.open_directory(directory.path / name, directory, name)
                 self.state_directories.append(data)
-                # Reuse the staging no-follow scanner and single/DMLM4 validators.
+                # Reuse the staging no-follow scanner and canonical DMLM v1 validator.
                 initial = len(self.directories)
                 self.visit(data, child, "root")
                 self.state_directories.extend(self.directories[initial:])

@@ -533,7 +533,7 @@ cover live-head/tag/non-first-parent recovery, every distinct batch root, exact
 stream/manifest matching, one source authorization/export snapshot under a real
 concurrent writer, complete-source probes and corrupt-file no-repair, integrity
 blocked collection, native v6 receipt non-retention, open/borrowed handles,
-DMLM 4 staging inventory, exact cleanup and partial-failure reinspection.
+DMLM v1 staging inventory, exact cleanup and partial-failure reinspection.
 
 `remote-maintenance-transport` runs
 [`test_remote_maintenance_transport.py`](test_remote_maintenance_transport.py)
@@ -593,7 +593,7 @@ quint verify /checkout/spec/state_cleanup_and_maintenance_design.qnt --backend=t
 The final gate registers these public boundary suites:
 
 - [`test_state_admin.py`](test_state_admin.py): real single/batch envelopes and
-  DMLM4 captures, completed/pre-mutation-failed/paused/unknown states, CLI-only
+  DMLM v1 captures, completed/pre-mutation-failed/paused/unknown states, CLI-only
   lifecycle transitions, lost ACK, post-ACK tracking conflict, checksummed
   lifecycle tamper, exact content/identity guards, frozen reports, whole-parent
   foreign/corrupt blocking, links/hardlinks, invalid arguments and partial deletion.
@@ -1447,7 +1447,10 @@ worker placement, and readback after the owner resumes.
   rejection. Tracking receives permit rewind without changing heads. Local apply
   checks both inspected guards, head creation, no-op and exact inventory changes.
   Typed record exports and version-1 DMLP receipts have separate replay and native
-  checks. The [provenance example](../examples/provenance_handoff.c) retains
+  checks. `test_stream_grammar.py` independently constructs sole-v1 DMLL/DMLM
+  bytes for single/shared/empty-delete roots, canonical syntax and resource bounds,
+  typed/hash lies and native closure rejection; packaging repeats these checks.
+  The [provenance example](../examples/provenance_handoff.c) retains
   request/result execution, return, inspection and guarded publication as a
   separate process workflow, not composite core replay steps.
 - **Staged import and collection:** import with or without a retention ref, exact
@@ -1456,7 +1459,7 @@ worker placement, and readback after the owner resumes.
   collection, partial and full sweeps, explicit abort and poisoned commit.
 - **Native boundary checks:** separate focused tests exercise raw LMDB corruption,
   map exhaustion, DMLL bounds and exclusive typed-frame output. They inject allocation,
-  ref write, commit and deletion failures. These aren't replay requests and do not emulate core
+  short reads/writes, ref write, commit and deletion failures. These aren't replay requests and do not emulate core
   operations in the adapter.
 
 ## Add a history or operation

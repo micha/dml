@@ -193,25 +193,25 @@ def workflow(work, args):
     original_manifest = data
     for scenario in ("wrong-stream", "wrong-root", "missing-dependency"):
         lines = original_manifest.splitlines()
-        header, entries = lines[0].split(), lines[1:]
+        header, root, entries = lines[0].split(), lines[1], lines[2:]
         if scenario == "wrong-root":
-            header[2] = ids["base"].hex().encode()
+            root = b"root " + ids["base"].hex().encode()
         if scenario == "missing-dependency":
             entries = [line for line in entries if not line.startswith(b"2 ")]
-        total = HEADER.size + sum(int(line.split()[3]) for line in entries)
-        header[3:6] = [str(len(entries)).encode(), str(total).encode(), str(total - HEADER.size).encode()]
-        stream_hash = sha256(HEADER.pack(b"DMLL", 1, bytes.fromhex(header[2].decode()), len(entries)))
+        total = HEADER.size + 16 + sum(int(line.split()[3]) for line in entries)
+        header[3:5] = [str(len(entries)).encode(), str(total).encode()]
+        stream_hash = sha256(HEADER.pack(b"DMLL", 1, 1, 0, len(entries)) + bytes.fromhex(root[5:].decode()))
         for line in entries:
             stream_hash.update((objects / "pieces" / line.split()[2].decode()).read_bytes())
-        header[6] = b"0" * 64 if scenario == "wrong-stream" else stream_hash.hexdigest().encode()
-        damaged = b" ".join(header) + b"\n" + b"\n".join(entries) + b"\n"
+        header[5] = b"0" * 64 if scenario == "wrong-stream" else stream_hash.hexdigest().encode()
+        damaged = b" ".join(header) + b"\n" + root + b"\n" + b"\n".join(entries) + b"\n"
         digest = sha256(damaged).hexdigest()
         path = objects / "manifests" / digest
         path.write_bytes(damaged)
         aliases["manifests/" + digest] = "invalid:manifest"
         state = json.loads(original_metadata)
-        state["heads"]["retired"] = {"ref_kind": "head", "root": header[2].decode(),
-                                     "stream_sha256": header[6].decode(), "manifest_sha256": digest}
+        state["heads"]["retired"] = {"ref_kind": "head", "root": root[5:].decode(),
+                                     "stream_sha256": header[5].decode(), "manifest_sha256": digest}
         metadata.write_bytes(encoded(state))
         collect(token, label="digest-valid-" + scenario)
         metadata.write_bytes(original_metadata)

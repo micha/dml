@@ -93,18 +93,18 @@ class Observer:
         after = [subprocess.run([self.args.scanner, path], check=True, capture_output=True).stdout
                  for path in (self.remote, self.local)]
         saved = json.loads((state / "intent.json").read_bytes()) if state and (state / "intent.json").exists() else {}
-        manifest_kind = ""
+        manifest_roots = 0
         if saved:
             manifest_path = state / "data" / "manifests" / saved["manifest_sha256"]
             if manifest_path.exists():
-                manifest_kind = Manifest(manifest_path).ref_kind
+                manifest_roots = len(Manifest(manifest_path).roots)
         operations = [json.loads(line)["op"] for line in requests.read_bytes().splitlines()[prior_requests:]] if requests.is_file() else []
         row = {"label": label, "code": child.returncode, "status": statuses[0] if statuses else "",
                "output": result, "changed": before != after,
                "remote": snapshot(self.remote, self.aliases), "local": snapshot(self.local, self.aliases),
                "sent": sum(item["op"] == "put" and item["kind"] == "pieces" for item in transfers),
                "received": sum(item["op"] == "get" and item["kind"] == "pieces" for item in transfers),
-               "stateExists": bool(state and state.exists()), "manifestKind": manifest_kind,
+               "stateExists": bool(state and state.exists()), "manifestRoots": manifest_roots,
                "savedKind": saved.get("ref_kind", ""), "operations": operations,
                "stagingAllowed": value.get("cleanup_allowed", False) if isinstance(value, dict) else False,
                "stagingPieces": value.get("pieces", {}).get("count", 0) if isinstance(value, dict) else 0,
@@ -188,13 +188,13 @@ def run(directory, args, backend):
                      ids["merge"].hex(), "--expected", ids["base"].hex(), "--operation-id", "nonabsent", "--state", guard_state], state=guard_state)
     wrong_manifest = directory / "wrong-manifest"
     shutil.copytree(state, wrong_manifest)
-    head_manifest = capture(observer.source, ids["merge"], Files(wrong_manifest / "data"), MAP_SIZE)
+    other_manifest = capture(observer.source, ids["base"], Files(wrong_manifest / "data"), MAP_SIZE)
     wrong_intent = json.loads((wrong_manifest / "intent.json").read_bytes())
-    wrong_intent.update(ref="wrong-kind", operation_id="wrong-kind", manifest_sha256=head_manifest.digest)
+    wrong_intent.update(ref="wrong-kind", operation_id="wrong-kind", manifest_sha256=other_manifest.digest)
     for filename in ("intent.json", "seal.json", "binding.json"):
         (wrong_manifest / filename).unlink()
     app.save_state(wrong_manifest, wrong_intent)
-    observer.observe("head-manifest-rejected", ["resume", wrong_manifest], state=wrong_manifest)
+    observer.observe("wrong-root-manifest-rejected", ["resume", wrong_manifest], state=wrong_manifest)
     push("future-push", "moving", "future", directory / "future", "future")
     with transaction(local, True) as txn:
         core.txn_tracking_tag_advance_expected(txn, b"upstream", b"moving", ids["base"], None)

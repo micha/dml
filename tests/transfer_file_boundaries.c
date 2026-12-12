@@ -79,33 +79,53 @@ int main(int argc, char **argv) {
   CHECK(dml_repo_import_file_staged(b, wire, scratch, head, &out, NULL) == DML_INVALID_STATE);
   dml_txn_abort(&active);
   size_t len; uint8_t *data = read_file(wire, &len);
-  write_file(bad, data, 31); reject(b, bad, scratch, DML_INVALID_BOUNDS);
+  write_file(bad, data, 23); reject(b, bad, scratch, DML_INVALID_BOUNDS);
+  write_file(bad, data, 39); reject(b, bad, scratch, DML_INVALID_BOUNDS);
+  /* Only the multi-root header shape at version 1 is current. */
+  data[4] = 2; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_HEADER); data[4] = 1;
+  data[12] = 1; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_HEADER); data[12] = 0;
+  write32(data + 8, 257); write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_BOUNDS); write32(data + 8, 1);
+  write32(data + 16, 16777217); write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_BOUNDS); write32(data + 16, 7);
+  data[8] = 0; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_BOUNDS); data[8] = 1;
   write_file(bad, data, len - 1); reject(b, bad, scratch, DML_INVALID_BOUNDS);
   data[len] = 1; write_file(bad, data, len + 1); reject(b, bad, scratch, DML_INVALID_BOUNDS);
   data[0] ^= 1; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_HEADER); data[0] ^= 1;
-  data[34] = 1; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_HEADER); data[34] = 0;
-  data[40] ^= 1; write_file(bad, data, len); reject(b, bad, scratch, DML_INTEGRITY_ERROR); data[40] ^= 1;
-  data[32] = 6; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_KIND); data[32] = 2;
-  data[24] = 0; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_BOUNDS); data[24] = 7;
+  data[42] = 1; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_HEADER); data[42] = 0;
+  data[48] ^= 1; write_file(bad, data, len); reject(b, bad, scratch, DML_INTEGRITY_ERROR); data[48] ^= 1;
+  data[40] = 6; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_KIND); data[40] = 2;
+  data[16] = 0; write_file(bad, data, len); reject(b, bad, scratch, DML_INVALID_BOUNDS); data[16] = 7;
+  uint8_t roots_header[56]; memcpy(roots_header, data, 40); roots_header[8] = 2;
+  memcpy(roots_header + 40, root.bytes, 16);
+  write_file(bad, roots_header, sizeof(roots_header)); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
+  memset(roots_header + 24, 0xff, 16); memset(roots_header + 40, 0, 16);
+  write_file(bad, roots_header, sizeof(roots_header)); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
+  /* Full formerly-valid single-root bytes, not merely a truncated old header. */
+  uint8_t *obsolete = calloc(len - 8, 1); CHECK(obsolete != NULL);
+  memcpy(obsolete, "DMLL\1", 5); memcpy(obsolete + 8, root.bytes, 16); obsolete[24] = 7;
+  memcpy(obsolete + 32, data + 40, len - 40);
+  write_file(bad, obsolete, len - 8); free(obsolete); memset(&out, 0xa5, sizeof(out));
+  CHECK(dml_repo_import_file_expected(b, bad, scratch, head, NULL, &out, NULL) != DML_OK);
+  for (size_t i = 0; i < sizeof(out.bytes); ++i) CHECK(out.bytes[i] == 0xa5);
+  CHECK(rows(b, 0) == 0);
   /* First overflow datum fits and is forced to spill; the second runs out of
    * map. Abort must hide the already-written unpublished pages, and retry in
    * a reopened larger map must be clean. */
-  size_t first = 24 + u32(data + 36);
+  size_t first = 24 + u32(data + 44);
   uint8_t *variant = malloc(len + first); CHECK(variant != NULL);
-  memcpy(variant, data, 32 + first); memcpy(variant + 32 + first, data + 32, len - 32);
-  variant[24] = 8; write_file(bad, variant, len + first); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
-  memcpy(variant, data, 32); memcpy(variant + 32, data + 32 + first, len - 32 - first);
-  variant[24] = 6; write_file(bad, variant, len - first); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
+  memcpy(variant, data, 40 + first); memcpy(variant + 40 + first, data + 40, len - 40);
+  variant[16] = 8; write_file(bad, variant, len + first); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
+  memcpy(variant, data, 40); memcpy(variant + 40, data + 40 + first, len - 40 - first);
+  variant[16] = 6; write_file(bad, variant, len - first); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
   /* A structurally valid unrelated datum must not hitchhike into the receiver. */
   dml_buffer extra = {0}; dml_object_id extra_id;
   const dml_datum_input extra_input = {.kind = DML_DATUM_I64, .value.i64 = 123};
   OK(dml_datum_encode(&extra_input, &extra, NULL));
   OK(dml_object_id_compute(extra.data, extra.len, &extra_id, NULL));
   size_t extra_frame = 24 + extra.len;
-  memcpy(variant, data, 32); variant[24] = 8;
-  memset(variant + 32, 0, 24); variant[32] = DML_REC_DATUM;
-  write32(variant + 36, (uint32_t)extra.len); memcpy(variant + 40, extra_id.bytes, 16);
-  memcpy(variant + 56, extra.data, extra.len); memcpy(variant + 32 + extra_frame, data + 32, len - 32);
+  memcpy(variant, data, 40); variant[16] = 8;
+  memset(variant + 40, 0, 24); variant[40] = DML_REC_DATUM;
+  write32(variant + 44, (uint32_t)extra.len); memcpy(variant + 48, extra_id.bytes, 16);
+  memcpy(variant + 64, extra.data, extra.len); memcpy(variant + 40 + extra_frame, data + 40, len - 40);
   write_file(bad, variant, len + extra_frame); reject(b, bad, scratch, DML_INVALID_PAYLOAD);
   dml_buffer_free(&extra); free(variant);
   dml_repo *small = open_repo(tiny, true, 3 * 1024 * 1024);
@@ -143,12 +163,12 @@ int main(int argc, char **argv) {
     (dml_bytes){digest, sizeof(digest)}, false, &out, NULL));
   /* Independent datum frames may be swapped without changing the root graph.
    * Receipt identity still binds their exact stream order, not only the root. */
-  size_t second = 24 + u32(data + 32 + first + 4);
+  size_t second = 24 + u32(data + 40 + first + 4);
   uint8_t *reordered = malloc(len); CHECK(reordered != NULL);
-  memcpy(reordered, data, 32);
-  memcpy(reordered + 32, data + 32 + first, second);
-  memcpy(reordered + 32 + second, data + 32, first);
-  memcpy(reordered + 32 + first + second, data + 32 + first + second, len - 32 - first - second);
+  memcpy(reordered, data, 40);
+  memcpy(reordered + 40, data + 40 + first, second);
+  memcpy(reordered + 40 + second, data + 40, first);
+  memcpy(reordered + 40 + first + second, data + 40 + first + second, len - 40 - first - second);
   write_file(bad, reordered, len); free(reordered);
   memset(&out, 0xa5, sizeof(out));
   CHECK(dml_repo_import_incremental_file_expected_receipt(b, bad, scratch, head, &root, receipt, false, 0, 0, &out, NULL) == DML_INVALID_STATE);
@@ -166,7 +186,7 @@ int main(int argc, char **argv) {
   CHECK(mdb_env_create(&env) == MDB_SUCCESS); CHECK(mdb_env_open(env, dest, 0, 0600) == MDB_SUCCESS);
   CHECK(mdb_txn_begin(env, NULL, 0, &t) == MDB_SUCCESS); CHECK(mdb_dbi_open(t, NULL, 0, &db) == MDB_SUCCESS);
   char key[64] = "objects/datums/"; static const char hex[] = "0123456789abcdef";
-  for (size_t i = 0; i < 16; ++i) { key[15 + 2*i] = hex[data[40+i] >> 4]; key[16 + 2*i] = hex[data[40+i] & 15]; }
+  for (size_t i = 0; i < 16; ++i) { key[15 + 2*i] = hex[data[48+i] >> 4]; key[16 + 2*i] = hex[data[48+i] & 15]; }
   MDB_val k = {47, key}; CHECK(mdb_del(t, db, &k, NULL) == MDB_SUCCESS);
   CHECK(mdb_txn_commit(t) == MDB_SUCCESS); mdb_env_close(env);
   b = open_repo(dest, false, 32 * 1024 * 1024);

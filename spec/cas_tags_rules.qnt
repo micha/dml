@@ -12,13 +12,13 @@ module cas_tags_rules {
     "tag-only-gc-inspect", "tag-only-gc-collect", "all-parent-native-readback", "historical-tag-create",
     "receipt-only-missing-preflight", "receipt-only-missing-gc", "receipt-only-gc-inspect", "receipt-only-gc-collect",
     "typed-historical-recovery", "historical-prune", "released-history-gc", "post-preflight-writer",
-    "wrong-pointer-kind", "dedup-kind-alias-preflight", "dedup-kind-alias-gc", "receipt-missing-kind",
+    "wrong-pointer-kind", "dedup-root-alias-preflight", "dedup-root-alias-gc", "receipt-missing-kind",
     "receipt-nonabsent", "receipt-foreign-target", "receipt-invalid-id", "pointer-missing-kind", "missing-parent-native-reject")
   pure val publications = Set("head-create", "tag-create", "historical-tag-create")
   pure val prunes = Set("tag-receipt-prune", "historical-prune")
   pure val inspections = Set("tag-only-gc-inspect", "receipt-only-gc-inspect")
   pure val damaged = Set("missing-tag-preflight", "missing-tag-gc", "receipt-only-missing-preflight",
-    "receipt-only-missing-gc", "wrong-pointer-kind", "dedup-kind-alias-preflight", "dedup-kind-alias-gc",
+    "receipt-only-missing-gc", "wrong-pointer-kind", "dedup-root-alias-preflight", "dedup-root-alias-gc",
     "missing-parent-native-reject", "receipt-missing-kind", "receipt-nonabsent", "receipt-foreign-target", "receipt-invalid-id", "pointer-missing-kind")
   pure def status(label: str): str =
     if (label == "old-layout") "unsupported_profile"
