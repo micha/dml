@@ -152,4 +152,38 @@ dml_service_code dml_author_wip_append(dml_txn *txn,
     const dml_bytes *binding, dml_author_capture **next,
     dml_author_nodes_result *out, dml_service_error *error);
 
+/* Explicit terminal operations, never inferred from host exceptions. Results
+ * own copied ref names and IDs; free with result_free. commit/dag are zero for
+ * abort; head_updated identifies publication, index_present retained failure.
+ * All outputs start empty and remain unchanged on failure. The terminal capture
+ * successor is provisional until caller commit, like start/append successors.
+ * Finalize/promote guard original HEAD and INDEX before dependencies; abort and
+ * retain_error guard INDEX only, even after HEAD movement/deletion. Retention
+ * requires an explicit failed (NODE_ERROR) root and preserves ALL staged pins.
+ * No retry, guard refresh, automatic error deletion, callbacks or owned writer.
+ * Every failure poisons a valid writer; commit failure rolls back all changes.
+ * Any terminal successor rejects further authoring/terminal operations. */
+typedef struct {
+  dml_object_id commit, dag, index;
+  bool head_updated, index_present;
+  dml_buffer head_name, index_name;
+} dml_author_result;
+void dml_author_result_free(dml_author_result *result);
+bool dml_author_capture_terminal(const dml_author_capture *capture);
+dml_service_code dml_author_finalize(dml_txn *txn,
+    const dml_author_capture *capture, const dml_author_nodes_plan *nodes,
+    dml_author_capture **next, dml_author_result *out,
+    dml_author_nodes_result *written, dml_service_error *error);
+/* Explicit publication of an already-stored Node through the same policy. */
+dml_service_code dml_author_promote(dml_txn *txn,
+    const dml_author_capture *capture, const dml_object_id *root,
+    dml_author_capture **next, dml_author_result *out, dml_service_error *error);
+dml_service_code dml_author_abort(dml_txn *txn,
+    const dml_author_capture *capture, dml_author_capture **next,
+    dml_author_result *out, dml_service_error *error);
+dml_service_code dml_author_retain_error(dml_txn *txn,
+    const dml_author_capture *capture, const dml_author_nodes_plan *nodes,
+    dml_author_capture **next, dml_author_result *out,
+    dml_author_nodes_result *written, dml_service_error *error);
+
 #endif

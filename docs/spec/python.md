@@ -778,10 +778,12 @@ indexed datum plans for recursive encoding, canonical duplicate checks and Error
 schema handling; read-only selection never writes the repository. Collection,
 projection, map-key and WIP envelopes are constructed by the native author service,
 not by a second Python profile schema. Native immutable captures and staged-node
-plans own base guards, dependency writes, pin retention and short-transaction WIP
-append. Python freezes host values and topology, opens/commits the short caller
-writer, and adopts the returned capture/wrapper IDs only after commit. Terminal
-publication and stale-exit error-retention workflows remain Python-owned.
+plans own base guards, dependency writes, pin retention, WIP append and explicit
+[terminal persistence operations](author.md#finalization-promotion-abort-and-failure-retention).
+Python freezes host values and topology, selects finalization/promotion, abort or
+explicit failure retention, opens/commits the short caller writer, and adopts
+returned capture/wrapper IDs only after commit. Context and exception plumbing
+remain Python-owned; publication and retention records do not.
 
 ### Direct native author binding
 
@@ -826,6 +828,21 @@ an anonymous append. All Python return storage is allocated before native
 mutation. Adopt a successor only after caller commit. These operations follow
 the [captured WIP contract](author.md#captured-wip-append-and-retention), never
 refresh expectations, and leave the original capture unchanged on every result.
+
+`core.author_finalize(writer, capture, nodes)` and
+`core.author_retain_error(writer, capture, nodes)` return
+`(terminal_successor, outcome, node_ids)`; IDs follow input-row order.
+`core.author_promote(writer, capture, stored_node_id)` and
+`core.author_abort(writer, capture)` return `(terminal_successor, outcome)`.
+`outcome` contains copied 16-byte `commit`, `dag` and `index` IDs (all-zero for
+absent outcomes), Boolean `head_updated` and `index_present`, and copied byte
+names `head_name` and `index_name`. Every Python return allocation precedes native
+mutation. `core.author_capture_terminal(capture)` reports terminal state without
+changing the existing capture-info tuple. Returned captures remain provisional
+until caller commit; the input capture is immutable. All operations enforce the
+[native terminal contract](author.md#finalization-promotion-abort-and-failure-retention):
+publication checks both original guards, while abort and explicit failure
+retention check only the index. No wrapper retries or refreshes expectations.
 
 ### Typed errors
 

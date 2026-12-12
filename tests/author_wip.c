@@ -316,10 +316,11 @@ static void writer(dml_repo *repo,dml_repo *other,dml_object_id base) {
   dml_author_capture_free(p); dml_author_capture_free(started); dml_author_capture_free(next);
   dml_author_nodes_plan_free(nodes); dml_author_nodes_plan_free(one); dml_author_nodes_plan_free(two);
 }
+#include "author_finalize_cases.h"
 int main(int argc,char **argv) {
   CHECK(argc==3); pure(); dml_repo *repo=NULL,*other=NULL; dml_repo_options o={.create=true,.map_size=16u*1024u*1024u};
   OK(dml_repo_open(argv[1],&o,&repo,NULL)); OK(dml_repo_open(argv[2],&o,&other,NULL));
-  dml_object_id base=initialize(repo); (void)initialize(other); combined_order_checks(repo); external_checks(repo); writer(repo,other,base);
+  dml_object_id base=initialize(repo); (void)initialize(other); combined_order_checks(repo); external_checks(repo); writer(repo,other,base); terminal_tests(repo,other);
   /* Captures survive close as copied values, but never bind a reopened handle. */
   dml_service_error e={0}; dml_txn *t=NULL; dml_author_capture *old=NULL,*next=NULL;
   OK(dml_txn_begin(repo,DML_TXN_READ,&t,NULL)); OK(dml_txn_ref_get(t,B("main"),&base,NULL));
@@ -337,5 +338,5 @@ int main(int argc,char **argv) {
   CHECK(dml_author_wip_append(t,old,readonly_nodes,NULL,&next,&readonly_result,&e)==DML_SERVICE_INVALID_ARGUMENT && !next && !readonly_result.ids && !t->poisoned);
   dml_txn_abort(&t); CHECK(dml_txn_begin(repo,DML_TXN_WRITE,&t,NULL)==DML_INVALID_STATE && !t);
   dml_author_capture_free(old); dml_author_nodes_plan_free(readonly_nodes); OK(dml_repo_close(&repo,NULL));
-  puts("native captured authoring: guards, parent, anonymous/overwrite pins, immutable rollback, allocation/append/commit faults passed"); return 0;
+  puts("native captured authoring and terminal lifecycle: guards, siblings, retention, immutable rollback, allocation/write/commit faults passed"); return 0;
 }

@@ -5,7 +5,11 @@
 #define NODES_CAPSULE DML_PYTHON_MODULE_NAME ".author_nodes"
 #define CAPTURE_CAPSULE DML_PYTHON_MODULE_NAME ".author_capture"
 typedef struct { dml_author_nodes_plan *plan; uint64_t thread; } nodes_handle;
-typedef struct { dml_author_capture *capture; PyObject *repo; uint64_t thread; } capture_handle;
+typedef struct {
+  dml_author_capture *capture;
+  PyObject *repo, *head_name, *index_name;
+  uint64_t thread;
+} capture_handle;
 static void *handle(PyObject *owner, const char *name, bool capture) {
   if (!PyCapsule_IsValid(owner, name)) {
     PyErr_SetString(PyExc_TypeError, "expected a native author handle"); return NULL;
@@ -23,14 +27,18 @@ static void destroy_nodes(PyObject *owner) {
 }
 static void destroy_capture(PyObject *owner) {
   capture_handle *h = PyCapsule_GetPointer(owner, CAPTURE_CAPSULE);
-  dml_author_capture_free(h->capture); Py_XDECREF(h->repo); PyMem_Free(h);
+  dml_author_capture_free(h->capture); Py_XDECREF(h->repo);
+  Py_XDECREF(h->head_name); Py_XDECREF(h->index_name); PyMem_Free(h);
 }
-static PyObject *empty_capture(PyObject *repo) {
+static PyObject *empty_capture(PyObject *repo, PyObject *head_name, PyObject *index_name) {
   capture_handle *h = PyMem_Calloc(1, sizeof(*h));
   if (h == NULL) return PyErr_NoMemory();
   h->thread = PyThreadState_GetID(PyThreadState_Get()); h->repo = Py_NewRef(repo);
+  h->head_name = Py_NewRef(head_name); h->index_name = Py_NewRef(index_name);
   PyObject *owner = PyCapsule_New(h, CAPTURE_CAPSULE, destroy_capture);
-  if (owner == NULL) { Py_DECREF(h->repo); PyMem_Free(h); }
+  if (owner == NULL) {
+    Py_DECREF(h->repo); Py_DECREF(h->head_name); Py_DECREF(h->index_name); PyMem_Free(h);
+  }
   return owner;
 }
 static int index_value(PyObject *value, size_t *out) {
@@ -145,7 +153,12 @@ static PyObject *capture_create(PyObject *self, PyObject *args) {
       !dml_python_read_id(base_obj, &base) || !dml_python_read_bytes(dag_obj, &dag) ||
       !dml_python_read_bytes(index_obj, &index)) return NULL;
   PyObject *repo = dml_python_txn_repo(txn_owner); if (repo == NULL) return NULL;
-  PyObject *owner = empty_capture(repo); if (owner == NULL) return NULL;
+  PyObject *head_name = PyBytes_FromStringAndSize((const char *)head.data, (Py_ssize_t)head.len);
+  PyObject *index_name = head_name == NULL ? NULL :
+      PyBytes_FromStringAndSize((const char *)index.data, (Py_ssize_t)index.len);
+  PyObject *owner = index_name == NULL ? NULL : empty_capture(repo, head_name, index_name);
+  Py_XDECREF(head_name); Py_XDECREF(index_name);
+  if (owner == NULL) return NULL;
   capture_handle *h = PyCapsule_GetPointer(owner, CAPTURE_CAPSULE);
   dml_service_error e = {0};
   dml_service_code code = dml_author_capture_create(tx, head, &base, dag, index, &h->capture, &e);
@@ -188,7 +201,8 @@ static PyObject *wip_write(PyObject *self, PyObject *args, bool append) {
   dml_bytes binding = {0};
   if (binding_obj != Py_None && !dml_python_read_bytes(binding_obj, &binding)) return NULL;
   /* Allocate every Python object before the first native mutation. */
-  PyObject *next = empty_capture(old->repo), *wip = NULL, *ids = NULL, *result = NULL;
+  PyObject *next = empty_capture(old->repo, old->head_name, old->index_name);
+  PyObject *wip = NULL, *ids = NULL, *result = NULL;
   if (next == NULL) goto done;
   wip = PyBytes_FromStringAndSize(NULL, 16); if (wip == NULL) goto done;
   if (append) { ids = id_slots(dml_author_nodes_plan_count(nodes->plan)); if (ids == NULL) goto done; }
@@ -207,6 +221,69 @@ done:
 }
 static PyObject *wip_start(PyObject *self, PyObject *args) { return wip_write(self, args, false); }
 static PyObject *wip_append(PyObject *self, PyObject *args) { return wip_write(self, args, true); }
+static PyObject *capture_terminal(PyObject *self, PyObject *owner) {
+  (void)self; capture_handle *h = handle(owner, CAPTURE_CAPSULE, true);
+  return h == NULL ? NULL : PyBool_FromLong(dml_author_capture_terminal(h->capture));
+}
+typedef enum { FINALIZE, PROMOTE, ABORT, RETAIN_ERROR } terminal_operation;
+static PyObject *terminal_write(PyObject *self, PyObject *args, terminal_operation operation) {
+  PyObject *txn_owner, *owner, *operand = NULL;
+  if (operation == ABORT) {
+    if (!PyArg_ParseTuple(args, "OO:author_abort", &txn_owner, &owner)) return NULL;
+  } else if (!PyArg_ParseTuple(args, "OOO:author_terminal", &txn_owner, &owner, &operand)) return NULL;
+  dml_txn *tx; if (!dml_python_get_txn(txn_owner, &tx)) return NULL;
+  capture_handle *old = handle(owner, CAPTURE_CAPSULE, true); if (old == NULL) return NULL;
+  bool planned = operation == FINALIZE || operation == RETAIN_ERROR;
+  nodes_handle *nodes = planned ? handle(operand, NODES_CAPSULE, false) : NULL;
+  dml_object_id root = {0};
+  if ((planned && nodes == NULL) ||
+      (operation == PROMOTE && !dml_python_read_id(operand, &root))) return NULL;
+  /* Every Python allocation precedes mutation, including dict keys and names.
+   * Updating an existing exact-unicode dict slot below does not allocate. */
+  PyObject *next = empty_capture(old->repo, old->head_name, old->index_name);
+  PyObject *commit = NULL, *dag = NULL, *index = NULL, *ids = NULL;
+  PyObject *head_key = NULL, *index_key = NULL, *outcome = NULL, *result = NULL;
+  if (next == NULL) goto done;
+  commit = PyBytes_FromStringAndSize(NULL, 16); if (commit == NULL) goto done;
+  dag = PyBytes_FromStringAndSize(NULL, 16); if (dag == NULL) goto done;
+  index = PyBytes_FromStringAndSize(NULL, 16); if (index == NULL) goto done;
+  head_key = PyUnicode_FromString("head_updated"); if (head_key == NULL) goto done;
+  index_key = PyUnicode_FromString("index_present"); if (index_key == NULL) goto done;
+  outcome = Py_BuildValue("{s:O,s:O,s:O,O:O,O:O,s:O,s:O}",
+      "commit", commit, "dag", dag, "index", index, head_key, Py_None, index_key, Py_None,
+      "head_name", old->head_name, "index_name", old->index_name);
+  if (outcome == NULL) goto done;
+  if (planned) { ids = id_slots(dml_author_nodes_plan_count(nodes->plan)); if (ids == NULL) goto done; }
+  result = planned ? PyTuple_Pack(3, next, outcome, ids) : PyTuple_Pack(2, next, outcome);
+  if (result == NULL) goto done;
+  capture_handle *h = PyCapsule_GetPointer(next, CAPTURE_CAPSULE);
+  dml_service_error e = {0}; dml_author_result output = {0}; dml_author_nodes_result written = {0};
+  dml_service_code code;
+  if (operation == FINALIZE) code = dml_author_finalize(tx, old->capture, nodes->plan,
+      &h->capture, &output, &written, &e);
+  else if (operation == PROMOTE) code = dml_author_promote(tx, old->capture, &root,
+      &h->capture, &output, &e);
+  else if (operation == ABORT) code = dml_author_abort(tx, old->capture, &h->capture, &output, &e);
+  else code = dml_author_retain_error(tx, old->capture, nodes->plan,
+      &h->capture, &output, &written, &e);
+  if (code != DML_SERVICE_OK) {
+    Py_CLEAR(result); dml_python_raise_service(self, code, &e); goto done;
+  }
+  memcpy(PyBytes_AS_STRING(commit), output.commit.bytes, 16);
+  memcpy(PyBytes_AS_STRING(dag), output.dag.bytes, 16);
+  memcpy(PyBytes_AS_STRING(index), output.index.bytes, 16);
+  (void)PyDict_SetItem(outcome, head_key, output.head_updated ? Py_True : Py_False);
+  (void)PyDict_SetItem(outcome, index_key, output.index_present ? Py_True : Py_False);
+  if (planned) fill_ids(ids, &written);
+  dml_author_nodes_result_free(&written); dml_author_result_free(&output);
+done:
+  Py_XDECREF(next); Py_XDECREF(commit); Py_XDECREF(dag); Py_XDECREF(index); Py_XDECREF(ids);
+  Py_XDECREF(head_key); Py_XDECREF(index_key); Py_XDECREF(outcome); return result;
+}
+static PyObject *finalize(PyObject *self, PyObject *args) { return terminal_write(self, args, FINALIZE); }
+static PyObject *promote(PyObject *self, PyObject *args) { return terminal_write(self, args, PROMOTE); }
+static PyObject *abort_capture(PyObject *self, PyObject *args) { return terminal_write(self, args, ABORT); }
+static PyObject *retain_error(PyObject *self, PyObject *args) { return terminal_write(self, args, RETAIN_ERROR); }
 static PyMethodDef methods[] = {
   {"author_nodes_plan", nodes_plan, METH_VARARGS, NULL},
   {"author_nodes_write", nodes_write, METH_VARARGS, NULL},
@@ -214,6 +291,11 @@ static PyMethodDef methods[] = {
   {"author_capture_info", capture_info, METH_O, NULL},
   {"author_wip_start", wip_start, METH_VARARGS, NULL},
   {"author_wip_append", wip_append, METH_VARARGS, NULL},
+  {"author_capture_terminal", capture_terminal, METH_O, NULL},
+  {"author_finalize", finalize, METH_VARARGS, NULL},
+  {"author_promote", promote, METH_VARARGS, NULL},
+  {"author_abort", abort_capture, METH_VARARGS, NULL},
+  {"author_retain_error", retain_error, METH_VARARGS, NULL},
   {NULL, NULL, 0, NULL}
 };
 int dml_python_register_author_wip(PyObject *module) {

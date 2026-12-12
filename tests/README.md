@@ -68,6 +68,18 @@ rival head-only changes never enter the builder's WIP Tree. Collection tests cou
 write transactions to check lazy unpacking/items batching on bind/put/commit.
 Remote checks keep index refs out of fetch/push/pull and orphan-tracking guards.
 These checks also run against the isolated installed wheel.
+
+[`test_author_wip_binding.py`](test_author_wip_binding.py) checks native terminal
+capture/outcome ownership, finalize/promote byte parity through generic encoders,
+explicit error retention, stale HEAD/INDEX guards, INDEX-only abort/retention,
+terminal-call rejection, repository/thread boundaries and provisional-success
+rollback. Its `--allocation-sweep` mode injects Python allocation failures and
+checks that a caught binding conversion failure leaves the writer unchanged.
+Wrapper checks reject any Python object/ref persistence in terminal paths and
+verify capture/Head adoption only after caller commit. The native author harness
+separately sweeps allocations, writes and caller-commit faults, with reduced
+resource subjects; installed C consumers exercise the public header/archive.
+
 Merge checks cover no-op/fast-forward, default `-X ours` and opt-in
 `strict=True`, every one-sided and identical Tree edit, strict conflicts/topology
 rejections, unrelated-history overlay and all-LCAs criss-cross consensus, pinned

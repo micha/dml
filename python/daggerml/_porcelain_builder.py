@@ -5,14 +5,14 @@ import secrets
 import time
 
 from . import core
-from ._porcelain import Commit, _name, _put, _write_tree
+from ._porcelain import Commit, _name
 from ._porcelain_datums import (Error, _collection, _encode, _freeze, _packed,
-                                _prepare_native, _scalar, _write_datum)
+                                _prepare_native, _scalar)
 from ._porcelain_errors import (ConflictError, DagExecutionError,
                                 InvalidArgumentError, InvalidStateError, NotFoundError,
                                 translate)
 from ._porcelain_nodes import Node, _ACTIVE_BUILDER
-from ._porcelain_profiles import COLLECTION_ROLES, ROLE_IDS, WIP_ROLE, _is_wip_root, _source_names
+from ._porcelain_profiles import COLLECTION_ROLES, ROLE_IDS, _is_wip_root, _source_names
 
 
 class DagBuilder(Mapping):
@@ -85,14 +85,6 @@ class DagBuilder(Mapping):
         self._repo._ensure_open()
         if not self._active:
             raise InvalidStateError("DAG builder is inactive or sealed")
-
-    def _guard_index(self, tx):
-        try:
-            core.txn_ref_check_expected(tx, core.REF_INDEX, None, _name(self.index_name), self._wip_id)
-        except core.Error as error:
-            if error.args[0] == "invalid_state":
-                raise ConflictError("DAG index was deleted or moved", native_code=error.args[1]) from error
-            raise
 
     def _adopt(self, node):
         """Validate lazy edges before the write; native sources are rechecked in it."""
@@ -188,32 +180,11 @@ class DagBuilder(Mapping):
         return plan, originals
 
     @staticmethod
-    def _write_node(tx, plan, originals):
-        ids = core.author_nodes_write(tx, plan)
-        return ids[0], tuple(zip(originals, ids))
-
-    @staticmethod
     def _promote(written):
         # No wrapper or builder state changes before native txn_commit succeeds.
         for node, identifier in written:
             node._id = identifier
             node._owner = node._datum = node._op = node._source = None
-
-    def _write_wip(self, tx, bindings, pins, error_id=None):
-        if error_id is None:
-            value = _write_datum(tx, _scalar(None), {})
-        else:
-            _, value, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, error_id))
-        envelope = core.author_profile(tx, ROLE_IDS[WIP_ROLE],
-                                       core.NODE_LITERAL if error_id is None else core.NODE_ERROR,
-                                       value, tuple(sorted(pins)))
-        root = envelope["node_id"]
-        dag = _put(tx, core.REC_DAG, root,
-                   *(part for name, identifier in bindings.items()
-                     for part in (_name(name), identifier)))
-        entries = self._base._tree(tx)
-        entries[self._name] = dag
-        return _put(tx, core.REC_COMMIT, _write_tree(tx, entries), self._base.id)
 
     def _store(self, value, binding=None):
         self._check()
@@ -257,20 +228,19 @@ class DagBuilder(Mapping):
         return len(self._bindings)
 
     def _publish(self, root):
-        plan, originals = self._plan_node(root)
-        fields = [(name.encode("ascii"), node._id) for name, node in self._bindings.items()]
+        stored = root._id is not None and root._dag_id is None
+        plan, originals = (None, ()) if stored else self._plan_node(root)
         with self._repo._transaction(write=True) as tx:
-            self._head._guard(tx, self._base.id)
-            self._guard_index(tx)
-            core.txn_index_delete_expected(tx, _name(self.index_name), self._wip_id)
-            identifier, written = self._write_node(tx, plan, originals)
-            dag = _put(tx, core.REC_DAG, identifier, *(part for pair in fields for part in pair))
-            entries = self._base._tree(tx)
-            entries[self._name] = dag
-            new_id = _put(tx, core.REC_COMMIT, _write_tree(tx, entries), self._base.id)
-            core.txn_ref_update_expected(tx, core.REF_HEAD, _name(self._head.name), new_id, self._base.id)
+            if stored:
+                capture, outcome = core.author_promote(tx, self._capture, root._id)
+                written = ()
+            else:
+                capture, outcome, ids = core.author_finalize(tx, self._capture, plan)
+                written = tuple(zip(originals, ids))
+            published = Commit(self._repo, outcome["commit"])
         self._promote(written)
-        self._head._commit = Commit(self._repo, new_id)
+        self._capture = capture
+        self._head._commit = published
         self._active = False
         return self._head.commit
 
@@ -299,19 +269,15 @@ class DagBuilder(Mapping):
 
     def _retain_error(self, error):
         root = self._error_node(error)
-        plan, originals = self._plan_node(root)
-        fields = {name: node._id for name, node in self._bindings.items()}
+        plan, _ = self._plan_node(root)
         with self._repo._transaction(write=True) as tx:
-            self._guard_index(tx)
-            identifier, written = self._write_node(tx, plan, originals)
-            pins = self._pins.union(identifier for _, identifier in written)
-            wip = self._write_wip(tx, fields, pins, identifier)
-            core.txn_ref_update_expected(tx, core.REF_INDEX, _name(self.index_name), wip, self._wip_id)
-        self._pins, self._wip_id = pins, wip
+            capture, outcome, _ = core.author_retain_error(tx, self._capture, plan)
+            pins = frozenset(core.author_capture_info(capture)[3])
+        self._capture, self._pins, self._wip_id = capture, pins, outcome["index"]
 
     def abort(self):
         self._check()
         with self._repo._transaction(write=True) as tx:
-            self._guard_index(tx)
-            core.txn_index_delete_expected(tx, _name(self.index_name), self._wip_id)
+            capture, _ = core.author_abort(tx, self._capture)
+        self._capture = capture
         self._active = False
