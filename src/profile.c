@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "dml/profile.h"
+#include "profile_internal.h"
 #include "checked_dag.h"
 #include "encoding.h"
 #include "repo_internal.h"
@@ -299,6 +300,21 @@ static dml_service_code recognize(dml_checked_dag *g, const dml_object_id *id,
       role == DML_PROFILE_MAP_KEY, &selected, &ignored);
   if (code == DML_SERVICE_OK && same(&selected.id, &n.reference)) *out = role;
   return DML_SERVICE_OK;
+}
+dml_service_code dml_profile_validate_authored(dml_txn *txn,
+    const dml_object_id *id, dml_profile_role expected, dml_service_error *e) {
+  dml_checked_dag g = {.txn = txn}; size_t steps = 0;
+  dml_service_code code = dml_checked_dag_require(&g, DML_REC_DAG, id, e);
+  dml_profile_role actual = DML_PROFILE_NONE;
+  if (code == DML_SERVICE_OK) {
+    if (expected == DML_PROFILE_WIP) {
+      if (wip_envelope(&g, id)) actual = DML_PROFILE_WIP;
+    } else code = recognize(&g, id, &actual, &steps, e);
+  }
+  if (code == DML_SERVICE_OK && actual != expected)
+    code = dml_service_fail(e, DML_SERVICE_UNSUPPORTED_PROFILE, DML_INVALID_PAYLOAD, 0,
+        "author.profile", "profile value and source identities are inconsistent");
+  return finish(&g, code, e);
 }
 static dml_service_code operation(dml_checked_dag *g, dml_record_type type,
     dml_object_id id, dml_object_id *dag, dml_profile_role *role,

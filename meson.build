@@ -46,6 +46,7 @@ libdml = static_library(
     'src/merge.c',
     'src/checked_dag.c',
     'src/profile.c',
+    'src/author.c',
     'src/object.c',
     'src/object_id.c',
     'src/record.c',
@@ -72,6 +73,7 @@ install_headers(
   'include/dml/history.h',
   'include/dml/merge.h',
   'include/dml/profile.h',
+  'include/dml/author.h',
   'include/dml/object.h',
   'include/dml/record.h',
   'include/dml/repo.h',
@@ -141,13 +143,14 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_author_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
       env: binding_env,
       depends: public_python_core,
-      timeout: 120,
+      # Deep mixed authoring validates each complete native profile closure.
+      timeout: suite == 'test_porcelain_collections' ? 300 : 120,
     )
   endforeach
   lmdb_inventory = executable(
@@ -786,6 +789,35 @@ if get_option('quint_tests')
   endforeach
   test('native-profile', python,
     args: ['-B', files('tests/run_profile_native.py')] + profile_binaries, timeout: 180)
+
+  author_fault_header = meson.current_source_dir() / 'tests/author_faults.h'
+  author_force_header = ['-include', author_fault_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    author_force_header = ['/FI' + author_fault_header]
+  endif
+  author_subject = static_library('author_subject',
+    'src/author.c', 'src/profile.c', 'src/checked_dag.c', 'src/commit_graph.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_author_malloc',
+      '-Dcalloc=dml_author_calloc', '-Drealloc=dml_author_realloc',
+      '-Ddml_datum_encode=dml_author_datum_encode', '-Ddml_object_encode=dml_author_object_encode',
+      '-Ddml_txn_put_datum=dml_author_put_datum', '-Ddml_txn_put_object=dml_author_put_object',
+      '-Drmdir=dml_author_rmdir'] + author_force_header)
+  author_binaries = [executable('author_full', 'tests/author.c',
+    objects: author_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])]
+  foreach variant : ['values', 'members', 'depth', 'bytes', 'record', 'record_small']
+    author_kind = variant == 'record_small' ? 'record' : variant
+    author_limit = variant == 'bytes' or variant == 'record' ? '128' : '32'
+    author_bounds_subject = static_library('author_subject_' + variant, 'src/author.c',
+      include_directories: dml_inc, dependencies: vendor_headers,
+      c_args: ['-DDML_AUTHOR_' + author_kind.to_upper().replace('VALUES', 'VALUE').replace('MEMBERS', 'MEMBER').replace('BYTES', 'BYTE') + '_LIMIT=' + author_limit])
+    author_binaries += executable('author_' + variant, 'tests/author_bounds.c',
+      objects: author_bounds_subject.extract_all_objects(recursive: false),
+      c_args: ['-DDML_AUTHOR_TEST_' + author_kind.to_upper()], dependencies: dml_dep)
+  endforeach
+  test('native-author', python,
+    args: ['-B', files('tests/run_author_native.py')] + author_binaries, timeout: 180)
 
   receipts_test = executable('receipts', 'tests/installed_receipts.c', dependencies: dml_dep)
   test('native-receipts', receipts_test, timeout: 120)

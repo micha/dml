@@ -20,6 +20,7 @@ or current validation gates.
 | Bounded native commit history, copied cursor rows, history service diagnostics and scratch bounds | [Native history](history.md) |
 | Guarded native merge plans/apply, genuine LCAs, Tree policy and merge resource bounds | [Native merge](merge.md) |
 | Exact porcelain role inspection, root resolution, selection, provenance and copied datum graphs | [Native profiles](profile.md) |
+| Frozen native datum plans, collection/projection/WIP construction and canonical porcelain Error payload construction/inspection | [Native authoring](author.md) |
 | Native record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Incremental inventory/manifests, staging/recovery, local/remote sidecar administration, guarded remote ref deletion, native remote maintenance, CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validation/GC and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |

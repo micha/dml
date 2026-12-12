@@ -15,7 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from packaging_audit import (
-    CORE_HISTORY_METHODS, CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel,
+    CORE_AUTHOR_METHODS, CORE_HISTORY_METHODS, CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +151,9 @@ if sys.argv[3] == 'core':
     for name in __PROFILE_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native profile API missing: {name}')
+    for name in __AUTHOR_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native author API missing: {name}')
     core.name_validate(b'packaging.valid-name_1')
     if core.record_dependencies(core.datum_encode(core.DATUM_NULL, None)) != ():
         raise RuntimeError('scalar record has unexpected dependencies')
@@ -166,6 +169,18 @@ if sys.argv[3] == 'core':
         scalar_packed = core.datum_encode(core.DATUM_I64, 7)
         scalar_id = core.txn_put_datum(tx, scalar_packed)
         literal = core.txn_put_object(tx, core.REC_NODE, core.object_encode(core.REC_NODE, scalar_id))
+        authored = core.author_plan(((core.AUTHOR_SCALAR, scalar_packed),
+                                    (core.AUTHOR_LIST, (0, 0))), 1)
+        author_inputs, author_graph = core.author_plan_info(authored)
+        author_id = core.author_plan_write(tx, authored)
+        if author_id != core.datum_id(core.datum_encode(core.DATUM_LIST, (scalar_id, scalar_id))):
+            raise RuntimeError('installed native recursive author encoding differs')
+        role = core.author_roles().index('dml-porcelain-list-v1')
+        author_profile = core.author_profile(tx, role, core.NODE_LITERAL, author_id, (literal, literal))
+        error_plan = core.author_plan(((core.AUTHOR_ERROR, b'Type', b'message', b'', None, None),), 0)
+        error_inputs, error_graph = core.author_plan_info(error_plan)
+        if core.author_error(error_graph, error_inputs[0][0]) != (b'Type', b'message', b'', None, None):
+            raise RuntimeError('installed native Error schema differs')
         core.txn_ref_update_expected(tx, core.REF_HEAD, b'main', root, None)
         core.txn_ref_check_expected(tx, core.REF_HEAD, None, b'main', root)
         descendant = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree, root))
@@ -179,6 +194,8 @@ if sys.argv[3] == 'core':
             raise RuntimeError('raw absent ref returned an ID')
         if core.txn_ref_read_raw(tx, core.REF_TAG, b'origin', b'main') != root:
             raise RuntimeError('installed atomic typed tracking update missing')
+        if core.profile_recognize(tx, author_profile['dag_id'])['classification'] != 'valid':
+            raise RuntimeError('installed native authored profile is not recognized')
         profile = core.profile_resolve(tx, core.REC_NODE, literal)
         graph = core.profile_datums(tx, scalar_id)
         if profile['classification'] != 'ordinary' or profile['datum'] != scalar_packed:
@@ -210,6 +227,8 @@ if sys.argv[3] == 'core':
             raise RuntimeError('installed merge did not publish destination')
         core.txn_abort(tx)
         core.repo_close(repo)
+        if core.author_plan_info(authored) != (author_inputs, author_graph):
+            raise RuntimeError('installed native author plan retained a transaction')
         if planned != expected_merge:
             raise RuntimeError('installed merge result was not copied')
         if copied['id'] != root:
@@ -218,7 +237,7 @@ if sys.argv[3] == 'core':
             raise RuntimeError('installed profile result was not copied')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS))
 
 
 def protocol(checks, executable):
@@ -294,7 +313,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_porcelain_nodes.py",
+    for suite in ("test_author_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):

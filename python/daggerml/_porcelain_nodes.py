@@ -9,7 +9,7 @@ from ._porcelain_errors import (
     DagExecutionError, IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError, translate,
 )
 from ._porcelain_profiles import (
-    COLLECTION_ROLES, MAP_KEY_ROLE, PROJECTION_ROLES, _profile, _resolve_node,
+    COLLECTION_ROLES, MAP_KEY_ROLE, PROJECTION_ROLES, _profile, _resolve_node, _source_names,
 )
 
 
@@ -129,7 +129,7 @@ class Node:
                 pending.extend((node, False) for _, node in reversed(edges))
                 continue
             datum = values[fields["container"]]
-            key = values[fields["index" if datum.kind == core.DATUM_LIST else "key"]]
+            key = values[fields[_source_names(role, 2)[1]]]
             current._datum = _select(datum, key, map_key=role == MAP_KEY_ROLE)
             values[current] = current._datum
             active.remove(current)
@@ -182,7 +182,7 @@ class Node:
             role, edges = operation
             fields = dict(edges)
             if role not in COLLECTION_ROLES.values():
-                selector = fields.get("index", fields.get("key"))
+                selector = fields[_source_names(role, 2)[1]]
                 selectors.append((selector._data(), role == MAP_KEY_ROLE))
                 current = fields["container"]
                 continue
@@ -190,16 +190,16 @@ class Node:
                 return current
             selected, select_key = selectors.pop()
             datum = current._data()
+            names = _source_names(role, len(edges))
             if datum.kind == core.DATUM_LIST:
-                name = f"member.{_decode_scalar(selected) % len(datum.members)}"
-            elif datum.kind == core.DATUM_SET:
-                # Native SET/MAP order need not match the profile's field order.
-                name = next(name for name, node in edges if node._data(allow_error=True).key == selected.key)
+                name = names[_decode_scalar(selected) % len(datum.members)]
             else:
-                name = next(name for name, node in edges if name.startswith("key.") and
-                            node._data(allow_error=True).key == selected.key)
-                if not select_key:
-                    name = "item." + name.split(".")[1]
+                candidates = edges[::2] if datum.kind == core.DATUM_MAP else edges
+                position = next(index for index, (_, node) in enumerate(candidates)
+                                if node._data(allow_error=True).key == selected.key)
+                if datum.kind == core.DATUM_MAP:
+                    position = position * 2 + (not select_key)
+                name = names[position]
             current = fields[name]
             if not selectors:
                 return current
@@ -230,8 +230,7 @@ class Node:
     def _project(self, datum, key, kind, *, map_key=False):
         self._projection_builder(key)
         role = MAP_KEY_ROLE if map_key else PROJECTION_ROLES[kind]
-        selector = "index" if role == PROJECTION_ROLES[core.DATUM_LIST] else "key"
-        op = (role, (("container", self), (selector, key)))
+        op = (role, tuple(zip(_source_names(role, 2), (self, key))))
         # Projection construction is always read-only, including inside with.
         # A consuming builder flushes the whole projection closure in one txn.
         result = Node._view(self._repo, datum, op)
