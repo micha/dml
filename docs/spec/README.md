@@ -15,7 +15,7 @@ or current validation gates.
 | Topic | Authority |
 | --- | --- |
 | Datum kinds, canonical records, content identity, buffers, errors | [Records and datums](records.md) |
-| Nodes, DAGs, trees, commits, names, borrowed views | [Snapshot and history objects](objects.md) |
+| Nodes, DAGs, trees, commits, names, borrowed views, checked typed dependencies | [Snapshot and history objects](objects.md) |
 | Initialization, storage keys, transactions, heads/local tags/index/tracking refs, named remotes, receipt administration, retention, integrity, GC, statistics, compact copies | [Local repository and transactions](repository.md) |
 | Native record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Incremental inventory/manifests, staging/recovery, local/remote sidecar administration, guarded remote ref deletion, native remote maintenance, CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |

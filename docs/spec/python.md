@@ -874,6 +874,8 @@ Arguments are positional. Functions without a listed result return `None`.
 | `repo_import_file_expected_force(repo, path, scratch_path, name, expected)` | Heads-only exact-lease non-fast-forward receive, retaining old-tip structural checks. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
+| `name_validate(name)` | Validate name-profile `bytes` through `dml_name_validate`; return `None`. |
+| `record_dependencies(packed)` | Fully validate immutable packed-record `bytes`, then return a tuple of copied `(record_type: int, id: bytes)` dependencies in [native semantic order](objects.md#checked-typed-dependency-enumeration), preserving repeats. |
 | `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
 | `uri_canonicalize(value)` | Canonical absolute URI `bytes` from URI input `bytes`; no repository required. |
 | `datum_decode(packed)` | `(payload_bytes, kind)`; payload is canonical [packed bytes](records.md#packed-representation), not a converted Python value. |
@@ -895,6 +897,18 @@ read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics. There is
 no public whole-stream exporter or buffer-based DMLB transfer API.
+
+`name_validate` and `record_dependencies` reject non-`bytes` inputs with `TypeError`;
+invalid native inputs raise `core.Error` with the unchanged native status. The
+dependency call accepts datum, node, DAG, tree and commit records, not metadata or
+refs. It validates the complete record before converting any dependency, retains
+the immutable argument until conversion finishes and closes its native cursor on
+success or failure. Results own their IDs and survive input/transaction release.
+Conversion uses memory proportional to the enumerated dependencies, bounded by
+the validated input size; no dependency dereference or repository access occurs.
+Porcelain, remotes, sync and CLI native-profile names use `name_validate` while
+retaining their host types and error classes; distinct ID, digest, URI, SSH-host
+and S3 bucket/region rules remain separate.
 
 For the three batch primitives, `updates` is a list/tuple of exact descriptor
 `dict`s with exactly `kind`, `name`, `op`, `expected` and `target`. Descriptor

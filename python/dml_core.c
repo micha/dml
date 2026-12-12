@@ -1321,6 +1321,55 @@ static PyObject *txn_get_datum(PyObject *self, PyObject *args) {
   return status == DML_OK ? take_buffer(&packed) : raise_status(self, status, &error);
 }
 
+static PyObject *name_validate(PyObject *self, PyObject *name) {
+  dml_bytes bytes;
+  if (!read_bytes(name, &bytes)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_name_validate(bytes, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
+static PyObject *record_dependencies(PyObject *self, PyObject *record) {
+  dml_bytes packed;
+  if (!read_bytes(record, &packed)) return NULL;
+  dml_dependency_cursor *cursor = NULL;
+  dml_error error = {0};
+  dml_status status = dml_dependencies_open(packed, &cursor, &error);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  /* The argument keeps immutable bytes alive until all copied IDs are owned by
+   * Python. No native cursor or borrowed view escapes this call. */
+  PyObject *members = PyList_New(0);
+  if (members == NULL) {
+    dml_dependencies_close(cursor);
+    return NULL;
+  }
+  for (;;) {
+    bool has_value;
+    dml_record_type kind;
+    dml_object_id id;
+    status = dml_dependencies_next(cursor, &has_value, &kind, &id, &error);
+    if (status != DML_OK || !has_value) break;
+    PyObject *member = Py_BuildValue("(iy#)", (int)kind, (const char *)id.bytes,
+                                    (Py_ssize_t)sizeof(id.bytes));
+    if (member == NULL || PyList_Append(members, member) < 0) {
+      Py_XDECREF(member);
+      Py_DECREF(members);
+      dml_dependencies_close(cursor);
+      return NULL;
+    }
+    Py_DECREF(member);
+  }
+  dml_dependencies_close(cursor);
+  if (status != DML_OK) {
+    Py_DECREF(members);
+    return raise_status(self, status, &error);
+  }
+  PyObject *result = PyList_AsTuple(members);
+  Py_DECREF(members);
+  return result;
+}
+
 static PyObject *datum_decode(PyObject *self, PyObject *record) {
   dml_bytes packed;
   if (!read_bytes(record, &packed)) return NULL;
@@ -1545,6 +1594,8 @@ static PyMethodDef methods[] = {
   {"txn_get_datum", txn_get_datum, METH_VARARGS, NULL},
   {"datum_decode", datum_decode, METH_O, NULL},
   {"datum_members", datum_members, METH_O, NULL},
+  {"name_validate", name_validate, METH_O, NULL},
+  {"record_dependencies", record_dependencies, METH_O, NULL},
   {"txn_lookup_node", txn_lookup_node, METH_VARARGS, NULL},
   {"txn_export_record_file", txn_export_record_file, METH_VARARGS, NULL},
   {"repo_import_incremental_file_expected_receipt", repo_import_incremental_file_expected_receipt, METH_VARARGS, NULL},

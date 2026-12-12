@@ -41,8 +41,10 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 
 def _name(text):
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', text):
-        raise argparse.ArgumentTypeError('expected an ASCII name (1-128 letters, digits, . _ -)')
+    try:
+        core.name_validate(text.encode('ascii'))
+    except (UnicodeError, core.Error) as error:
+        raise argparse.ArgumentTypeError('expected an ASCII name (1-128 letters, digits, . _ -)') from error
     return text
 
 

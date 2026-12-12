@@ -126,7 +126,7 @@ if get_option('quint_tests')
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -571,6 +571,24 @@ if get_option('quint_tests')
   if meson.get_compiler('c').get_argument_syntax() == 'msvc'
     force_fault_header = ['/FI' + fault_header]
   endif
+  dependency_fault_header = meson.current_source_dir() / 'tests/dependencies_faults.h'
+  dependency_force_header = ['-include', dependency_fault_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    dependency_force_header = ['/FI' + dependency_fault_header]
+  endif
+  dependency_fault_subject = static_library(
+    'dependency_fault_subject', 'src/object.c',
+    include_directories: dml_inc,
+    c_args: ['-Dmalloc=dml_dependency_malloc'] + dependency_force_header,
+  )
+  dependencies_test = executable(
+    'dependencies', 'tests/dependencies.c',
+    objects: dependency_fault_subject.extract_all_objects(recursive: false),
+    c_args: ['-DDML_DEPENDENCY_FAULT_TEST'],
+    dependencies: dml_dep,
+  )
+  test('native-dependencies', dependencies_test, timeout: 120)
+
   maintenance_fault_subject = static_library(
     'maintenance_fault_subject', 'src/repo.c', 'src/repo_check.c',
     include_directories: dml_inc,

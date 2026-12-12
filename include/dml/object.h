@@ -40,6 +40,27 @@ typedef struct {
 
 /* Names: 1..128 ASCII bytes, alphanumeric first, then alphanumeric, '.', '_' or '-'. */
 dml_status dml_name_validate(dml_bytes name, dml_error *error);
+
+typedef struct dml_dependency_cursor dml_dependency_cursor;
+
+/* Checked, nonrecursive typed dependencies of one immutable packed record.
+ * Open validates the complete datum/node/DAG/tree/commit before allocating;
+ * *out must be null and remains unchanged on failure. The cursor borrows packed
+ * bytes, which the caller must retain unchanged until close. Optional error
+ * storage must be separate from input, output and cursor state on all calls.
+ * No repository or transaction is used. Cursor state is constant-sized; validation may allocate.
+ * Order is packed semantic order, including map keys then values, DAG root then
+ * bindings, and commit tree then every ordered parent. Repeats are preserved. */
+dml_status dml_dependencies_open(dml_bytes packed, dml_dependency_cursor **out,
+                                  dml_error *error);
+/* All outputs are required and must not overlap each other, cursor state or
+ * borrowed bytes. Failure leaves outputs and position unchanged. IDs are copied.
+ * EOF is repeatable DML_OK with *has_value=false and kind/id unchanged. */
+dml_status dml_dependencies_next(dml_dependency_cursor *cursor, bool *has_value,
+                                  dml_record_type *kind, dml_object_id *id,
+                                  dml_error *error);
+/* Accepts null. Invalid/freed pointers remain caller misuse. */
+void dml_dependencies_close(dml_dependency_cursor *cursor);
 /* Encodes node/DAG/tree/commit. Output must be empty; failures leave it empty. */
 dml_status dml_object_encode(const dml_object_input *input, dml_buffer *out,
                               dml_error *error);

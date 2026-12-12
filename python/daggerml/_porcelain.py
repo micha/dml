@@ -3,7 +3,6 @@
 from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
 import os
-import re
 import weakref
 
 from . import core, _merge
@@ -11,8 +10,6 @@ from ._porcelain_errors import (
     ConflictError, InvalidArgumentError, InvalidStateError, NotFoundError, translate,
 )
 
-
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z", re.ASCII)
 
 _OPEN_REPOSITORIES = weakref.WeakSet()
 
@@ -33,9 +30,14 @@ def _check_not_open(path):
 
 
 def _name(value):
-    if type(value) is not str or _NAME.fullmatch(value) is None:
+    if type(value) is not str:
         raise InvalidArgumentError("names must be 1–128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit")
-    return value.encode("ascii")
+    try:
+        encoded = value.encode("ascii")
+        core.name_validate(encoded)
+    except (UnicodeError, core.Error) as error:
+        raise InvalidArgumentError("names must be 1–128 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit") from error
+    return encoded
 
 
 def _put(tx, kind, *fields):
