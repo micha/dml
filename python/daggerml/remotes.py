@@ -9,13 +9,11 @@ tracking-tip pairs opt in to pruning, never to blind namespace deletion.
 from contextlib import contextmanager
 import json
 import math
-import re
 
 from . import core
 from ._sync_files import SyncError, encoded
 from ._incremental_sync import _validate_builtin_target
 
-_NAME = re.compile(rb"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 # Reserved at every object nesting level, including plugin targets. Plugin-specific
 # secrets/options with other names remain forbidden by contract, not discoverable
 # from arbitrary JSON; adapters validate their target schema during negotiation.
@@ -33,8 +31,12 @@ def _reject(detail, status="invalid_argument"):
 
 
 def _name(value):
-    if not isinstance(value, bytes) or not _NAME.fullmatch(value):
+    if not isinstance(value, bytes):
         _reject("remote name/backend")
+    try:
+        core.name_validate(value)
+    except core.Error as error:
+        raise SyncError("invalid_argument", "remote name/backend") from error
     return value
 
 

@@ -23,7 +23,6 @@ HEADER = struct.Struct("<4sI16sQ")
 FRAME = struct.Struct("<HHI16s")
 HEX = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[0-9a-f]{32}")
-NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 DECIMAL = re.compile(rb"[1-9][0-9]{0,12}")
 
 
@@ -133,7 +132,11 @@ def file_hash(path, limit, size=None):
 
 
 def checked_name(value):
-    require(isinstance(value, str) and NAME.fullmatch(value), "name", "invalid_argument")
+    require(isinstance(value, str), "name", "invalid_argument")
+    try:
+        core.name_validate(value.encode("ascii"))
+    except (UnicodeError, core.Error) as error:
+        raise SyncError("invalid_argument", "name") from error
     return value
 
 

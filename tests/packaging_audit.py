@@ -9,7 +9,8 @@ from zipfile import BadZipFile, ZipFile
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",
-                 "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py"}
+                 "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py",
+                 "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py"}
 CORE_REMOVED = {f"daggerml/{name}.py" for name in
                 ("ssh_transfer", "s3_transfer", "_push_receipt", "full_sync", "_sync_s3", "incremental_sync")}
 CORE_TEST_BRIDGES = {"daggerml/_incremental_s3.py", "daggerml/incremental_s3_bridge.py"}

@@ -5,7 +5,7 @@ Status: implemented literal, sub-DAG-reference and error nodes, named DAGs, tree
 ## Authority boundary
 
 This document owns the implemented node/DAG/tree/commit fields, canonical ordering,
-name profile and codec views. For the common envelope, identity and buffer ownership,
+name profile, codec views and checked typed dependency enumeration. For the common envelope, identity and buffer ownership,
 see [records.md](records.md#packed-representation). For persisted keys and
 transactional reference checks, see [repository.md](repository.md).
 Terms follow the [glossary](glossary.md).
@@ -105,6 +105,45 @@ Public declarations are in [object.h](../../include/dml/object.h).
 [hash domain](records.md#record-identity). Codec validation does not resolve IDs
 against a repository.
 
+## Checked typed dependency enumeration
+
+`dml_dependencies_open()` in [object.h](../../include/dml/object.h) accepts one
+untrusted packed immutable datum/node/DAG/tree/commit record. It MUST validate the
+complete record before allocating an opaque `dml_dependency_cursor`; metadata,
+refs and unsupported kinds MUST be rejected. The caller MUST supply a null output
+handle. Failures leave it unchanged and preserve the existing record validator's
+status; valid metadata instead returns `DML_INVALID_KIND`. Allocation failure
+returns `DML_OUT_OF_MEMORY` without a cursor.
+
+The cursor borrows the packed bytes. The caller MUST retain them unchanged until
+`dml_dependencies_close()`, which accepts null. Cursor state is constant-sized;
+full record validation may allocate temporary storage for text, URIs or parent
+uniqueness. Iteration is nonrecursive and allocation-free. Neither opening nor
+iteration accesses a repository, resolves IDs, pins objects or uses a transaction.
+
+`dml_dependencies_next()` copies a `(dml_record_type, dml_object_id)` pair in this
+order, preserving repeated references:
+
+| Record | Direct references, in order |
+| --- | --- |
+| Scalar datum | None |
+| LIST, SET or ERROR datum | Datum members in packed order (one for ERROR) |
+| MAP datum | Key then value for each packed entry |
+| Literal or error node | One datum target |
+| Sub-DAG node | One DAG target |
+| DAG | Root node, then named binding nodes |
+| Tree | Entry DAGs in packed name order |
+| Commit | Tree, then **every** parent commit in recorded order |
+
+Optional `dml_error` storage MUST be separate from packed input, output storage
+and cursor state on every call; aliasing error storage is caller misuse.
+All three outputs (`has_value`, `kind`, `id`) MUST be non-null and disjoint from
+each other, cursor state and borrowed bytes. Rejected arguments leave outputs and
+position unchanged. End returns `DML_OK` with `has_value=false`, leaving kind and ID
+unchanged; repeated end calls are valid. Copied IDs survive cursor destruction and
+input release. This enumerates structural references, not computational input
+edges, closure traversal or deduplication.
+
 ## Informative example
 
 ```text
@@ -119,7 +158,9 @@ snapshot. Retrieve parent commits to inspect history.
 
 ## Implementation evidence
 
-- [object.c](../../src/object.c): name profile, codecs and borrowed views.
+- [object.c](../../src/object.c): name profile, codecs, borrowed views and checked dependencies.
+- [dependencies.c](../../tests/dependencies.c): public and installed cursor checks,
+  malformed records, allocation faults, copied IDs and large member/parent counts.
 - [object_id.c](../../src/object_id.c): common immutable-object identity.
 
 The [feasibility checkpoint](README.md#what-exists-today) preserves earlier tests and results.

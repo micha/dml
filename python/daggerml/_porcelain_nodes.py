@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping
 from contextvars import ContextVar
-import re
 
 from . import core
 from ._porcelain_datums import _decode, _decode_scalar, _encode, _read_datum
@@ -15,12 +14,15 @@ from ._porcelain_profiles import (
 
 
 _ACTIVE_BUILDER = ContextVar("daggerml_active_builder", default=None)
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z", re.ASCII)
 
 
 def _name(name):
-    if type(name) is not str or _NAME.fullmatch(name) is None:
+    if type(name) is not str:
         raise InvalidArgumentError("names require 1-128 ASCII name-profile characters")
+    try:
+        core.name_validate(name.encode("ascii"))
+    except (UnicodeError, core.Error) as error:
+        raise InvalidArgumentError("names require 1-128 ASCII name-profile characters") from error
     return name
 
 

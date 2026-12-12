@@ -120,7 +120,8 @@ if sys.argv[3] == 'core':
     for name in removed:
         if hasattr(core, name):
             raise RuntimeError(f'removed native API unexpectedly installed: {name}')
-    for name in ('repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
+    for name in ('name_validate', 'record_dependencies', 'txn_lookup_node',
+                 'repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
                  'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt',
                  'repo_import_file_tracking_tag', 'repo_import_incremental_file_tag_receipt',
                  'repo_lookup_incremental_file_tag_push_receipt',
@@ -133,6 +134,9 @@ if sys.argv[3] == 'core':
                  'txn_tracking_tag_delete_expected', 'txn_tracking_tag_advance_expected'):
         if not hasattr(core, name):
             raise RuntimeError(f'current native stream API missing: {name}')
+    core.name_validate(b'packaging.valid-name_1')
+    if core.record_dependencies(core.datum_encode(core.DATUM_NULL, None)) != ():
+        raise RuntimeError('scalar record has unexpected dependencies')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
 '''
@@ -211,7 +215,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_porcelain_nodes.py",
+    for suite in ("test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):

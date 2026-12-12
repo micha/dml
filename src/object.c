@@ -194,6 +194,68 @@ bool dml_object_refs_next(dml_object_refs *refs, dml_record_type *type, dml_obje
   return true;
 }
 
+struct dml_dependency_cursor {
+  dml_bytes packed;
+  dml_object_refs refs;
+};
+
+/* Subtract addresses rather than adding lengths, so even rejected oversized
+ * spans cannot wrap an endpoint. Callers still supply valid output objects. */
+static bool overlaps(const void *left, size_t left_len, const void *right, size_t right_len) {
+  if (left_len == 0 || right_len == 0) return false;
+  uintptr_t a = (uintptr_t)left, b = (uintptr_t)right;
+  return a <= b ? b - a < left_len : a - b < right_len;
+}
+
+dml_status dml_dependencies_open(dml_bytes packed, dml_dependency_cursor **out,
+                                  dml_error *error) {
+  if (out == NULL ||
+      (packed.len <= UINT32_MAX && overlaps(out, sizeof(*out), packed.data, packed.len)) ||
+      *out != NULL) {
+    return invalid(error, DML_INVALID_ARGUMENT, "dependency output must be empty and separate from input");
+  }
+  dml_status status = dml_record_validate(packed.data, packed.len, error);
+  if (status != DML_OK) return status;
+  dml_record_type type = (dml_record_type)dml_read_u16_le(packed.data + 6);
+  if (type < DML_REC_DATUM || type > DML_REC_COMMIT) {
+    return invalid(error, DML_INVALID_KIND, "record is not immutable");
+  }
+  dml_dependency_cursor *cursor = malloc(sizeof(*cursor));
+  if (cursor == NULL) return invalid(error, DML_OUT_OF_MEMORY, "allocating dependency cursor");
+  cursor->packed = packed;
+  dml_object_refs_init(&cursor->refs, packed.data, type);
+  *out = cursor;
+  return DML_OK;
+}
+
+dml_status dml_dependencies_next(dml_dependency_cursor *cursor, bool *has_value,
+                                  dml_record_type *kind, dml_object_id *id,
+                                  dml_error *error) {
+  if (cursor == NULL || has_value == NULL || kind == NULL || id == NULL) {
+    return invalid(error, DML_INVALID_ARGUMENT, "invalid dependency cursor or outputs");
+  }
+  const void *outputs[] = {has_value, kind, id};
+  const size_t sizes[] = {sizeof(*has_value), sizeof(*kind), sizeof(*id)};
+  for (size_t i = 0; i < 3; i++) {
+    if (overlaps(outputs[i], sizes[i], cursor, sizeof(*cursor)) ||
+        overlaps(outputs[i], sizes[i], cursor->packed.data, cursor->packed.len)) {
+      return invalid(error, DML_INVALID_ARGUMENT, "dependency outputs overlap borrowed state");
+    }
+    for (size_t j = 0; j < i; j++) {
+      if (overlaps(outputs[i], sizes[i], outputs[j], sizes[j])) {
+        return invalid(error, DML_INVALID_ARGUMENT, "dependency outputs overlap");
+      }
+    }
+  }
+  dml_error_clear(error);
+  *has_value = dml_object_refs_next(&cursor->refs, kind, id);
+  return DML_OK;
+}
+
+void dml_dependencies_close(dml_dependency_cursor *cursor) {
+  free(cursor);
+}
+
 dml_status dml_object_decode(const uint8_t *data, size_t len, dml_object_view *out,
                               dml_error *error) {
   if (out == NULL) return invalid(error, DML_INVALID_ARGUMENT, "object view is null");

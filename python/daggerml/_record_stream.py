@@ -15,30 +15,9 @@ from ._sync_files import COUNT_MAX, TOTAL_MAX, HEADER, FRAME, copy_bytes, requir
 
 
 def _dependencies(kind, packed):
-    if kind == core.REC_DATUM:
-        _, datum_kind = core.datum_decode(packed)
-        if datum_kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_ERROR):
-            yield from ((core.REC_DATUM, member) for member in core.datum_members(packed))
-        elif datum_kind == core.DATUM_MAP:
-            for key, value in core.datum_members(packed):
-                yield core.REC_DATUM, key
-                yield core.REC_DATUM, value
-        return
-    view, target, count = core.object_decode(packed)
-    if kind == core.REC_NODE:
-        _, node_kind = core.object_view_info(view)
-        yield (core.REC_DATUM if node_kind in (core.NODE_LITERAL, core.NODE_ERROR) else core.REC_DAG), target
-    elif kind == core.REC_DAG:
-        yield core.REC_NODE, target
-        for index in range(count):
-            yield core.REC_NODE, core.object_view_binding(view, index)[0]
-    elif kind == core.REC_TREE:
-        for index in range(count):
-            yield core.REC_DAG, core.object_view_entry(view, index)[0]
-    elif kind == core.REC_COMMIT:
-        yield core.REC_TREE, target
-        for index in range(count):
-            yield core.REC_COMMIT, core.object_view_parent(view, index)
+    # The exported frame supplies kind; dependency semantics belong to the
+    # checked native packed-record API, including every ordered commit parent.
+    return core.record_dependencies(packed)
 
 
 def _require_live_roots(txn, roots, index):

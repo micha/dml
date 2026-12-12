@@ -908,8 +908,13 @@ inherited include/link/pkg-config paths. Empty discovery directories, a removed
 installed header and a removed archive must fail; restored artifacts must build
 successfully. Reused [`installed_maintenance.c`](installed_maintenance.c) exercises
 maintenance and native single/batch transfer/receipt boundaries; installed
-provenance/fixture binaries run the nine-history Quint process handoff. These
-are the current starting C services, not evidence for planned native extraction.
+provenance/fixture binaries run the nine-history Quint process handoff.
+[`dependencies.c`](dependencies.c) also runs through installed headers/archive:
+all immutable kinds, ordered typed references and all commit parents, truncation
+and decoder-status parity, names, copied-ID lifetimes and million-member/parent
+records. `native-dependencies` additionally injects allocation failures into a
+test-only copy of `object.c` and checks constant cursor state/allocation-free
+iteration. Python binding/consumer checks run in `test_native_primitives`.
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit

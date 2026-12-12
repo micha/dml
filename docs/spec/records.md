@@ -131,6 +131,10 @@ Public declarations are in [record.h](../../include/dml/record.h).
 - `dml_datum_decode()` produces a borrowed view. The caller MUST keep the original
   packed bytes alive and unchanged while using it or its element accessors.
   Snapshot/history views follow [the same lifetime rule](objects.md#c-codec-and-views).
+- The [checked typed dependency cursor](objects.md#checked-typed-dependency-enumeration)
+  accepts untrusted immutable records, borrows their unchanged bytes until close,
+  and copies direct typed IDs, including datum MAP keys/values and ERROR targets.
+  It requires no repository or transaction.
 
 ## Errors
 

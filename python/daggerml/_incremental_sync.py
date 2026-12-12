@@ -110,9 +110,13 @@ def _validate_builtin_target(target):
                 and not bucket.startswith(("xn--", "sthree-", "amzn-s3-demo-"))
                 and not bucket.endswith(("-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"))
                 and isinstance(prefix, str) and 1 <= len(prefix) <= 877
-                and all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", part) for part in prefix.split("/"))
                 and isinstance(region, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", region),
                 "S3 target", "invalid_argument")
+        try:
+            for part in prefix.split("/"):
+                checked_name(part)
+        except SyncError as error:
+            raise SyncError("invalid_argument", "S3 target") from error
     else:
         raise SyncError("unsupported_profile", "target")
     return target

@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ("dml.h", "error.h", "object.h", "record.h", "repo.h", "transfer.h")
-SOURCES = ("tests/installed_discovery.c", "tests/installed_maintenance.c",
+SOURCES = ("tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
            "examples/handoff_request.h", "examples/transfer_stream.h",
            "examples/transfer_example.h", "examples/lineage.h")
@@ -25,6 +25,7 @@ CONSUMER = """project('installed-dml-consumers', 'c',
 dml = dependency('dml', method: 'pkg-config', static: true)
 executable('installed_discovery', 'tests/installed_discovery.c', dependencies: dml)
 executable('installed_maintenance', 'tests/installed_maintenance.c', dependencies: dml)
+executable('installed_dependencies', 'tests/dependencies.c', dependencies: dml)
 executable('provenance_handoff', 'examples/provenance_handoff.c', dependencies: dml)
 executable('handoff_fixture', 'tests/handoff_fixture.c', dependencies: dml)
 """
@@ -151,6 +152,7 @@ def run(args, work):
     executable = lambda name: consumer_build / (name + suffix)
     discovery = commands.run("installed-header-library-version", [executable("installed_discovery")], env=env)
     require(discovery.stdout.strip() == version, "pkg-config/header/library versions disagree")
+    commands.run("installed-dependencies", [executable("installed_dependencies")], env=env)
     maintenance = work / "maintenance"
     maintenance.mkdir()
     commands.run("installed-maintenance", [executable("installed_maintenance"), maintenance], env=env)
@@ -161,7 +163,7 @@ def run(args, work):
     report = {"ok": True, "platform": sys.platform, "version": os.fsdecode(version),
               "installed": sorted(installed), "checks": commands.rows}
     (args.log_dir / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Installed C-only discovery, maintenance and Quint process handoff passed.", flush=True)
+    print("Installed C-only discovery, dependencies, maintenance and Quint process handoff passed.", flush=True)
 
 
 def main():
