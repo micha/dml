@@ -2,6 +2,8 @@
 
 from contextlib import closing, contextmanager
 import hashlib
+import json
+import shutil
 from pathlib import Path
 import re
 import sqlite3
@@ -54,62 +56,45 @@ class ObjectStoreEndpoint:
         require(kind in ("pieces", "manifests"), "S3 kind", "invalid_argument")
         return f"{kind}/{checked_digest(digest)}"
 
-    def _snapshot(self):
-        # Only bounded metadata is read into memory. All manifests/payloads use
-        # 64-KiB streaming reads, including native scratch validation.
-        etag, data = self.store.get_metadata()
-        if data is None:
-            return None, {"profile": METADATA_PROFILE, "inventory_scope": "typed-sha256", "version": 1,
-                          "heads": {}, "tags": {}, "receipts": {}}
-        require(isinstance(etag, str) and 2 <= len(etag) <= 256 and etag[0] == etag[-1] == '"'
-                and all(0x21 <= ord(ch) <= 0x7e and ch != '"' for ch in etag[1:-1]), "metadata ETag")
-        require(isinstance(data, bytes) and len(data) <= METADATA_MAX, "metadata size", "invalid_bounds")
-        state = decoded(data)
-        require(isinstance(state, dict) and state.keys() in ({"profile", "inventory_scope", "version", "heads", "tags", "receipts"},
-                                     {"profile", "inventory_scope", "version", "heads", "tags", "receipts", "receipt_ttl_seconds"})
-                and state["profile"] == METADATA_PROFILE and state["inventory_scope"] == "typed-sha256"
-                and type(state["version"]) is int and state["version"] == 1,
-                "S3 metadata profile", "unsupported_profile")
-        require(all(isinstance(state[key], dict) for key in ("heads", "tags", "receipts")), "S3 metadata")
-        from ._sync_files import checked_name
-        from ._push_receipts import epoch, receipt_intent
-        ttl = state.get("receipt_ttl_seconds")
-        require("receipt_ttl_seconds" not in state or type(ttl) is int and 0 < ttl <= (1 << 64) - 1,
-                "receipt TTL policy")
-        for namespace, ref_kind in (("heads", "head"), ("tags", "tag")):
-            for name, pointer in state[namespace].items():
-                checked_name(name)
-                self._pointer(pointer, ref_kind)
-        for operation_id, intent in state["receipts"].items():
-            try:
-                checked_name(operation_id)
-                intent = receipt_intent(intent)
-            except SyncError as error:
-                raise SyncError("integrity_error", "S3 stored receipt metadata") from error
-            require(intent["action"] == "push" and intent["operation_id"] == operation_id
-                    and intent["target"] == self.target, "S3 receipt metadata")
-        return etag, state
+    @contextmanager
+    def _native_snapshot(self, data, etag):
+        # Host conversion only: C owns schema, target/receipt identity and bounds.
+        require(data is None or isinstance(data, bytes), "metadata bytes", "invalid_bounds")
+        require(etag is None or isinstance(etag, str), "metadata ETag")
+        try:
+            guard = None if etag is None else etag.encode("ascii")
+            snapshot = core.cas_snapshot_open(data, guard, encoded(self.target))
+        except UnicodeError as error:
+            raise SyncError("integrity_error", "metadata ETag") from error
+        except core.Error as error:
+            status = error.cause if error.args[0] in ("core_error", "resource_error") and error.cause != "ok" else error.args[0]
+            raise SyncError(status, "CAS metadata") from error
+        try:
+            yield snapshot
+        except core.Error as error:
+            status = error.cause if error.args[0] in ("core_error", "resource_error") and error.cause != "ok" else error.args[0]
+            raise SyncError(status, "CAS validation") from error
+        finally:
+            core.cas_snapshot_close(snapshot)
 
-    @staticmethod
-    def _pointer(value, ref_kind):
-        require(isinstance(value, dict) and value.keys() == {"ref_kind", "root", "manifest_sha256", "stream_sha256"}
-                and value["ref_kind"] == ref_kind, "S3 typed ref pointer")
-        checked_id(value["root"])
-        checked_digest(value["manifest_sha256"])
-        checked_digest(value["stream_sha256"])
-        return value
+    def _snapshot(self):
+        etag, data = self.store.get_metadata()
+        with self._native_snapshot(data, etag) as snapshot:
+            info = core.cas_snapshot_info(snapshot)
+        # Native already checked canonical JSON; this only materializes host values.
+        return (None if info["etag"] is None else info["etag"].decode("ascii"),
+                json.loads(info["metadata"]))
 
     def capabilities(self):
         native_capability()
         self._snapshot()  # Legacy or unsupported profiles fail before staging.
         return capabilities(self.store.identity, typed_refs=True)
 
-    @staticmethod
-    def _roots(state):
-        yield from state["heads"].values()
-        yield from state["tags"].values()
-        for receipt in state["receipts"].values():
-            yield from receipt["intent"]["pointers"]
+    def _roots(self, state):
+        # Projected in-memory state has no publication guard; this handle is only
+        # a bounded native root plan. Publication retains its original ETag.
+        with self._native_snapshot(encoded(state), '""') as snapshot:
+            yield from core.cas_snapshot_info(snapshot)["pointers"]
 
     def _manifest(self, pointer, files):
         from ._incremental_sync import _manifest_from_remote
@@ -128,11 +113,8 @@ class ObjectStoreEndpoint:
 
     def preflight(self, intent):
         self._publication = None
-        try:
-            etag, state, expired = self._preflight(intent)
-            self._publication = (encoded(validate_intent(intent)), etag, state, expired)
-        except sqlite3.Error as error:
-            raise SyncError("storage_error", "S3 inventory index") from error
+        etag, state, expired = self._preflight(intent)
+        self._publication = (encoded(validate_intent(intent)), etag, state, expired)
 
     def _preflight(self, intent):
         # Global keys MUST NOT let staging repair ANY published history,
@@ -149,54 +131,38 @@ class ObjectStoreEndpoint:
         # callers may stage afterward even if this operation is historical.
         with TemporaryDirectory(prefix="dml-incremental-preflight-") as tmp:
             files = self.cache if self.cache is not None else Files(Path(tmp) / "data")
-            # Disk dedup bounds memory and avoids receipt-count * closure HEADs.
-            # This disposable index is not an availability or validation cache.
-            with closing(sqlite3.connect(Path(tmp) / "inventory.sqlite")) as index:
-                index.execute("PRAGMA cache_size=-1024")
-                index.execute("PRAGMA temp_store=FILE")
-                index.execute("PRAGMA journal_mode=OFF")
-                index.execute("CREATE TABLE manifests (digest TEXT PRIMARY KEY, root TEXT, stream TEXT)")
-                index.execute("CREATE TABLE pieces (digest TEXT PRIMARY KEY, size INTEGER, kind INTEGER, id BLOB)")
-                for pointer in self._roots(state):
-                    digest = pointer["manifest_sha256"]
-                    row = (digest, pointer["root"], pointer["stream_sha256"])
-                    added = index.execute("INSERT OR IGNORE INTO manifests VALUES (?, ?, ?)", row).rowcount
-                    if not added:
-                        require(index.execute("SELECT root, stream FROM manifests WHERE digest=?", (digest,)).fetchone() == row[1:],
-                                "S3 published manifest identity")
-                        continue
-                    manifest = self._manifest(pointer, files)
-                    require(self.has("manifests", digest, manifest.size), "S3 missing published manifest")
-                    for kind, identifier, piece, size in manifest.records():
-                        identity = (size, kind, identifier)
-                        added = index.execute("INSERT OR IGNORE INTO pieces VALUES (?, ?, ?, ?)", (piece, *identity)).rowcount
-                        if not added:
-                            require(index.execute("SELECT size, kind, id FROM pieces WHERE digest=?", (piece,)).fetchone() == identity,
-                                    "S3 published typed piece identity")
-                            continue
-                # The disk index bounds resident memory. Adapters may parallelize
-                # these ordered bounded HEAD groups, never payload streams.
+
+            def fetch(kind, digest, size, destination):
+                cache = files
+                if (not cache.has(kind, digest, size or None) and kind == "manifests"
+                        and self.manifest_cache is not None
+                        and self.manifest_cache.has(kind, digest, size or None)):
+                    cache = self.manifest_cache
+                if cache.has(kind, digest, size or None):
+                    with cache.path(kind, digest).open("rb") as source, open(destination, "wb") as output:
+                        shutil.copyfileobj(source, output, 64 << 10)
+                else:
+                    with open(destination, "wb") as output:
+                        self.get(kind, digest, output, size or None)
+                actual_size = Path(destination).stat().st_size
+                for output_cache in (files, self.manifest_cache if kind == "manifests" else None):
+                    if output_cache is not None and not output_cache.has(kind, digest, actual_size):
+                        with open(destination, "rb") as source:
+                            output_cache.put(kind, digest, actual_size, source)
+
+            def probe(kind, rows):
+                if kind == "manifests":
+                    for digest, size in rows:
+                        require(self.has(kind, digest, size), "missing published manifest")
+                    return
                 from ._incremental_sync import batches
-                # A rejected partial scan must release its SQLite statement
-                # before closing/removing the index (including on Windows).
-                with closing(index.execute("SELECT digest, size FROM pieces")) as rows:
-                    for group in batches(rows, self.batch_max):
-                        require(all(self.has_batch("pieces", group)), "missing published piece")
-                # Checksums alone cannot validate dependency closure. Reuse only
-                # locally verified frames, then natively import EVERY retained
-                # root before permitting any candidate PUT.
-                with repository(Path(tmp) / "validation", self.map_size, create=True) as repo:
-                    with closing(index.execute("SELECT digest,root,stream FROM manifests")) as roots:
-                        for ordinal, (digest, root, stream_hash) in enumerate(roots):
-                            pointer = {"root": root, "manifest_sha256": digest, "stream_sha256": stream_hash}
-                            path = self._load(pointer, files, tmp, f"retained{ordinal}", published=True)
-                            try:
-                                actual = core.repo_import_file(repo, path, Path(tmp) / f"retained-index{ordinal}")
-                            except core.Error as error:
-                                if error.args[0] in ("map_full", "out_of_memory", "storage_error"):
-                                    raise
-                                raise SyncError("integrity_error", "published native closure") from error
-                            require(actual.hex() == root, "published native root")
+                for group in batches(rows, self.batch_max):
+                    require(all(self.has_batch(kind, group)), "missing published object")
+
+            # C owns disk-backed dedup, typed identity, all-parent closure and
+            # complete scratch import. No repository transaction spans host IO.
+            with self._native_snapshot(encoded(state), etag if etag is not None else '""') as snapshot:
+                core.cas_snapshot_validate(snapshot, fetch, probe, tmp, self.map_size)
         return etag, state, expired
 
     def _gc_stable(self, etag, state):

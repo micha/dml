@@ -44,6 +44,7 @@ libdml = static_library(
     'src/service.c',
     'src/structured.c',
     'src/operation.c',
+    'src/cas_metadata.c',
     'src/commit_graph.c',
     'src/history.c',
     'src/merge.c',
@@ -81,6 +82,7 @@ install_headers(
   'include/dml/service.h',
   'include/dml/structured.h',
   'include/dml/operation.h',
+  'include/dml/cas.h',
   'include/dml/history.h',
   'include/dml/merge.h',
   'include/dml/profile.h',
@@ -157,7 +159,7 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_operation.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_operation.c', 'python/core_cas.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
@@ -176,7 +178,13 @@ if get_option('quint_tests')
   test('operation-binding-memory', python,
     args: ['-B', files('tests/test_operation_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 120)
-  foreach suite : ['test_structured_binding', 'test_operation_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  test('cas-binding-allocation', python,
+    args: ['-B', files('tests/test_cas_binding.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  test('cas-binding-memory', python,
+    args: ['-B', files('tests/test_cas_binding.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  foreach suite : ['test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -662,6 +670,36 @@ if get_option('quint_tests')
     dependencies: dml_dep,
   )
   test('native-operation', operation_test, timeout: 120)
+
+  cas_subject = static_library(
+    'cas_subject', 'src/cas_metadata.c',
+    include_directories: dml_inc,
+    dependencies: vendor_headers,
+    c_args: ['-DDML_CAS_TEST_ALLOCATOR'],
+  )
+  cas_fault_header = meson.current_source_dir() / 'tests/cas_faults.h'
+  cas_force_header = ['-include', cas_fault_header]
+  if meson.get_compiler('c').get_argument_syntax() == 'msvc'
+    cas_force_header = ['/FI' + cas_fault_header]
+  endif
+  cas_graph_subject = static_library(
+    'cas_graph_subject', 'src/commit_graph.c',
+    include_directories: dml_inc,
+    dependencies: vendor_headers,
+    c_args: ['-Dmdb_env_create=dml_cas_env_create', '-Dmdb_env_set_mapsize=dml_cas_mapsize',
+      '-Dmdb_env_open=dml_cas_env_open', '-Dmdb_env_close=dml_cas_env_close',
+      '-Dmdb_txn_begin=dml_cas_begin', '-Dmdb_dbi_open=dml_cas_dbi',
+      '-Dmdb_get=dml_cas_get', '-Dmdb_put=dml_cas_put', '-Dmdb_txn_commit=dml_cas_commit',
+      '-Dmdb_cursor_open=dml_cas_cursor_open', '-Dmdb_cursor_get=dml_cas_cursor_get',
+      '-Dremove=dml_cas_remove'] + cas_force_header,
+  )
+  cas_test = executable(
+    'cas_metadata', 'tests/cas_metadata.c',
+    objects: [cas_subject.extract_all_objects(recursive: false),
+              cas_graph_subject.extract_all_objects(recursive: false)],
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
+  )
+  test('native-cas-metadata', cas_test, timeout: 180)
 
   fault_header = meson.current_source_dir() / 'tests/fault_allocators.h'
   force_fault_header = ['-include', fault_header]

@@ -638,8 +638,10 @@ any staging PUT.
 
 Pointers retain explicit typed identity. Receipts use the
 [complete push-intent envelope with `local:null`](operation.md#cas-receipt-identity).
-The [shared CAS authority](remote-adapters.md#shared-repository-authority) owns
-exact metadata fields, the optional positive TTL and the 1-MiB bound. Previous
+The [native CAS contract](cas.md#metadata-and-snapshot-identity) owns exact
+metadata fields, target/receipt identity, the optional positive TTL and the
+1-MiB bound; [shared orchestration](remote-adapters.md#shared-repository-authority)
+owns transport and publication. Previous
 layouts (including metadata version 2), unknown fields and mixed identities
 reject untouched before staging PUT/CAS/delete. There is no in-place upgrade or
 metadata repair; use a new authorized empty namespace without deleting unrelated
@@ -653,10 +655,11 @@ staging PUT**:
    verified local bytes or a full digest-checked GET, and independently check its
    remote full-object SHA-256 and size with checksum HEAD.
 3. Check every distinct referenced record piece with full-object SHA-256 and
-   exact-size HEAD. A temporary SQLite disk index deduplicates manifest pointers
-   and typed piece identities, with a 1-MiB configured page cache. Conflicting
-   type/ID/hash/size claims reject. This is a disposable index, not validation or
-   durable availability authority. Missing/corrupt published data fails before
+   exact-size HEAD. The native CAS service deduplicates manifest pointers and
+   typed piece identities with bounded private LMDB scratch, then validates every
+   retained closure through complete typed assembly and native scratch import.
+   Conflicting type/ID/hash/size claims reject. Its copied root plan is bounded to
+   256 typed pointers; its disk index is not durable availability authority. Missing/corrupt published data fails before
    upload, even if an incoming candidate could recreate its global key, or the
    damage belongs only to another head or historical manifest.
 4. Upload only missing candidate frames conditionally, with full-object checksum
