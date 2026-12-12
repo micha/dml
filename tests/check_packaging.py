@@ -130,7 +130,7 @@ if sys.argv[3] == 'core':
                  'push_receipt_inspect', 'ref_updates_inspect', 'ref_updates_digest',
                  'txn_ref_read_raw', 'txn_ref_check_expected', 'txn_ref_update_expected',
                  'txn_remote_apply_expected',
-                 'repo_import_file', 'repo_import_file_staged', 'txn_export_record_file',
+                 'repo_import_file', 'repo_import_file_staged', 'txn_export_record_file', 'txn_export_file',
                  'repo_import_incremental_file_expected_receipt', 'repo_lookup_incremental_file_push_receipt',
                  'repo_import_file_tracking_tag', 'repo_import_incremental_file_tag_receipt',
                  'repo_lookup_incremental_file_tag_push_receipt',
@@ -233,6 +233,15 @@ if sys.argv[3] == 'core':
              (core.REF_TAG, b'main', None, core.TRACKING_PUT, root)])
         core.txn_commit(tx)
         tx = core.txn_begin(repo, core.TXN_READ)
+        stream = Path(directory) / 'native-export.dmll'
+        exported = core.txn_export_file(tx, stream, Path(directory), (root,), (), False)
+        import hashlib
+        if (exported['roots'] != (root,) or exported['record_count'] != 2 or
+            exported['total_bytes'] != stream.stat().st_size or
+            exported['sha256'] != hashlib.sha256(stream.read_bytes()).digest()):
+            raise RuntimeError('installed native snapshot export differs')
+        if list(Path(directory).glob('.dml-export-*')):
+            raise RuntimeError('installed native snapshot export left scratch behind')
         if core.txn_ref_read_raw(tx, core.REF_HEAD, None, b'absent') is not None:
             raise RuntimeError('raw absent ref returned an ID')
         if core.txn_ref_read_raw(tx, core.REF_TAG, b'origin', b'main') != root:
@@ -417,7 +426,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_structured_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_porcelain_nodes.py",
+    for suite in ("test_structured_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):
@@ -457,6 +466,9 @@ def installed_checks(checks, args, wheels):
                ROOT / "spec/python_binding_histories.qnt", ROOT / "spec/python_binding_rules.qnt",
                "--python-boundary", "--quint-module", ROOT / "spec/python_binding_fixture.qnt",
                "--quint-module", ROOT / "spec/python_binding_histories.qnt", *extra])
+    checks.run("installed-snapshot-export", [core_python, "-EB", ROOT / "tests/run_snapshot_export.py",
+               *quint, ROOT / "spec/snapshot_export_rules.qnt",
+               "--evidence", checks.logs / "snapshot-export-observations.json", *extra])
     checks.run("installed-history", [core_python, "-EB", ROOT / "tests/run_history.py",
                *quint, ROOT / "spec/history_rules.qnt", "--evidence", checks.logs / "history-observations.json", *extra])
     checks.run("installed-merge", [core_python, "-EB", ROOT / "tests/run_merge.py",

@@ -2,6 +2,50 @@
 #define DML_TRANSFER_H
 
 #include "dml/repo.h"
+#include "dml/service.h"
+
+/* A NULL expected selects the live ref and adds its root. Otherwise require
+ * exact equality before reading any selected objects; supplied roots remain
+ * authoritative. Only local heads/tags are selectable, never tracking refs. */
+typedef struct {
+  dml_ref_kind kind;
+  dml_bytes name;
+  const dml_object_id *expected;
+} dml_export_selection;
+typedef struct {
+  const dml_object_id *roots;
+  size_t root_count;
+  const dml_export_selection *selections;
+  size_t selection_count;
+  bool reachable_only;
+} dml_export_options;
+typedef struct {
+  dml_object_id roots[DML_REF_BATCH_MAX];
+  size_t root_count;
+  uint64_t record_count, total_bytes;
+  uint8_t sha256[32];
+} dml_export_result;
+
+/* Export canonical DMLL v1 from exactly one caller-owned READ snapshot. Roots
+ * are copied, sorted and deduplicated (0..256); all typed dependencies and every
+ * ordered parent are validated and emitted once, dependency-first. Empty roots
+ * produce the canonical delete-only empty stream. No writer or network IO.
+ * reachable_only authorizes roots ONLY from live local head/tag commit ancestry
+ * in this same snapshot, not index, tracking, receipt or GC retention.
+ * path must be fresh; scratch_parent is a trusted directory (NULL: system temp).
+ * Scratch is a new private .dml-export-* directory with one 'index' LMDB file,
+ * never the repo environment: fixed 8 GiB map on 64-bit POSIX, 256 MiB on
+ * Windows/32-bit, no growth/fallback. Bounds: 16,777,216 records and dependency
+ * entries, 16 MiB/record, 1 TiB/stream, 64 KiB copy blocks, 256 selections.
+ * File content and POSIX parent directory (where supported) are fsynced before
+ * success. Failure removes only owned output and
+ * scratch; cleanup diagnostics are separate. Windows directory durability is
+ * not guaranteed. out must be zero-initialized and separate from all inputs,
+ * txn/repo state and error; it remains unchanged on failure. Success owns copied
+ * inline roots/counts/digest, with no borrowed pages or destroy operation. */
+dml_service_code dml_txn_export_file(dml_txn *txn, const char *path,
+    const char *scratch_parent, const dml_export_options *options,
+    dml_export_result *out, dml_service_error *error);
 
 /* Atomic 1..256 unique (kind,name) updates and one historical DMLP v1 receipt.
  * PUT heads require absence or exact expected + target-specific parent ancestry;

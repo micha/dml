@@ -2,12 +2,12 @@
 
 ## Authority boundary
 
-This document owns native DMLL framing, record export, atomic file import,
-guarded push receipts, local application of a fetched tracking tip, and the C
+This document owns native DMLL framing, bounded snapshot and record export,
+atomic file import, guarded push receipts, local application of a fetched tracking tip, and the C
 provenance handoff example. [Records and datums](records.md) owns packed records
 and IDs; [repository and transactions](repository.md) owns persistence and refs.
-[Incremental sync](incremental-sync.md) owns complete-stream assembly, manifests,
-external staging and transport. [Tracked scale handoff](recorded-scale-transfer.md)
+[Incremental sync](incremental-sync.md) owns manifests, stream reassembly from
+staged pieces, external staging and transport. [Tracked scale handoff](recorded-scale-transfer.md)
 owns the Python request/result workflow.
 
 ## Repository behavior
@@ -30,15 +30,14 @@ status. Failure leaves any output and committed repository state unchanged.
 Paths are trusted local C strings. See [disk-backed import](#disk-backed-full-closure-transfer)
 for scratch, validation and resource rules shared by every variant.
 
-There is no native whole-closure exporter. Callers select a source snapshot,
-traverse dependencies, and assemble complete DMLL streams from individual
-[record exports](#native-incremental-inventory-and-receipt-isolation). DMLB and
-its buffer-based import/export APIs and the former M1 whole-stream exporters
-are removed, not compatibility interfaces. A caller can select a local tag's
-observed commit ID through `dml_txn_tag_get()` and export its typed closure by
-that ID. Tag names and ref kinds are not included in DMLL. Existing head
-publication, staging, tracking import and apply APIs remain head-only; explicit
-tag APIs below never select a head.
+`dml_txn_export_file()` selects roots and exports their complete typed closure
+from one caller-owned read snapshot using bounded private LMDB scratch. Individual
+[record exports](#native-incremental-inventory-and-receipt-isolation) remain the
+record-local inventory primitive. DMLB, its buffer APIs and the former M1
+whole-stream exporters remain removed, not compatibility interfaces. Tag names
+and ref kinds are not included in DMLL. Existing head publication, staging,
+tracking import and apply APIs remain head-only; explicit tag APIs below never
+select a head.
 
 ### Atomic staging
 
@@ -303,6 +302,60 @@ independent spill-interface, dirty-payload and rollback/snapshot review even if
 compilation succeeds. The spool contains the complete validated payload. No
 benchmark establishes the encoded maxima as practical capacity.
 
+### Native bounded snapshot export
+
+`dml_txn_export_file(txn, path, scratch_parent, options, out, error)` requires a
+live caller-owned **read** transaction and a fresh trusted output path. It neither
+ends the snapshot nor writes repository state. The native service selects and
+validates roots, traverses checked typed dependencies including every ordered
+commit parent, detects cycles, deduplicates `(kind, ID)` and emits a deterministic
+dependency-first DMLL v1 union. Sorted unique roots are visited in ID order;
+dependencies retain their packed-record order. Zero roots emits the canonical
+empty stream. No Python traversal or SQLite index participates.
+
+`dml_export_options` supplies up to 256 roots, up to 256 selections and
+`reachable_only`. Each `dml_export_selection` has an explicit local head/tag
+kind, name and nullable `expected` ID. A NULL expectation selects that ref's
+current ID and adds it to the root set; a present expectation requires exact
+value equality without adding a root. All expectations are checked before
+selected-object reads. Selection and traversal share the supplied snapshot, so
+later ref movement is never adopted. Supplied and selected roots are sorted and
+deduplicated together, with at most 256 distinct results.
+
+With `reachable_only`, every selected root MUST be reachable through commit
+parent edges from live local heads or tags **in that same snapshot**. Index refs,
+tracking refs, receipts and ordinary GC retention do not authorize recovery.
+A root without this authorization returns `not_found`; a missing dependency,
+cycle or damaged live-selected closure is an integrity failure. Explicit trusted
+local root export does not require a live ref.
+
+Scratch is a newly created owner-only `.dml-export-*` directory beneath the
+trusted `scratch_parent` (NULL selects the system temporary directory), containing
+only a no-lock LMDB `index` file. The index uses the existing fixed ceiling:
+8 GiB on 64-bit POSIX, 256 MiB on Windows/32-bit, with no growth or fallback.
+Typed visit state, pending DFS frames, dependency entries and output ordering
+are disk-backed. Bounds are 16,777,216 visited records and dependency entries,
+16 MiB per packed record, 1 TiB encoded stream and 64-KiB copy/hash blocks.
+Map capacity or available disk may reject smaller graphs.
+
+Success fsyncs the complete file and its POSIX parent directory where supported,
+then copies roots, frame count, total bytes and whole-stream SHA-256 into inline
+`dml_export_result` storage. The result borrows nothing, survives transaction/repository closure and needs no destroy operation.
+`out` MUST start zero-initialized and must not alias inputs, repository state or
+errors; failure leaves it unchanged. Existing output is never replaced. Every
+failure closes handles and removes only service-owned output/scratch; cleanup
+failure is reported separately without replacing the primary error. Neither
+success nor rejection poisons or ends the reader. Process death can leave scratch
+for [external administration](incremental-sync.md#inspection-and-recognized-entries).
+Windows directory/power-loss durability is not guaranteed.
+
+This service returns `dml_service_code`, preserving a low-level cause and
+secondary cleanup diagnostics in `dml_service_error`. A present selected ref with
+an unequal expectation returns `conflict` with `invalid_state` cause; an absent
+selected ref returns `not_found`. Allocation/map/filesystem failures return
+`resource_error` with their exact cause. The raw-status import and record-export
+APIs below retain their existing error contracts.
+
 ### Native incremental inventory and receipt isolation
 
 `dml_txn_export_record_file()` exports one canonical 24-byte frame header plus
@@ -317,9 +370,10 @@ The output is exclusive; existing files MUST NOT be replaced. Failure removes
 only a file created by that call, does not poison the reader, and leaves the
 transaction active. A concurrent GC writer cannot change that read snapshot.
 Successful close is not fsync durability or transfer completion. The application
-owns dependency traversal, strong-hash/size verification, durable staging and
-complete-stream assembly. Native storage has no inventory/progress table, thin
-importer or additional GC root. Tracking receive uses complete DMLL without receipts.
+owns strong-hash/size verification and durable immutable staging. Complete source
+capture uses the [native snapshot exporter](#native-bounded-snapshot-export).
+Native storage has no inventory/progress table, thin importer or additional GC
+root. Tracking receive uses complete DMLL without receipts.
 Local `refs/index/*` names are excluded from sync inventories and transfer
 publication. Their explicitly selected commit/object closures use ordinary DMLL
 records, without transporting index names or creating receiver index refs.

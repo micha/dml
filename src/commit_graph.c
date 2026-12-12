@@ -56,18 +56,23 @@ static bool create_private_directory(const char *path) {
 }
 #endif
 
-static dml_service_code temporary_directory(dml_commit_graph *g, dml_service_error *e) {
+static dml_service_code temporary_directory(dml_commit_graph *g, const char *parent,
+    const char *prefix, dml_service_error *e) {
 #ifdef _WIN32
   wchar_t wide[MAX_TEMP_PATH];
-  char base[MAX_TEMP_PATH];
-  DWORD length = GetTempPathW(MAX_TEMP_PATH, wide);
-  if (length == 0 || length >= MAX_TEMP_PATH ||
-      WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, base, sizeof(base), NULL, NULL) == 0)
-    return scratch_error(e, (int)GetLastError());
+  char temporary_base[MAX_TEMP_PATH];
+  const char *base = temporary_base;
+  if (parent == NULL) {
+    DWORD length = GetTempPathW(MAX_TEMP_PATH, wide);
+    if (length == 0 || length >= MAX_TEMP_PATH ||
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, temporary_base, sizeof(temporary_base), NULL, NULL) == 0)
+      return scratch_error(e, (int)GetLastError());
+  }
 #else
   const char *base = getenv("TMPDIR");
   if (base == NULL || base[0] == '\0') base = "/tmp";
 #endif
+  if (parent != NULL) base = parent;
   size_t len = strlen(base);
   if (len > MAX_TEMP_PATH - 80)
     return dml_service_fail(e, DML_SERVICE_INVALID_BOUNDS, DML_INVALID_BOUNDS, 0,
@@ -81,7 +86,7 @@ static dml_service_code temporary_directory(dml_commit_graph *g, dml_service_err
   static volatile LONG sequence;
   bool created = false;
   for (unsigned attempt = 0; attempt < 256; attempt++) {
-    snprintf(g->directory, len + 80, "%s\\dml-history-%lu-%lu-%lu", base,
+    snprintf(g->directory, len + 80, "%s\\%s%lu-%lu-%lu", base, prefix,
         (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount(),
         (unsigned long)InterlockedIncrement(&sequence));
     if (create_private_directory(g->directory)) { created = true; break; }
@@ -89,7 +94,7 @@ static dml_service_code temporary_directory(dml_commit_graph *g, dml_service_err
   }
   if (!created) return scratch_error(e, ERROR_ALREADY_EXISTS);
 #else
-  snprintf(g->directory, len + 80, "%s/dml-history-XXXXXX", base);
+  snprintf(g->directory, len + 80, "%s/%sXXXXXX", base, prefix);
   if (mkdtemp(g->directory) == NULL) return scratch_error(e, errno);
 #endif
   g->owned = true;
@@ -142,8 +147,9 @@ int dml_graph_close(dml_commit_graph *g, dml_service_error *error) {
   return code;
 }
 
-dml_service_code dml_graph_open(dml_commit_graph *g, dml_service_error *e) {
-  dml_service_code status = temporary_directory(g, e);
+dml_service_code dml_graph_open_at(dml_commit_graph *g, const char *parent,
+    const char *prefix, dml_service_error *e) {
+  dml_service_code status = temporary_directory(g, parent, prefix, e);
   if (status != DML_SERVICE_OK) return status;
   int code = mdb_env_create(&g->env);
   if (code == MDB_SUCCESS) code = mdb_env_set_mapsize(g->env, (size_t)DML_GRAPH_MAP_SIZE);
@@ -156,6 +162,10 @@ dml_service_code dml_graph_open(dml_commit_graph *g, dml_service_error *e) {
   if (code == MDB_SUCCESS) code = mdb_txn_begin(g->env, NULL, 0, &g->txn);
   if (code == MDB_SUCCESS) code = mdb_dbi_open(g->txn, NULL, 0, &g->dbi);
   return code == MDB_SUCCESS ? DML_SERVICE_OK : scratch_error(e, code);
+}
+
+dml_service_code dml_graph_open(dml_commit_graph *g, dml_service_error *e) {
+  return dml_graph_open_at(g, NULL, "dml-history-", e);
 }
 
 static dml_service_code ensure_writer(dml_commit_graph *g, dml_service_error *e) {

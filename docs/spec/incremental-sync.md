@@ -8,7 +8,7 @@ and filesystem/restricted SSH/executable-adapter workflows, including guarded re
 [Remote adapters](remote-adapters.md) owns executable discovery, the two-mode
 wire protocol, process lifecycle and shared CAS-store validation.
 [Native transfer](transfer.md#disk-backed-full-closure-transfer)
-owns complete DMLL validation, bounded record export and atomic publication;
+owns complete DMLL validation, bounded snapshot/record export and atomic publication;
 [repositories](repository.md) owns native objects, retention and GC.
 DMLB, whole-stream M1 export APIs and their remote commands are not supported.
 There is no format or saved-state migration promise.
@@ -347,24 +347,26 @@ again. A stale or lying availability reply, or deletion/corruption after probing
 cannot authorize early refs or a partial import. Explicit caller repair of a
 fixture-owned damaged file is not automatic protocol repair.
 
-Source capture uses one native read snapshot. A private SQLite disk index
-tracks pending/visited typed records; native `txn_export_record_file` validates
-each record's encoding, key/content ID and 16-MiB bound. Caller-side traversal
-follows datum collection members, literal/sub-DAG nodes, DAG roots/bindings,
-tree entries and every commit parent in dependency-first order. It never calls
-a whole-stream native exporter. Cycles, missing dependencies and corrupt records
-reject; a ref-selected missing closure reports integrity failure. No source
-transaction spans network I/O.
+Source capture delegates to the [native bounded snapshot exporter](transfer.md#native-bounded-snapshot-export).
+One caller-owned read snapshot covers root/ref selection, original expectation
+checks, live-head/tag recovery authorization and the complete all-parent typed
+closure. Native private LMDB scratch owns DFS, deduplication and output order;
+Python only converts arguments, holds the transaction lifetime and consumes the
+copied result. Cycles, missing dependencies and corrupt records reject; a
+ref-selected missing closure reports integrity failure. No source transaction
+spans network I/O.
 
 Payload/manifest traversal is streamed; native and application indices use disk.
 Traversal buffers and dependency lists are bounded by one packed record, not the
 closure. Temporary full streams, native validated spools and scratch indices use
 disk; capture/reassembly/import may need multiple complete copies plus destination
 LMDB growth. Space exhaustion fails closed, without deleting unrelated data.
-Killed processes may leave temporary files. Local/scratch maps default to 4 GiB
-on 64-bit POSIX, or 256 MiB on Windows/32-bit (Windows can extend files to map
-size). `--map-size BYTES` selects capacity; SSH administrators choose endpoint
-capacity. There is no automatic growth. `map_full` requires explicit reopening
+Killed processes may leave temporary files. Repository and disposable-import
+maps default to 4 GiB on 64-bit POSIX, or 256 MiB on Windows/32-bit (Windows can
+extend files to map size). `--map-size BYTES` selects that capacity; SSH
+administrators choose endpoint capacity. Native export/import index ceilings
+are separate: 8 GiB on 64-bit POSIX, 256 MiB on Windows/32-bit. There is no
+automatic growth or SQLite fallback. `map_full` requires explicit reopening
 with sufficient capacity. Encoded limits, bounded buffers and virtual map size
 are not constant total RSS guarantees: mapped pages, LMDB spill bookkeeping,
 allocator/SDK state and OS cache are separate. External pieces grow with
@@ -412,24 +414,25 @@ updates from ordinary reads are not a no-atime guarantee. It reports presence,
 counts and logical byte lengths of SHA-256-valid completed pieces/manifests,
 recognized temporary files/directories, and sorted issues. A completed piece must
 also have a bounded, well-shaped typed frame header; a completed manifest must
-satisfy the supported head-version-2, explicit-tag-version-3 or multi-root-version-4 header and
-row/count/total grammar. This is not a native object
-integrity audit or proof that every manifest dependency is present.
+satisfy the sole canonical DMLM v1 multi-root header and row/count/total grammar.
+This is not a native object integrity audit or proof that every manifest dependency is present.
 
 The sidecar root permits only `pieces`, `manifests` and the following current
-DML temporary directories. Each temporary suffix is exactly eight lowercase
-letters, digits or underscores. The directory/file grammar is closed:
+DML temporary directories. Python temporary suffixes are exactly eight lowercase
+letters, digits or underscores (`SUFFIX`). Native export suffixes (`EXPORT_SUFFIX`)
+are six ASCII letters/digits on POSIX, or three hyphen-separated decimal fields
+of 1–10 digits on Windows. The directory/file grammar is closed:
 
 | Directory | Permitted files/directories |
 |---|---|
 | `pieces`, `manifests` | Completed lowercase 64-hex digest files; `.incoming-SUFFIX` regular files |
-| `.capture-SUFFIX` | `capture.dmll`, `manifest`; `dml-inventory-SUFFIX`, `.dml-records-SUFFIX` directories |
+| `.capture-SUFFIX` | `capture.dmll`, `manifest`; `dml-inventory-SUFFIX`, `.dml-export-EXPORT_SUFFIX` directories |
 | `.inventory-SUFFIX` | `frame` |
 | `.publish-SUFFIX` | `input.dmll`, `scratch` (regular native scratch file, not the repository) |
 | `.receive-SUFFIX` | `piece` |
 | `.manifest-SUFFIX` | `manifest` |
 | `.capture-SUFFIX/dml-inventory-SUFFIX` | `rows`, `piece` |
-| `.capture-SUFFIX/.dml-records-SUFFIX` | `frame`, `index.sqlite`, `index.sqlite-journal` |
+| `.capture-SUFFIX/.dml-export-EXPORT_SUFFIX` | `index` (regular native LMDB scratch file) |
 
 Temporary contents may be partial and are not decoded. Their bytes and identities
 are nevertheless included in the guard; each file is limited to the 1-TiB stream

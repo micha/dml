@@ -166,14 +166,15 @@ def workflow(o, work):
     endpoint.files.path("pieces", piece).write_bytes(b"corrupt completed staging")
     o.observe("corrupt-not-repaired", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), intent))
     endpoint.files.path("pieces", piece).unlink()
-    # A writer moves the live head AFTER authorization enumerates it. The source
-    # export must remain in the same snapshot (source reads==1) and use base.
+    # A real writer moves the live head AFTER the caller opens its read snapshot,
+    # but BEFORE native authorization/export. Both must use that original
+    # snapshot (source reads==1), where base is still live-reachable. Hook only
+    # the host/native boundary: Python no longer enumerates recovery ancestry.
     clear(endpoint)
-    original = core.txn_ref_list
+    original = core.txn_export_file
     moved = False
-    def racing(txn):
+    def racing(txn, *args):
         nonlocal moved
-        refs = original(txn)
         if not moved:
             moved = True
             subprocess.run([sys.executable, "-B", "-c",
@@ -183,9 +184,9 @@ def workflow(o, work):
                 "core.txn_ref_update(t,b'live',bytes.fromhex(sys.argv[2])); "
                 "core.txn_commit(t); core.txn_abort(t); core.repo_close(r)",
                 str(source), ids["side"].hex()], check=True)
-        return refs
+        return original(txn, *args)
     def race():
-        with patch.object(core, "txn_ref_list", racing):
+        with patch.object(core, "txn_export_file", racing):
             return recovery(base)()
     o.observe("same-snapshot-race", source, race, base)
     # The race itself changes a ref; subsequent collection must recompute roots,

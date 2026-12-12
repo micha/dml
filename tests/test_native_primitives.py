@@ -178,11 +178,19 @@ class NativePrimitivesTest(unittest.TestCase):
         with self.assertRaises(_sync_files.SyncError):
             remotes._name("text-not-bytes")
 
-    def test_stream_consumer_uses_checked_native_api_only(self):
-        packed = record(6, A + struct.pack("<I", 2) + C + B)
-        with patch.object(core, "object_decode", side_effect=AssertionError("independent decoding")), \
-             patch.object(core, "datum_decode", side_effect=AssertionError("independent decoding")):
-            self.assertEqual(tuple(_record_stream._dependencies(6, packed)), ((5, A), (6, C), (6, B)))
+    def test_stream_consumer_uses_native_snapshot_export_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stream"
+            with patch.object(core, "txn_begin", return_value="snapshot") as begin, \
+                 patch.object(core, "txn_abort") as abort, \
+                 patch.object(core, "txn_export_file", return_value={"roots": (A,)}) as export, \
+                 patch.object(core, "txn_export_record_file", side_effect=AssertionError("Python traversal")), \
+                 patch.object(core, "object_decode", side_effect=AssertionError("Python decoding")):
+                self.assertEqual(_record_stream.export_stream("repository", None, path, b"main"), A)
+            begin.assert_called_once_with("repository", core.TXN_READ)
+            export.assert_called_once_with("snapshot", path, path.parent, (),
+                                           ((core.REF_HEAD, b"main", None),), False)
+            abort.assert_called_once_with("snapshot")
 
     def test_s3_name_components_do_not_weaken_other_target_rules(self):
         target = {"backend": "s3", "bucket": "valid-bucket", "prefix": "a.b/c_d-0", "region": "us-east-1"}

@@ -19,6 +19,10 @@ typedef struct {
 typedef struct { dml_object_id id; uint8_t exit; } dml_graph_task;
 
 dml_service_code dml_graph_open(dml_commit_graph *graph, dml_service_error *error);
+/* Private newly-owned directory under parent (NULL: system temporary root).
+ * Prefix is an internal short literal, not caller input. */
+dml_service_code dml_graph_open_at(dml_commit_graph *graph, const char *parent,
+    const char *prefix, dml_service_error *error);
 /* Always releases handles/state. Records secondary cleanup diagnostics without
  * replacing an existing operation error; returns the first native cleanup code. */
 int dml_graph_close(dml_commit_graph *graph, dml_service_error *error);

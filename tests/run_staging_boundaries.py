@@ -190,7 +190,7 @@ def workflow(o):
             link(o.outside, directory)
         elif label == "nested-link":
             (sidecar / ".capture-abcdefgh").mkdir()
-            link(o.outside, sidecar / ".capture-abcdefgh" / ".dml-records-abcdefgh")
+            link(o.outside, sidecar / ".capture-abcdefgh" / ".dml-export-Abcd12")
         elif label == "temporary-file-link":
             (sidecar / ".receive-abcdefgh").mkdir()
             link(o.outside if os.name == "nt" else o.outside / "keep",

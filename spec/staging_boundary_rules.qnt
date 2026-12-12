@@ -37,7 +37,7 @@ module staging_boundary_rules {
       "pieces-link" -> (if (a.windows) "pieces=reparse" else "pieces=symlink"),
       "manifests-link" -> (if (a.windows) "manifests=reparse" else "manifests=symlink"),
       "entry-link" -> (if (a.windows) "pieces/PIECE=reparse" else "pieces/PIECE=symlink"),
-      "nested-link" -> (if (a.windows) ".capture-abcdefgh/.dml-records-abcdefgh=reparse" else ".capture-abcdefgh/.dml-records-abcdefgh=symlink"),
+      "nested-link" -> (if (a.windows) ".capture-abcdefgh/.dml-export-Abcd12=reparse" else ".capture-abcdefgh/.dml-export-Abcd12=symlink"),
       "temporary-file-link" -> (if (a.windows) ".receive-abcdefgh/piece=reparse" else ".receive-abcdefgh/piece=symlink")).get(a.label)
   }
   pure def expectedStatus(a: Attempt): str =
