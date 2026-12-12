@@ -32,4 +32,14 @@ dml_service_code dml_graph_push(dml_commit_graph *graph, dml_graph_task task,
 dml_service_code dml_graph_pop(dml_commit_graph *graph, dml_graph_task *task,
     dml_service_error *error);
 
+/* Private typed-key index primitives shared by merge; scan copies one row and
+ * can be resumed after writes/flushes using its previous key. */
+dml_service_code dml_graph_get(dml_commit_graph *graph, const uint8_t *key,
+    size_t keylen, void *out, size_t len, bool *found, dml_service_error *error);
+dml_service_code dml_graph_put(dml_commit_graph *graph, const uint8_t *key,
+    size_t keylen, const void *data, size_t len, dml_service_error *error);
+dml_service_code dml_graph_scan(dml_commit_graph *graph, uint8_t prefix,
+    uint8_t *key, size_t *keylen, size_t keycap, void *out, size_t len,
+    bool *found, dml_service_error *error);
+
 #endif

@@ -8,6 +8,7 @@
 #include "dml/repo.h"
 #include "dml/transfer.h"
 #include "dml/history.h"
+#include "core_internal.h"
 
 #ifdef Py_GIL_DISABLED
 #error "DML requires a GIL-enabled CPython build"
@@ -91,6 +92,13 @@ static repo_handle *get_repo(PyObject *owner) {
 static txn_handle *get_txn(PyObject *owner) {
   txn_handle *handle = get_handle(owner, TXN_CAPSULE);
   return handle != NULL && on_owner_thread(handle->owner_thread) ? handle : NULL;
+}
+
+int dml_python_get_txn(PyObject *owner, dml_txn **out) {
+  txn_handle *handle = get_txn(owner);
+  if (handle == NULL) return 0;
+  *out = handle->txn;
+  return 1;
 }
 
 static void reap_abandoned(repo_handle *handle) {
@@ -203,6 +211,14 @@ static int read_id(PyObject *obj, dml_object_id *id) {
   }
   memcpy(id->bytes, bytes.data, bytes.len);
   return 1;
+}
+
+int dml_python_read_bytes(PyObject *value, dml_bytes *out) {
+  return read_bytes(value, out);
+}
+
+int dml_python_read_id(PyObject *value, dml_object_id *out) {
+  return read_id(value, out);
 }
 
 static PyObject *id_bytes(const dml_object_id *id) {
@@ -422,6 +438,11 @@ static PyObject *raise_service(PyObject *module, dml_service_code code,
   Py_XDECREF(cleanup_detail);
   Py_DECREF(exception);
   return NULL;
+}
+
+PyObject *dml_python_raise_service(PyObject *module, dml_service_code code,
+    const dml_service_error *error) {
+  return raise_service(module, code, error);
 }
 
 static PyObject *history_open(PyObject *self, PyObject *args) {
@@ -2085,7 +2106,8 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       PyModule_AddIntConstant(self, "REC_COMMIT", DML_REC_COMMIT) < 0 ||
       PyModule_AddIntConstant(self, "NODE_LITERAL", DML_NODE_LITERAL) < 0 ||
       PyModule_AddIntConstant(self, "NODE_SUBDAG", DML_NODE_SUBDAG) < 0 ||
-      PyModule_AddIntConstant(self, "NODE_ERROR", DML_NODE_ERROR) < 0) {
+      PyModule_AddIntConstant(self, "NODE_ERROR", DML_NODE_ERROR) < 0 ||
+      dml_python_register_services(self) < 0) {
     Py_DECREF(self);
     return NULL;
   }

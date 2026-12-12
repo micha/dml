@@ -587,8 +587,9 @@ Collections containing Nodes preserve their exact native member edges as
 
 ### Guarded local merge
 
-The porcelain and CLI [`merge`/`pull`](cli.md#guarded-merge-and-pull) share one
-internal guarded merge engine; no separate CLI ancestry or Tree policy exists.
+The porcelain and CLI [`merge`/`pull`](cli.md#guarded-merge-and-pull) share the
+native [`merge.h`](../../include/dml/merge.h) plan/apply service. Python only
+converts options, owned results and errors; it has no ancestry or Tree policy.
 
 `head.merge(other, *, ff_only=False, strict=False)` accepts only a `Head` or
 `Commit` from the identical `Repository` wrapper; `ff_only` and `strict` require
@@ -596,49 +597,37 @@ exact `bool`s. The destination `head` is **ours** (parent 0), and `other` is
 **theirs** (parent 1). Both inputs are pinned snapshots. Moving or deleting the source Head's ref does not refresh
 its selected Commit or prevent its use while the objects still exist.
 
-Every path, including a no-op, uses one native write transaction. It first
-compares the destination ref to the saved `head.id`; a moved or deleted ref
-raises `ConflictError`, including a move to an unreadable commit when the raw
-ref namespace remains readable. An unreadable ref namespace fails closed with
-its native integrity error. It then validates the complete union of both inputs'
-commit-parent closures with iterative cycle detection. Malformed or missing
-commit-graph records raise `IntegrityError`, retaining native status/code/detail
-when available; ordinary storage/resource failures retain their typed errors.
-Traversal rejects more than **100,000 distinct commits** or **1,000,000 parent
-edges** across that union with `IntegrityError`. Shared ancestors count once;
-these are total-graph limits, not depth limits.
+The [native merge contract](merge.md) owns guard ordering, ancestry/LCA
+validation, exact default `-X ours` and strict policies, publication, resource
+ceilings and native error categories. Both flags are forwarded unchanged.
+Every porcelain path, including a no-op, analyzes and applies once in one native
+write transaction, without retrying. Only successful transaction commit advances
+the destination Head; every exception aborts writes and leaves that pinned handle
+unchanged. No-op retains the current Commit wrapper; other successes create an
+untagged Commit wrapper. The source wrapper never advances.
 
-- Equal input or `other` already an ancestor of ours: return the current Commit
-  without publishing objects or changing the ref.
-- Ours an ancestor of `other`: update the ref to `other` and return that Commit.
-- Divergence with `ff_only=True`: raise `MergeConflictError`.
-- Other divergence: compute all genuine lowest common ancestors (LCAs) by
-  ancestry, not shortest-path distance, then merge Trees by DAG name and exact
-  DAG ID. DAG contents are never merged internally.
-- With `ff_only=False` and `strict=False` (defaults), divergence never raises
-  `MergeConflictError`:
-  - No LCAs (unrelated histories): overlay `{**theirs, **ours}`; ours wins shared
-    names, and names only in theirs survive.
-  - One or more LCAs: for each name across both tips and all LCA Trees, select
-    theirs if ours equals that name's entry in **every** LCA; otherwise select
-    ours. Absence is compared like an entry; selecting absence deletes the name.
-    With a unique LCA this is three-way `-X ours`: one-sided changes apply and
-    differing changes keep ours. With multiple LCAs (criss-cross), untouched
-    theirs updates/deletions still apply, but any LCA disagreement keeps ours.
-- With `strict=True`, require exactly one LCA, rejecting unrelated or criss-cross
-  histories with `MergeConflictError`. One-sided changes and identical changes
-  on both sides (including deletion) apply; differing edits to one name raise
-  `MergeConflictError`.
+The porcelain maps stale guards to `ConflictError`, rejected fast-forward/strict
+policy to `MergeConflictError`, and damaged history to `IntegrityError`, retaining
+native cause/status, code and detail. Explicit traversal/output ceilings map to
+`InvalidArgumentError` (`status: invalid_bounds`), not `IntegrityError`; ordinary
+storage/resource failures retain their typed errors.
 
-A successful divergent merge writes the merged Tree and a Commit with ordered
-parents `(ours, theirs)`, then updates the destination ref in that same guarded
-transaction. Only native transaction success advances the Head; every error
-rolls back its writes and leaves the pinned handle unchanged. There are no retries
-or generation/ABA guards. The Python ancestry/LCA passes use a constant number of
-linear graph traversals, not per-candidate reachability searches. Bounds do not
-promise a wall-clock, native-byte, streaming or memory-use limit: native reads
-also validate direct references, and merge holds the write transaction while
-examining history. It is not a full computational-object integrity scan.
+The direct binding exposes `core.merge_plan(tx, kind, name, expected, theirs,
+ff_only, strict)`, `core.merge_plan_info(plan)`, `core.merge_apply(writer, plan)`
+and idempotent `core.merge_plan_close(plan)`. Analysis accepts a read snapshot
+or unpoisoned writer, requires a present HEAD/INDEX guard, and retains neither
+transaction nor repository. Plans are thread-affine at the Python boundary and
+can outlive their creating snapshot/repository. Info/apply return copied dicts
+with `outcome`, `old`, `new`, ordered `parents` and sorted `bases`; base IDs are
+empty for no-op/fast-forward. The binding prepares Python result allocations
+from fixed plan metadata before calling native apply; an allocation failure
+therefore cannot leave an unreported mutation that a caller might commit.
+This preparation copies metadata only, not repository observations. Apply never
+commits or retries. Its successful result is provisional until caller commit;
+native apply failure poisons the writer. Service errors carry their separate
+service code, exact `cause`,
+`stage` and secondary cleanup diagnostics. The porcelain maps `conflict` to
+`ConflictError` and `unsupported_profile` at `merge.policy` to `MergeConflictError`.
 
 ### Exact literal datum input
 
