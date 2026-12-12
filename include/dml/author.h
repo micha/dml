@@ -84,4 +84,72 @@ dml_service_code dml_author_error_inspect(const dml_profile_datum_graph *graph,
     const dml_object_id *id, dml_author_error_result *out, dml_service_error *error);
 void dml_author_error_result_free(dml_author_error_result *result);
 
+/* Frozen staged provenance, separate from M08 datum construction. Existing
+ * NODE/DAG targets are checked in the caller repository; DATUM/PROFILE targets
+ * are terminal datum IDs. PROFILE sources index this same array in semantic
+ * order. All rows must be reachable from root; cycles are rejected. Inputs and
+ * M08 datum plans are copied; they may be freed immediately after create. */
+typedef enum {
+  DML_AUTHOR_NODE_STORED = 0, DML_AUTHOR_NODE_DAG,
+  DML_AUTHOR_NODE_DATUM, DML_AUTHOR_NODE_PROFILE
+} dml_author_node_kind;
+typedef struct {
+  dml_author_node_kind kind;
+  dml_object_id target;
+  uint32_t node_kind;
+  dml_profile_role role;
+  const size_t *sources;
+  size_t source_count;
+} dml_author_node;
+typedef struct dml_author_nodes_plan dml_author_nodes_plan;
+typedef struct { dml_object_id root; dml_object_id *ids; size_t count; } dml_author_nodes_result;
+dml_service_code dml_author_nodes_plan_create(const dml_author_node *nodes,
+    size_t count, size_t root, const dml_author_plan *const *datums,
+    size_t datum_count, dml_author_nodes_plan **out, dml_service_error *error);
+size_t dml_author_nodes_plan_count(const dml_author_nodes_plan *plan);
+void dml_author_nodes_plan_free(dml_author_nodes_plan *plan);
+/* Writes all copied datums and staged nodes; validates complete typed closures
+ * and exact profiles. Every failure poisons a valid writer. Result IDs follow
+ * original input order, own their storage and survive txn close. No refs move. */
+dml_service_code dml_author_nodes_write(dml_txn *txn,
+    const dml_author_nodes_plan *plan, dml_author_nodes_result *out,
+    dml_service_error *error);
+void dml_author_nodes_result_free(dml_author_nodes_result *result);
+
+/* Immutable repository-instance-bound captured authoring state. Creation uses
+ * a READ or unpoisoned WRITE snapshot; it validates original HEAD and absent
+ * INDEX guards before base access and copies the base tree. No txn is retained.
+ * Every successor preserves the original base/head expectation, merges binding
+ * edits and unions ALL staged identities (including anonymous/overwritten).
+ * Writer success is provisional: adopt a returned successor only after commit;
+ * abort/commit failure leaves the original capture usable and unchanged.
+ * Captures may outlive repository close, but cannot be used with a reopened or
+ * different repository. Borrowed getters last until capture_free. */
+typedef struct dml_author_capture dml_author_capture;
+dml_service_code dml_author_capture_create(dml_txn *txn, dml_bytes head,
+    const dml_object_id *base, dml_bytes dag, dml_bytes index,
+    dml_author_capture **out, dml_service_error *error);
+void dml_author_capture_free(dml_author_capture *capture);
+const dml_object_id *dml_author_capture_base(const dml_author_capture *capture);
+/* NULL until start has returned a successor. */
+const dml_object_id *dml_author_capture_wip(const dml_author_capture *capture);
+const dml_object_id *dml_author_capture_pins(const dml_author_capture *capture,
+    size_t *count);
+const dml_dag_binding *dml_author_capture_bindings(const dml_author_capture *capture,
+    size_t *count);
+/* Start/append validate original HEAD and captured INDEX guards before any
+ * dependency access or write. WIP commits always parent the captured base, never
+ * the preceding WIP or a newer HEAD. All failures poison a valid caller writer;
+ * empty outputs stay empty. No callback, nested txn, commit or hidden retry.
+ * Limits reuse AUTHOR values/members/depth/bytes/record ceilings, checked before
+ * allocation; test-only builds can reduce them without changing installed ABI.
+ * Inputs, outputs, transaction/repository state and error storage must not alias. */
+dml_service_code dml_author_wip_start(dml_txn *txn,
+    const dml_author_capture *capture, dml_author_capture **next,
+    dml_service_error *error);
+dml_service_code dml_author_wip_append(dml_txn *txn,
+    const dml_author_capture *capture, const dml_author_nodes_plan *nodes,
+    const dml_bytes *binding, dml_author_capture **next,
+    dml_author_nodes_result *out, dml_service_error *error);
+
 #endif

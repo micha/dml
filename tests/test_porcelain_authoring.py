@@ -119,11 +119,6 @@ class AuthoringTests(unittest.TestCase):
             self.head.dag(name).commit(value)
         base = self.head.commit
         dag = self.head.dag("work")
-        # A rival changes a sibling and adds a DAG after base capture. Neither
-        # change belongs in this builder's flat WIP snapshots.
-        rival = self.repo.refs.heads["main"]
-        rival.dag("config").commit({"rate": 2})
-        rival.dag("later").commit("head-only")
         snapshots = []
         for update in (lambda: None, lambda: dag.put("anonymous"),
                        lambda: dag.__setitem__("step", "first"),
@@ -141,6 +136,22 @@ class AuthoringTests(unittest.TestCase):
                 _ = wip["work"].value
         self.assertEqual(len(set(snapshots)), len(snapshots))
         self.assertEqual(wip["work"].dag["step"].value, "latest")
+        # Ordinary append never adopts or retries a moved head. Existing flat
+        # snapshots retain only their original base and sibling identities.
+        rival = self.repo.refs.heads["main"]
+        rival.dag("config").commit({"rate": 2})
+        rival.dag("later").commit("head-only")
+        before = stats(self.repo)
+        for append in (lambda: dag.put("rejected"),
+                       lambda: dag.__setitem__("step", "rejected")):
+            with self.assertRaises(dml.ConflictError):
+                append()
+            self.assertEqual(stats(self.repo), before)
+            self.assertEqual(self.repo.refs.index[dag.index_name].id, wip.id)
+            self.assertEqual(dag["step"].value, "latest")
+        with self.assertRaises(dml.ConflictError):
+            self.head.dag("stale-capture")
+        self.assertEqual(stats(self.repo), before)
         dag.abort()
 
     def test_merge_wip_into_diverged_sibling_branch_has_no_phantom_deletions(self):

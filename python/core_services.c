@@ -285,6 +285,10 @@ static author_handle *get_author(PyObject *owner) {
   }
   return handle;
 }
+const dml_author_plan *dml_python_get_author_plan(PyObject *owner) {
+  author_handle *handle = get_author(owner);
+  return handle == NULL ? NULL : handle->plan;
+}
 static void destroy_author(PyObject *owner) {
   author_handle *handle = PyCapsule_GetPointer(owner, AUTHOR_CAPSULE);
   dml_author_plan_free(handle->plan); PyMem_Free(handle);
@@ -554,7 +558,8 @@ static PyMethodDef methods[] = {
 };
 
 int dml_python_register_services(PyObject *module) {
-  if (PyModule_AddFunctions(module, methods) < 0 ||
+  if (dml_python_register_author_wip(module) < 0 ||
+      PyModule_AddFunctions(module, methods) < 0 ||
       PyModule_AddIntConstant(module, "PROFILE_MAX_DEPTH", DML_PROFILE_MAX_DEPTH) < 0 ||
       PyModule_AddIntConstant(module, "PROFILE_MAX_VISITS", DML_PROFILE_MAX_VISITS) < 0 ||
       PyModule_AddIntConstant(module, "PROFILE_MAX_BYTES", DML_PROFILE_MAX_BYTES) < 0 ||

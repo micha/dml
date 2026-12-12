@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -157,6 +158,7 @@ static dml_status initialize_or_check(dml_repo *repo, int create,
 }
 
 static char *canonical_path(const char *path);
+static atomic_uint_fast64_t repository_instance = ATOMIC_VAR_INIT(1);
 
 static dml_status repo_open(const char *path, const dml_repo_options *options,
                              bool readonly, dml_repo **out, dml_error *error) {
@@ -248,6 +250,16 @@ static dml_status repo_open(const char *path, const dml_repo_options *options,
     free(repo);
     return status;
   }
+  uint_fast64_t instance = atomic_load(&repository_instance);
+  do {
+    if (instance == UINT64_MAX) {
+      mdb_env_close(repo->env);
+      free(repo->path);
+      free(repo);
+      return dml_set_error(error, DML_INVALID_BOUNDS, 0, "repository instance generation exhausted");
+    }
+  } while (!atomic_compare_exchange_weak(&repository_instance, &instance, instance + 1));
+  repo->instance_id = instance;
   repo->readonly = readonly;
   *out = repo;
   return DML_OK;
