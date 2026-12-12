@@ -24,6 +24,14 @@ SOURCES = ("tests/installed_discovery.c", "tests/installed_maintenance.c", "test
 CONSUMER = """project('installed-dml-consumers', 'c',
   meson_version: '>=1.4', default_options: ['c_std=c11', 'warning_level=3'])
 dml = dependency('dml', method: 'pkg-config', static: true)
+cc = meson.get_compiler('c')
+# Compile probes, not #ifdef: removed record kinds were enum members.
+foreach symbol : ['DML_REC_REF', 'DML_REC_TOMBSTONE', 'DML_REC_EXEC', 'DML_REC_EXEC_REQUEST']
+  if cc.compiles('#include <dml/dml.h>\\nint main(void) { return ' + symbol + '; }',
+                 dependencies: dml, name: 'removed public kind ' + symbol)
+    error('unsupported public record-kind constant remains installed: ' + symbol)
+  endif
+endforeach
 executable('installed_discovery', 'tests/installed_discovery.c', dependencies: dml)
 executable('installed_maintenance', 'tests/installed_maintenance.c', dependencies: dml)
 executable('installed_dependencies', 'tests/dependencies.c', dependencies: dml)

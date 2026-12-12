@@ -8,7 +8,7 @@
 #include "dml/error.h"
 
 #define DML_RECORD_VERSION 1
-#define DML_SCHEMA_VERSION 2
+#define DML_SCHEMA_VERSION 1
 #define DML_OBJECT_ID_SIZE 16
 #define DML_OBJECT_ID_HEX_SIZE 32
 
@@ -18,11 +18,7 @@ typedef enum {
   DML_REC_NODE = 3,
   DML_REC_DAG = 4,
   DML_REC_TREE = 5,
-  DML_REC_COMMIT = 6,
-  DML_REC_REF = 7,
-  DML_REC_TOMBSTONE = 8,
-  DML_REC_EXEC = 9,
-  DML_REC_EXEC_REQUEST = 10
+  DML_REC_COMMIT = 6
 } dml_record_type;
 
 typedef enum {

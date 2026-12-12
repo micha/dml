@@ -8,7 +8,7 @@ module ref_rules {
   // Known v1 packed records and XXH3-128 IDs from the documented format, not
   // from the replay. Keys are hex-encoded ASCII LMDB keys, values are raw bytes.
   pure val schemaKey = "6d6574612f736368656d61" // meta/schema
-  pure val schema = "444d4c310100010018000000000000000000000002000000"
+  pure val schema = "444d4c310100010018000000000000000000000001000000"
   pure val literal: GoldenRecord = {
     kind: "datum", id: "5b1650c450c489a88e01742a620fa44f",
     key: "6f626a656374732f646174756d732f3562313635306334353063343839613838653031373432613632306661343466",

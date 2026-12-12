@@ -11,6 +11,13 @@ without changing this API. See [Build and validation](../../README.md#install-th
 for installation.
 
 The binding targets GIL-enabled CPython 3.10 or newer in the main interpreter.
+The public record constants are only `core.REC_DATUM = 2`, `core.REC_NODE = 3`,
+`core.REC_DAG = 4`, `core.REC_TREE = 5` and `core.REC_COMMIT = 6`. It exports no
+`REC_REF`, `REC_TOMBSTONE`, `REC_EXEC` or `REC_EXEC_REQUEST`. Ref selectors
+`core.REF_HEAD = 0`, `core.REF_TAG = 1` and `core.REF_INDEX = 2` are separate from
+record types. Schema and unsupported-kind rejection follow the
+[native repository](repository.md#repository-contents-and-initialization) and
+[record](records.md#packed-representation) contracts.
 The `core` module exposes the local operations below, not the entire C API.
 It has no implicit ref selections, transactions, retries or publication workflows.
 The separate local porcelain owns the explicit workflows described next. See

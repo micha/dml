@@ -4,7 +4,7 @@
 // planned bytes. The runner observes outcomes; these rules own all verdicts.
 module porcelain_sync_workflow_rules {
   pure val schemaKey = "6d6574612f736368656d61"
-  pure val schema = "444d4c310100010018000000000000000000000002000000"
+  pure val schema = "444d4c310100010018000000000000000000000001000000"
   type Snapshot = { heads: List[str], tags: List[str], trackingHeads: List[str], trackingTags: List[str], objects: int, damage: int }
   type Remote = { heads: List[str], tags: List[str], receipts: int }
   type Attempt = { label: str, backend: str, status: str, ack: bool, state: bool,

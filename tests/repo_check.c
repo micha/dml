@@ -1069,6 +1069,44 @@ static void check_remote_damage(const char *path) {
   }
 }
 
+static void check_unsupported_records(const char *path) {
+  dml_repo *repo = NULL; dml_txn *tx = NULL;
+  OK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  dml_object_id datum = put_number(tx, 1), commit = put_commit(tx, put_tree(tx, NULL, 0), NULL);
+  OK(dml_txn_ref_create(tx, bytes("main"), &commit, NULL));
+  OK(dml_txn_commit(&tx, NULL)); OK(dml_repo_close(&repo, NULL));
+  char datum_key[64], commit_key[64];
+  make_key(datum_key, "objects/datums/", &datum); make_key(commit_key, "objects/commits/", &commit);
+  const uint16_t kinds[] = {0, 7, 8, 9, 10, 11, UINT16_MAX, 8};
+  for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++) {
+    /* Both previously recognized and malformed tombstone bodies use the same
+     * ordinary unsupported-kind rejection; neither body is interpreted. */
+    uint8_t packed[36] = {'D','M','L','1',1,0,0,0,36};
+    packed[6] = (uint8_t)kinds[i]; packed[7] = (uint8_t)(kinds[i] >> 8);
+    packed[24] = i == 7 ? 255 : 36;
+    CHECK(dml_record_validate(packed, sizeof(packed), NULL) == DML_INVALID_KIND);
+    dml_object_id out; memset(&out, 0xa5, sizeof(out));
+    CHECK(dml_object_id_compute(packed, sizeof(packed), &out, NULL) == DML_INVALID_KIND);
+    for (size_t j = 0; j < sizeof(out.bytes); j++) CHECK(out.bytes[j] == 0xa5);
+    dml_bytes raw = {packed, sizeof(packed)};
+    change_raw_ref(path, datum_key, &raw); change_raw_ref(path, commit_key, &raw);
+    OK(dml_repo_open(path, NULL, &repo, NULL));
+    OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
+    dml_buffer buffer = {0}; dml_error error = {0};
+    CHECK(dml_txn_get_datum(tx, &datum, &buffer, &error) == DML_INVALID_KIND);
+    CHECK(buffer.data == NULL && buffer.len == 0 && strstr(error.detail, "tombstone") == NULL);
+    CHECK(dml_txn_get_object(tx, DML_REC_COMMIT, &commit, &buffer, &error) == DML_INVALID_KIND);
+    CHECK(buffer.data == NULL && buffer.len == 0 && strstr(error.detail, "tombstone") == NULL);
+    dml_repo_integrity report; OK(dml_txn_check_integrity(tx, &report, NULL, NULL, NULL));
+    CHECK(report.invalid_objects == 2 && report.refs == 1 && report.broken_refs == 1 && !report.invalid_entries);
+    dml_repo_stats stats; OK(dml_txn_stats(tx, &stats, NULL));
+    CHECK(stats.datums == 1 && stats.commits == 1 && stats.heads == 1 && stats.unknown_malformed == 0);
+    dml_txn_abort(&tx); OK(dml_repo_close(&repo, NULL));
+    expect_collection_blocked(path, NULL);
+  }
+}
+
 static void subpath(char out[4096], const char *root, const char *name) {
   int len = snprintf(out, 4096, "%s/%s", root, name);
   CHECK(len > 0 && len < 4096);
@@ -1105,5 +1143,7 @@ int main(int argc, char **argv) {
   check_remote_damage(path);
   subpath(path, argv[1], "remote-map-full");
   check_remote_map_full(path);
+  subpath(path, argv[1], "unsupported-records");
+  check_unsupported_records(path);
   return EXIT_SUCCESS;
 }

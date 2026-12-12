@@ -2,7 +2,7 @@
 // absent or targeting one of two already-local commits. A serialized writer
 // atomically compares raw expected IDs, advances/deletes one typed row, and
 // commits or rolls back a prior object write. Invalid target, layout and write
-// fault reject. Schema-1 open rejects; no migration/old-binary/ABA/crash/liveness
+// fault reject. Schema-2 open rejects; no migration/old-binary/ABA/crash/liveness
 // proof. Three incorrect controls expose kind aliasing, lost CAS, partial commit.
 module typed_tracking_design {
   var checked: bool
@@ -25,7 +25,7 @@ module typed_tracking_design {
     nondet layout = Set(false, true).oneOf()
     val before = List(headTip, tag)
     val selected = if (aliasKinds) 0 else kind
-    val valid = schema == 2 and layout and (op == "delete" or target != 0)
+    val valid = schema == 1 and layout and (op == "delete" or target != 0)
     val guard = if (op == "delete") seen != 0 and before[kind] == seen else before[kind] == seen
     val performed = valid and (if (loseGuard) true else
       if (op == "delete") seen != 0 and before[selected] == seen else before[selected] == seen)

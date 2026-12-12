@@ -325,7 +325,7 @@ maximal/empty names, malformed and legacy-layout rows, wrong-width/dangling targ
 visitor/output/read-only boundaries, injected cursor/put/delete failures, actual
 1-MiB map exhaustion, complete rollback, committed value-based ABA and validated
 compaction. The standalone
-[installed C consumer](installed_maintenance.c) checks schema 2, both kinds,
+[installed C consumer](installed_maintenance.c) checks schema 1, both kinds,
 guarded advancement/release, aggregate statistics, read-only copies and retention.
 
 Before implementation, the [finite design](../spec/typed_tracking_design.qnt)
@@ -343,10 +343,13 @@ quint verify /path/to/spec/typed_tracking_design.qnt --backend=tlc --invariant=s
 quint verify /path/to/spec/typed_tracking_design.qnt --backend=tlc --invariant=safety --step=badPartialPublish
 ```
 
-Schema-1 repositories are intentionally unsupported; the native checks verify
-ordinary/create/read-only open rejection without migration. Native old-layout or
-malformed typed rows fail closed, including when the selected operation is the
-other kind. This is a repository-format boundary, not safe old-binary compatibility.
+Schema 1 uses the current typed layout. The native checks verify ordinary,
+create and read-only rejection of schema 2, other unsupported values and malformed
+metadata without changing existing rows. Unrelated nonempty databases never gain
+a schema; injected initialization put/commit failures leave empty environments
+uninitialized. Native untyped or malformed tracking rows fail closed, including
+when the selected operation is the other kind. No migration or schema-origin
+detection is performed; see [repository initialization](../docs/spec/repository.md#repository-contents-and-initialization).
 
 ### Spike 2 M6 synchronization and full acceptance
 
@@ -712,7 +715,7 @@ The [native maintenance check](repo_maintenance.c) covers engine/fault boundarie
 The separate [installed C consumer](installed_maintenance.c) uses only public
 installed headers and the archive, including local tags, typed tracking,
 index create/update/get/list/expected-delete, ERROR datum/ERROR node round trips,
-aggregate root accounting, schema 2, validated-copy/read-only
+aggregate root accounting, schema 1, validated-copy/read-only
 retention and successful guarded release.
 After [installing the C library](../README.md#install-and-link-the-c-library),
 a Unix compiler driver accepting `-pthread` can run it as follows:

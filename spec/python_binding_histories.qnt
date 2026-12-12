@@ -271,7 +271,7 @@ module python_binding_histories {
     shape: List("tuple:2").concat(reportShape).concat(List("list:1", "tuple:2", "int", "bytes")),
     items: reportItems(cleanCounters).concat(List(Exact("2"), Saved("orphan"))) }
   pure val inspection = writer("source").concat(List(
-    check("repo_schema", List("source"), { ...ok, shape: List("int"), count: 2 }),
+    check("repo_schema", List("source"), { ...ok, shape: List("int"), count: 1 }),
     check("txn_ref_list", List("txn"), emptyRows), check("txn_tracking_ref_list", List("txn"), emptyRows),
     check("txn_check_integrity", List("txn"), nativeError("invalid_state", "transaction mode does not permit this repository scan"))))
     .concat(putObject("tree", List(), "tree")).concat(putObject("commit", List("tree"), "root"))

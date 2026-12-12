@@ -173,11 +173,14 @@ static void positive_and_truncated(void) {
 static void malformed(void) {
   dml_buffer packed = datum((dml_datum_input){.kind = DML_DATUM_STRING,
     .value.bytes = {(const uint8_t *)"abc", 3}});
-  for (uint16_t type = DML_REC_REF; type <= DML_REC_EXEC_REQUEST + 1; type++) {
-    packed.data[6] = (uint8_t)type;
+  const uint16_t unsupported[] = {0, 7, 8, 9, 10, 11, UINT16_MAX};
+  for (size_t i = 0; i < sizeof(unsupported) / sizeof(*unsupported); i++) {
+    packed.data[6] = (uint8_t)unsupported[i];
+    packed.data[7] = (uint8_t)(unsupported[i] >> 8);
     decoder_rejection((dml_bytes){packed.data, packed.len});
   }
   packed.data[6] = DML_REC_DATUM;
+  packed.data[7] = 0;
   packed.data[40] = 0xff;
   decoder_rejection((dml_bytes){packed.data, packed.len});
   packed.data[40] = 'a';

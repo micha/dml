@@ -94,7 +94,7 @@ static dml_status collect_object(integrity_scan *scan, dml_record_type type, dml
   return DML_OK;
 }
 
-static dml_status collect_entry(void *context, dml_record_type type, dml_bytes suffix,
+static dml_status collect_entry(void *context, uint16_t type, dml_bytes suffix,
                                 dml_bytes record, bool valid_ref_name, dml_error *error) {
   integrity_scan *scan = context;
   switch (type) {
