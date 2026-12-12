@@ -2,7 +2,7 @@
 
 Status: implemented immutable-object storage, transactional refs, read-only
 integrity checks, statistics, explicit garbage collection and copy-compaction;
-repository schema 2.
+repository schema 1.
 
 ## Authority boundary
 
@@ -21,7 +21,7 @@ not creating a DML history **commit**.
 
 A repository is an LMDB environment using its main database, with:
 
-- `meta/schema`: metadata record containing schema version 2.
+- `meta/schema`: metadata record containing schema version 1.
 - `meta/push-receipts/<operation-id>`: [guarded push receipt metadata](#push-receipt-metadata).
 - `meta/remotes/<name>`: repository-local [named remote definitions](#named-remotes).
 - `objects/datums/<id>`: immutable datum records.
@@ -49,13 +49,14 @@ NUL. Ref values are not record envelopes and do not have content identities.
 - Errors may leave newly created filesystem artifacts; initialization is not an
   atomic filesystem-directory operation.
 
-Schema 2 is an incompatible tracking-layout boundary, not a migration. Every
-schema-1 repository is rejected with `unsupported_schema`, even without tracking
-rows; callers must use fresh development repositories. The old untyped layout
-`refs/remotes/<remote>/<name>` is never aliased, migrated, deleted or silently
-interpreted as a typed head. Older libraries reject schema 2 and are not safe
-consumers of its new tracking kinds. Do not edit the schema marker or mix binary
-versions. Immutable record encoding and DMLL framing are unchanged.
+Schema 1 uses exactly the current key layout above, including typed head/tag
+tracking, named remotes and push receipts. Any other schema value, including 2,
+MUST return `unsupported_schema`. Opening does not scan or rewrite stored rows,
+load historical layouts, migrate, downgrade, wipe namespaces or detect a schema's
+origin. Untyped `refs/remotes/<remote>/<name>` rows are invalid entries, never
+aliases for tracking heads. Do not edit schema markers or mix binary versions;
+use freshly initialized development repositories. Immutable record encoding and
+DMLL framing are unchanged.
 
 The default map size is 64 MiB. A nonzero configured size below 1 MiB is rejected.
 The API exposes no automatic map-growth operation. On Windows, opening a normal
@@ -128,7 +129,7 @@ removed. Alias resolution includes Windows junctions; source identity is resolve
 at open, independent of later changes to the current working directory.
 
 Copying uses a private child of the destination. Before publication, the copied
-environment is opened **read-only** and its supported schema, database flags and
+environment is opened **read-only** and its schema-1 metadata, database flags and
 full [integrity report](#snapshot-integrity-and-reachability) are checked. Any
 invalid entry/object, broken ref or broken reachable/detached closure blocks
 publication. Intact unreachable records are allowed and MUST be preserved,
@@ -433,11 +434,10 @@ LMDB. See [records.md](records.md#c-api-ownership).
 A missing object returns `not_found`. An object with a mismatched content-addressed
 key returns `integrity_error`. Invalid encoding returns the relevant codec error.
 
-There is limited recognition of a tombstone record found at an immutable-object key: an
-accepted tombstone shape is rejected as `invalid_payload` with detail
-`record_type=tombstone;detail=excised`. This does not implement an excision request,
-tombstone writer, external cleanup or physical erasure. A stored tombstone at an
-object key is damage for the purposes of [garbage collection](#explicit-garbage-collection).
+After envelope validation, unsupported record types, including 7–10, return
+`invalid_kind` without interpreting their bodies. At an immutable-object key they are invalid objects for integrity
+checking and block [garbage collection](#explicit-garbage-collection). No tombstone
+record, excision operation or physical-erasure API is implemented.
 
 ## Scoped node lookup
 

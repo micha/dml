@@ -243,27 +243,56 @@ static void capacity(const char *base) {
   CHECK(dml_txn_commit(&tx, NULL) == DML_INVALID_STATE); clean(repo, 0, 0, 2);
   OK(dml_repo_close(&repo, NULL));
 }
-static void old_schema(const char *base) {
-  char path[4096]; CHECK(snprintf(path, sizeof(path), "%s/old-schema", base) > 0);
+static void reject_schema_open(const char *path, dml_status expected) {
+  dml_repo *repo = NULL;
+  CHECK(dml_repo_open(path, NULL, &repo, NULL) == expected && repo == NULL);
+  CHECK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL) == expected && repo == NULL);
+  CHECK(dml_repo_open_readonly(path, &repo, NULL) == expected && repo == NULL);
+}
+static void rejected_schema(const char *base) {
+  char path[4096]; CHECK(snprintf(path, sizeof(path), "%s/rejected-schema", base) > 0);
   dml_repo *repo = NULL;
   OK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL)); OK(dml_repo_close(&repo, NULL));
-  const uint8_t schema[] = {'D','M','L','1',1,0,1,0,24,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0};
+  uint8_t schema[] = {'D','M','L','1',1,0,1,0,24,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0};
   raw_put(path, "meta/schema", schema, sizeof(schema));
-  CHECK(dml_repo_open(path, NULL, &repo, NULL) == DML_UNSUPPORTED_SCHEMA && repo == NULL);
-  CHECK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL) == DML_UNSUPPORTED_SCHEMA && repo == NULL);
-  CHECK(dml_repo_open_readonly(path, &repo, NULL) == DML_UNSUPPORTED_SCHEMA && repo == NULL);
+  reject_schema_open(path, DML_UNSUPPORTED_SCHEMA);
   raw_check(path, "meta/schema", schema, sizeof(schema), 1);
   const char *legacy = "refs/remotes/origin/main"; const uint8_t value[3] = {1, 2, 3};
   raw_put(path, legacy, value, sizeof(value));
-  CHECK(dml_repo_open(path, NULL, &repo, NULL) == DML_UNSUPPORTED_SCHEMA && repo == NULL);
-  CHECK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL) == DML_UNSUPPORTED_SCHEMA && repo == NULL);
-  CHECK(dml_repo_open_readonly(path, &repo, NULL) == DML_UNSUPPORTED_SCHEMA && repo == NULL);
+  reject_schema_open(path, DML_UNSUPPORTED_SCHEMA);
   raw_check(path, "meta/schema", schema, sizeof(schema), 2); raw_check(path, legacy, value, sizeof(value), 2);
+  /* Rejection is ordinary validation, not a loader or version-origin detector. */
+  for (unsigned which = 0; which < 6; which++) {
+    schema[0] = 'D'; schema[6] = 1; schema[8] = 24; schema[20] = 1;
+    size_t size = sizeof(schema); dml_status expected = DML_UNSUPPORTED_SCHEMA;
+    if (which == 0) schema[20] = 0;
+    if (which == 1) schema[20] = 255;
+    if (which == 2) { schema[0] = 'X'; expected = DML_INVALID_HEADER; }
+    if (which == 3) { size = 20; schema[8] = 20; expected = DML_INVALID_BOUNDS; }
+    if (which == 4) { schema[6] = 8; expected = DML_INVALID_KIND; }
+    if (which == 5) { size = 23; expected = DML_INVALID_HEADER; }
+    raw_put(path, "meta/schema", schema, size); reject_schema_open(path, expected);
+    raw_check(path, "meta/schema", schema, size, 2); raw_check(path, legacy, value, sizeof(value), 2);
+  }
+  /* A nonempty unrelated environment must never gain a schema row. */
+  MDB_env *env = NULL; MDB_txn *tx = NULL; MDB_dbi db;
+  CHECK(mdb_env_create(&env) == 0 && mdb_env_open(env, path, 0, 0664) == 0);
+  CHECK(mdb_txn_begin(env, NULL, 0, &tx) == 0 && mdb_dbi_open(tx, NULL, 0, &db) == 0);
+  MDB_val key = {11, "meta/schema"}; CHECK(mdb_del(tx, db, &key, NULL) == 0);
+  key = (MDB_val){strlen(legacy), (void *)legacy}; CHECK(mdb_del(tx, db, &key, NULL) == 0);
+  const char *foreign = "foreign/application";
+  key = (MDB_val){strlen(foreign), (void *)foreign};
+  MDB_val unrelated = {sizeof(value), (void *)value}; CHECK(mdb_put(tx, db, &key, &unrelated, 0) == 0);
+  CHECK(mdb_txn_commit(tx) == 0); mdb_env_close(env);
+  CHECK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL) == DML_INVALID_STATE && repo == NULL);
+  CHECK(dml_repo_open(path, NULL, &repo, NULL) == DML_NOT_FOUND && repo == NULL);
+  CHECK(dml_repo_open_readonly(path, &repo, NULL) == DML_NOT_FOUND && repo == NULL);
+  raw_check(path, foreign, value, sizeof(value), 1);
 }
 int main(int argc, char **argv) {
   CHECK(argc == 2); char path[4096], copy[4096];
   CHECK(snprintf(path, sizeof(path), "%s/repo", argv[1]) > 0 && snprintf(copy, sizeof(copy), "%s/copy", argv[1]) > 0);
   lifecycle(path, copy); for (int i = 0; i < 8; i++) damage(argv[1], i);
-  damaged_target(argv[1], false); damaged_target(argv[1], true); capacity(argv[1]); old_schema(argv[1]);
+  damaged_target(argv[1], false); damaged_target(argv[1], true); capacity(argv[1]); rejected_schema(argv[1]);
   puts("typed tracking native boundaries/faults passed"); return 0;
 }

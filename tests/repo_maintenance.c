@@ -247,7 +247,7 @@ static void captured_copy(const char *source, const char *root, const char *prog
   dml_txn_abort(&txn); OK(dml_repo_close(&repo, NULL));
 }
 static void actual_unsupported_flags(const char *root) {
-  static const unsigned char schema[] = {'D','M','L','1',1,0,1,0,24,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0};
+  static const unsigned char schema[] = {'D','M','L','1',1,0,1,0,24,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0};
   char path[4096], destination[4096]; join(path, sizeof(path), root, "dupsort"); CHECK(make_directory(path) == 0);
   MDB_env *env = NULL; MDB_txn *native = NULL; MDB_dbi dbi;
   CHECK(mdb_env_create(&env) == MDB_SUCCESS); CHECK(mdb_env_open(env, path, 0, 0664) == MDB_SUCCESS);

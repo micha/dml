@@ -45,7 +45,7 @@ static bool scan(MDB_cursor *cursor) {
  * Quint independently declares these raw bytes as its initial fixture. */
 static int seed_inspection(const char *path, bool remote) {
   static const unsigned char schema[] = {
-    'D', 'M', 'L', '1', 1, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0
+    'D', 'M', 'L', '1', 1, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
   };
   static const unsigned char missing[16] = {0};
   static const unsigned char definition[] = {'D', 'M', 'L', 'R', 1, 1, 1, 0, 'x', 'y'};
@@ -98,7 +98,7 @@ static size_t decode_hex(const char *hex, unsigned char *out, size_t capacity) {
 }
 static int seed_index_error(const char *path) {
   static const struct { const char *key; const char *hex; } rows[] = {
-    {"meta/schema", "444d4c310100010018000000000000000000000002000000"},
+    {"meta/schema", "444d4c310100010018000000000000000000000001000000"},
     {"objects/datums/dc5d2b634d4feede78c9b278065995cd",
      "444d4c31010002002f0000000000000000000000060000000700000000000000280000000000000070726f626c656d"},
     {"objects/nodes/64481dd439e47d2c230ef4d14f63a3ed",

@@ -8,6 +8,12 @@ import re
 from zipfile import BadZipFile, ZipFile
 
 
+# Exact installed Python record-kind surface: META is repository metadata; refs
+# are mutable rows, and unimplemented record kinds are not public placeholders.
+CORE_RECORD_CONSTANTS = {"REC_DATUM": 2, "REC_NODE": 3, "REC_DAG": 4,
+                         "REC_TREE": 5, "REC_COMMIT": 6}
+
+
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/_merge.py",
                  "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py",
                  "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py",

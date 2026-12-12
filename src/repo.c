@@ -1040,7 +1040,7 @@ dml_status dml_txn_stats(dml_txn *txn, dml_repo_stats *out, dml_error *error) {
   return DML_OK;
 }
 
-static dml_record_type classify_entry_key(dml_bytes *key, bool *valid_ref_name) {
+static uint16_t classify_entry_key(dml_bytes *key, bool *valid_ref_name) {
   if (key->len == sizeof(schema_key) - 1 && memcmp(key->data, schema_key, key->len) == 0) {
     return DML_REC_META;
   }
@@ -1090,7 +1090,7 @@ dml_status dml_txn_scan_entries(dml_txn *txn, dml_txn_mode mode, dml_entry_visit
         decode_remote_value(&value, &remote_backend, &remote_target)) continue;
     suffix = (dml_bytes){key.mv_data, key.mv_size};
     bool valid_ref_name = false;
-    dml_record_type type = classify_entry_key(&suffix, &valid_ref_name);
+    uint16_t type = classify_entry_key(&suffix, &valid_ref_name);
     status = visitor(context, type, suffix, (dml_bytes){value.mv_data, value.mv_size},
                      valid_ref_name, error);
     if (status != DML_OK) break;
@@ -1152,16 +1152,6 @@ static dml_status lookup_bounded_object(dml_txn *txn, dml_record_type expected,
   status = dml_validate_envelope(value->mv_data, value->mv_size, &type, error);
   if (status != DML_OK) {
     return status;
-  }
-  if (type == DML_REC_TOMBSTONE) {
-    const uint8_t *bytes = value->mv_data;
-    if (value->mv_size < 36 || dml_read_u64_le(bytes + 24) != 36 ||
-        dml_read_u32_le(bytes + 32) != value->mv_size - 36) {
-      return dml_set_error(error, DML_INVALID_BOUNDS, 0,
-                           "record_type=tombstone;detail=message_bounds");
-    }
-    return dml_set_error(error, DML_INVALID_PAYLOAD, 0,
-                         "record_type=tombstone;detail=excised");
   }
   if (type != expected) {
     return dml_set_error(error, DML_INVALID_KIND, 0,
@@ -1428,7 +1418,7 @@ static dml_status read_ref_id(dml_txn *txn, MDB_val *key, dml_object_id *out, dm
   return DML_OK;
 }
 
-/* Schema 2 never aliases legacy untyped tracking rows. Inspect the exact
+/* Current typed tracking never aliases untyped rows. Inspect the exact
  * selected remote namespace before access, including opposite-kind rows, so
  * external corruption cannot be mistaken for an absent guarded target. */
 static dml_status validate_tracking_namespace(dml_txn *txn, dml_bytes remote, dml_error *error) {

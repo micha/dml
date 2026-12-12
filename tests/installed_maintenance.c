@@ -194,15 +194,28 @@ static void index_error_consumer(const char *directory) {
   OK(dml_txn_commit(&tx, NULL)); OK(dml_repo_close(&repo, NULL));
 }
 
+static void supported_record_boundary(void) {
+  const unsigned kinds[] = {0, 7, 8, 9, 10, 11, UINT16_MAX};
+  uint8_t record[24] = {'D', 'M', 'L', '1', 1, 0, 1, 0, 24};
+  record[20] = 1; OK(dml_record_validate(record, sizeof(record), NULL));
+  record[20] = 2;
+  CHECK(dml_record_validate(record, sizeof(record), NULL) == DML_UNSUPPORTED_SCHEMA);
+  record[20] = 0;
+  for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++) {
+    record[6] = (uint8_t)kinds[i]; record[7] = (uint8_t)(kinds[i] >> 8);
+    CHECK(dml_record_validate(record, sizeof(record), NULL) == DML_INVALID_KIND);
+  }
+}
+
 int main(int argc, char **argv) {
-  CHECK(argc == 2);
+  CHECK(argc == 2); supported_record_boundary();
   char source[4096], destination[4096];
   CHECK(snprintf(source, sizeof(source), "%s/source", argv[1]) > 0);
   CHECK(snprintf(destination, sizeof(destination), "%s/clone", argv[1]) > 0);
   dml_repo *repo = NULL; dml_txn *txn = NULL; dml_buffer packed = {0}; dml_object_id id;
   dml_repo_stats before, after;
   OK(dml_repo_open(source, &(dml_repo_options){.create = true}, &repo, NULL));
-  uint32_t schema = 0; OK(dml_repo_schema(repo, &schema, NULL)); CHECK(schema == 2 && schema == DML_SCHEMA_VERSION);
+  uint32_t schema = 0; OK(dml_repo_schema(repo, &schema, NULL)); CHECK(schema == 1 && schema == DML_SCHEMA_VERSION);
   OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
   dml_datum_input input = {.kind = DML_DATUM_I64, .value.i64 = 42};
   OK(dml_datum_encode(&input, &packed, NULL)); OK(dml_txn_put_datum(txn, packed.data, packed.len, &id, NULL));

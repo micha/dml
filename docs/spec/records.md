@@ -77,12 +77,14 @@ without a collection-count prefix: 56 bytes total, payload length 16 and decoded
 `dml_datum_view_id(view, 0, ...)` copies it. The target may be any datum kind;
 the native core does not require an application-specific error payload.
 
-`dml_record_validate()` supports metadata, datums and the four
-[snapshot/history object types](objects.md#packed-bodies). Other record-type
-constants do not confer validation support. Repository metadata uses the envelope
-plus a u32 repository schema version, currently 2. This is distinct from the
-unchanged record-envelope version 1; see the
-[tracking-layout compatibility boundary](repository.md#repository-contents-and-initialization).
+`dml_record_validate()` supports only metadata (`DML_REC_META = 1`) and immutable
+datum/node/DAG/tree/commit records (`DML_REC_DATUM` through `DML_REC_COMMIT`, values 2–6).
+With a valid envelope, every other record type, including 7–10, MUST return
+`invalid_kind`; no tombstone
+body is interpreted. Refs are raw repository values, not record types. Repository
+metadata uses the envelope plus a u32 repository schema version, currently 1.
+This is distinct from the record-envelope version 1; see
+[repository initialization](repository.md#repository-contents-and-initialization).
 
 ## Text, numbers and URIs
 

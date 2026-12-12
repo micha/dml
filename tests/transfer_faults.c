@@ -486,8 +486,36 @@ static void root_limit(dml_repo *source, dml_repo *dest, const char *scratch, co
   OK(dml_txn_commit(&tx, NULL)); CHECK(remove(wire) == 0); free(frame); free(wire);
 }
 
+static void initialization_faults(const char *base) {
+  const uint8_t schema[] = {'D','M','L','1',1,0,1,0,24,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0};
+  for (unsigned which = 0; which < 2; which++) {
+    char path[4096]; CHECK(snprintf(path, sizeof(path), "%s-init-%u", base, which) > 0);
+    dml_repo *repo = NULL; fault_repo = path;
+    fail_put = which == 0; fail_commit = which == 1;
+    CHECK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL) == DML_MAP_FULL && repo == NULL);
+    fail_put = fail_commit = false; fault_repo = NULL;
+    MDB_env *env = NULL; MDB_txn *tx = NULL; MDB_dbi db; MDB_stat stats;
+    CHECK(mdb_env_create(&env) == 0 && mdb_env_open(env, path, MDB_RDONLY, 0664) == 0);
+    CHECK(mdb_txn_begin(env, NULL, MDB_RDONLY, &tx) == 0 && mdb_dbi_open(tx, NULL, 0, &db) == 0);
+    MDB_val key = {11, "meta/schema"}, value;
+    CHECK(mdb_get(tx, db, &key, &value) == MDB_NOTFOUND);
+    CHECK(mdb_stat(tx, db, &stats) == 0 && stats.ms_entries == 0);
+    mdb_txn_abort(tx); mdb_env_close(env);
+    CHECK(dml_repo_open_readonly(path, &repo, NULL) == DML_NOT_FOUND && repo == NULL);
+    OK(dml_repo_open(path, &(dml_repo_options){.create = true}, &repo, NULL));
+    uint32_t version = 0; OK(dml_repo_schema(repo, &version, NULL)); CHECK(version == 1);
+    OK(dml_repo_close(&repo, NULL));
+    CHECK(mdb_env_create(&env) == 0 && mdb_env_open(env, path, MDB_RDONLY, 0664) == 0);
+    CHECK(mdb_txn_begin(env, NULL, MDB_RDONLY, &tx) == 0 && mdb_dbi_open(tx, NULL, 0, &db) == 0);
+    CHECK(mdb_get(tx, db, &key, &value) == 0 && value.mv_size == sizeof(schema) &&
+          memcmp(value.mv_data, schema, sizeof(schema)) == 0);
+    CHECK(mdb_stat(tx, db, &stats) == 0 && stats.ms_entries == 1);
+    mdb_txn_abort(tx); mdb_env_close(env);
+  }
+}
+
 int main(int argc, char **argv) {
-  CHECK(argc == 4);
+  CHECK(argc == 4); initialization_faults(argv[1]);
   dml_repo *source = NULL, *dest = NULL; const dml_repo_options options = {.create = true};
   OK(dml_repo_open(argv[1], &options, &source, NULL)); OK(dml_repo_open(argv[2], &options, &dest, NULL));
   dml_object_id tree, root = populate(source, &tree);

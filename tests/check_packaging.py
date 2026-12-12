@@ -14,7 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from packaging_audit import audit_wheel
+from packaging_audit import CORE_RECORD_CONSTANTS, audit_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
@@ -111,6 +111,9 @@ for missing in sys.argv[2].split(','):
         raise RuntimeError(f'{missing} unexpectedly importable')
 if sys.argv[3] == 'core':
     from daggerml import core
+    expected_record_constants = __RECORD_CONSTANTS__
+    if {name: getattr(core, name) for name in dir(core) if name.startswith('REC_')} != expected_record_constants:
+        raise RuntimeError('installed record-kind constants differ from the supported public surface')
     removed = ('repo_export_commit', 'repo_export_ref', 'repo_import_commit',
                'repo_import_commit_staged', 'repo_import_commit_expected',
                'repo_import_commit_expected_receipt', 'repo_lookup_push_receipt',
@@ -143,6 +146,8 @@ if sys.argv[3] == 'core':
     from tempfile import TemporaryDirectory
     with TemporaryDirectory(prefix='dml-installed-refs-') as directory:
         repo = core.repo_open(str(Path(directory) / 'repo'), True)
+        if core.repo_schema(repo) != 1:
+            raise RuntimeError('installed repository does not use schema 1')
         tx = core.txn_begin(repo, core.TXN_WRITE)
         tree = core.txn_put_object(tx, core.REC_TREE, core.object_encode(core.REC_TREE))
         root = core.txn_put_object(tx, core.REC_COMMIT, core.object_encode(core.REC_COMMIT, tree))
@@ -162,7 +167,7 @@ if sys.argv[3] == 'core':
         core.repo_close(repo)
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
-'''
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS))
 
 
 def protocol(checks, executable):

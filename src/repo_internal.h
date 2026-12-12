@@ -58,13 +58,17 @@ dml_status dml_txn_match_batch_push_receipt(dml_txn *txn, dml_bytes id,
 dml_status dml_txn_create_batch_push_receipt(dml_txn *txn, dml_bytes id,
     const dml_batch_push_intent *intent, dml_error *error);
 
+/* Private scan classification only: refs contain raw IDs, never immutable
+ * records. Supported metadata/object classifications use dml_record_type values. */
+enum { DML_REC_REF = 7 };
+
 /* Visit the current transaction view in the required mode. Valid push receipts
  * and remote definitions are metadata and are not visited. Type is zero for an
  * unrecognized key or malformed metadata; otherwise suffix follows the object/ref prefix. Bytes
  * are borrowed until the next update or transaction end, including after the
  * cursor closes. valid_ref_name applies only to ref rows and accounts for the
  * namespace. The visitor must not update the transaction. */
-typedef dml_status (*dml_entry_visitor)(void *context, dml_record_type type,
+typedef dml_status (*dml_entry_visitor)(void *context, uint16_t type,
                                         dml_bytes suffix, dml_bytes record, bool valid_ref_name,
                                         dml_error *error);
 dml_status dml_txn_scan_entries(dml_txn *txn, dml_txn_mode mode, dml_entry_visitor visitor,

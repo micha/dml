@@ -91,9 +91,8 @@ class NativePrimitivesTest(unittest.TestCase):
 
     def test_malformed_full_payloads_fail_before_returning_any_result(self):
         cases = (
-            (record(1, struct.pack("<I", 2)), "invalid_kind"),
-            (record(7, b""), "invalid_kind"),
-            (record(65535, b""), "invalid_kind"),
+            (record(1, struct.pack("<I", 1)), "invalid_kind"),
+            *((record(kind, b""), "invalid_kind") for kind in (0, 7, 8, 9, 10, 11, 65535)),
             (record(3, struct.pack("<I", 99) + A), "invalid_kind"),
             (datum(6, b"\xff"), "invalid_utf8"),
             (datum(6, "e\u0301".encode()), "invalid_payload"),
@@ -116,6 +115,16 @@ class NativePrimitivesTest(unittest.TestCase):
             with self.assertRaises(core.Error) as caught:
                 core.record_dependencies(altered)
             self.assertEqual(caught.exception.args[0], "invalid_header")
+
+    def test_record_constants_and_current_schema(self):
+        self.assertEqual({name: getattr(core, name) for name in dir(core) if name.startswith("REC_")},
+                         {"REC_DATUM": 2, "REC_NODE": 3, "REC_DAG": 4, "REC_TREE": 5, "REC_COMMIT": 6})
+        with tempfile.TemporaryDirectory() as directory:
+            repo = core.repo_open(str(Path(directory) / "repo"), True)
+            try:
+                self.assertEqual(core.repo_schema(repo), 1)
+            finally:
+                core.repo_close(repo)
 
     def test_wrong_host_types_and_copied_result_lifetime(self):
         for wrong in (None, "name", bytearray(b"name"), memoryview(b"name"), 3):
