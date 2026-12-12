@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from s3_loopback_support import (BUCKET, REGION, s3_adapter_environment, s3_server,
                                  wire_snapshot)
+from operation_fixtures import scalar, receipt
 
 
 def head_delete_faults(work, server, environment, runner):
@@ -33,11 +34,10 @@ def head_delete_faults(work, server, environment, runner):
         target = {"bucket": BUCKET, "region": REGION, "prefix": "head-delete/" + uuid4().hex}
         root = "1" * 32
         pointer = {"root": root, "manifest_sha256": "a" * 64, "stream_sha256": "b" * 64}
-        intent = {"profile": "dml-incremental-sync-v1", "action": "push", "target": {"backend": "s3", **target},
-                  "ref": "review", "expected": None, **pointer, "operation_id": "retained", "created_at": 100}
-        state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+        intent = scalar("push", {"backend": "s3", **target}, "head", "review", None, pointer, operation_id="retained")
+        state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 1,
                  "heads": {"review": {"ref_kind": "head", **pointer}, "other": {"ref_kind": "head", **pointer}},
-                 "tags": {}, "receipts": {"retained": intent}}
+                 "tags": {}, "receipts": {"retained": receipt(intent, 100)}}
         path = server.objects / target["prefix"] / "metadata.json"
         path.parent.mkdir(parents=True)
         original = encoded(state)
@@ -82,7 +82,7 @@ def gc_faults(work, server, environment, runner):
         target = {"bucket": BUCKET, "region": REGION, "prefix": "gc-faults/" + uuid4().hex}
         directory = server.objects / target["prefix"]
         directory.mkdir(parents=True)
-        metadata = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+        metadata = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 1,
                     "heads": {}, "tags": {}, "receipts": {}}
         original = encoded(metadata)
         (directory / "metadata.json").write_bytes(original)

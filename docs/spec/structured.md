@@ -113,8 +113,11 @@ higher-level service.
 The installed Python binding, named-remote helpers and shared sync JSON helpers
 use this native authority. Host conversion does not sort keys or decide canonical
 float spelling. Stored targets and saved/wire documents use strict validation;
-raw caller JSON is explicitly canonicalized. No saved-operation shape or CAS
-metadata version changes here.
+raw caller JSON is explicitly canonicalized. The separate native
+[saved-operation codec](operation.md) owns operation schemas, normalization and
+identity on top of this JSON/target authority. The
+[shared CAS engine](remote-adapters.md#shared-repository-authority) retains
+metadata validation and disposable SQLite indexing in Python.
 
 The standalone S3 adapter deliberately retains its independent stdlib codec and
 has no libdml/daggerml dependency. Independent CPython and S3 vectors check bytes,

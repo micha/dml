@@ -46,7 +46,7 @@ def read_message():
         raise ValueError("oversized fixture frame")
     request = json.loads(line)
     bound = ((1 << 20) if request.get("op") == "prune_receipt" else
-             (256 << 10) if request.get("op") in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else
+             (256 << 10) if request.get("op") in ("select_batch", "publish_batch", "lookup_batch", "publish", "lookup", "recover_select") else
              (64 << 10) if request.get("op") in ("has_batch", "head_batch") else JSON_MAX)
     if len(line) > bound + 1 or encoded(request) + b"\n" != line:
         raise ValueError("noncanonical fixture frame")
@@ -101,7 +101,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=True)
     trace = directory / "trace.jsonl"
     state_path = directory / "state.json"
-    state = json.loads(state_path.read_bytes()) if state_path.exists() else {"heads": {}, "receipts": {}}
+    state = json.loads(state_path.read_bytes()) if state_path.exists() else {"heads": {}, "tags": {}, "receipts": {}}
 
     def log(req):
         with trace.open("ab") as out:
@@ -328,9 +328,9 @@ def main():
                                                "cas-concurrent-delete-tag", "cas-concurrent-prune"):
                     concurrent = json.loads(file.read_bytes())
                     if fault == "cas-concurrent-receipt":
-                        intent = dict(next(iter(concurrent["receipts"].values())))
-                        intent["operation_id"] = "concurrent"
-                        concurrent["receipts"]["concurrent"] = intent
+                        receipt = json.loads(encoded(next(iter(concurrent["receipts"].values()))))
+                        receipt["intent"]["operation_id"] = "concurrent"
+                        concurrent["receipts"]["concurrent"] = receipt
                     elif fault == "cas-concurrent-head":
                         concurrent["heads"]["review"]["root"] = "2" * 32
                     elif fault == "cas-concurrent-delete-head":
@@ -460,15 +460,14 @@ def main():
                         return 7
                     reply(None)
             elif op in ("list_receipts", "inspect_receipt", "prune_receipt"):
-                def inspection(name, intent):
+                def inspection(name, receipt):
                     # Independent fixture projection, not the production codec.
                     from fixture_streams import receipt_descriptors
-                    updates = [{"kind": intent.get("ref_kind", "head"), "name": intent["ref"],
-                                "op": "force_put" if intent.get("force", False) else "put",
-                                "expected": intent["expected"], "target": intent["root"]}]
+                    intent = receipt["intent"]
+                    updates = intent["updates"]
                     return {"profile": "dml-push-receipt-v1", "operation_id": name,
-                            "token": encoded(intent).hex(), "created_at": intent["created_at"],
-                            "updates": updates, "roots": [intent["root"]],
+                            "token": encoded(receipt).hex(), "created_at": receipt["created_at"],
+                            "updates": updates, "roots": intent["roots"],
                             "updates_sha256": sha256(receipt_descriptors(updates)).hexdigest(),
                             "stream_sha256": intent["stream_sha256"]}
                 if op == "list_receipts":
@@ -490,20 +489,51 @@ def main():
                         if fault == "crash-after-publish":
                             return 7
                         reply(None)
-            elif op == "select":
-                pointer = state["heads"].get(request["ref"])
+            elif op in ("select", "select_tag"):
+                pointer = state["tags" if op == "select_tag" else "heads"].get(request["ref"])
                 if pointer is None:
                     rejected("not_found")
                 elif pointer["root"] != request["root"]:
                     rejected("invalid_state")
                 else:
-                    reply(pointer)
-            elif op in ("publish", "lookup"):
+                    reply({key: pointer[key] for key in ("root", "manifest_sha256", "stream_sha256")})
+            elif op == "select_batch":
+                pointers = {}
+                for row in request["updates"]:
+                    pointer = state["tags" if row["kind"] == "tag" else "heads"].get(row["name"])
+                    if pointer is None or pointer["root"] != row["target"]:
+                        rejected("not_found" if pointer is None else "invalid_state")
+                        break
+                    pointers[row["kind"], row["target"]] = pointer
+                else:
+                    roots = sorted({key[1] for key in pointers})
+                    # The fixture keeps opaque native snapshots. A single root
+                    # already has a complete union; multi-root unions must have
+                    # been published together in a previous receipt.
+                    selected = next((r["intent"] for r in state["receipts"].values() if r["intent"]["roots"] == roots), None)
+                    if len(roots) == 1:
+                        selected = next(iter(pointers.values()))
+                    if selected is None:
+                        rejected("unsupported_profile")
+                    else:
+                        reply({"roots": roots, "pointers": [pointers[key] for key in sorted(pointers)],
+                               **{key: selected[key] for key in ("manifest_sha256", "stream_sha256")}})
+            elif op in ("publish", "lookup", "publish_batch", "lookup_batch"):
                 intent = request["intent"]
+                if intent.get("profile") != "dml-sync-operation-v1" or intent.get("version") != 1:
+                    rejected("invalid_argument")
+                    continue
+                result = {namespace: {row["name"]: row["target"] for row in intent["updates"]
+                                      if row["kind"] == kind and row["op"] != "delete"}
+                          for namespace, kind in (("heads", "head"), ("tags", "tag"))}
+                if op in ("publish", "lookup"):
+                    row, = intent["updates"]
+                    result = row["target"]
                 old_receipt = state["receipts"].get(intent["operation_id"])
+                projected = {**intent, "local": None}
                 if old_receipt is not None:
-                    reply(intent["root"]) if {key: value for key, value in old_receipt.items() if key != "created_at"} == intent else rejected("invalid_state")
-                elif op == "lookup":
+                    reply(result) if old_receipt["intent"] == projected else rejected("invalid_state")
+                elif op in ("lookup", "lookup_batch"):
                     rejected("not_found")
                 else:
                     if fault == "crash-before-publish":
@@ -511,12 +541,22 @@ def main():
                     if fault in ("write-rejected", "publish-rejected-close-nonzero"):
                         rejected("write_rejected")
                         continue
-                    old = state["heads"].get(intent["ref"])
-                    if (old["root"] if old else None) != intent["expected"]:
+                    valid = True
+                    for row in intent["updates"]:
+                        old = state["tags" if row["kind"] == "tag" else "heads"].get(row["name"])
+                        if (old["root"] if old else None) != row["expected"]:
+                            valid = False
+                    if not valid:
                         rejected("invalid_state")
                         continue
-                    state["heads"][intent["ref"]] = {key: intent[key] for key in ("root", "manifest_sha256", "stream_sha256")}
-                    state["receipts"][intent["operation_id"]] = {**intent, "created_at": int(time.time())}
+                    for row in intent["updates"]:
+                        refs = state["tags" if row["kind"] == "tag" else "heads"]
+                        if row["op"] == "delete":
+                            refs.pop(row["name"], None)
+                        else:
+                            refs[row["name"]] = next(p for p in intent["pointers"] if
+                                (p["ref_kind"], p["root"]) == (row["kind"], row["target"]))
+                    state["receipts"][intent["operation_id"]] = {"intent": projected, "created_at": int(time.time())}
                     atomic_json(state_path, state)
                     if fault in ("crash-after-publish", "bad-publish-reply"):
                         if fault == "bad-publish-reply":
@@ -526,7 +566,7 @@ def main():
                     if fault in ("publish-transport-error", "publish-protocol-error"):
                         rejected("transport_error" if fault == "publish-transport-error" else "protocol_error")
                         continue
-                    reply(intent["root"])
+                    reply(result)
             else:
                 rejected("protocol_error")
 

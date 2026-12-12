@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from daggerml import remote_adapter as transport
-from daggerml._incremental_sync import PROFILE
+from operation_fixtures import scalar, receipt, alter_scalar
 from daggerml._sync_files import SyncError, encoded
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
@@ -71,12 +71,11 @@ def observe(directory, scenario):
     (objects / "sentinel").write_bytes(b"must survive remote head deletion\n")
     target = {"backend": "testcas", "directory": str(directory)}
     pointer = {"root": OLD, "stream_sha256": "a" * 64, "manifest_sha256": "b" * 64}
-    intent = {"profile": PROFILE, "action": "push", "target": target,
-              "ref": "review", "expected": None, **pointer, "operation_id": "first", "created_at": 100}
-    state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+    intent = scalar("push", target, "head", "review", None, pointer, operation_id="first")
+    state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 1,
              "heads": {"review": {"ref_kind": "head", **pointer},
                        "other": {"ref_kind": "head", **pointer, "root": OTHER}}, "tags": {},
-             "receipts": {"first": intent, "neighbor": {**intent, "operation_id": "neighbor"}}}
+             "receipts": {"first": receipt(intent, 100), "neighbor": receipt({**intent, "operation_id": "neighbor"}, 100)}}
     if scenario == "missing":
         del state["heads"]["review"]
     if scenario in ("last", "deleted-receipt-pin", "deleted-released-pin"):
@@ -101,8 +100,7 @@ def observe(directory, scenario):
             with transport.open_adapter("testcas", {"directory": str(directory)}, fault, timeout=10) as endpoint:
                 endpoint.delete_head("review", guards.get(scenario, OLD))
                 if scenario in ("deleted-receipt-pin", "deleted-released-pin", "surviving-head-pin"):
-                    endpoint.preflight({**{key: value for key, value in intent.items() if key != "created_at"},
-                                        "ref": "new", "operation_id": "probe"})
+                    endpoint.preflight(alter_scalar(intent, ref="new", operation_id="probe"))
         except SyncError as error:
             status = error.status
     reaped = all(child.poll() is not None for child in children)

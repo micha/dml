@@ -24,6 +24,7 @@ or current validation gates.
 | Canonical JSON, bounded structured validation and built-in/plugin remote-target schemas | [Native structured data](structured.md) |
 | Native bounded snapshot/record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Canonical DMLM v1, native typed pieces, split/assembly, per-root/union capture and native inventory | [Native manifests](manifest.md) |
+| Native saved-operation identity, local envelopes, seals, bindings, state marker schemas and CAS receipt-intent codecs | [Saved-operation identity](operation.md) |
 | Incremental publication, staging/recovery, local/remote sidecar administration, guarded remote ref deletion, native remote maintenance, CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validation/GC and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
@@ -106,7 +107,8 @@ DMLP v1 complete-descriptor receipts remain. Every other development receipt for
 including v5/v6, rejects; these are not
 compatibility interfaces. DMLM v1 is the sole canonical manifest grammar;
 head/tag identity belongs to explicit operations and pointers. CAS metadata requires
-the new `dml-cas-typed-refs-v1` version-2 layout, without migration. Mixed artifacts
+the sole `dml-cas-typed-refs-v1` version-1 layout and
+[complete saved-operation v1 receipt intents](operation.md), without migration. Mixed artifacts
 and missing tag capabilities reject, never downgrade or migrate. Older saved state, remote layouts and receipt
 identities are not silently migrated. Start fresh operation state and use dedicated initialized
 repositories/empty authorized CAS prefixes; do not delete unrelated resources.

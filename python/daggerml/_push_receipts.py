@@ -28,10 +28,10 @@ def duration(text):
 
 
 def receipt_intent(value):
-    from ._incremental_sync import validate_intent
-    require(isinstance(value, dict) and "created_at" in value, "CAS receipt timestamp", "invalid_argument")
-    epoch(value["created_at"])
-    return validate_intent({key: item for key, item in value.items() if key != "created_at"})
+    from . import _operation
+    normalized = _operation.canonical("receipt", value)
+    require(normalized == value, "non-normalized CAS receipt", "invalid_argument")
+    return normalized["intent"]
 
 
 def token_bytes(token):
@@ -65,11 +65,7 @@ def inspection(operation_id, value):
     intent = receipt_intent(stored)
     require(intent["action"] == "push" and intent["operation_id"] == operation_id
             and encoded(stored) == value, "CAS receipt identity", "invalid_argument")
-    # The CAS metadata envelope and saved intent stay unchanged until M18.
-    updates = intent["updates"] if intent["profile"] == "dml-atomic-sync-v1" else [{
-        "kind": intent.get("ref_kind", "head"), "name": intent["ref"],
-        "op": "force_put" if intent.get("force", False) else "put",
-        "expected": intent["expected"], "target": intent["root"]}]
+    updates = intent["updates"]
     return {"profile": "dml-push-receipt-v1", "operation_id": operation_id,
             "created_at": stored["created_at"], **descriptor_inspection(updates),
             "stream_sha256": intent["stream_sha256"], "token": value.hex()}

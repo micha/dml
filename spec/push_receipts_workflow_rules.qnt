@@ -54,10 +54,11 @@ module push_receipts_workflow_rules {
       attempt.code == (if (Set("unguarded", "bad-token").contains(label)) 2
         else if (status(label) == "") 0 else 1),
       attempt.output == output(label), attempt.canonical, attempt.lifecycleValid,
-      attempt.stateChanged == (label == "retry"),
-      attempt.statePathsChanged == (if (label == "retry") List("lifecycle.json") else List()),
-      attempt.stateLifecycle == (if (label == "retry") "pre_mutation_failed"
-        else if (label == "lookup") "completed" else ""),
+      // A failed explicit retry cannot undo a previously completed local
+      // integration or rewrite its terminal evidence after receipt pruning.
+      not(attempt.stateChanged),
+      attempt.statePathsChanged == List(),
+      attempt.stateLifecycle == (if (Set("lookup", "retry").contains(label)) "completed" else ""),
       if (Set("list", "inspect", "local-inspect", "stale", "unguarded", "bad-token", "absent", "repeat", "lookup", "retry", "neighbor", "push-pinned", "push-live-damage", "push-capacity", "unknown-before", "recover-before", "unsupported-list", "unsupported-inspect", "unsupported-prune").contains(label))
         not(attempt.changed) and not(attempt.bytesChanged) and not(attempt.publishedChanged) and
           attempt.removed == List() and attempt.added == List() and attempt.modified == List() and attempt.filesChanged == List() else true,
@@ -83,15 +84,15 @@ module push_receipts_workflow_rules {
     heads: List(), tracking: List(), remotes: List(), extra: List(),
     removed: List(), added: List(), modified: List(), filesChanged: List(), metadataBefore: 0, metadataAfter: 0,
     statePathsChanged: List(), stateLifecycle: "", lifecycleValid: true }
-  pure val retryControl = { ...control, scenario: "retry", stateChanged: true,
-    statePathsChanged: List("lifecycle.json"), stateLifecycle: "pre_mutation_failed" }
+  pure val retryControl = { ...control, scenario: "retry", stateLifecycle: "completed" }
   pure val controlsPass = all {
     verdict(control) == "pass",
     verdict(retryControl) == "pass",
     verdict({ ...retryControl, statePathsChanged: List("intent.json", "lifecycle.json") }) != "pass",
-    verdict({ ...retryControl, stateLifecycle: "completed" }) != "pass",
+    verdict({ ...retryControl, stateLifecycle: "pre_mutation_failed" }) != "pass",
     verdict({ ...retryControl, lifecycleValid: false }) != "pass",
-    verdict({ ...retryControl, scenario: "lookup", stateLifecycle: "completed" }) != "pass",
+    verdict({ ...retryControl, scenario: "lookup", stateChanged: true,
+      statePathsChanged: List("completed.json") }) != "pass",
     verdict({ ...control, scenario: "lookup", stateLifecycle: "completed" }) == "pass",
     verdict({ ...control, status: "", code: 0, output: List("id=base") }) != "pass",
     verdict({ ...control, scenario: "lookup", status: "", code: 0, output: List("id=base") }) != "pass",

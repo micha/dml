@@ -43,6 +43,7 @@ libdml = static_library(
     'src/error.c',
     'src/service.c',
     'src/structured.c',
+    'src/operation.c',
     'src/commit_graph.c',
     'src/history.c',
     'src/merge.c',
@@ -79,6 +80,7 @@ install_headers(
   'include/dml/error.h',
   'include/dml/service.h',
   'include/dml/structured.h',
+  'include/dml/operation.h',
   'include/dml/history.h',
   'include/dml/merge.h',
   'include/dml/profile.h',
@@ -155,7 +157,7 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_operation.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
@@ -168,7 +170,13 @@ if get_option('quint_tests')
   test('native-manifest-host-memory', python,
     args: ['-B', files('tests/test_native_manifest.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
-  foreach suite : ['test_structured_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  test('operation-binding-allocation', python,
+    args: ['-B', files('tests/test_operation_binding.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 120)
+  test('operation-binding-memory', python,
+    args: ['-B', files('tests/test_operation_binding.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 120)
+  foreach suite : ['test_structured_binding', 'test_operation_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -641,6 +649,19 @@ if get_option('quint_tests')
     dependencies: dml_dep,
   )
   test('native-structured', structured_test, timeout: 120)
+
+  operation_subject = static_library(
+    'operation_subject', 'src/operation.c',
+    include_directories: dml_inc,
+    dependencies: vendor_headers,
+    c_args: ['-DDML_OPERATION_TEST_ALLOCATOR'],
+  )
+  operation_test = executable(
+    'operation', 'tests/operation.c',
+    objects: operation_subject.extract_all_objects(recursive: false),
+    dependencies: dml_dep,
+  )
+  test('native-operation', operation_test, timeout: 120)
 
   fault_header = meson.current_source_dir() / 'tests/fault_allocators.h'
   force_fault_header = ['-include', fault_header]

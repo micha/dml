@@ -119,6 +119,39 @@ class StateAdminTests(unittest.TestCase):
         self.assertEqual(dml.inspect_state(failed.state_path).entries[0].classification, "pre_mutation_failed")
         failed.discard()
 
+    def test_lifecycle_write_fsync_and_rename_faults_preserve_old_state(self):
+        from contextlib import contextmanager
+        import tempfile
+        operation = self.prepare("atomic-marker")
+        state = operation.state_path
+        intent = sync.load_state(state)
+        original_factory = tempfile.NamedTemporaryFile
+        class WriteFault:
+            def __init__(self, stream):
+                self.stream = stream
+                self.name = stream.name
+            def write(self, data):
+                raise OSError("test-only lifecycle write fault")
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+        @contextmanager
+        def broken_write(*args, **kwargs):
+            with original_factory(*args, **kwargs) as stream:
+                yield WriteFault(stream)
+        def snapshot():
+            return {path.relative_to(state).as_posix(): path.read_bytes()
+                    for path in state.rglob("*") if path.is_file()}
+        before = snapshot()
+        faults = (patch.object(tempfile, "NamedTemporaryFile", broken_write),
+                  patch.object(admin.os, "fsync", side_effect=OSError("test-only lifecycle fsync fault")),
+                  patch.object(admin.os, "replace", side_effect=OSError("test-only lifecycle rename fault")))
+        for fault in faults:
+            with fault, self.assertRaises(OSError):
+                admin.lifecycle(state, intent, "pre_mutation_failed")
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(list(state.glob(".lifecycle-*")), [])
+        self.assertEqual(admin.lifecycle_class(state, intent), "paused")
+
     def test_foreign_and_corrupt_entries_block_entire_parent_without_reading_foreign(self):
         parent = self.path / "states"
         parent.mkdir()
@@ -164,9 +197,9 @@ class StateAdminTests(unittest.TestCase):
         self.assertIsNone(dml.inspect_state(state).token)
         (nested / "opaque").unlink()
         nested.rmdir()
-        envelope = state / "porcelain.json"
+        envelope = state / "intent.json"
         value = json.loads(envelope.read_bytes())
-        value["tracking_expected"][0]["expected"] = "0" * 32
+        value["local"]["tracking_expected"][0]["expected"] = "0" * 32
         envelope.write_text(json.dumps(value, sort_keys=True, separators=(",", ":"),
                                        ensure_ascii=True, allow_nan=False))
         self.assertIsNone(dml.inspect_state(state).token)
@@ -181,9 +214,17 @@ class StateAdminTests(unittest.TestCase):
             if batch:
                 with self.head.dag("value") as dag:
                     dag.commit(43)
-            state = self.prepare("raw-batch" if batch else "raw-single", batch).state_path
-            for name in ("porcelain.json", "porcelain-seal.json"):
+            if batch:
+                self.repo.refs.heads["side"] = self.head
+                state = self.origin.prepare([self.head, self.repo.refs.heads["side"]],
+                                            state=self.path / "raw-batch").state_path
+            else:
+                state = self.prepare("raw-single").state_path
+            value = sync.load_state(state)
+            for name in ("intent.json", "seal.json"):
                 (state / name).unlink()
+            sync.save_state(state, {**value, "local": None})
+            admin.lifecycle(state, sync.load_state(state), "paused")
             def run(*options):
                 with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                     return cli.main(["--json", *options, "resume", "--state", str(state)])
@@ -207,6 +248,30 @@ class StateAdminTests(unittest.TestCase):
                 with self.repo._transaction(write=True) as tx:
                     core.txn_tracking_ref_advance_expected(tx, b"origin", b"main", self.head.id, None)
 
+    def test_acknowledgment_cannot_be_downgraded_to_safe_pre_mutation_failure(self):
+        from daggerml import core, _operation
+        from daggerml._sync_files import encoded
+        operation = self.prepare("ack-contradiction")
+        with self.repo._transaction(write=True) as tx:
+            core.txn_tracking_ref_advance_expected(tx, b"origin", b"main", self.head.id, None)
+        with self.assertRaises(dml.ConflictError):
+            operation.resume()
+        self.assertTrue(operation.remote_acknowledged)
+        token = dml.inspect_state(operation.state_path).token
+        intent = sync.load_state(operation.state_path)
+        marker = operation.state_path / "lifecycle.json"
+        marker.write_bytes(encoded(_operation.marker(intent, "pre_mutation_failed")))
+        report = dml.inspect_state(operation.state_path)
+        self.assertEqual(report.entries[0].classification, "corrupt_or_foreign")
+        self.assertIsNone(report.token)
+        self.assertFalse(report.cleanup_allowed)
+        before = {path.name: path.read_bytes() for path in operation.state_path.glob("*.json")}
+        with self.assertRaises(dml.InvalidStateError):
+            dml.cleanup_state(operation.state_path, expected=token, include_unresolved=True)
+        self.assertEqual(before, {path.name: path.read_bytes() for path in operation.state_path.glob("*.json")})
+        with self.assertRaises(dml.IntegrityError):
+            dml.SyncOperation.load(operation.state_path)
+
     def test_ack_then_tracking_conflict_stays_unresolved_and_lifecycle_tamper_blocks(self):
         operation = self.prepare()
         from daggerml import core
@@ -221,7 +286,7 @@ class StateAdminTests(unittest.TestCase):
             operation.discard()
         marker = operation.state_path / "lifecycle.json"
         value = json.loads(marker.read_bytes())
-        value["classification"] = "completed"
+        value["intent_sha256"] = "0" * 64
         marker.write_text(json.dumps(value, sort_keys=True, separators=(",", ":"),
                                      ensure_ascii=True, allow_nan=False))
         self.assertEqual(dml.inspect_state(operation.state_path).entries[0].classification, "corrupt_or_foreign")

@@ -227,7 +227,8 @@ def main():
             elif operation in ("publish", "lookup"):
                 fields(request, "intent")
                 intent = request["intent"]
-                if intent.get("ref_kind") == "tag" and "ref_kinds" not in caps:
+                row, = intent["updates"]
+                if row["kind"] == "tag" and "ref_kinds" not in caps:
                     raise SyncError("unsupported_profile", "native fixture typed refs")
                 fault = options.get("fault")
                 if operation == "publish" and fault == "crash-before-publish":
@@ -242,12 +243,12 @@ def main():
                         if error.args[0] != "not_found":
                             raise
                         try:
-                            current = (remote.tip_tag if intent.get("ref_kind") == "tag" else remote.tip)(intent["ref"])
+                            current = (remote.tip_tag if row["kind"] == "tag" else remote.tip)(row["name"])
                         except core.Error as absent:
                             if absent.args[0] != "not_found":
                                 raise
                             current = None
-                        if current != intent["expected"]:
+                        if current != row["expected"]:
                             raise SyncError("invalid_state", "native fixture stale guard")
                         result = remote.publish(intent)
                 else:

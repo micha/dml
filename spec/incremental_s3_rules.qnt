@@ -53,9 +53,9 @@ module incremental_s3_rules {
     else if ((a.heads > 0) != (a.mode != "stale")) "checksum-preflight"
     else if (a.publishScalarPieces != 0) "scalar-final-piece-probe"
     else if (a.candidateBatches != (if (early) List() else if (same) List(3, 2) else List(3, 3, 3, 3, 3)) or
-             a.oldBatches != (if (early or candidateFaults.contains(a.mode)) List() else List(3, 2))) "final-batch-bound"
+             a.oldBatches != (if (early or same or candidateFaults.contains(a.mode)) List() else List(3, 2))) "final-batch-bound"
     else if (a.candidateProbes != (if (early) List() else a.candidateRows) or
-             a.oldProbes != (if (early or candidateFaults.contains(a.mode)) List() else a.oldRows)) "final-piece-membership-order"
+             a.oldProbes != (if (early or same or candidateFaults.contains(a.mode)) List() else a.oldRows)) "final-piece-membership-order"
     else if (a.publishPayloadBytes != 0) "warm-publish-payload"
     else if (a.injected != late or a.cachedRows != (if (late) a.candidateRows else List()) or
              a.injectedDigest != (if (candidateFaults.contains(a.mode)) a.candidateRows[14]

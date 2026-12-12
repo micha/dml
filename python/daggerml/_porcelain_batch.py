@@ -1,62 +1,16 @@
-"""Atomic multi-ref porcelain with one sealed, explicitly resumable operation."""
+"""Atomic multi-ref porcelain sharing the sole sealed operation contract."""
 
-import hashlib
 import os
 from pathlib import Path
 import shutil
 
-from . import core, _atomic_sync as batch, _incremental_sync as sync
+from . import core, _atomic_sync as batch, _incremental_sync as sync, _operation as codec
 from ._porcelain import Commit, Head, _name, _same_commit
 from ._porcelain_remotes import RemoteRef, _options
 from ._porcelain_errors import ConflictError, IntegrityError, InvalidArgumentError, InvalidStateError
 from ._porcelain_sync import (SyncOperation, _errors, _configuration, _target, _self_target,
-                             _fresh_state, _allocate, _identifier, _envelope, _tracking,
-                             _arguments, _definition)
-from ._sync_files import Files, checked_id, encoded, read_json, save_json
-
-
-def _save(path, envelope):
-    save_json(path / "porcelain.json", envelope, batch.JSON_MAX)
-    save_json(path / "porcelain-seal.json", {"porcelain_sha256": hashlib.sha256(encoded(envelope)).hexdigest()})
-
-
-def _load(path, intent):
-    value = read_json(path / "porcelain.json", batch.JSON_MAX)
-    seal = read_json(path / "porcelain-seal.json")
-    fields = {"version", "local_repository", "local_identity", "remote_name", "tracking_expected",
-              "operation_id", "owned", "owned_directory", "intent_sha256"}
-    if (type(value) is not dict or value.keys() != fields or type(value["version"]) is not int or value["version"] != 2
-            or type(value["owned"]) is not bool or type(value["local_repository"]) is not str
-            or not os.path.isabs(value["local_repository"])
-            or seal != {"porcelain_sha256": hashlib.sha256(encoded(value)).hexdigest()}
-            or value["intent_sha256"] != hashlib.sha256(encoded(intent)).hexdigest()):
-        raise IntegrityError("changed atomic operation envelope")
-    _name(value["remote_name"])
-    _name(value["operation_id"])
-    sync.checked_digest(value["local_identity"])
-    guards = value["tracking_expected"]
-    if type(guards) is not list or len(guards) != len(intent["updates"]):
-        raise IntegrityError("atomic operation tracking guards")
-    for guard, row in zip(guards, intent["updates"]):
-        if type(guard) is not dict or guard.keys() != {"kind", "name", "expected"} or (guard["kind"], guard["name"]) != (row["kind"], row["name"]):
-            raise IntegrityError("atomic operation tracking identity")
-        checked_id(guard["expected"], absent=True)
-        if (intent["action"] == "fetch" or row["kind"] == "head" or row["op"] == "delete") and row["expected"] != guard["expected"]:
-            raise IntegrityError("atomic operation guard differs from intent")
-    ownership = value["owned_directory"]
-    if value["owned"]:
-        if (type(ownership) is not dict or ownership.keys() != {"path", "device", "inode"}
-                or type(ownership["path"]) is not str or not os.path.isabs(ownership["path"])
-                or any(type(ownership[key]) is not int or ownership[key] < 0 for key in ("device", "inode"))):
-            raise IntegrityError("atomic operation ownership")
-    elif ownership is not None:
-        raise IntegrityError("caller-owned operation has automatic ownership")
-    if intent["action"] == "push":
-        if intent["operation_id"] != value["operation_id"]:
-            raise IntegrityError("atomic operation ID changed")
-    elif intent["local_repository"] != value["local_repository"] or intent["remote_label"] != value["remote_name"]:
-        raise IntegrityError("atomic operation destination changed")
-    return value
+    _fresh_state, _allocate, _identifier, _envelope, _load_envelope, _tracking, _arguments, _definition)
+from ._sync_files import Files, checked_id, read_json
 
 
 class BatchSyncOperation(SyncOperation):
@@ -65,52 +19,9 @@ class BatchSyncOperation(SyncOperation):
         with _errors():
             path = Path(os.fspath(state)).resolve()
             intent = sync.load_state(path)
-            batch.validate_intent(intent)
-            operation = cls(path, _load(path, intent), repository, _options(b"{}", options))
+            operation = cls(path, _load_envelope(path, intent), repository, _options(b"{}", options))
             operation._restore(intent)
             return operation
-
-    def _marker(self, intent, stage):
-        return {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest(),
-                "porcelain_sha256": hashlib.sha256(encoded(self._envelope)).hexdigest(),
-                "roots": intent["roots"], "stage": stage}
-
-    def _restore(self, intent):
-        binding = self.state_path / "binding.json"
-        if binding.exists():
-            expected = read_json(binding)
-            if (type(expected) is not dict or expected.keys() != {"intent_sha256", "receiver_identity", "destination_identity"}
-                    or expected["intent_sha256"] != self._envelope["intent_sha256"]
-                    or expected["destination_identity"] != (self._envelope["local_identity"] if intent["action"] == "fetch" else None)):
-                raise IntegrityError("atomic operation binding changed")
-            sync.checked_digest(expected["receiver_identity"])
-        for name, stage in (("attempt.json", "attempt"), ("acknowledged.json", "acknowledged")):
-            path = self.state_path / name
-            if path.exists():
-                if read_json(path, batch.JSON_MAX) != self._marker(intent, stage):
-                    raise IntegrityError("atomic operation lifecycle changed")
-                if stage == "attempt":
-                    self._attempted = True
-                else:
-                    if not self._attempted or intent["action"] != "push":
-                        raise IntegrityError("atomic acknowledgement without push attempt")
-                    self._remote_acknowledged = True
-
-    def _mark(self, intent, stage):
-        path = self.state_path / ("attempt.json" if stage == "attempt" else "acknowledged.json")
-        marker = self._marker(intent, stage)
-        if path.exists():
-            if read_json(path, batch.JSON_MAX) != marker:
-                raise IntegrityError("atomic operation marker changed")
-        else:
-            save_json(path, marker, batch.JSON_MAX)
-
-    def _loaded(self):
-        intent = sync.load_state(self.state_path)
-        if _load(self.state_path, intent) != self._envelope:
-            raise IntegrityError("atomic operation envelope changed after load")
-        self._restore(intent)
-        return intent
 
     def lookup(self, **options):
         with _errors(self):
@@ -124,8 +35,7 @@ class BatchSyncOperation(SyncOperation):
             with sync.endpoint(intent["target"], args) as endpoint:
                 caps = batch.check_endpoint(endpoint)
                 binding = self.state_path / "binding.json"
-                if binding.exists() and read_json(binding) != {
-                        "intent_sha256": self._envelope["intent_sha256"], "receiver_identity": caps["identity"], "destination_identity": None}:
+                if binding.exists() and read_json(binding, codec.STATE_MAX) != codec.binding(intent, caps["identity"]):
                     raise InvalidStateError("atomic receiver identity changed")
                 result = endpoint.lookup_batch(intent)
                 if result != batch.result_for(intent["updates"]):
@@ -135,6 +45,7 @@ class BatchSyncOperation(SyncOperation):
 
     def resume(self, *, repository=None, **options):
         started = False
+        intent = None
         try:
             with _errors(self):
                 intent = self._loaded()
@@ -145,13 +56,12 @@ class BatchSyncOperation(SyncOperation):
                 self._mark(intent, "attempt")
                 started = True
                 result = sync.resume(self.state_path, args, local_handle=repo._handle,
-                                      expected_remote=_definition(intent) if intent["action"] == "fetch" else None)
+                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None, batch_result=True)
                 if result != batch.result_for(intent["updates"]):
                     raise IntegrityError("atomic synchronization selection changed")
                 if intent["action"] == "push":
                     self._remote_acknowledged = True
                     self._mark(intent, "acknowledged")
-                    # One definition/ALL-tracking-CAS writer, only after clean ACK.
                     try:
                         with repo._transaction(write=True) as tx:
                             rows = [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
@@ -159,8 +69,7 @@ class BatchSyncOperation(SyncOperation):
                                      core.TRACKING_PUT, checked_id(row["target"]))
                                     for row, guard in zip(intent["updates"], self._envelope["tracking_expected"])
                                     if row["op"] != "delete"]
-                            core.txn_remote_apply_expected(tx, _name(remote.name), _definition(intent),
-                                                           core.REMOTE_KEEP, None, rows)
+                            core.txn_remote_apply_expected(tx, _name(remote.name), _definition(intent), core.REMOTE_KEEP, None, rows)
                     except InvalidStateError as error:
                         raise ConflictError(error.detail, status=error.status, native_code=error.native_code) from error
                 commits = {kind: {name: Commit(repo, bytes.fromhex(identifier)) for name, identifier in values.items()}
@@ -168,7 +77,7 @@ class BatchSyncOperation(SyncOperation):
                 self._cleanup()
                 return commits
         except BaseException:
-            if not started and not self._attempted and not self.remote_acknowledged:
+            if intent is not None and not started and not self._attempted and not self.remote_acknowledged:
                 self._cleanup("pre_mutation_failed")
             elif started and self.remote_acknowledged:
                 from ._state_admin import lifecycle
@@ -200,10 +109,10 @@ def _rows(remote, push, force, delete):
                     raise InvalidArgumentError("batch force is heads only")
             _name(name)
             rows.append({"kind": kind, "name": name, "op": operation, "expected": None, "target": target})
-    # Validate duplicate identities before external IO or state creation.
     identities = [(row["kind"], row["name"]) for row in rows]
     if not 1 <= len(rows) <= 256 or len(set(identities)) != len(rows):
         raise InvalidArgumentError("batch needs 1..256 unique typed destinations")
+    rows.sort(key=lambda row: (row["kind"], row["name"]))
     guards = []
     with remote._repo._transaction() as tx:
         remote._check_current(tx)
@@ -230,13 +139,10 @@ def prepare(remote, *, push=(), force=(), delete=(), state=None, operation_id=No
                 raise sync.SyncError("unsupported_profile", "remote lacks guarded force support")
         path, owned = _allocate(state)
         try:
-            selection = batch.capture_batch(remote._repo._path, rows, Files(path / "data"), args.map_size,
-                                            repo_handle=remote._repo._handle)
-            intent = {"profile": batch.PROFILE, "action": "push", "target": target, "updates": rows,
-                      "operation_id": operation_id, **selection}
+            selection = batch.capture_batch(remote._repo._path, rows, Files(path / "data"), args.map_size, repo_handle=remote._repo._handle)
+            envelope = _envelope(remote._repo, remote, {"updates": rows, "target": target}, guards, operation_id, owned, path)
+            intent = codec.make("push", target, rows, selection, operation_id=operation_id, local=envelope)
             sync.save_state(path, intent)
-            envelope = {**_envelope(remote._repo, remote, intent, guards, operation_id, owned, path), "version": 2}
-            _save(path, envelope)
             return BatchSyncOperation(path, envelope, remote._repo, data)
         except BaseException:
             if owned:
@@ -276,17 +182,20 @@ def fetch_all(remote, *, state=None, operation_id=None, **options):
                     checked_id(identifier)
                     rows.append({"kind": kind, "name": name, "op": "put", "expected": previous.get((kind, name)), "target": identifier})
             batch.validate_updates(rows, tracking=True)
-            selection = endpoint.select_batch(rows)
-            intent = {"profile": batch.PROFILE, "action": "fetch", "target": target, "updates": rows,
-                      "local_repository": str(remote._repo._path), "remote_label": remote.name, **selection}
-            batch.validate_intent(intent)
+            selection = endpoint.select_batch(rows) if rows else None
+        if not rows:
+            # No operation exists without a selected update. Still guard the
+            # captured named definition; do not create a partial saved intent.
+            with remote._repo._transaction(write=True) as tx:
+                remote._check_current(tx)
+            return {"heads": {}, "tags": {}}
         path, owned = _allocate(state)
         try:
-            sync.save_state(path, intent)
             guards = [{key: row[key] for key in ("kind", "name", "expected")} for row in rows]
-            envelope = {**_envelope(remote._repo, remote, intent, guards, operation_id, owned, path), "version": 2}
-            _save(path, envelope)
-            sync.bind_state(path, intent, caps, envelope["local_identity"])
+            envelope = _envelope(remote._repo, remote, {"updates": rows, "target": target}, guards, operation_id, owned, path)
+            intent = codec.make("fetch", target, rows, selection, operation_id=operation_id, local=envelope)
+            sync.save_state(path, intent)
+            sync.bind_state(path, intent, caps, envelope["repository_identity"])
             operation = BatchSyncOperation(path, envelope, remote._repo, data)
         except BaseException:
             if owned:

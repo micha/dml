@@ -1024,6 +1024,21 @@ allocation/short-I/O/LMDB fault objects and reduced ceilings; no fault state is
 installed. Its separate `manifest_memory` binary supports unsuppressed Valgrind
 runs with a reduced test-only map, not a production map-policy change.
 
+[`installed_operation.c`](installed_operation.c) exercises the installed
+[`dml/operation.h` codec](../docs/spec/operation.md) without Python: complete
+intent, seal, binding, state and CAS receipt documents, canonical round trips,
+SHA-256 identity and unchanged failure outputs. `native-operation` adds
+allocation failures across every document and digest, null/dirty/overlapping
+outputs and document bounds; its fault hooks are absent from the installed
+library. `test_operation_binding` compares native bytes and digests with
+independent stdlib vectors, normalized descriptor/root/pointer/guard arrays,
+strict saved spelling, malformed identities and resource limits. The separately
+registered `operation-binding-allocation` and `operation-binding-memory` modes
+exercise CPython allocation failures/recovery and 15,000 repeated scoped calls
+with at most 4096 bytes of retained Python-managed growth. These complement
+native Valgrind, not an interpreter-wide leak claim. Packaging repeats the
+binding vectors against the isolated installed wheel.
+
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit
 include both automatically. Packaging repeats the installed-C runner and requires

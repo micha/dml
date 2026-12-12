@@ -65,8 +65,8 @@ class Observer:
         value = json.loads(path.read_bytes())
         return {**{kind: [name + "=" + self.aliases.get(pointer["root"], pointer["root"])
                           for name, pointer in sorted(value.get(kind, {}).items())] for kind in ("heads", "tags")},
-                "receipts": [name + ":" + intent.get("ref_kind", "head")
-                             for name, intent in sorted(value.get("receipts", {}).items())]}
+                "receipts": [name + ":" + receipt["intent"]["updates"][0]["kind"]
+                             for name, receipt in sorted(value.get("receipts", {}).items())]}
 
     def durable(self):
         if self.backend == "testnative":
@@ -101,7 +101,7 @@ class Observer:
         row = {"label": label, "code": child.returncode, "status": statuses[0] if statuses else "",
                "output": output, "operations": [request["op"] for request in requests],
                "stateExists": bool(state and state.exists()), "cacheExists": bool(cache and cache.exists()),
-               "savedKind": saved.get("ref_kind", "head") if saved else "",
+               "savedKind": saved["updates"][0]["kind"] if saved else "",
                "manifestRoots": len(Manifest(manifest).roots) if manifest and manifest.exists() else 0,
                "remoteChanged": before != self.durable(), "localChanged": local_before != (self.local / "data.mdb").read_bytes(),
                "remote": self.remote_state(), "local": snapshot(self.local, self.aliases),
@@ -178,7 +178,8 @@ def run(work, backend, launcher, *, smoke=False):
         wrong.mkdir()
         other_manifest = capture(o.source, ids["base"], Files(wrong / "data"), MAP_SIZE)
         intent = json.loads((state / "intent.json").read_bytes())
-        app.save_state(wrong, {**intent, "operation_id": "wrong", "ref": "wrong", "manifest_sha256": other_manifest.digest})
+        from operation_fixtures import alter_scalar
+        app.save_state(wrong, alter_scalar(intent, operation_id="wrong", ref="wrong", manifest_sha256=other_manifest.digest))
         o.observe("wrong-root-manifest-rejected", ["resume", wrong], state=wrong)
         # Same operation ID and root but opposite kind is not historical recovery.
         collision = work / "collision"
@@ -216,7 +217,9 @@ def run(work, backend, launcher, *, smoke=False):
         corrupt = work / "corrupt-fetch"
         intent = json.loads((fetched / "intent.json").read_bytes())
         corrupt.mkdir()
-        app.save_state(corrupt, {**intent, "expected": ids["merge"].hex()})
+        intent = alter_scalar(intent, expected=ids["merge"].hex())
+        intent["local"]["tracking_expected"][0]["expected"] = ids["merge"].hex()
+        app.save_state(corrupt, intent)
         store = remote / (".dml-incremental-sync-v1" if backend == "testnative" else "objects")
         manifest = Manifest(store / "manifests" / intent["manifest_sha256"])
         digest, _ = next(manifest.rows())

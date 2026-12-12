@@ -14,46 +14,14 @@ from daggerml import core
 from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
                          Files, SyncError, checked_digest, checked_id,
                          checked_name, encoded, file_hash, read_json, repository, require, save_json)
-from ._incremental_files import PROFILE, TAG_PROFILE, Manifest, capture, materialize
+from ._incremental_files import PROFILE, Manifest, capture, materialize
+from . import _operation as operation
 
 COMMAND = PROFILE
 
 
 def validate_intent(intent):
-    require(isinstance(intent, dict), "intent", "invalid_argument")
-    if intent.get("profile") == "dml-atomic-sync-v1":
-        from ._atomic_sync import validate_intent as validate_batch
-        return validate_batch(intent)
-    base = {"profile", "action", "target", "ref", "expected", "root", "stream_sha256", "manifest_sha256"}
-    action = intent.get("action")
-    extra = {"operation_id"} if action == "push" else {"local_repository", "remote_label"}
-    tag = intent.get("profile") == TAG_PROFILE
-    if tag:
-        extra = extra | {"ref_kind"}
-    if action == "push" and "force" in intent:
-        require(intent["force"] is True, "force flag", "invalid_argument")
-        extra = extra | {"force"}
-    require(action in ("push", "fetch") and intent.keys() == base | extra
-            and intent["profile"] in (PROFILE, TAG_PROFILE)
-            and (not tag or intent.get("ref_kind") == "tag"),
-            "intent profile/fields", "invalid_argument")
-    checked_name(intent["ref"])
-    checked_id(intent["expected"], absent=True)
-    checked_id(intent["root"])
-    checked_digest(intent["stream_sha256"])
-    checked_digest(intent["manifest_sha256"])
-    validate_ref_target(intent["target"], "tag" if tag else "head")
-    if tag and action == "push":
-        require(intent["expected"] is None, "tag publication requires absence", "invalid_argument")
-    if action == "push":
-        checked_name(intent["operation_id"])
-        require(not intent.get("force", False) or (not tag and intent["expected"] is not None),
-                "force requires an exact head lease", "invalid_argument")
-    else:
-        checked_name(intent["remote_label"])
-        require(isinstance(intent["local_repository"], str) and os.path.isabs(intent["local_repository"]),
-                "local repository", "invalid_argument")
-    return intent
+    return operation.intent(intent)
 
 
 def validate_target(target):
@@ -86,11 +54,6 @@ def prepare_capabilities(target, args, ref_kind, force=False):
             check_capabilities(remote.capabilities(), ref_kind)
             if force:
                 require("force_push" in getattr(remote, "features", ()), "force push capability", "unsupported_profile")
-
-
-def ref_fields(ref_kind):
-    require(ref_kind in ("head", "tag"), "ref kind", "invalid_argument")
-    return {"profile": TAG_PROFILE, "ref_kind": "tag"} if ref_kind == "tag" else {"profile": PROFILE}
 
 
 def _validate_builtin_target(target):
@@ -218,19 +181,14 @@ class LocalEndpoint:
         The wire uses recover_select instead: saved caller state is not authority
         to read an unreachable root. Neither path adopts a moving current ref.
         """
-        validate_intent(intent)
+        intent = validate_intent(intent)
         require(intent["action"] == "fetch", "recovery action", "invalid_argument")
         digest = intent["manifest_sha256"]
-        batch = intent["profile"] == "dml-atomic-sync-v1"
         if not self.files.has("manifests", digest):
-            if batch:
-                from ._atomic_sync import capture_batch
-                recovered = capture_batch(self.path, intent["updates"], self.files, self.map_size,
-                                          repo_handle=self.repo_handle)
-                require(all(recovered[key] == intent[key] for key in recovered), "batch recovery selection")
-            else:
-                capture(self.path, checked_id(intent["root"]), self.files, self.map_size,
-                        ref_kind=intent.get("ref_kind", "head"), repo_handle=self.repo_handle)
+            from ._atomic_sync import capture_batch
+            recovered = capture_batch(self.path, intent["updates"], self.files, self.map_size,
+                                      repo_handle=self.repo_handle)
+            require(all(recovered[key] == intent[key] for key in recovered), "batch recovery selection")
         from ._atomic_sync import manifest as read_manifest
         manifest = read_manifest(self.files.path("manifests", digest), digest)
         manifest.check_intent(intent)
@@ -414,44 +372,10 @@ class LocalEndpoint:
                 core.txn_abort(txn)
 
     def lookup(self, intent):
-        validate_intent(intent)
-        require(intent["action"] == "push", "lookup action", "invalid_argument")
-        with repository(self.path, self.map_size) as repo:
-            if intent.get("ref_kind") == "tag":
-                return core.repo_lookup_incremental_file_tag_push_receipt(
-                    repo, intent["operation_id"].encode("ascii"), intent["ref"].encode("ascii"),
-                    checked_id(intent["root"]), bytes.fromhex(intent["stream_sha256"])).hex()
-            return core.repo_lookup_incremental_file_push_receipt(
-                repo, intent["operation_id"].encode("ascii"), intent["ref"].encode("ascii"),
-                checked_id(intent["expected"], absent=True), checked_id(intent["root"]),
-                bytes.fromhex(intent["stream_sha256"]), intent.get("force", False)).hex()
+        return operation.scalar_result(intent, self.lookup_batch(intent))
 
     def publish(self, intent):
-        validate_intent(intent)
-        require(intent["action"] == "push", "publish action", "invalid_argument")
-        if not self.receipt_ttl_seconds:
-            try:
-                return self.lookup(intent)
-            except core.Error as error:
-                if error.args[0] != "not_found":
-                    raise
-        now = int(time.time())
-        manifest = Manifest(self.files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
-        manifest.check_intent(intent)
-        with TemporaryDirectory(prefix=".publish-", dir=self.files.directory) as tmp:
-            stream = Path(tmp) / "input.dmll"
-            # Publication never trusts a prior session's selected scope.
-            self.set_scope(intent["stream_sha256"])
-            manifest.assemble(self.scoped_files("pieces"), stream)
-            with repository(self.path, self.map_size) as repo:
-                if intent.get("ref_kind") == "tag":
-                    return core.repo_import_incremental_file_tag_receipt(
-                        repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
-                        intent["operation_id"].encode("ascii"), now, self.receipt_ttl_seconds).hex()
-                return core.repo_import_incremental_file_expected_receipt(
-                    repo, stream, Path(tmp) / "scratch", intent["ref"].encode("ascii"),
-                    checked_id(intent["expected"], absent=True), intent["operation_id"].encode("ascii"),
-                    intent.get("force", False), now, self.receipt_ttl_seconds).hex()
+        return operation.scalar_result(intent, self.publish_batch(intent))
 
 
 def recover_remote_fetch(remote, intent):
@@ -479,39 +403,59 @@ def recover_remote_fetch(remote, intent):
             return
     require("reachable_recovery" in getattr(remote, "features", ()),
             "reachable recovery capability", "unsupported_profile")
-    batch = intent["profile"] == "dml-atomic-sync-v1"
-    result = remote.recover_select(None if batch else intent.get("ref_kind", "head"),
-                                   None if batch else intent["ref"], None if batch else intent["root"],
+    scalar = len(intent["updates"]) == 1
+    row = intent["updates"][0]
+    result = remote.recover_select(row["kind"] if scalar else None,
+                                   row["name"] if scalar else None, row["target"] if scalar else None,
                                    intent["stream_sha256"], intent["manifest_sha256"],
-                                   updates=intent["updates"] if batch else None)
-    keys = {"roots", "pointers", "manifest_sha256", "stream_sha256"} if batch else {
-        "root", "manifest_sha256", "stream_sha256"}
+                                   updates=None if scalar else intent["updates"])
+    if scalar and type(result) is dict:
+        result = {"roots": [result["root"]], "pointers": [{"ref_kind": row["kind"], **result}],
+                  **{key: result[key] for key in ("manifest_sha256", "stream_sha256")}}
+    keys = {"roots", "pointers", "manifest_sha256", "stream_sha256"}
     require(type(result) is dict and result.keys() == keys and
             all(result[key] == intent[key] for key in keys), "changed recovery selection", "invalid_state")
 
 
 def save_state(state, intent):
-    validate_intent(intent)
-    save_json(Path(state) / "intent.json", intent, 256 << 10)
-    save_json(Path(state) / "seal.json", {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest()})
+    intent = validate_intent(intent)
+    save_json(Path(state) / "intent.json", intent, operation.JSON_MAX)
+    save_json(Path(state) / "seal.json", operation.seal(intent), operation.STATE_MAX)
+    from ._state_admin import lifecycle
+    lifecycle(state, intent, "paused")
 
 
 def load_state(state):
-    intent = validate_intent(read_json(Path(state) / "intent.json", 256 << 10))
-    seal = read_json(Path(state) / "seal.json")
-    require(seal == {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest()}, "changed saved intent", "invalid_state")
+    require(not any((Path(state) / name).exists() for name in ("porcelain.json", "porcelain-seal.json")),
+            "unsupported porcelain state", "invalid_state")
+    saved = read_json(Path(state) / "intent.json", operation.JSON_MAX)
+    try:
+        intent = validate_intent(saved)
+    except SyncError as error:
+        if error.status == "unsupported_profile":
+            raise
+        raise SyncError("integrity_error", "saved operation intent") from error
+    require(intent == saved, "non-normalized saved intent", "invalid_state")
+    seal = read_json(Path(state) / "seal.json", operation.STATE_MAX)
+    require(seal == operation.seal(intent), "changed saved intent", "invalid_state")
+    from ._state_admin import lifecycle_class
+    try:
+        lifecycle_class(state, intent)
+    except SyncError as error:
+        raise SyncError("integrity_error", "saved operation evidence") from error
     return intent
 
 
 def bind_state(state, intent, caps, destination_identity=None):
-    check_capabilities(caps, intent.get("ref_kind", "head"))
-    expected = {"intent_sha256": hashlib.sha256(encoded(intent)).hexdigest(),
-                "receiver_identity": caps["identity"], "destination_identity": destination_identity}
+    check_capabilities(caps, "tag" if any(row["kind"] == "tag" for row in intent["updates"]) else "head")
+    require(destination_identity == (intent["local"]["repository_identity"]
+            if intent["action"] == "fetch" else None), "destination identity", "invalid_state")
+    expected = operation.binding(intent, caps["identity"], destination_identity)
     path = Path(state) / "binding.json"
     if path.exists():
-        require(read_json(path) == expected, "resume identity/intent", "invalid_state")
+        require(read_json(path, operation.STATE_MAX) == expected, "resume identity/intent", "invalid_state")
     else:
-        save_json(path, expected)
+        save_json(path, expected, operation.STATE_MAX)
 
 
 @contextmanager
@@ -608,40 +552,58 @@ def _copy_fetch(remote, files, manifest, budget=None):
         received += 1
 
 
-def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None):
+def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False):
     from ._state_admin import lifecycle, lifecycle_class
     intent = load_state(state)
     if lookup:
-        return _resume(state, args, lookup=True, local_handle=local_handle, expected_remote=expected_remote)
+        return _resume(state, args, lookup=True, local_handle=local_handle, expected_remote=expected_remote,
+                       batch_result=batch_result)
     previous = lifecycle_class(state, intent)
     lifecycle(state, intent, "outcome_unknown" if previous == "outcome_unknown" else "paused")
+    _save_marker(state, intent, "attempt")
     try:
-        result = _resume(state, args, local_handle=local_handle, expected_remote=expected_remote)
+        result = _resume(state, args, local_handle=local_handle, expected_remote=expected_remote,
+                         batch_result=batch_result)
     except BaseException as error:
         current = lifecycle_class(state, intent)
         if current != "outcome_unknown":
-            lifecycle(state, intent, "paused" if getattr(error, "status", None) == "paused" else "pre_mutation_failed")
+            lifecycle(state, intent, "paused" if getattr(error, "status", None) == "paused" or
+                      (Path(state) / "acknowledged.json").exists() else "pre_mutation_failed")
         raise
-    # Porcelain still owes definition/ALL-tracking CAS after the clean ACK.
-    lifecycle(state, intent, "paused" if (Path(state) / "porcelain.json").exists() else "completed")
+    porcelain = intent["local"] is not None and intent["local"]["definition"] is not None
+    if intent["action"] == "push" and not porcelain:
+        _save_marker(state, intent, "acknowledged")
+    # Porcelain records its known ACK before definition/ALL-tracking CAS.
+    lifecycle(state, intent, "paused" if porcelain else "completed")
     return result
 
 
-def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None):
+def _save_marker(state, intent, stage):
+    path = Path(state) / (stage + ".json")
+    value = operation.marker(intent, stage)
+    if path.exists():
+        require(read_json(path, operation.STATE_MAX) == value, "changed operation marker", "invalid_state")
+    else:
+        save_json(path, value, operation.STATE_MAX)
+
+
+def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False):
     intent = load_state(state)
-    if intent["profile"] == "dml-atomic-sync-v1":
+    if batch_result or len(intent["updates"]) != 1 or intent["updates"][0]["op"] == "delete":
         from ._atomic_sync import resume as resume_batch
         return resume_batch(state, args, lookup=lookup, local_handle=local_handle, expected_remote=expected_remote)
     native_capability()
+    row = intent["updates"][0]
+    local_data = intent["local"]
     files = Files(Path(state) / "data")
     with endpoint(intent["target"], args, files) as remote:
-        caps = check_capabilities(remote.capabilities(), intent.get("ref_kind", "head"))
-        require(not intent.get("force", False) or "force_push" in getattr(remote, "features", ()),
+        caps = check_capabilities(remote.capabilities(), row["kind"])
+        require(row["op"] != "force_put" or "force_push" in getattr(remote, "features", ()),
                 "force push capability", "unsupported_profile")
         dest_identity = None
         if intent["action"] == "fetch":
             require(not lookup, "lookup requires push", "invalid_argument")
-            local = LocalEndpoint(intent["local_repository"], args.map_size, repo_handle=local_handle)
+            local = LocalEndpoint(local_data["repository"], args.map_size, repo_handle=local_handle)
             dest_identity = local.capabilities()["identity"]
         bind_state(state, intent, caps, dest_identity)
         if lookup:
@@ -672,7 +634,7 @@ def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=Non
             recover(intent)
         manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
         manifest.check_intent(intent)
-        materialize(intent["local_repository"], files, manifest, args.map_size, repo_handle=local_handle)
+        materialize(local_data["repository"], files, manifest, args.map_size, repo_handle=local_handle)
         _copy_fetch(remote, files, manifest, args.piece_budget)
         # Native/local reuse must not conceal missing or corrupt selected
         # source staging. This is control/checksum I/O, never old body GETs.
@@ -683,8 +645,8 @@ def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=Non
     with TemporaryDirectory(prefix=".import-", dir=state) as tmp:
         stream = Path(tmp) / "input.dmll"
         manifest.assemble(files, stream)
-        with repository(intent["local_repository"], args.map_size, repo_handle=local_handle) as repo:
-            tag = intent.get("ref_kind") == "tag"
+        with repository(local_data["repository"], args.map_size, repo_handle=local_handle) as repo:
+            tag = row["kind"] == "tag"
             if expected_remote is None:
                 importer = core.repo_import_file_tracking_tag if tag else core.repo_import_file_tracking
                 extra = ()
@@ -695,8 +657,8 @@ def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=Non
             from ._state_admin import lifecycle
             lifecycle(state, intent, "outcome_unknown")
             return importer(
-                repo, stream, Path(tmp) / "scratch", intent["remote_label"].encode("ascii"),
-                intent["ref"].encode("ascii"), checked_id(intent["expected"], absent=True), *extra).hex()
+                repo, stream, Path(tmp) / "scratch", local_data["remote_name"].encode("ascii"),
+                row["name"].encode("ascii"), checked_id(row["expected"], absent=True), *extra).hex()
 
 
 def target_arguments(command):
@@ -816,10 +778,9 @@ def main(argv=None):
             state.mkdir()
             manifest = capture(args.source, checked_id(args.source_id), Files(state / "data"), args.map_size,
                                ref_kind=args.ref_kind)
-            intent = {**ref_fields(args.ref_kind), "action": "push", "target": target, "ref": args.ref,
-                      "expected": args.expected, "root": manifest.root, "stream_sha256": manifest.stream_hash,
-                      "manifest_sha256": manifest.digest, "operation_id": args.operation_id,
-                      **({"force": True} if args.force else {})}
+            intent = operation.scalar("push", target, args.ref_kind, args.ref, args.expected,
+                {"root": manifest.root, "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest},
+                operation_id=args.operation_id, force=args.force)
             save_state(state, intent)
             result = manifest.root
         elif args.command == "fetch":
@@ -833,17 +794,19 @@ def main(argv=None):
             with endpoint(target, args) as remote:
                 caps = remote.capabilities()
                 check_capabilities(caps, args.ref_kind)
-                state.mkdir()
                 selector = remote.select_tag if args.ref_kind == "tag" else remote.select
                 selection = selector(args.ref, args.source_id)
                 require(selection["root"] == args.source_id, "source", "invalid_state")
-                intent = {**ref_fields(args.ref_kind), "action": "fetch", "target": target, "ref": args.ref,
-                          "expected": args.expected, **selection,
-                          "local_repository": str(Path(args.local_repository).resolve(strict=True)),
-                          "remote_label": args.remote_label}
-                save_state(state, intent)
-                local = LocalEndpoint(intent["local_repository"], args.map_size)
-                bind_state(state, intent, caps, local.capabilities()["identity"])
+            receiving = str(Path(args.local_repository).resolve(strict=True))
+            guards = [{"kind": args.ref_kind, "name": args.ref, "expected": args.expected}]
+            local_data = operation.local(receiving, receiver_identity(receiving), args.remote_label,
+                                         guards, definition=None)
+            intent = operation.scalar("fetch", target, args.ref_kind, args.ref, args.expected,
+                                      selection, local=local_data)
+            state.mkdir()
+            save_state(state, intent)
+            local = LocalEndpoint(receiving, args.map_size)
+            bind_state(state, intent, caps, local.capabilities()["identity"])
             result = resume(state, args)
         elif args.command == "tip":
             with endpoint(validate_ref_target(target_from_args(args), args.ref_kind), args) as remote:

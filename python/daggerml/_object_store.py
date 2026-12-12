@@ -12,6 +12,7 @@ from daggerml import core
 from ._sync_files import (Files, SyncError, checked_digest, checked_id,
                          decoded, encoded, repository, require)
 from ._incremental_files import Manifest, native_manifest
+from . import _operation as operation
 from ._incremental_sync import capabilities, native_capability, validate_intent, validate_target
 
 METADATA_MAX = 1 << 20
@@ -34,6 +35,7 @@ def _assemble_published(manifest, files, path):
 
 class ObjectStoreEndpoint:
     features = ("force_push", "receipt_expiry", "atomic_batch")
+    per_root_fetch = True
 
     def __init__(self, store, target, map_size, cache=None, manifest_cache=None):
         self.store = store
@@ -57,7 +59,7 @@ class ObjectStoreEndpoint:
         # 64-KiB streaming reads, including native scratch validation.
         etag, data = self.store.get_metadata()
         if data is None:
-            return None, {"profile": METADATA_PROFILE, "inventory_scope": "typed-sha256", "version": 2,
+            return None, {"profile": METADATA_PROFILE, "inventory_scope": "typed-sha256", "version": 1,
                           "heads": {}, "tags": {}, "receipts": {}}
         require(isinstance(etag, str) and 2 <= len(etag) <= 256 and etag[0] == etag[-1] == '"'
                 and all(0x21 <= ord(ch) <= 0x7e and ch != '"' for ch in etag[1:-1]), "metadata ETag")
@@ -66,13 +68,14 @@ class ObjectStoreEndpoint:
         require(isinstance(state, dict) and state.keys() in ({"profile", "inventory_scope", "version", "heads", "tags", "receipts"},
                                      {"profile", "inventory_scope", "version", "heads", "tags", "receipts", "receipt_ttl_seconds"})
                 and state["profile"] == METADATA_PROFILE and state["inventory_scope"] == "typed-sha256"
-                and type(state["version"]) is int and state["version"] == 2,
+                and type(state["version"]) is int and state["version"] == 1,
                 "S3 metadata profile", "unsupported_profile")
         require(all(isinstance(state[key], dict) for key in ("heads", "tags", "receipts")), "S3 metadata")
         from ._sync_files import checked_name
         from ._push_receipts import epoch, receipt_intent
         ttl = state.get("receipt_ttl_seconds")
-        require(ttl is None or type(ttl) is int and 0 < ttl <= (1 << 64) - 1, "receipt TTL policy")
+        require("receipt_ttl_seconds" not in state or type(ttl) is int and 0 < ttl <= (1 << 64) - 1,
+                "receipt TTL policy")
         for namespace, ref_kind in (("heads", "head"), ("tags", "tag")):
             for name, pointer in state[namespace].items():
                 checked_name(name)
@@ -80,7 +83,7 @@ class ObjectStoreEndpoint:
         for operation_id, intent in state["receipts"].items():
             try:
                 checked_name(operation_id)
-                receipt_intent(intent)
+                intent = receipt_intent(intent)
             except SyncError as error:
                 raise SyncError("integrity_error", "S3 stored receipt metadata") from error
             require(intent["action"] == "push" and intent["operation_id"] == operation_id
@@ -106,10 +109,7 @@ class ObjectStoreEndpoint:
         yield from state["heads"].values()
         yield from state["tags"].values()
         for receipt in state["receipts"].values():
-            if receipt.get("profile") == "dml-atomic-sync-v1":
-                yield from receipt["pointers"]
-            else:
-                yield receipt
+            yield from receipt["intent"]["pointers"]
 
     def _manifest(self, pointer, files):
         from ._incremental_sync import _manifest_from_remote
@@ -130,7 +130,7 @@ class ObjectStoreEndpoint:
         self._publication = None
         try:
             etag, state, expired = self._preflight(intent)
-            self._publication = (encoded(intent), etag, state, expired)
+            self._publication = (encoded(validate_intent(intent)), etag, state, expired)
         except sqlite3.Error as error:
             raise SyncError("storage_error", "S3 inventory index") from error
 
@@ -139,7 +139,7 @@ class ObjectStoreEndpoint:
         # including another head/tag or any retained historical receipt.
         # Explicit pruning releases that receipt's pin, never a live ref's.
         # Check all remaining pointers BEFORE any PUT, independently of cache.
-        validate_intent(intent)
+        intent = validate_intent(intent)
         require(intent["target"] == self.target and intent["action"] == "push", "S3 intent target", "invalid_argument")
         etag, state = self._snapshot()
         expired = self._expire(state, int(time.time()))
@@ -182,6 +182,21 @@ class ObjectStoreEndpoint:
                 with closing(index.execute("SELECT digest, size FROM pieces")) as rows:
                     for group in batches(rows, self.batch_max):
                         require(all(self.has_batch("pieces", group)), "missing published piece")
+                # Checksums alone cannot validate dependency closure. Reuse only
+                # locally verified frames, then natively import EVERY retained
+                # root before permitting any candidate PUT.
+                with repository(Path(tmp) / "validation", self.map_size, create=True) as repo:
+                    with closing(index.execute("SELECT digest,root,stream FROM manifests")) as roots:
+                        for ordinal, (digest, root, stream_hash) in enumerate(roots):
+                            pointer = {"root": root, "manifest_sha256": digest, "stream_sha256": stream_hash}
+                            path = self._load(pointer, files, tmp, f"retained{ordinal}", published=True)
+                            try:
+                                actual = core.repo_import_file(repo, path, Path(tmp) / f"retained-index{ordinal}")
+                            except core.Error as error:
+                                if error.args[0] in ("map_full", "out_of_memory", "storage_error"):
+                                    raise
+                                raise SyncError("integrity_error", "published native closure") from error
+                            require(actual.hex() == root, "published native root")
         return etag, state, expired
 
     def _gc_stable(self, etag, state):
@@ -410,7 +425,10 @@ class ObjectStoreEndpoint:
         from ._push_receipts import epoch
         require(seconds is None or epoch(seconds) > 0, "receipt TTL", "invalid_argument")
         etag, state = self._snapshot()
-        state["receipt_ttl_seconds"] = seconds
+        if seconds is None:
+            state.pop("receipt_ttl_seconds", None)
+        else:
+            state["receipt_ttl_seconds"] = seconds
         require(len(encoded(state)) <= METADATA_MAX, "S3 metadata capacity", "invalid_bounds")
         require(self.store.cas_metadata(etag, encoded(state)), "receipt TTL metadata conflict", "conflict")
         return seconds
@@ -428,23 +446,11 @@ class ObjectStoreEndpoint:
 
     @staticmethod
     def _receipt(state, intent):
-        if intent.get("profile") == "dml-atomic-sync-v1":
-            from ._atomic_sync import cas_receipt
-            return cas_receipt(state, intent)
-        actual = state["receipts"].get(intent["operation_id"])
-        if actual is None:
-            return None
-        from ._push_receipts import receipt_intent
-        require(receipt_intent(actual) == intent, "S3 operation ID collision", "invalid_state")
-        return intent["root"]
+        from ._atomic_sync import cas_receipt
+        return cas_receipt(state, intent)
 
     def lookup(self, intent):
-        validate_intent(intent)
-        require(intent["target"] == self.target and intent["action"] == "push", "S3 intent target", "invalid_argument")
-        _, state = self._snapshot()
-        result = self._receipt(state, intent)
-        require(result is not None, "S3 receipt as of metadata read", "not_found")
-        return result
+        return operation.scalar_result(intent, self.lookup_batch(intent))
 
     def list_receipts(self):
         from ._push_receipts import listing
@@ -568,19 +574,13 @@ class ObjectStoreEndpoint:
         pointer = state[namespace].get(ref)
         require(pointer is not None, "S3 source", "not_found")
         require(pointer["root"] == root, "source", "invalid_state")
-        # Selection fields compose with ref_fields; never inject a tag kind into
-        # a legacy head intent or let the selected pointer choose the namespace.
+        # Ref kind belongs to explicit operation descriptors and pointers.
         return {key: pointer[key] for key in ("root", "manifest_sha256", "stream_sha256")}
 
     @staticmethod
     def _guard(state, intent):
-        if intent.get("profile") == "dml-atomic-sync-v1":
-            from ._atomic_sync import cas_guard
-            return cas_guard(state, intent)
-        namespace = "tags" if intent.get("ref_kind") == "tag" else "heads"
-        old = state[namespace].get(intent["ref"])
-        require((old["root"] if old else None) == intent["expected"], "S3 typed ref guard", "invalid_state")
-        return old
+        from ._atomic_sync import cas_guard
+        return cas_guard(state, intent)
 
     def _load(self, pointer, files, work, label, *, published=False):
         from ._incremental_sync import _copy_fetch
@@ -594,84 +594,4 @@ class ObjectStoreEndpoint:
         return path
 
     def publish(self, intent):
-        validate_intent(intent)
-        require(intent["target"] == self.target and intent["action"] == "push", "S3 intent target", "invalid_argument")
-        if self._publication is None or self._publication[0] != encoded(intent):
-            current_etag, current = self._snapshot()
-            expired = self._expire(current, int(time.time()))
-            receipt = self._receipt(current, intent)
-            if receipt is not None:
-                if expired:
-                    require(self.store.cas_metadata(current_etag, encoded(current)), "receipt expiry conflict", "conflict")
-                return receipt
-            self.preflight(intent)
-        _, etag, state, expired = self._publication
-        self._publication = None
-        expired += self._expire(state, int(time.time()))
-        receipt = self._receipt(state, intent)
-        if receipt is not None:
-            if expired:
-                require(self.store.cas_metadata(etag, encoded(state)), "receipt expiry conflict", "conflict")
-            return receipt
-        # Never adopt a later metadata snapshot after uploads: it may contain a
-        # root/receipt that this publication has not preflighted. The original
-        # ETag either atomically preserves the validated snapshot or loses CAS.
-        old = self._guard(state, intent)
-        with TemporaryDirectory(prefix="dml-full-s3-") as tmp:
-            files = self.cache if self.cache is not None else Files(Path(tmp) / "data")
-            files.directory.mkdir(parents=True, exist_ok=True)
-            old_path = self._load(old, files, tmp, "old", published=True) if old is not None else None
-            path = self._load(intent, files, tmp, "new")
-            # Ensure that every referenced REMOTE immutable file still exists
-            # with its full-object checksum, even if its payload was cached.
-            manifest = Manifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
-            self.set_scope(intent["stream_sha256"])
-            require(self.has("manifests", manifest.digest, manifest.size), "S3 missing manifest")
-            from ._incremental_sync import batches
-            for group in batches(manifest.rows(), self.batch_max):
-                require(all(self.has_batch("pieces", group)), "S3 missing candidate piece")
-            if old is not None:
-                old_manifest = Manifest(files.path("manifests", old["manifest_sha256"]), old["manifest_sha256"])
-                self.set_scope(old["stream_sha256"])
-                require(self.has("manifests", old_manifest.digest, old_manifest.size), "S3 missing old manifest")
-                for group in batches(old_manifest.rows(), self.batch_max):
-                    require(all(self.has_batch("pieces", group)), "S3 missing old piece")
-            self.set_scope(intent["stream_sha256"])
-            with repository(Path(tmp) / "repo", self.map_size, create=True) as repo:
-                name = intent["ref"].encode("ascii")
-                if old_path is not None:
-                    try:
-                        core.repo_import_file_expected(repo, old_path, Path(tmp) / "old-index", name, None)
-                    except core.Error as error:
-                        if error.args[0] in ("map_full", "out_of_memory", "storage_error"):
-                            raise
-                        raise SyncError("integrity_error", "S3 old committed closure") from error
-                if intent.get("ref_kind") == "tag":
-                    root = core.repo_import_incremental_file_tag_receipt(
-                        repo, path, Path(tmp) / "new-index", name, intent["operation_id"].encode("ascii"), int(time.time()), 0)
-                else:
-                    importer = core.repo_import_file_expected_force if intent.get("force", False) else core.repo_import_file_expected
-                    root = importer(repo, path, Path(tmp) / "new-index", name,
-                                    checked_id(intent["expected"], absent=True))
-                require(root.hex() == intent["root"], "S3 native root")
-        if intent["root"] != intent["expected"]:
-            ref_kind = intent.get("ref_kind", "head")
-            namespace = "tags" if ref_kind == "tag" else "heads"
-            state[namespace][intent["ref"]] = {"ref_kind": ref_kind,
-                **{key: intent[key] for key in ("root", "manifest_sha256", "stream_sha256")}}
-        now = int(time.time())
-        self._expire(state, now, exclude=intent["operation_id"])
-        state["receipts"][intent["operation_id"]] = {**intent, "created_at": now}
-        data = encoded(state)
-        require(len(data) <= METADATA_MAX, "S3 metadata capacity", "invalid_bounds")
-        success = self.store.cas_metadata(etag, data)
-        if success:
-            return intent["root"]
-        # One definite lost CAS: read once, never automatically resubmit.
-        latest_etag, latest = self._snapshot()
-        require(etag is None or latest_etag is not None, "S3 disappeared metadata")
-        result = self._receipt(latest, intent)
-        if result is not None:
-            return result
-        self._guard(latest, intent)
-        raise SyncError("conflict", "S3 metadata publication")
+        return operation.scalar_result(intent, self.publish_batch(intent))

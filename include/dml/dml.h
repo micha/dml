@@ -13,6 +13,7 @@
 #include "dml/profile.h"
 #include "dml/service.h"
 #include "dml/structured.h"
+#include "dml/operation.h"
 #include "dml/object.h"
 #include "dml/record.h"
 #include "dml/repo.h"

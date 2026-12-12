@@ -97,17 +97,19 @@ class PorcelainSyncTests(unittest.TestCase):
                    dict(kind='head', name='main', op='force_put', expected='01' * 16, target='02' * 16)]
         stream = '03' * 32
         native = inspection('op', push_receipt(updates, stream, 17))
-        intent = dict(profile='dml-atomic-sync-v1', action='push', operation_id='op',
-                      target={'backend': 'filesystem', 'repository': str(self.base / 'remote')},
-                      updates=updates, roots=['02' * 16], stream_sha256=stream, manifest_sha256='04' * 32,
-                      pointers=[dict(ref_kind=kind, root='02' * 16, manifest_sha256='04' * 32,
-                                     stream_sha256=stream) for kind in ('head', 'tag')], created_at=17)
-        cas = inspection('op', encoded(intent))
+        helpers = run_path(str(Path(__file__).with_name('operation_fixtures.py')))
+        batch, receipt = helpers['batch'], helpers['receipt']
+        intent = batch('push', {'backend': 'filesystem', 'repository': str(self.base / 'remote')}, updates,
+                       dict(stream_sha256=stream, manifest_sha256='04' * 32,
+                            pointers=[dict(ref_kind=kind, root='02' * 16, manifest_sha256='04' * 32,
+                                           stream_sha256=stream) for kind in ('head', 'tag')]), operation_id='op')
+        stored = receipt(intent, 17)
+        cas = inspection('op', encoded(stored))
         self.assertEqual({k: v for k, v in native.items() if k != 'token'},
                          {k: v for k, v in cas.items() if k != 'token'})
         self.assertEqual(native['updates_sha256'], hashlib.sha256(receipt_descriptors(updates)).hexdigest())
         self.assertEqual(core.ref_updates_digest(updates).hex(), native['updates_sha256'])
-        self.assertEqual(token_bytes(cas['token']), encoded(intent))
+        self.assertEqual(token_bytes(cas['token']), encoded(stored))
         for info in (native, cas):
             self.assertEqual(validate_inspection(info), info)
         stamp_one = inspection('op', push_receipt(native['updates'], stream, 1))
@@ -301,7 +303,7 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         self.assertEqual(loaded.resume(repository=self.repo).id, self.head.id)
 
     def test_envelope_and_intent_tampering_rejects_offline(self):
-        for name in ("intent.json", "porcelain.json", "porcelain-seal.json"):
+        for name in ("intent.json", "seal.json"):
             operation = self.origin.prepare(self.head, state=self.base / name.replace(".", "-"))
             path = operation.state_path / name
             original = json.loads(path.read_text())
@@ -310,6 +312,26 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
                                        ensure_ascii=True, allow_nan=False))
             with self.subTest(name=name), self.assertRaises(dml.DmlError):
                 dml.SyncOperation.load(operation.state_path)
+
+    def test_legacy_porcelain_versions_reject_offline_without_rewriting_state(self):
+        import hashlib
+        from daggerml._sync_files import encoded
+        for version, batch in ((1, False), (2, False), (1, True), (2, True)):
+            operation = self.origin.prepare([self.head] if batch else self.head,
+                                            state=self.base / f"legacy-envelope-{version}-{batch}")
+            legacy = {"version": version, "local_repository": str(self.local), "operation_id": operation.operation_id}
+            (operation.state_path / "porcelain.json").write_bytes(encoded(legacy))
+            (operation.state_path / "porcelain-seal.json").write_bytes(
+                encoded({"porcelain_sha256": hashlib.sha256(encoded(legacy)).hexdigest()}))
+            def snapshot():
+                return {path.relative_to(operation.state_path).as_posix(): path.read_bytes()
+                        for path in operation.state_path.rglob("*") if path.is_file()}
+            before = snapshot()
+            with patch.object(wire, "endpoint", side_effect=AssertionError("legacy state opened endpoint")):
+                for call in (lambda: dml.SyncOperation.load(operation.state_path), operation.resume):
+                    with self.subTest(version=version, batch=batch), self.assertRaises(dml.DmlError):
+                        call()
+            self.assertEqual(snapshot(), before)
 
     def test_direct_selector_invalid_operands_and_invalid_load_paths_reject_offline(self):
         state = self.base / "invalid-selector"
@@ -408,10 +430,10 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         from daggerml import _porcelain_sync as porcelain
         operation = self.origin.prepare(self.head)
         save = porcelain.save_json
-        def fail_ack(path, value):
+        def fail_ack(path, value, *args):
             if Path(path).name == "acknowledged.json":
                 raise OSError("test-only marker storage fault")
-            return save(path, value)
+            return save(path, value, *args)
         with patch.object(porcelain, "save_json", fail_ack), self.assertRaises(dml.StorageError) as caught:
             operation.resume()
         self.assertIs(caught.exception.operation, operation)
@@ -431,7 +453,7 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
                 operation.resume()
         marker = operation.state_path / "attempt.json"
         value = json.loads(marker.read_text())
-        value["root"] = bytes(16).hex()
+        value["intent_sha256"] = "0" * 64
         marker.write_text(json.dumps(value, sort_keys=True, separators=(",", ":"),
                                      ensure_ascii=True, allow_nan=False))
         with self.assertRaises(dml.IntegrityError):

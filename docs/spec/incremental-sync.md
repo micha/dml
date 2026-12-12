@@ -10,6 +10,8 @@ wire protocol, process lifecycle and shared CAS-store validation.
 [Native transfer](transfer.md#disk-backed-full-closure-transfer)
 owns complete DMLL validation, bounded snapshot/record export and atomic publication;
 [native manifests](manifest.md) owns DMLM, typed split/assembly, capture and native inventory;
+[saved-operation identity](operation.md) owns the native intent/seal/binding/state
+codecs and CAS receipt-intent shape;
 [repositories](repository.md) owns native objects, retention and GC.
 DMLB, whole-stream M1 export APIs and their remote commands are not supported.
 There is no format or saved-state migration promise.
@@ -18,9 +20,10 @@ installed alternative to executable S3 adapters.
 
 ## Selection, identity and publication
 
-The existing head profile and SSH command token are `dml-incremental-sync-v1`.
-Explicit filesystem/restricted-SSH and safely negotiated executable/CAS tag
-operations use the separate saved-intent profile `dml-incremental-tags-v1`; the fixed SSH command token is unchanged.
+All saved push/fetch operations use the single explicit typed
+[`dml-sync-operation-v1` intent](operation.md#intent). The SSH command and
+capability protocol token remain `dml-incremental-sync-v1`; executable adapters
+remain `dml-remote-adapter-v1`. Protocol tokens do not select saved-intent kinds.
 These single-ref profiles select one immutable commit and its **complete typed closure, including all
 parents**. Inventory determines which complete record frames need transport;
 it is never a closure-validity or publication authority. The final input is
@@ -94,8 +97,8 @@ not live head/tag pins or native immutable objects.
 
 ## Atomic typed batches
 
-The `dml-atomic-sync-v1` profile publishes 1–256 unique `(kind, name)` descriptors
-in one operation. Each descriptor has exactly `kind` (`head` or `tag`), `name`,
+The sole [saved-operation v1 intent](operation.md#intent) publishes 1–256 unique
+`(kind, name)` descriptors in one operation, including one-row scalar publication. Each descriptor has exactly `kind` (`head` or `tag`), `name`,
 `op` (`put`, `force_put` or `delete`), `expected` and `target`. IDs are lowercase
 32-hex strings; `null` expected means absence. Puts require a target; deletes
 require an exact expected ID and null target. Tags are create-only; force puts
@@ -114,7 +117,7 @@ The [native transfer contract](transfer.md) owns exact DMLL/DMLP bytes.
 Filesystem, restricted SSH and repository adapters require `atomic_batch` before
 state creation/source capture and again during execution. SSH/adapters expose
 `select_batch(updates)`, `publish_batch(intent)` and `lookup_batch(intent)`; batch
-requests/replies and saved intent/envelope JSON are bounded to 256 KiB. Missing
+requests/replies and saved intent JSON are bounded to 256 KiB. Missing
 support rejects without per-ref fallback. One lost reply or failed close is
 `outcome_unknown`, never automatic resubmission or local tracking publication.
 Metadata-only exact historical lookup does not require current refs or payload.
@@ -123,8 +126,8 @@ A batch captures one deduplicated dependency-first DMLL v1 union with the sorted
 unique put targets as roots; delete-only batches have zero roots/frames. It uses
 the sole [DMLM v1 grammar](#manifest-and-bounded-inventory), also recognized by
 local no-follow staging inspection and guarded cleanup.
-Batch capture also derives ordinary per-root manifests in a disposable
-native repository: live CAS pointers remain independently single-ref selectable.
+Batch capture also derives ordinary per-root manifests through native bounded
+capture: live CAS pointers remain independently single-ref selectable.
 This costs additional temporary disk IO, not third-party runtime dependencies.
 
 CAS batches validate all retained publication pointers before staging, upload
@@ -152,8 +155,8 @@ SSH/repository adapters require the separate
 
 ## Explicit native tag identity and compatibility
 
-Tag intents MUST include `ref_kind: "tag"`, the tag profile and an absent expected
-value for pushes. Manifest bytes do not encode ref kind: a canonical one-root
+Tag publication descriptors MUST include `kind:"tag"` and an absent expected
+value for puts; matching root pointers carry `ref_kind:"tag"`. Manifest bytes do not encode ref kind: a canonical one-root
 manifest may be shared by head and tag pointers to the same commit. Missing or
 mixed operation/pointer kind identity, unsupported profiles, obsolete manifest
 versions, old tag layouts and altered saved state reject without migration or
@@ -259,14 +262,14 @@ substitute for that guard.
 
 ## Saved state and explicit resume
 
-A caller-owned fresh state directory contains `intent.json` (profile, action,
-canonical target, selected root, destination ref, original expectation, stream
-and manifest digests; push operation ID or fetch local repository/tracking label),
-`seal.json` (canonical intent SHA-256), `binding.json` (intent hash and observed
-receiver identity, plus receiving-local identity for fetch), and verified
-`data/pieces`/`data/manifests` files. Binding precedes payload mutation. Changed
-identity/profile/intent rejects before mutation; editing trusted state files is
-not a supported operation change. Only completed capture plus intent/seal is a
+A fresh state directory contains the complete canonical `intent.json`,
+`seal.json`, optional pre-execution `binding.json`, bounded lifecycle markers and
+verified `data/pieces`/`data/manifests` files. The
+[saved-operation contract](operation.md) owns their exact sole v1 schemas,
+including array descriptors, captured local guards and both digests. There are no
+separate porcelain files. Binding precedes payload mutation. Changed identity,
+profile, intent or stage rejects before execution; editing trusted state files
+is not a supported operation change. Only complete capture plus intent/seal is a
 resumable checkpoint; incomplete initial capture may require fresh state and the
 original selected source.
 
@@ -296,7 +299,8 @@ regenerate or resubmit an ambiguous final publication.
 validation and split/assembly. Per-root pointers name one root; batch unions name
 all unique put roots. Ref kind belongs to explicit updates/pointers, not DMLM.
 The empty union is reserved for delete-only publication. Control JSON remains
-bounded separately to 4096 bytes for scalar operations.
+bounded separately: saved intents are at most 256 KiB and seals, bindings and
+state markers at most 4096 bytes, without a scalar/batch format split.
 
 For filesystem/SSH push, the manifest is uploaded first. `inventory` scans it
 under one native **read snapshot**, exporting matching records to external
@@ -586,6 +590,8 @@ is `transport_error`. One deadline covers the SSH session. Bounds are: ordinary 
 `has_batch` requests/replies are at most 64 KiB;
 `select_batch`, `publish_batch` and `lookup_batch` requests/replies are at most
 256 KiB; `recover_select` requests/replies also use 256 KiB;
+scalar `publish`/`lookup` requests use the same 256-KiB intent envelope bound
+(their replies remain bounded to 4096 bytes);
 `prune_receipt` requests and `inspect_receipt`/`staging_inspect` replies are at most 1 MiB; `list_heads`, `list_refs` and `list_receipts` replies may be at most
 10 MiB (10,485,760 bytes). Each bound includes the JSON
 envelope and excludes the newline. `list_heads` and `list_refs` requests retain the ordinary
@@ -626,17 +632,18 @@ any staging PUT.
 
 | Key relative to prefix | Content |
 | --- | --- |
-| `metadata.json` | Bounded JSON with exactly `profile: dml-cas-typed-refs-v1`, `inventory_scope: typed-sha256`, `version: 2`, `heads`, `tags`, `receipts` |
+| `metadata.json` | Bounded JSON with exactly `profile: dml-cas-typed-refs-v1`, `inventory_scope: typed-sha256`, `version: 1`, `heads`, `tags`, `receipts` |
 | `pieces/PIECE_SHA256` | Immutable complete typed frame, shared across streams |
 | `manifests/MANIFEST_SHA256` | Immutable canonical DMLM v1 manifest |
 
-Each pointer contains exactly `ref_kind` (`head` or `tag`, matching its map),
-root, manifest SHA-256 and stream SHA-256. Receipts retain exact saved push intents.
-All previous CAS version-1 layouts and unknown/mixed fields reject untouched,
-before staging PUT/CAS/delete. There is no in-place upgrade or metadata repair;
-use a new authorized empty namespace without deleting unrelated data. Existing
-head-profile saved intents remain head-only against this layout and require the
-current canonical manifest grammar.
+Pointers retain explicit typed identity. Receipts use the
+[complete push-intent envelope with `local:null`](operation.md#cas-receipt-identity).
+The [shared CAS authority](remote-adapters.md#shared-repository-authority) owns
+exact metadata fields, the optional positive TTL and the 1-MiB bound. Previous
+layouts (including metadata version 2), unknown fields and mixed identities
+reject untouched before staging PUT/CAS/delete. There is no in-place upgrade or
+metadata repair; use a new authorized empty namespace without deleting unrelated
+data. Every operation requires explicit kinds and the current manifest grammar.
 The [adapter checksum and CAS rules](remote-adapters.md#cas-store-mode) apply; keys are global and **all published history is protected before any
 staging PUT**:
 

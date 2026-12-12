@@ -169,15 +169,3 @@ class SSHEndpoint:
         except SyncError as error:
             raise self._unknown(error) from error
         return result
-
-    def lookup(self, intent):
-        result = self.request("lookup", intent=intent)
-        if result != intent["root"]:
-            raise self._unknown(None)
-        return result
-
-    def publish(self, intent):
-        result = self.request("publish", intent=intent)
-        if result != intent["root"]:
-            raise self._unknown(None)
-        return result

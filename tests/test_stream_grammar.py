@@ -87,10 +87,11 @@ class StreamGrammarTests(unittest.TestCase):
 
     def test_empty_fetch_cannot_be_looked_up_as_publication(self):
         from daggerml import _atomic_sync as batch, _incremental_sync as sync
-        intent = {"profile": batch.PROFILE, "action": "fetch", "target": {
-                    "backend": "filesystem", "repository": str(self.directory / "remote")},
-                  "updates": [], "roots": [], "pointers": [],
-                  "local_repository": str(self.directory / "local"), "remote_label": "origin"}
+        from runpy import run_path
+        batch_operation = run_path(str(Path(__file__).with_name('operation_fixtures.py')))["batch"]
+        intent = batch_operation("fetch", {"backend": "filesystem", "repository": str(self.directory / "remote")},
+                                 [], {"pointers": [], "stream_sha256": "0" * 64, "manifest_sha256": "0" * 64},
+                                 repository=self.directory / "local", label="origin")
         with patch.object(sync, "load_state", return_value=intent), self.assertRaises(SyncError) as rejected:
             batch.resume(self.directory, object(), lookup=True)
         self.assertEqual(rejected.exception.status, "invalid_argument")

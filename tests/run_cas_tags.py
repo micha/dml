@@ -85,6 +85,9 @@ class DiskStore:
         self.path(key).unlink(missing_ok=True)
 
 
+from operation_fixtures import scalar, selection, receipt as cas_receipt, alter_scalar
+
+
 def workflow(work):
     source = work / "source"
     ids, records, _ = seed(source)
@@ -106,10 +109,8 @@ def workflow(work):
     def intent(label, kind, operation, ref="review", expected=None):
         manifest = capture(source, ids[label], files, app.MAP_SIZE, ref_kind=kind)
         manifests[operation] = manifest
-        return {**app.ref_fields(kind), "action": "push", "target": target, "ref": ref,
-                "expected": ids[expected].hex() if expected else None, "root": manifest.root,
-                "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest,
-                "operation_id": operation}
+        return scalar("push", target, kind, ref, ids[expected].hex() if expected else None,
+                      selection(manifest), operation_id=operation)
 
     def publish(value, receiver=None):
         receiver = receiver or endpoint()
@@ -154,7 +155,8 @@ def workflow(work):
                      "nativeTracking": value.get("nativeTracking", "") if isinstance(value, dict) else ""})
         return value
 
-    old = {"profile": app.PROFILE, "inventory_scope": "typed-sha256", "version": 1, "heads": {}, "receipts": {}}
+    old = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+           "heads": {}, "tags": {}, "receipts": {}}
     store.replace_metadata(old)
     observe("old-layout", lambda: endpoint().capabilities())
     store.path("metadata.json").unlink()
@@ -165,7 +167,7 @@ def workflow(work):
     observe("head-create", lambda: publish(head))
     observe("tag-create", lambda: publish(tag))
     observe("same-tip-tag", lambda: publish(duplicate))
-    observe("nonabsent-tag", lambda: endpoint().publish({**duplicate, "expected": ids["tag-merge"].hex()}))
+    observe("nonabsent-tag", lambda: endpoint().publish(alter_scalar(duplicate, expected=ids["tag-merge"].hex())))
     observe("kind-collision", lambda: endpoint().lookup({**tag, "operation_id": "head"}))
     receipt = observe("typed-inspection", lambda: endpoint().inspect_receipt("tag"))
     observe("tag-receipt-prune", lambda: endpoint().prune_receipt("tag", receipt["token"]))
@@ -248,7 +250,7 @@ def workflow(work):
     store.replace_metadata(good)
     wrong = json.loads(encoded(good))
     # A canonical manifest may be shared across ref kinds, but never roots.
-    wrong["tags"]["alias"] = {"ref_kind": "tag", **{key: head[key] for key in ("root", "manifest_sha256", "stream_sha256")},
+    wrong["tags"]["alias"] = {"ref_kind": "tag", **{key: head["pointers"][0][key] for key in ("root", "manifest_sha256", "stream_sha256")},
                               "root": ids["tag-merge"].hex()}
     store.replace_metadata(wrong)
     observe("dedup-root-alias-preflight", lambda: publish(fresh))
@@ -256,19 +258,19 @@ def workflow(work):
     store.replace_metadata(good)
     for label in ("receipt-missing-kind", "receipt-nonabsent", "receipt-foreign-target", "receipt-invalid-id", "pointer-missing-kind"):
         malformed = json.loads(encoded(good))
-        value = dict(tag)
+        value = json.loads(encoded(tag))
         if label == "receipt-missing-kind":
-            del value["ref_kind"]
+            del value["updates"][0]["kind"]
         elif label == "receipt-nonabsent":
-            value["expected"] = ids["tag-merge"].hex()
+            value["updates"][0]["expected"] = ids["tag-merge"].hex()
         elif label == "receipt-foreign-target":
             value["target"] = {**target, "directory": str(work / "foreign")}
         elif label == "receipt-invalid-id":
-            malformed["receipts"]["../invalid"] = value
+            malformed["receipts"]["../invalid"] = cas_receipt(value, 1)
         else:
             del malformed["tags"]["review"]["ref_kind"]
         if label != "pointer-missing-kind":
-            malformed["receipts"]["tag"] = value
+            malformed["receipts"]["tag"] = cas_receipt(value, 1)
         store.replace_metadata(malformed)
         observe(label, lambda: endpoint().capabilities())
         store.replace_metadata(good)
@@ -285,8 +287,8 @@ def workflow(work):
     data = b" ".join(header) + b"\n" + root + b"\n" + b"\n".join(entries) + b"\n"
     digest = sha256(data).hexdigest()
     (store.path("manifests") / digest).write_bytes(data)
-    broken = {**tag, "operation_id": "broken", "ref": "broken", "manifest_sha256": digest,
-              "stream_sha256": stream_hash.hexdigest()}
+    broken = alter_scalar(tag, operation_id="broken", ref="broken", manifest_sha256=digest,
+                          stream_sha256=stream_hash.hexdigest())
     observe("missing-parent-native-reject", lambda: endpoint().publish(broken))
     return rows
 
