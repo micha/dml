@@ -63,6 +63,7 @@ libdml = static_library(
     'src/text.c',
     'src/transfer.c',
     'src/transfer_file.c',
+    'src/transfer_export.c',
     'src/uri.c',
   ),
   include_directories: [dml_inc, structured_inc],
@@ -152,14 +153,14 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_calls.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_calls.c', 'python/core_transfer.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_structured_binding', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_structured_binding', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -655,6 +656,49 @@ if get_option('quint_tests')
     dependencies: dml_dep,
   )
   test('native-dependencies', dependencies_test, timeout: 120)
+
+  export_force_header = ['-include', meson.current_source_dir() / 'tests/export_faults.h']
+  if meson.get_compiler('c').get_id() == 'msvc'
+    export_force_header = ['/FI' + meson.current_source_dir() / 'tests/export_faults.h']
+  endif
+  export_binaries = []
+  foreach variant : ['full', 'small-map', 'small-total', 'small-count', 'memory']
+    export_bounds = []
+    if variant == 'small-map'
+      export_bounds = ['-DDML_GRAPH_MAP_SIZE=8192']
+    elif variant == 'small-total'
+      export_bounds = ['-DDML_EXPORT_TOTAL_LIMIT=100']
+    elif variant == 'small-count'
+      export_bounds = ['-DDML_EXPORT_COUNT_LIMIT=3']
+    elif variant == 'memory'
+      export_bounds = ['-DDML_GRAPH_MAP_SIZE=8388608']
+    endif
+    export_subject = static_library(
+      'export_subject_' + variant, 'src/transfer_export.c', 'src/commit_graph.c',
+      include_directories: dml_inc, dependencies: vendor_headers,
+      c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_export_malloc', '-Dfree=dml_export_free',
+        '-Dmdb_env_create=dml_export_env_create', '-Dmdb_env_open=dml_export_env_open',
+        '-Dmdb_env_close=dml_export_env_close', '-Dmdb_env_set_mapsize=dml_export_mapsize',
+        '-Dmdb_txn_begin=dml_export_begin', '-Dmdb_dbi_open=dml_export_dbi',
+        '-Dmdb_get=dml_export_get', '-Dmdb_put=dml_export_put', '-Dmdb_txn_commit=dml_export_commit',
+        '-Ddml_dependencies_open=dml_export_dependencies_open', '-Ddml_dependencies_next=dml_export_dependencies_next',
+        '-Ddml_txn_borrow_object=dml_export_borrow', '-Dfwrite=dml_export_fwrite',
+        '-Dfsync=dml_export_sync', '-D_commit=dml_export_sync',
+        '-Dremove=dml_export_remove', '-Drmdir=dml_export_rmdir',
+        '-Dfdopen=dml_export_fdopen', '-D_fdopen=dml_export_fdopen'] + export_force_header + export_bounds)
+    export_binary = executable('export_' + variant, 'tests/export_native.c',
+      objects: export_subject.extract_all_objects(recursive: false),
+      dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+    if variant != 'memory'
+      export_binaries += export_binary
+    endif
+  endforeach
+  test('native-snapshot-export', python,
+    args: ['-B', files('tests/run_export_native.py')] + export_binaries, timeout: 120)
+  test('quint-snapshot-export', python,
+    args: ['-B', files('tests/run_snapshot_export.py'), quint.full_path(),
+      files('spec/snapshot_export_rules.qnt')] + quint_args,
+    env: binding_env, depends: public_python_core, timeout: replay_timeout)
 
   history_fault_header = meson.current_source_dir() / 'tests/history_faults.h'
   history_force_header = ['-include', history_fault_header]

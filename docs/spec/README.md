@@ -22,7 +22,7 @@ or current validation gates.
 | Exact porcelain role inspection, root resolution, selection, provenance and copied datum graphs | [Native profiles](profile.md) |
 | Frozen native datum/staged-node plans, captured-base WIP append, guarded finalization/promotion/abort/failure retention, exact profile construction and canonical porcelain Error payload construction/inspection | [Native authoring](author.md) |
 | Canonical JSON, bounded structured validation and built-in/plugin remote-target schemas | [Native structured data](structured.md) |
-| Native record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
+| Native bounded snapshot/record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Incremental inventory/manifests, staging/recovery, local/remote sidecar administration, guarded remote ref deletion, native remote maintenance, CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS validation/GC and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
@@ -43,8 +43,9 @@ and content IDs, literal/sub-DAG/error nodes, rooted DAGs with named bindings, n
 trees and ordered-parent commits. LMDB stores objects and refs under local transactions, with mutable local heads,
 create-only local tags, local staging index refs and separate head/tag tracking refs. Read-only integrity/reachability checks, key/page accounting,
 explicit GC and validated compact copies are separate operations; compaction
-never replaces a live source repository. Native transfer exports individual validated record frames;
-callers assemble dependency-first DMLL streams. Complete native imports are
+never replaces a live source repository. Native transfer exports complete bounded
+dependency-first DMLL snapshots using private disk-backed traversal, and individual
+validated record frames for incremental inventory. Complete native imports are
 atomic, unpinned or staged, guarded to a head, create-only tag or typed tracking ref, or a mixed atomic head/tag put/delete
 batch with one receipt and definition-guarded atomic tracking receive; incremental push
 receipts retain historical acknowledgment without retaining objects, with explicit
@@ -98,7 +99,7 @@ The embedded-client S3 replay bridge remains test-only and is not installed.
 The Gen1 `ssh_transfer`, `s3_transfer`, `_push_receipt`, Gen2 `full_sync`,
 `_sync_s3` and public `incremental_sync` module entry points are removed.
 DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
-imports (sole multi-root DMLL v1), bounded record exports, timestamped
+imports (sole multi-root DMLL v1), bounded snapshot/record exports, timestamped
 DMLP v1 complete-descriptor receipts remain. Every other development receipt format,
 including v5/v6, rejects; these are not
 compatibility interfaces. DMLM v1 is the sole canonical manifest grammar;

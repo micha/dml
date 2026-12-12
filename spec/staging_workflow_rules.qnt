@@ -1,6 +1,6 @@
 // Public subprocess observations. Fixture merge has three disjoint five-record
-// closures (15 pieces), one manifest, and declared known temps: 14 files/7 dirs/
-// 87 bytes. Exact file inventories, not count-only effects, decide deletion.
+// closures (15 pieces), one manifest, and declared known temps: 13 files/8 dirs/
+// 80 bytes. Exact file inventories, not count-only effects, decide deletion.
 module staging_workflow_rules {
   type Attempt = { label: str, code: int, status: str, stdoutBytes: int, keys: List[str],
     canonical: bool, nativeSame: bool, sidecarSame: bool, outsideSame: bool, stateSame: bool, changedRefs: List[str], refValues: List[str],
@@ -85,13 +85,13 @@ module staging_workflow_rules {
     else if (inspecting(a) and not(unsafeInspect(a)) and (a.issues != 0 or not(a.allowed) or not(a.token))) "clean_inspection_rejected"
     else if (Set("inspect", "reinspect").contains(a.label) and (not(a.present) or a.pieceCount != 15 or a.manifestCount != 1 or
       a.pieceBytes != a.expectedPieceBytes or a.manifestBytes != a.expectedManifestBytes or
-      a.temporaryFiles != 14 or a.temporaryDirectories != 7 or a.temporaryBytes != 87 or a.temporaryPaths != temporaryPaths)) "wrong_inventory_totals"
+      a.temporaryFiles != 13 or a.temporaryDirectories != 8 or a.temporaryBytes != 80 or a.temporaryPaths != temporaryPaths)) "wrong_inventory_totals"
     else if (a.label == "empty-inspect" and (a.pieceCount != 0 or a.pieceBytes != 0 or a.manifestCount != 0 or
       a.manifestBytes != 0 or a.temporaryFiles != 0 or a.temporaryDirectories != 0 or a.temporaryBytes != 0)) "cleanup_not_empty"
     else if (deletes.contains(a.label) and (a.keys != List("path", "removed_bytes", "removed_directories", "removed_files") or
       a.remaining != List() or a.added != List() or a.modified != List())) "cleanup_wrong_effect"
-    else if (a.label == "cleanup" and (a.removed != a.expectedFiles or a.removedFiles != 30 or a.removedDirectories != 7 or
-      a.removedBytes != a.expectedPieceBytes + a.expectedManifestBytes + 87)) "cleanup_not_exact"
+    else if (a.label == "cleanup" and (a.removed != a.expectedFiles or a.removedFiles != 29 or a.removedDirectories != 8 or
+      a.removedBytes != a.expectedPieceBytes + a.expectedManifestBytes + 80)) "cleanup_not_exact"
     else if (Set("prepare", "resumed-push", "resumed-fetch", "historical-lookup", "ssh-prepare", "resumed-ssh-push", "resumed-ssh-fetch-recovered", "fresh-ssh-fetch").contains(a.label) and
       (a.keys != List("id") or not(a.outputId))) "wrong_selected_root"
     else if (a.label == "historical-lookup" and (not(a.stateSame) or not(a.sidecarSame))) "lookup_used_payload"

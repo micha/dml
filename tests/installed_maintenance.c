@@ -24,6 +24,14 @@ static void append_file(FILE *output, const char *path) {
   while ((n = fread(bytes, 1, sizeof(bytes), input)) != 0) CHECK(fwrite(bytes, 1, n, output) == n);
   CHECK(!ferror(input) && fclose(input) == 0);
 }
+static void equal_files(const char *left, const char *right) {
+  FILE *a = fopen(left, "rb"), *b = fopen(right, "rb"); CHECK(a != NULL && b != NULL);
+  uint8_t x[256], y[256]; size_t n, m;
+  do { n = fread(x, 1, sizeof(x), a); m = fread(y, 1, sizeof(y), b);
+    CHECK(n == m && memcmp(x, y, n) == 0);
+  } while (n != 0);
+  CHECK(!ferror(a) && !ferror(b) && fclose(a) == 0 && fclose(b) == 0);
+}
 static void tag_transport(const char *directory, dml_repo *source, const dml_object_id *tree,
                             const dml_object_id *root) {
   char tree_path[4096], commit_path[4096], wire[4096], scratch[4096], destination[4096];
@@ -38,6 +46,26 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   uint8_t header[40] = {'D', 'M', 'L', 'L', 1, 0, 0, 0, 1}; memcpy(header + 24, root->bytes, 16); header[16] = 2;
   FILE *file = fopen(wire, "wb"); CHECK(file != NULL && fwrite(header, 1, sizeof(header), file) == sizeof(header));
   append_file(file, tree_path); append_file(file, commit_path); CHECK(fclose(file) == 0);
+  /* New installed native exporter matches independently assembled bytes. Its
+   * selected result owns all roots/hash bytes after the snapshot is released. */
+  char exported[4096]; CHECK(snprintf(exported, sizeof(exported), "%s/exported.dmll", directory) > 0);
+  dml_export_selection selection = {.kind = DML_REF_TAG, .name = {(const uint8_t *)"v0", 2}};
+  dml_object_id roots[2] = {*root, *root};
+  dml_export_options options = {.roots = roots, .root_count = 2,
+      .selections = &selection, .selection_count = 1, .reachable_only = true};
+  dml_export_result captured = {0}, failed = {0}; dml_service_error service = {0};
+  OK(dml_txn_begin(source, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_export_file(txn, exported, directory, &options, &captured, &service) == DML_SERVICE_OK);
+  CHECK(captured.root_count == 1 && captured.record_count == 2 && captured.total_bytes == 152 &&
+        memcmp(captured.roots[0].bytes, root->bytes, 16) == 0);
+  equal_files(wire, exported);
+  CHECK(dml_txn_export_file(txn, exported, directory, &options, &failed, &service) == DML_SERVICE_RESOURCE_ERROR);
+  CHECK(service.cause == DML_STORAGE_ERROR && failed.root_count == 0 && failed.total_bytes == 0);
+  equal_files(wire, exported); CHECK(remove(exported) == 0);
+  dml_object_id missing = {0}; selection.expected = &missing;
+  CHECK(dml_txn_export_file(txn, exported, directory, &options, &failed, &service) == DML_SERVICE_CONFLICT);
+  CHECK(service.cause == DML_INVALID_STATE && failed.root_count == 0);
+  selection.expected = NULL; dml_txn_abort(&txn);
   dml_repo *receiver = NULL; OK(dml_repo_open(destination, &(dml_repo_options){.create = true}, &receiver, NULL));
   dml_bytes tag = {(const uint8_t *)"v0", 2}, operation = {(const uint8_t *)"tag-push", 8};
   dml_bytes remote = {(const uint8_t *)"origin", 6}; dml_object_id out; dml_buffer receipt = {0};
@@ -75,6 +103,7 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   CHECK(receipt.len == 120 && receipt.data[4] == 1 && receipt.data[6] == 1 &&
     receipt.data[8] == 10 && receipt.data[80] == 1);
   dml_txn_abort(&txn); dml_bytes digest = {receipt.data + 48, 32};
+  CHECK(memcmp(captured.sha256, digest.data, 32) == 0);
   OK(dml_repo_lookup_incremental_file_tag_push_receipt(receiver, operation, tag, root, digest, &out, NULL));
   dml_ref_update single = {DML_REF_TAG, tag, DML_REF_PUT, NULL, root};
   OK(dml_repo_lookup_batch_push_receipt(receiver, operation, &single, 1, digest, NULL));
@@ -121,7 +150,16 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   dml_bytes batch = {(const uint8_t *)"batch", 5};
   dml_ref_update updates[] = {{DML_REF_HEAD, batch, DML_REF_PUT, NULL, &child},
                             {DML_REF_TAG, batch, DML_REF_PUT, NULL, root}};
-  OK(dml_repo_apply_batch_file_receipt(receiver, wire, scratch, updates, 2, batch, 40, 0, NULL));
+  dml_object_id union_roots[] = {child, *root, child};
+  options = (dml_export_options){.roots = union_roots, .root_count = 3};
+  captured = (dml_export_result){0};
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_export_file(txn, exported, directory, &options, &captured, &service) == DML_SERVICE_OK);
+  dml_txn_abort(&txn); equal_files(wire, exported);
+  CHECK(captured.root_count == 2 && captured.record_count == 3 && captured.total_bytes == 248);
+  /* Receive the native output, not the independently assembled oracle. */
+  OK(dml_repo_apply_batch_file_receipt(receiver, exported, scratch, updates, 2, batch, 40, 0, NULL));
+  CHECK(remove(exported) == 0);
   OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
   OK(dml_txn_push_receipt_get(txn, batch, &receipt, NULL));
   CHECK(receipt.len == 166 && receipt.data[4] == 1 && receipt.data[8] == 40 && receipt.data[6] == 2);
@@ -136,7 +174,11 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   OK(dml_repo_import_file_tracking_batch_remote_expected(receiver, wire, scratch, remote, updates, 2, backend, target, NULL));
   file = fopen(wire, "wb"); memset(multi + 8, 0, 16);
   CHECK(file != NULL && fwrite(multi, 1, 24, file) == 24 && fclose(file) == 0);
-  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL)); OK(dml_txn_stats(txn, &clean, NULL)); dml_txn_abort(&txn);
+  options = (dml_export_options){0}; captured = (dml_export_result){0};
+  OK(dml_txn_begin(receiver, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_export_file(txn, exported, directory, &options, &captured, &service) == DML_SERVICE_OK);
+  CHECK(captured.root_count == 0 && captured.record_count == 0 && captured.total_bytes == 24);
+  equal_files(wire, exported); OK(dml_txn_stats(txn, &clean, NULL)); dml_txn_abort(&txn);
   CHECK(dml_repo_import_file_tracking_batch_remote_expected(receiver, wire, scratch, remote, NULL, 0, backend, target, NULL) == DML_INVALID_ARGUMENT);
   CHECK(dml_repo_import_file_tracking_batch_remote_expected(receiver, wire, scratch, remote, updates, 2, backend, target, NULL) == DML_INVALID_PAYLOAD);
   memset(&out, 0xa5, sizeof(out));
@@ -146,7 +188,8 @@ static void tag_transport(const char *directory, dml_repo *source, const dml_obj
   CHECK(clean.entries == after_guard.entries && clean.commits == after_guard.commits && clean.tracking == after_guard.tracking && clean.push_receipts == after_guard.push_receipts);
   updates[0].op = updates[1].op = DML_REF_DELETE; updates[0].target = updates[1].target = NULL;
   dml_bytes batch_delete = {(const uint8_t *)"batch-delete", 12};
-  OK(dml_repo_apply_batch_file_receipt(receiver, wire, scratch, updates, 2, batch_delete, 50, 0, NULL));
+  OK(dml_repo_apply_batch_file_receipt(receiver, exported, scratch, updates, 2, batch_delete, 50, 0, NULL));
+  CHECK(remove(exported) == 0);
   OK(dml_repo_lookup_batch_push_receipt(receiver, batch, (dml_ref_update[]){
     {DML_REF_TAG, batch, DML_REF_PUT, NULL, root}, {DML_REF_HEAD, batch, DML_REF_PUT, NULL, &child}},
     2, (dml_bytes){receipt.data + 48, 32}, NULL));
@@ -289,5 +332,5 @@ int main(int argc, char **argv) {
   OK(dml_txn_tracking_tag_get(txn, remote, tag, &selected, NULL)); CHECK(memcmp(&selected, &commit, sizeof(commit)) == 0);
   dml_txn_abort(&txn); tag_transport(argv[1], repo, &tree, &commit); OK(dml_repo_close(&repo, NULL));
   index_error_consumer(argv[1]);
-  puts("installed maintenance, index/error, typed tag and atomic multi-root consumer: passed"); return 0;
+  puts("installed maintenance, index/error, snapshot export, typed tag and atomic multi-root consumer: passed"); return 0;
 }

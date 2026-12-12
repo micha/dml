@@ -30,10 +30,13 @@ alongside repository-local metadata.
   bundle payloads; malformed metadata blocks collection. Receipt get/list copies
   or visits validated historical bytes; guarded delete compares exact bytes in
   the caller's writer without loading graph objects or retaining them.
-- [transfer.h](../include/dml/transfer.h): buffered commit export/import with an
-  exact dependency closure, [atomic staging](spec/transfer.md#atomic-staging),
-  and guarded receive for [push](spec/transfer.md#guarded-publication) and
-  [fetch](spec/transfer.md#guarded-tracking-receive).
+- [transfer.h](../include/dml/transfer.h): bounded snapshot export through native
+  checked typed DFS and private LMDB scratch (`transfer_export.c`), record-local
+  incremental inventory, and disk-backed exact-closure import with
+  [atomic staging](spec/transfer.md#atomic-staging) and guarded receive for
+  [push](spec/transfer.md#guarded-publication) and
+  [fetch](spec/transfer.md#guarded-tracking-receive). Python `_record_stream.py`
+  owns only argument conversion and the caller's read-snapshot lifetime.
 
 xxHash, LMDB, utf8proc, and uriparser are private dependencies of the [C library](../README.md#install-and-link-the-c-library).
 The [LMDB entity diagram](lmdb-entity-diagram.html) shows the implemented storage model.

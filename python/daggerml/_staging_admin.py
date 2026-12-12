@@ -21,12 +21,13 @@ SIDECAR = ".dml-incremental-sync-v1"
 _SUFFIX = r"[a-z0-9_]{8}"
 _ROOT_TEMP = re.compile(r"\.(capture|inventory|publish|receive|manifest)-" + _SUFFIX)
 _INCOMING = re.compile(r"\.incoming-" + _SUFFIX)
+_EXPORT_SUFFIX = r"(?:[A-Za-z0-9]{6}|[0-9]{1,10}-[0-9]{1,10}-[0-9]{1,10})"
 _NESTED = ((re.compile(r"dml-inventory-" + _SUFFIX), "split"),
-           (re.compile(r"\.dml-records-" + _SUFFIX), "records"))
+           (re.compile(r"\.dml-export-" + _EXPORT_SUFFIX), "export"))
 _CHILDREN = {"capture": {"capture.dmll", "manifest"}, "inventory": {"frame"},
              "publish": {"input.dmll", "scratch"}, "receive": {"piece"},
              "manifest": {"manifest"}, "split": {"rows", "piece"},
-             "records": {"frame", "index.sqlite", "index.sqlite-journal"}}
+             "export": {"index"}}
 
 
 def _identity(info):

@@ -23,9 +23,8 @@ SIDECAR = ".dml-incremental-sync-v1"
 TEMPS = {
     ".capture-abcdefgh/capture.dmll": b"capture",
     ".capture-abcdefgh/manifest": b"manifest",
-    ".capture-abcdefgh/.dml-records-abcdefgh/index.sqlite": b"index",
-    ".capture-abcdefgh/.dml-records-abcdefgh/index.sqlite-journal": b"journal",
-    ".capture-abcdefgh/.dml-records-abcdefgh/frame": b"frame",
+    ".capture-abcdefgh/.dml-export-Abcd12/index": b"index",
+    ".capture-abcdefgh/.dml-export-123-456-789/index": b"index",
     ".capture-abcdefgh/dml-inventory-abcdefgh/rows": b"rows",
     ".capture-abcdefgh/dml-inventory-abcdefgh/piece": b"piece",
     ".inventory-abcdefgh/frame": b"frame",

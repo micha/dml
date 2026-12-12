@@ -935,7 +935,10 @@ spaces, public-only metadata and no checkout/build/vendor leakage. It clears
 inherited include/link/pkg-config paths. Empty discovery directories, a removed
 installed header and a removed archive must fail; restored artifacts must build
 successfully. Reused [`installed_maintenance.c`](installed_maintenance.c) exercises
-maintenance and native single/batch transfer/receipt boundaries; installed
+maintenance, native bounded snapshot export against independent scalar/shared-union/
+empty stream bytes, no-clobber/selection failures, copied digest lifetime,
+native-export-to-batch-import round trips, and single/batch
+transfer/receipt boundaries; installed
 provenance/fixture binaries run the nine-history Quint process handoff.
 [`dependencies.c`](dependencies.c) also runs through installed headers/archive:
 all immutable kinds, ordered typed references and all commit parents, truncation
@@ -1649,6 +1652,24 @@ mkdir -p build/recorded-tracked-scale-receipt-tlc
   staged import, all-parent guarded publication, tracking rewind and local apply.
 - `native-file-transfer-boundaries`: framing/ID errors, map exhaustion after
   forced dirty-page spill, rollback/reopen/retry, and old-history no-repair.
+- `quint-snapshot-export`: one native call per step, independent static stream
+  hashes/root order/frame counts, empty/scalar/shared union, head/tag selection,
+  original guards before target lookup, missing/wrong-type roots, live ancestry,
+  non-live retention denial, no-clobber, cleanup and native-import round trip.
+- `native-snapshot-export`: bounded private-LMDB traversal, all-parent shared
+  closures, deterministic copied roots/hash/counts, cycle/missing/damage rejection,
+  scratch/dependency-cursor/allocation/short-write/disk-full/file-and-directory-fsync
+  faults, reduced map/count/byte ceilings, 1024-deep graphs and 256-root/wide-parent
+  exports. Fault state is compiled only into separate test subjects.
+- `test_snapshot_export`: independent exact DMLL vectors, frozen binding shapes,
+  copied result lifetime, original selection guards, concurrent source movement,
+  live-head/tag-only recovery, reentrant path conversion and closed native scratch
+  administration grammar. Packaging repeats it against the installed wheel.
+  Its optional `--allocation-sweep` injects CPython failures across argument/result
+  conversion, including failures after native file creation; output/scratch cleanup
+  and unchanged reader state are checked before recovery. Host-only `tracemalloc`
+  compares scalar and 4098-record/256-root capture; it does not measure native
+  LMDB maps, resident pages or OS cache.
 - `quint-incremental-native`: typed record export, no-clobber/mode/type rejection,
   exact version-1 DMLP metadata bytes, intent collisions and historical lookup/replay
   after collection. Quint owns the inventory and contract verdicts.
