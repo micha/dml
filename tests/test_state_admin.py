@@ -2,6 +2,7 @@
 
 from dataclasses import FrozenInstanceError
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -63,7 +64,10 @@ class StateAdminTests(unittest.TestCase):
         self.assertTrue(report.cleanup_allowed)
         state = parent / "s0" / "lifecycle.json"
         original = state.read_bytes()
-        state.write_bytes(original + b" ")
+        info = state.stat()
+        # Valid canonical state can still change filesystem identity metadata.
+        os.utime(state, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        self.assertEqual(state.read_bytes(), original)
         with self.assertRaises(dml.InvalidStateError):
             dml.cleanup_state(parent, expected=report.token)
         report = dml.inspect_state(parent)
@@ -71,6 +75,21 @@ class StateAdminTests(unittest.TestCase):
         self.assertEqual(result.removed_states, 2)
         self.assertEqual(list(parent.iterdir()), [])
         self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id, self.head.id)
+
+    def test_noncanonical_saved_json_is_corrupt_and_never_cleaned(self):
+        operation = self.prepare("noncanonical")
+        token = dml.inspect_state(operation.state_path).token
+        seal = operation.state_path / "seal.json"
+        seal.write_bytes(seal.read_bytes() + b" ")
+        report = dml.inspect_state(operation.state_path)
+        self.assertEqual(report.entries[0].classification, "corrupt_or_foreign")
+        self.assertIsNone(report.token)
+        self.assertFalse(report.cleanup_allowed)
+        with self.assertRaises(dml.IntegrityError):
+            dml.SyncOperation.load(operation.state_path)
+        with self.assertRaises(dml.InvalidStateError):
+            dml.cleanup_state(operation.state_path, expected=token, include_unresolved=True)
+        self.assertTrue(seal.exists())
 
     def test_paused_unknown_and_pre_mutation_failures_never_implicitly_retry(self):
         operation = self.prepare("paused")
@@ -148,7 +167,8 @@ class StateAdminTests(unittest.TestCase):
         envelope = state / "porcelain.json"
         value = json.loads(envelope.read_bytes())
         value["tracking_expected"][0]["expected"] = "0" * 32
-        envelope.write_text(json.dumps(value))
+        envelope.write_text(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=True, allow_nan=False))
         self.assertIsNone(dml.inspect_state(state).token)
         self.assertEqual(outside.read_bytes(), b"untouched")
         self.assertTrue(manifest.exists())
@@ -202,7 +222,8 @@ class StateAdminTests(unittest.TestCase):
         marker = operation.state_path / "lifecycle.json"
         value = json.loads(marker.read_bytes())
         value["classification"] = "completed"
-        marker.write_text(json.dumps(value))
+        marker.write_text(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True, allow_nan=False))
         self.assertEqual(dml.inspect_state(operation.state_path).entries[0].classification, "corrupt_or_foreign")
 
     def test_partial_unlink_requires_reinspection_and_preserves_outside(self):

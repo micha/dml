@@ -18,6 +18,8 @@ CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_pla
 CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "profile_operation",
                         "profile_select", "profile_provenance", "profile_datums")
 CORE_BUILTIN_METHODS = ("builtin_supports", "builtin_inspect", "builtin_evaluate", "builtin_recompute")
+CORE_STRUCTURED_METHODS = ("structured_canonicalize", "structured_encode", "structured_target")
+CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
 CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "author_profile",
                        "author_error", "author_roles", "author_source_names",
                        "author_nodes_plan", "author_nodes_write", "author_capture",
@@ -111,6 +113,13 @@ def audit_wheel(path, kind):
             if kind == "core":
                 # Even conditional, optional or empty headers violate zero runtime deps.
                 _require(not requirements, "core wheel must have no Requires-Dist headers")
+                license_files = [str(value) for value in metadata.get_all("License-File", [])]
+                _require(set(CORE_STRUCTURED_LICENSES) <= set(license_files),
+                         "core wheel missing structured vendor license declarations")
+                for license_file in CORE_STRUCTURED_LICENSES:
+                    member = f"{dist_info}/licenses/{license_file}"
+                    _require(member in files and wheel.read(member).strip(),
+                             f"core wheel missing structured vendor notice: {license_file}")
             else:
                 _require(len(requirements) == 1 and _adapter_requirement(requirements[0]),
                          "adapter must depend only on boto3>=1.35.69,<2")

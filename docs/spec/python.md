@@ -8,7 +8,9 @@ module's Python arguments, results, errors and handle lifetime, and the installe
 own repository and encoding semantics; [native profiles](profile.md) own exact
 porcelain recognition, resolution, selection and provenance, and
 [native authoring](author.md) owns frozen datum/staged-node plans, captured WIP
-append/retention, profile construction and the canonical porcelain Error payload. The [unified CLI](cli.md) owns the
+append/retention, profile construction and the canonical porcelain Error payload.
+[Native structured data](structured.md) owns canonical JSON and target schemas.
+The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
 for installation.
@@ -203,7 +205,7 @@ pin objects against GC.
 `FilesystemRemote(repository)`, `SshRemote(*, host)`,
 `S3Remote(*, bucket, prefix, region)` and `PluginRemote(backend, target)` are
 immutable target descriptors exported by `daggerml`. They use the existing
-[canonical target rules](#named-remote-helpers), including recursive reserved-field
+[native canonical target rules](structured.md#remote-target-rules), including recursive reserved-field
 rejection and size bounds. Filesystem paths must already be absolute strings:
 construction does not resolve paths, test existence, open a target, discover an
 adapter or negotiate capabilities. Plugin backends cannot alias a built-in kind.
@@ -1059,8 +1061,9 @@ Remote get/list accept live read or write transactions, see uncommitted changes,
 and return copied `bytes` independent of handle lifetime. A malformed selected row
 rejects the complete Python list, not a partial result. Native read failures do not
 poison write transactions. `REMOTE_TARGET_MAX_SIZE` is the integer constant 4096.
-The binding does not parse target JSON or enforce an endpoint schema; the
-[native contract](repository.md#named-remotes) owns byte validity and atomic guards.
+These low-level remote calls do not parse target JSON or enforce endpoint
+schemas; the [repository contract](repository.md#named-remotes) owns opaque-byte
+validity and atomic guards. Separate structured calls below provide JSON semantics.
 
 Receipt get/list accept live read or write transactions, see uncommitted changes,
 and return copied bytes independent of handle lifetime. Malformed selected
@@ -1108,41 +1111,50 @@ when the caller omits unreachable objects. See the [native integrity
 contract](repository.md#snapshot-integrity-and-reachability) for counter meanings
 and snapshot qualifications.
 
+## Structured-data binding
+
+`core.structured_canonicalize(data, require_canonical=False,
+maximum=core.STRUCTURED_MAX_SIZE)` accepts JSON `bytes` and returns owned canonical
+ASCII `bytes`. `require_canonical` is an exact bool; `maximum` is an exact int
+in `1..STRUCTURED_MAX_SIZE`, applying to both input and output. `STRUCTURED_MAX_SIZE`
+is 16 MiB; `STRUCTURED_MAX_DEPTH` is 64.
+
+`core.structured_encode(value, maximum=core.STRUCTURED_MAX_SIZE)` converts host
+values and calls the same native canonicalizer. Supported values are `None`,
+exact bool/int/float, Unicode strings, exact list/tuple, and exact dict with
+string keys. No numeric/key coercion or user serialization callback runs.
+Arbitrary integers use chunked decimal host conversion without changing CPython's
+process-global integer-string digit limit. Native JSON float semantics differ
+from datum F64 canonicalization: JSON preserves `-0.0` and rejects nonfinite values.
+
+`core.structured_target(backend, data, require_canonical=False)` accepts backend
+and JSON `bytes`, returning canonical target bytes under the fixed 4096-byte
+[native target rules](structured.md#remote-target-rules). All three calls perform
+no IO or transaction and retain no borrowed input. Service failures raise
+`core.Error` with the existing service diagnostics; host-conversion failures use
+`TypeError`, `ValueError`, `UnicodeError`, `OverflowError` or `MemoryError`.
+
+Shared `_sync_files.encoded` delegates host conversion/canonicalization to C;
+`decoded` validates strictly in C before converting canonical bytes into Python
+values with stdlib JSON. `decoded(..., require_canonical=False)` explicitly permits
+raw caller JSON. Saved-file reads are strict by default and classify malformed/noncanonical
+stored JSON as `SyncError("integrity_error")`; user-supplied CLI batch plans and
+option JSON use raw canonicalization. Other native semantic failures map to
+`SyncError`, without changing saved-operation or CAS metadata shapes.
+
 ## Named remote helpers
 
 `daggerml.remotes` is installed with zero third-party dependencies. It owns one
 transaction per helper call and MUST be given a repository with no active
 transaction. Names and backends are native name-profile `bytes`. Target inputs
 are a `dict`, JSON `str`, or JSON `bytes`; results contain independent decoded
-`dict` objects. Target inputs MUST be JSON objects, with no duplicate members at
-any nesting level, non-finite numbers, non-JSON values, NUL strings, or unpaired
-Unicode surrogates.
-
-Targets are persisted as compact, sorted-key, ASCII JSON using the same encoding
-as `_sync_files.encoded`, with no redundant `backend` member and at most 4096 bytes.
-Built-in target fields exactly match `incremental_sync.validate_target` after
-adding the separately stored backend (the JSON string restrictions above are
-additionally enforced):
-
-| Backend | Target object fields |
-| --- | --- |
-| `b"filesystem"` | `repository`: absolute path string; no existence check or path resolution |
-| `b"ssh"` | `host`: restricted ASCII hostname accepted by incremental sync |
-| `b"s3"` | `bucket`, `prefix`, `region`: validated incremental S3 scope; prefix at most 877 characters |
-
-Built-ins reject unknown fields. A plugin backend may use any canonical JSON
-object, but credentials and runtime options MUST remain external. Reserved fields
-are rejected recursively, case-insensitively: `backend`, `runtime_options`,
-`credentials`, `credential`, `ssh_config`, `timeout`, `manifest_cache`, `piece_budget`,
-`cache_directory`, `cache_dir`, `profile`, `aws_profile`, `access_key`,
-`access_key_id`, `secret_key`, `secret_access_key`, `session_token`,
-`aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`, `password`,
-`private_key`, `tls`, `tls_verify`, `tls_ca`, and `endpoint_url`. Unknown plugin
-field semantics cannot be inferred from JSON; callers MUST NOT disguise secrets
-or runtime flags under other names. Plugin schema negotiation and adapter
-execution belong to [remote adapters](remote-adapters.md), not these metadata
-helpers. No helper contacts an endpoint. Incremental sync applies the same
-canonical target validation before sealing intents or opening an adapter.
+`dict` objects. `canonical_target(backend, target)` converts raw JSON or host
+values, then delegates canonical bytes, recursive reserved-field rejection,
+4096-byte input/output bounds and built-in/plugin schemas to the
+[native structured target service](structured.md#remote-target-rules). Backend
+remains a separate stored selector. No helper contacts an endpoint; plugin
+negotiation belongs to [remote adapters](remote-adapters.md). Incremental sync
+uses the same native target validation before sealing intents or opening an adapter.
 
 | Helper | Result / behavior |
 | --- | --- |

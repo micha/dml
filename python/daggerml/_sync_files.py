@@ -53,29 +53,49 @@ def require(condition, stage="input", status="integrity_error"):
         raise SyncError(status, stage)
 
 
-def encoded(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
-
-
-def _object(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate member")
-    return result
-
-
-def decoded(data):
+def encoded(value, maximum=core.STRUCTURED_MAX_SIZE):
+    """Freeze host values; the native structured service owns canonical bytes."""
     try:
-        return json.loads(data.decode("ascii"), object_pairs_hook=_object)
-    except (ValueError, UnicodeError, RecursionError) as error:
+        return core.structured_encode(value, maximum)
+    except core.Error as error:
+        raise SyncError(error.args[0], "JSON") from error
+    except OverflowError as error:
+        raise SyncError("invalid_bounds", "JSON") from error
+    except (ValueError, TypeError, UnicodeError, RecursionError) as error:
         raise SyncError("invalid_argument", "JSON") from error
 
 
-def read_json(path, maximum=JSON_MAX):
+def _integer(text):
+    # Host-value conversion only, without CPython's process-global digit limit.
+    negative = text.startswith("-")
+    digits = text[1:] if negative else text
+    value = 0
+    for start in range(0, len(digits), 9):
+        chunk = digits[start:start + 9]
+        value = value * 10 ** len(chunk) + int(chunk)
+    return -value if negative else value
+
+
+def decoded(data, *, require_canonical=True, maximum=core.STRUCTURED_MAX_SIZE):
+    try:
+        canonical = core.structured_canonicalize(data, require_canonical, maximum)
+        return json.loads(canonical, parse_int=_integer)
+    except core.Error as error:
+        raise SyncError(error.args[0], "JSON") from error
+    except (ValueError, TypeError, UnicodeError, RecursionError) as error:
+        raise SyncError("invalid_argument", "JSON") from error
+
+
+def read_json(path, maximum=JSON_MAX, *, require_canonical=True):
     with open(path, "rb") as stream:
         data = stream.read(maximum + 1)
     require(len(data) <= maximum, "intent", "invalid_bounds")
-    return decoded(data)
+    try:
+        return decoded(data, require_canonical=require_canonical, maximum=maximum)
+    except SyncError as error:
+        if require_canonical and error.status == "invalid_argument":
+            raise SyncError("integrity_error", "stored JSON") from error
+        raise
 
 
 def sync_directory(path):

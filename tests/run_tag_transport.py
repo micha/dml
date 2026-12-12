@@ -242,7 +242,9 @@ def run(directory, args, backend):
         raw = {**original_intent, **changes}
         if missing:
             del raw["ref_kind"]
-        saved.write_text(json.dumps(raw), encoding="ascii")
+        # Preserve canonical bytes so this isolates the invalid saved kind.
+        saved.write_text(json.dumps(raw, sort_keys=True, separators=(",", ":"),
+                                    ensure_ascii=True, allow_nan=False), encoding="ascii")
         observer.observe(label, ["resume", state], state=state)
     # Actual tag-only remote roots and tracking-tag-only local roots retain every
     # parent and datum after source removal, head/tag release and explicit GC.

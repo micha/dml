@@ -2127,7 +2127,8 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       PyModule_AddIntConstant(self, "NODE_LITERAL", DML_NODE_LITERAL) < 0 ||
       PyModule_AddIntConstant(self, "NODE_SUBDAG", DML_NODE_SUBDAG) < 0 ||
       PyModule_AddIntConstant(self, "NODE_ERROR", DML_NODE_ERROR) < 0 ||
-      dml_python_register_services(self) < 0) {
+      dml_python_register_services(self) < 0 ||
+      dml_python_register_structured(self) < 0) {
     Py_DECREF(self);
     return NULL;
   }

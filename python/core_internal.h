@@ -23,6 +23,7 @@ PyObject *dml_python_raise_service(PyObject *module, dml_service_code code,
 int dml_python_register_services(PyObject *module);
 int dml_python_register_builtin(PyObject *module);
 int dml_python_register_author_wip(PyObject *module);
+int dml_python_register_structured(PyObject *module);
 const dml_author_plan *dml_python_get_author_plan(PyObject *owner);
 
 #endif

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["meson-python>=0.17", "meson>=1.4", "ninja>=1.11"]
+requires = ["meson-python>=0.18", "meson>=1.4", "ninja>=1.11"]
 build-backend = "mesonpy"
 
 [project]
@@ -7,6 +7,7 @@ name = "daggerml"
 dynamic = ["version"]
 description = "Low-level Python binding for the DML repository core"
 requires-python = ">=3.10"
+license-files = ["vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md"]
 
 [project.scripts]
 dml = "daggerml.cli:main"

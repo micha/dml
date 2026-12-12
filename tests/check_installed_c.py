@@ -15,10 +15,10 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADERS = ("author.h", "builtin.h", "dml.h", "error.h", "history.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "transfer.h")
+HEADERS = ("author.h", "builtin.h", "dml.h", "error.h", "history.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "transfer.h")
 SOURCES = ("tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
-           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c",
+           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
            "examples/handoff_request.h", "examples/transfer_stream.h",
            "examples/transfer_example.h", "examples/lineage.h")
@@ -43,6 +43,7 @@ executable('installed_merge', 'tests/installed_merge.c', dependencies: dml)
 executable('installed_profile', 'tests/installed_profile.c', dependencies: dml)
 executable('installed_author', 'tests/installed_author.c', dependencies: dml)
 executable('installed_builtin', 'tests/installed_builtin.c', dependencies: dml)
+executable('installed_structured', 'tests/installed_structured.c', dependencies: dml)
 executable('provenance_handoff', 'examples/provenance_handoff.c', dependencies: dml)
 executable('handoff_fixture', 'tests/handoff_fixture.c', dependencies: dml)
 """
@@ -109,10 +110,16 @@ def run(args, work):
                  "-Dpython_bindings=false", "-Dquint_tests=false"], env=build_env)
     commands.run("compile-core-only", [meson, "compile", "-C", core], env=build_env)
     commands.run("install-core-only", [meson, "install", "-C", core, "--no-rebuild"], env=build_env)
-    expected = {"lib/libdml.a", "lib/pkgconfig/dml.pc", *("include/dml/" + name for name in HEADERS)}
+    expected = {"lib/libdml.a", "lib/pkgconfig/dml.pc", *("include/dml/" + name for name in HEADERS),
+                "share/licenses/dml/yyjson/LICENSE", "share/licenses/dml/ryu/LICENSE-Apache2",
+                "share/licenses/dml/ryu/LICENSE-Boost"}
     installed = {path.relative_to(prefix).as_posix() for path in prefix.rglob("*") if path.is_file()}
     require(installed == expected, f"unexpected C-only installed artifacts: {sorted(installed ^ expected)}")
     shutil.copyfile(prefix / "lib/pkgconfig/dml.pc", args.log_dir / "dml.pc")
+    for vendor, names in (("yyjson", ("LICENSE",)), ("ryu", ("LICENSE-Apache2", "LICENSE-Boost"))):
+        for name in names:
+            require((prefix / "share/licenses/dml" / vendor / name).read_bytes() ==
+                    (ROOT / "vendor" / vendor / name).read_bytes(), "installed vendor notice differs")
 
     env = consumer_environment(os.environ, prefix / "lib/pkgconfig")
     version = commands.run("installed-package-version", [pkgconfig, "--modversion", "dml"], env=env).stdout.strip()
@@ -127,8 +134,15 @@ def run(args, work):
     require(str(ROOT).encode() not in flags.stdout and str(core).encode() not in flags.stdout,
             "pkg-config leaks checkout/build paths")
     require(not any(token in flags.stdout.lower() for token in
-                    (b"xxhash", b"lmdb", b"utf8proc", b"uri_static", b"uri_no_unicode", b"uriparser")),
+                    (b"xxhash", b"lmdb", b"utf8proc", b"uri_static", b"uri_no_unicode", b"uriparser", b"yyjson", b"ryu")),
             "pkg-config leaks private vendor requirements")
+    if os.name != "nt":
+        nm = shutil.which("nm")
+        require(nm is not None, "vendor symbol audit requires nm")
+        symbols = commands.run("installed-private-structured-symbols", [nm, "-g", prefix / "lib/libdml.a"], env=env)
+        require(not any(token in symbols.stdout for token in
+                        (b"yyjson_", b"d2s_buffered", b"s2d_n", b"ryu_")),
+                "installed archive exports private structured vendor symbols")
     missing = work / "missing-pkgconfig"
     missing.mkdir()
     commands.run("no-system-package-fallback", [pkgconfig, "--exists", "dml"],
@@ -176,6 +190,7 @@ def run(args, work):
     commands.run("installed-profile", [executable("installed_profile"), work / "profile"], env=env)
     commands.run("installed-author", [executable("installed_author"), work / "author"], env=env)
     commands.run("installed-builtin", [executable("installed_builtin"), work / "builtin"], env=env)
+    commands.run("installed-structured", [executable("installed_structured")], env=env)
     maintenance = work / "maintenance"
     maintenance.mkdir()
     commands.run("installed-maintenance", [executable("installed_maintenance"), maintenance], env=env)
@@ -187,7 +202,7 @@ def run(args, work):
     report = {"ok": True, "platform": sys.platform, "version": os.fsdecode(version),
               "installed": sorted(installed), "checks": commands.rows}
     (args.log_dir / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, maintenance and Quint process handoff passed.", flush=True)
+    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, maintenance and Quint process handoff passed.", flush=True)
 
 
 def main():

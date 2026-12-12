@@ -15,7 +15,7 @@ import sys
 from . import core, _incremental_sync as sync, _merge, remotes
 from ._porcelain_errors import DmlError
 from ._incremental_files import capture
-from ._sync_files import Files, SyncError, encoded, read_json
+from ._sync_files import Files, SyncError, decoded, encoded, read_json
 
 DEFAULT_MAP_SIZE = 64 << 20
 _UNSET = object()
@@ -878,10 +878,8 @@ def _validate(args):
         if not separator or not key or key in args.runtime_options:
             raise UsageError('--runtime-option requires unique KEY=JSON pairs')
         try:
-            args.runtime_options[key] = json.loads(value, object_pairs_hook=remotes._pairs, parse_constant=remotes._constant)
-            # Reject non-JSON Unicode strings and overflows, including nested values.
-            json.dumps(args.runtime_options[key], allow_nan=False).encode('utf-8')
-        except (ValueError, UnicodeError, RecursionError) as error:
+            args.runtime_options[key] = decoded(value.encode('utf-8'), require_canonical=False)
+        except (SyncError, ValueError, UnicodeError, RecursionError) as error:
             raise UsageError('--runtime-option requires a finite JSON value') from error
     if args.command == 'receipt' and args.receipt_command == 'prune':
         if args.older_than is not None:
@@ -892,8 +890,8 @@ def _validate(args):
     if args.command == 'push-batch':
         from . import _atomic_sync as batch
         try:
-            args.batch_updates = (read_json(args.plan, batch.JSON_MAX) if args.plan is not None else
-                [json.loads(value, object_pairs_hook=remotes._pairs, parse_constant=remotes._constant) for value in args.update])
+            args.batch_updates = (read_json(args.plan, batch.JSON_MAX, require_canonical=False) if args.plan is not None else
+                [decoded(value.encode('utf-8'), require_canonical=False) for value in args.update])
             batch.validate_updates(args.batch_updates)
             if len(encoded(args.batch_updates)) > batch.JSON_MAX:
                 raise ValueError('batch plan exceeds control bound')

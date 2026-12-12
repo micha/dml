@@ -72,6 +72,16 @@ def atomic_json(path, value):
     os.replace(tmp, path)
 
 
+def drift_metadata(path):
+    # Test-only valid metadata mutation: a canonical encoding cannot change
+    # bytes without changing a value. Toggle an allowed TTL policy far beyond
+    # every fixture epoch so no receipt expires within these test bounds.
+    value = json.loads(path.read_bytes())
+    value["receipt_ttl_seconds"] = ((1 << 64) - 2 if value.get("receipt_ttl_seconds") == (1 << 64) - 1
+                                    else (1 << 64) - 1)
+    path.write_bytes(encoded(value))
+
+
 def main():
     request = read_message()
     if (not isinstance(request, dict)
@@ -235,7 +245,7 @@ def main():
                     terminal_listed = True
                     file = path("metadata.json")
                     if fault == "gc-etag-drift" and file.exists():
-                        file.write_bytes(file.read_bytes() + b" ")
+                        drift_metadata(file)
                     elif fault == "gc-metadata-disappear":
                         file.unlink(missing_ok=True)
             elif op == "delete_object":
@@ -255,8 +265,7 @@ def main():
                 path(key).unlink(missing_ok=True)
                 deleted_count += 1
                 if fault == "gc-delete-drift" and deleted_count == 1:
-                    file = path("metadata.json")
-                    file.write_bytes(file.read_bytes() + b" ")
+                    drift_metadata(path("metadata.json"))
                 if fault == "gc-delete-unknown" and deleted_count == 2:
                     return 7
                 reply(None)

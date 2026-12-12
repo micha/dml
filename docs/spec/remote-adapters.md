@@ -6,7 +6,8 @@ This document owns the installed `daggerml.remote_adapter` executable protocol,
 subprocess lifecycle, shared CAS-store validator, and standalone `dml-remote-s3`
 IO adapter. [Incremental sync](incremental-sync.md) owns manifests, saved intents,
 selection and native publication. [Repository metadata](repository.md#named-remotes)
-owns saved named remotes. The unified [`dml` CLI](cli.md) is the public sync entry point.
+owns saved named remotes; [native structured data](structured.md) owns canonical
+JSON and offline target schemas. The unified [`dml` CLI](cli.md) is the public sync entry point.
 
 ## Discovery, targets and trust
 
@@ -17,10 +18,11 @@ name grammar `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. The driver executes `[executabl
 without a shell, arguments or a derived path. PATH and installed adapters are
 trusted code, not a sandbox. `daggerml` has no third-party runtime dependencies.
 
-A target is a bounded canonical JSON object. Backend is a separate selector;
-reserved runtime/credential fields are rejected recursively by the
-[remote helper](python.md). Built-in filesystem/SSH/S3 target schemas are checked
-offline; other schemas are checked by the adapter handshake. Python
+A target follows the [native structured target rules](structured.md#remote-target-rules).
+Backend is a separate selector; reserved runtime/credential fields reject
+recursively only inside target subtrees, not general protocol documents.
+Built-in filesystem/SSH/S3 schemas are checked offline; other schemas are checked
+by the adapter handshake. Python
 [descriptor construction and lazy ref selection](python.md#typed-remote-definitions-and-lazy-selectors)
 never perform that handshake or discover an executable. Credentials and
 runtime options MUST NOT be saved in remote definitions, intent seals or binding
@@ -39,7 +41,9 @@ operations and clean close. Timeout kills the process. Every completion, framing
 error, transport error, interruption and timeout MUST close pipes and reap the
 child; failures MUST NOT trigger automatic publication retries.
 
-Requests are canonical sorted-key compact ASCII JSON objects followed by `\n`.
+Requests use [canonical JSON](structured.md#canonical-json) objects followed by
+`\n`. The standalone S3 adapter retains an independent stdlib codec and parity
+vectors, not a dependency on libdml.
 Replies are exactly `{"ok":VALUE}` or `{"error":STATUS}`. Duplicate members,
 noncanonical encodings, unknown statuses/fields, stdout noise, overlong headers,
 truncation and unexpected process exits reject. All request headers and replies

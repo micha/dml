@@ -33,6 +33,7 @@ if host_machine.system() == 'windows'
   platform_deps += meson.get_compiler('c').find_library('advapi32')
 endif
 dml_inc = include_directories('include')
+structured_inc = include_directories('vendor/ryu')
 
 libdml = static_library(
   'dml',
@@ -41,6 +42,7 @@ libdml = static_library(
     'src/encoding.c',
     'src/error.c',
     'src/service.c',
+    'src/structured.c',
     'src/commit_graph.c',
     'src/history.c',
     'src/merge.c',
@@ -62,7 +64,7 @@ libdml = static_library(
     'src/transfer_file.c',
     'src/uri.c',
   ),
-  include_directories: dml_inc,
+  include_directories: [dml_inc, structured_inc],
   # Install a complete archive without requiring separate vendor libraries.
   link_whole: vendor_libraries,
   dependencies: vendor_headers + [threads_dep] + platform_deps,
@@ -73,6 +75,7 @@ install_headers(
   'include/dml/dml.h',
   'include/dml/error.h',
   'include/dml/service.h',
+  'include/dml/structured.h',
   'include/dml/history.h',
   'include/dml/merge.h',
   'include/dml/profile.h',
@@ -84,6 +87,13 @@ install_headers(
   'include/dml/transfer.h',
   subdir: 'dml',
 )
+
+# Redistributing the installed static archive also redistributes these notices.
+# Wheels carry their copies in dist-info/licenses via PEP 639 metadata.
+install_data('vendor/yyjson/LICENSE',
+  install_dir: get_option('datadir') / 'licenses/dml/yyjson', install_tag: 'devel')
+install_data('vendor/ryu/LICENSE-Apache2', 'vendor/ryu/LICENSE-Boost',
+  install_dir: get_option('datadir') / 'licenses/dml/ryu', install_tag: 'devel')
 
 dml_dep = declare_dependency(
   link_with: libdml,
@@ -140,14 +150,14 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
   )
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
-  foreach suite : ['test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_structured_binding', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -602,6 +612,19 @@ if get_option('quint_tests')
   )
 
   # Instrument the test copies only, never the installed library.
+  structured_subject = static_library(
+    'structured_subject', 'src/structured.c',
+    include_directories: [dml_inc, structured_inc],
+    dependencies: vendor_headers,
+    c_args: ['-DDML_STRUCTURED_TEST_ALLOCATOR'],
+  )
+  structured_test = executable(
+    'structured', 'tests/structured.c',
+    objects: structured_subject.extract_all_objects(recursive: false),
+    dependencies: dml_dep,
+  )
+  test('native-structured', structured_test, timeout: 120)
+
   fault_header = meson.current_source_dir() / 'tests/fault_allocators.h'
   force_fault_header = ['-include', fault_header]
   if meson.get_compiler('c').get_argument_syntax() == 'msvc'

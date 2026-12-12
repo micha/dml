@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 from packaging_audit import (
     CORE_AUTHOR_METHODS, CORE_BUILTIN_METHODS, CORE_HISTORY_METHODS, CORE_MERGE_METHODS,
-    CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, audit_wheel,
+    CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, CORE_STRUCTURED_METHODS, audit_wheel,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,6 +152,28 @@ if sys.argv[3] == 'core':
     for name in __PROFILE_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native profile API missing: {name}')
+    for name in __STRUCTURED_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native structured API missing: {name}')
+    structured_value = {'z': [1, 1.0, -0.0, 5e-324], 'é': 'e\\u0301'}
+    structured_expected = json.dumps(structured_value, sort_keys=True, separators=(',', ':'),
+                                     ensure_ascii=True, allow_nan=False).encode('ascii')
+    if core.structured_encode(structured_value) != structured_expected:
+        raise RuntimeError('installed native structured bytes differ from CPython')
+    if core.structured_canonicalize(structured_expected, True) != structured_expected:
+        raise RuntimeError('installed native structured strict round trip differs')
+    from daggerml import remotes
+    from daggerml._sync_files import decoded, encoded
+    if encoded(decoded(structured_expected)) != structured_expected:
+        raise RuntimeError('installed structured Python consumers differ')
+    if remotes.canonical_target(b'plugin', {'a': 18446744073709551616}) != b'{"a":18446744073709551616}':
+        raise RuntimeError('installed remote target integer was coerced')
+    try:
+        core.structured_target(b'plugin', b'{"nested":{"CrEdEnTiAlS":{}}}')
+    except core.Error:
+        pass
+    else:
+        raise RuntimeError('installed remote target reserved field accepted')
     for name in __AUTHOR_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native author API missing: {name}')
@@ -300,7 +322,16 @@ if sys.argv[3] == 'core':
             raise RuntimeError('installed profile result was not copied')
     print(json.dumps({'library': core.VERSION, 'package': metadata.version('daggerml')},
                      sort_keys=True, separators=(',', ':')))
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS))
+elif sys.argv[3] == 'adapter':
+    import dml_remote_s3 as adapter
+    vectors = [-(1 << 63), 1 << 64, 10 ** 1000, 1, 1.0, -0.0, 5e-324, 1e-5, 1e16,
+               {'\\U00010000': 'e\\u0301', '\\ue000': 'é'}, {'profile': 'wire', 'backend': 's3'}]
+    for value in vectors:
+        expected = json.dumps(value, sort_keys=True, separators=(',', ':'),
+                              ensure_ascii=True, allow_nan=False).encode('ascii')
+        if adapter.encoded(value) != expected:
+            raise RuntimeError('independent installed S3 canonical parity differs')
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS))
 
 
 def protocol(checks, executable):
@@ -376,7 +407,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_porcelain_nodes.py",
+    for suite in ("test_structured_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):
