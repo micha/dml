@@ -62,6 +62,14 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def audit_private_symbols(output):
+    # Scan the full nm output: Darwin/Mach-O adds a leading underscore, unlike
+    # ELF. Substrings catch both without depending on GNU-only nm options.
+    require(not any(token in output for token in
+                    (b"yyjson_", b"d2s_buffered", b"s2d_n", b"ryu_", b"dml_endpoint_test_", b"dml_admin_test_", b"dml_sync_test_")),
+            "installed archive exports private structured vendor symbols")
+
+
 def consumer_environment(environ, pkgconfig):
     """Prevent inherited include/library/pkg-config paths from hiding a bad install."""
     env = dict(environ)
@@ -106,7 +114,10 @@ class Commands:
 
 
 def run(args, work):
-    require(not work.resolve().is_relative_to(ROOT), "consumer workspace must be outside checkout")
+    # Resolve only our newly created private workspace, not untrusted API input.
+    # Darwin's /tmp and /var aliases otherwise violate native no-follow rules.
+    work = work.resolve()
+    require(not work.is_relative_to(ROOT), "consumer workspace must be outside checkout")
     commands = Commands(args.log_dir, work)
     meson = shutil.which("meson")
     pkgconfig = shutil.which("pkg-config")
@@ -149,9 +160,7 @@ def run(args, work):
         nm = shutil.which("nm")
         require(nm is not None, "vendor symbol audit requires nm")
         symbols = commands.run("installed-private-structured-symbols", [nm, "-g", prefix / "lib/libdml.a"], env=env)
-        require(not any(token in symbols.stdout for token in
-                        (b"yyjson_", b"d2s_buffered", b"s2d_n", b"ryu_", b"dml_endpoint_test_", b"dml_admin_test_", b"dml_sync_test_")),
-                "installed archive exports private structured vendor symbols")
+        audit_private_symbols(symbols.stdout)
     missing = work / "missing-pkgconfig"
     missing.mkdir()
     commands.run("no-system-package-fallback", [pkgconfig, "--exists", "dml"],

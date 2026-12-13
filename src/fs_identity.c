@@ -1,3 +1,9 @@
+/* Darwin hides O_NOFOLLOW and nanosecond stat fields in strict POSIX mode.
+ * Keep the native no-follow and timestamp APIs; never replace them with weaker
+ * fallbacks. Feature selection must precede every system header. */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700

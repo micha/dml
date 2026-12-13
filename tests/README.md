@@ -1179,7 +1179,9 @@ and `result.json` are retained under `build/installed-c-logs/` for direct runs
 (or the caller's `--log-dir`); temporary install/consumer trees are removed.
 Both installed-consumer runners accept `--work-parent DIR` (or
 `DML_CONSUMER_WORK_PARENT`) to place their disposable external workspaces under
-an explicit existing directory. Checkout-local consumer workspaces are rejected.
+an explicit existing directory. Private workspace roots are canonicalized before
+building (including macOS `/tmp` and `/var` aliases); native API no-follow checks
+are unchanged. Checkout-local consumer workspaces are rejected.
 A failed rerun removes any previous success report. No relocation guarantee is
 claimed for pkg-config metadata. POSIX execution does not establish Windows
 runtime verification; disabled Windows CI remains a reported gap.
@@ -1247,7 +1249,10 @@ Checks run outside the checkout with `PYTHONPATH` unset:
   SSH is a portable executable fixture, not OpenSSH.
 - On Unix, A also runs the migrated [`smoke_incremental_sync.py`](smoke_incremental_sync.py)
   for filesystem and installed SDK S3 endpoints, including pause/resume,
-  native reuse, source-integrity and exact historical-receipt recovery.
+  native reuse, source-integrity and exact historical-receipt recovery. Packaging
+  passes `--record-bytes 262144`: each of nine payloads spans four native 64-KiB
+  blocks. All transfer, reuse, integrity and receipt assertions remain enabled;
+  the standalone consumer retains its 8-MiB default.
   A runs [`smoke_adapter_conformance_s3.py`](smoke_adapter_conformance_s3.py)
   against B's installed adapter and the SigV4 HTTP loopback, requiring every
   configured check to pass for both two-target and single-target arrangements. Windows
@@ -1259,7 +1264,7 @@ observations and Unix S3 reports are retained in the selected log directory. CI
 uploads these plus helper Meson logs even on failure. This provides neither
 coverage measurement nor real AWS, IAM, TLS or OpenSSH authentication evidence;
 real OpenSSH and the full all-backend manual consumer below remain opt-in.
-Packaging includes the large filesystem/SDK S3 incremental consumers, their CLI
+Packaging includes the multi-block filesystem/SDK S3 incremental consumers, their CLI
 workflows and public Python synchronization for both endpoint modes.
 
 ## Spike 2 M3 explicit native tag transport

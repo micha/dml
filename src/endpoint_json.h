@@ -200,5 +200,6 @@ static yyjson_mut_val *ep_hex_value(yyjson_mut_doc *doc, const uint8_t *bytes,
 }
 static bool ep_put(yyjson_mut_doc *doc, yyjson_mut_val *obj, const char *key,
                    yyjson_mut_val *value) {
-  return value && yyjson_mut_obj_add(obj, yyjson_mut_str(doc, key), value);
+  yyjson_mut_val *name = value ? yyjson_mut_str(doc, key) : NULL;
+  return name && yyjson_mut_obj_add(obj, name, value);
 }

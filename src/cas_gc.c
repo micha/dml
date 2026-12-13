@@ -187,10 +187,12 @@ static dml_service_code seed_token(dml_cas_gc *p, dml_sha256_context *hash, dml_
   yyjson_doc *metadata = parse(span(&p->metadata)), *target = parse(span(&p->target));
   yyjson_mut_doc *doc = yyjson_mut_doc_new(&allocator);
   yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
-  bool ok = metadata && target && root && yyjson_mut_obj_add_str(doc, root, "profile", "dml-cas-gc-v1") &&
+  yyjson_mut_val *metadata_copy = metadata && target && root ? yyjson_val_mut_copy(doc, yyjson_doc_get_root(metadata)) : NULL;
+  yyjson_mut_val *target_copy = metadata_copy ? yyjson_val_mut_copy(doc, yyjson_doc_get_root(target)) : NULL;
+  bool ok = target_copy && yyjson_mut_obj_add_str(doc, root, "profile", "dml-cas-gc-v1") &&
       yyjson_mut_obj_add_strn(doc, root, "metadata_etag", (const char *)p->etag.data, p->etag.len) &&
-      yyjson_mut_obj_add_val(doc, root, "metadata", yyjson_val_mut_copy(doc, yyjson_doc_get_root(metadata))) &&
-      yyjson_mut_obj_add_val(doc, root, "target", yyjson_val_mut_copy(doc, yyjson_doc_get_root(target)));
+      yyjson_mut_obj_add_val(doc, root, "metadata", metadata_copy) &&
+      yyjson_mut_obj_add_val(doc, root, "target", target_copy);
   dml_buffer bytes = {0};
   dml_service_code c = ok ? canonical(root, DML_CAS_GC_PAGE_MAX_SIZE*2u, &bytes, e) : fail(e, DML_SERVICE_RESOURCE_ERROR, "token JSON allocation failed");
   if (!c) { dml_sha256_init(hash); dml_sha256_update(hash, bytes.data, bytes.len); }

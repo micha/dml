@@ -253,7 +253,7 @@ def exercise(work, backend, size, s3_adapter=None):
             extra_result = client.run(operation + "-push", "push", "--state", saved)
             assert extra_result["piece_body_sent"] == extra_result["piece_body_received"] == 0
         # Real changed snapshot: five new typed records with a small changed
-        # value, then another commit; >99.99% of old payload remains shared.
+        # value, then another commit; six new frames total exactly 1452 bytes.
         changed = full.seed(source, "changed", 10, 1024, selected)
         next_root = full.extend_same_tree(source, changed)
         expected_next = {**expected, changed.hex(): (10, 1024), next_root.hex(): (10, 1024)}
@@ -262,6 +262,8 @@ def exercise(work, backend, size, s3_adapter=None):
         next_intent, second = manifest(next_state)
         old_hashes = {digest for digest, _ in first.rows()}
         new_rows = [(digest, length) for digest, length in second.rows() if digest not in old_hashes]
+        shared_rows = [(digest, length) for digest, length in second.rows() if digest in old_hashes]
+        assert Counter(shared_rows) == Counter(first.rows())
         assert second.count == 51 and len(new_rows) == 6 and sum(length for _, length in new_rows) == 1452
         if not server:
             # Meaningful reuse from the native receiver, not a warm external cache.

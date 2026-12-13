@@ -181,7 +181,11 @@ dml_service_code dml_cas_publication_open(const dml_cas_snapshot *snapshot,dml_b
   dml_buffer_free(&target);
   yyjson_mut_doc *mut=yyjson_mut_doc_new(&allocator);
   yyjson_mut_val *receipt=!c&&mut?yyjson_val_mut_copy(mut,intent_root(p)):NULL;
-  if(!c&&(!receipt||!yyjson_mut_obj_put(receipt,yyjson_mut_str(mut,"local"),yyjson_mut_null(mut))))c=fail(e,DML_SERVICE_RESOURCE_ERROR,"receipt allocation failed");
+  /* A NULL value makes obj_put delete the member successfully. Check the
+   * allocated JSON null before creating its key, independent of argument order. */
+  yyjson_mut_val *local=receipt?yyjson_mut_null(mut):NULL;
+  yyjson_mut_val *local_key=local?yyjson_mut_str(mut,"local"):NULL;
+  if(!c&&(!local_key||!yyjson_mut_obj_put(receipt,local_key,local)))c=fail(e,DML_SERVICE_RESOURCE_ERROR,"receipt allocation failed");
   if(!c)c=canonical_mut(receipt,&p->receipt_intent,e);
   yyjson_mut_doc_free(mut);
   dml_buffer pruned={0};
@@ -303,15 +307,17 @@ typedef struct {
 static dml_service_code candidates(dml_cas_publication *p,dml_service_error *e) {
   yyjson_mut_doc *doc=yyjson_mut_doc_new(&allocator);
   yyjson_mut_val *root=doc?yyjson_mut_obj(doc):NULL,*heads=doc?yyjson_mut_obj(doc):NULL,*tags=doc?yyjson_mut_obj(doc):NULL;
-  bool ok=root&&heads&&tags&&yyjson_mut_obj_add_str(doc,root,"profile","dml-cas-typed-refs-v1")&&
+  yyjson_mut_val *receipts=doc?yyjson_mut_obj(doc):NULL;
+  bool ok=root&&heads&&tags&&receipts&&yyjson_mut_obj_add_str(doc,root,"profile","dml-cas-typed-refs-v1")&&
       yyjson_mut_obj_add_str(doc,root,"inventory_scope","typed-sha256")&&yyjson_mut_obj_add_uint(doc,root,"version",1)&&
       yyjson_mut_obj_add_val(doc,root,"heads",heads)&&yyjson_mut_obj_add_val(doc,root,"tags",tags)&&
-      yyjson_mut_obj_add_val(doc,root,"receipts",yyjson_mut_obj(doc));
+      yyjson_mut_obj_add_val(doc,root,"receipts",receipts);
   yyjson_val *pointers=yyjson_obj_get(intent_root(p),"pointers"),*pointer; size_t i,n;
   yyjson_arr_foreach(pointers,i,n,pointer) {
     char name[32]; snprintf(name,sizeof(name),"root%zu",i);
     yyjson_mut_val *copy=ok?yyjson_val_mut_copy(doc,pointer):NULL;
-    ok=ok&&copy&&yyjson_mut_obj_add(equals(yyjson_obj_get(pointer,"ref_kind"),"tag")?tags:heads,yyjson_mut_strcpy(doc,name),copy);
+    yyjson_mut_val *key=copy?yyjson_mut_strcpy(doc,name):NULL;
+    ok=ok&&key&&yyjson_mut_obj_add(equals(yyjson_obj_get(pointer,"ref_kind"),"tag")?tags:heads,key,copy);
   }
   dml_buffer bytes={0}; dml_service_code c=ok?canonical_mut(root,&bytes,e):fail(e,DML_SERVICE_RESOURCE_ERROR,"candidate plan allocation failed");
   if(!c)c=dml_cas_snapshot_open(span(&bytes),text("\"\""),span(&p->target),&p->candidates,e);
@@ -455,13 +461,15 @@ static dml_service_code publication_metadata(dml_cas_publication *p,uint64_t now
           !strcmp(yyjson_get_str(yyjson_obj_get(pointer,"root")),yyjson_get_str(yyjson_obj_get(row,"target"))))selected=pointer;
     }
     yyjson_mut_val *copy=selected?yyjson_val_mut_copy(mut,selected):NULL;
-    if(!copy||!yyjson_mut_obj_put(refs,yyjson_mut_strcpy(mut,name),copy))c=fail(e,DML_SERVICE_RESOURCE_ERROR,"publication pointer allocation failed");
+    yyjson_mut_val *key=copy?yyjson_mut_strcpy(mut,name):NULL;
+    if(!key||!yyjson_mut_obj_put(refs,key,copy))c=fail(e,DML_SERVICE_RESOURCE_ERROR,"publication pointer allocation failed");
   }
   yyjson_doc *receipt_doc=!c?parse(span(&p->receipt_intent)):NULL;
   yyjson_mut_val *receipt=!c?yyjson_mut_obj(mut):NULL,*receipt_intent=receipt_doc?yyjson_val_mut_copy(mut,yyjson_doc_get_root(receipt_doc)):NULL;
-  if(!c&&(!receipt||!receipt_intent||!yyjson_mut_obj_add_val(mut,receipt,"intent",receipt_intent)||
+  yyjson_mut_val *receipt_key=!c&&receipt&&receipt_intent?yyjson_mut_strcpy(mut,operation_id(p)):NULL;
+  if(!c&&(!receipt_key||!yyjson_mut_obj_add_val(mut,receipt,"intent",receipt_intent)||
       !yyjson_mut_obj_add_uint(mut,receipt,"created_at",now)||
-      !yyjson_mut_obj_put(yyjson_mut_obj_get(root,"receipts"),yyjson_mut_strcpy(mut,operation_id(p)),receipt)))c=fail(e,DML_SERVICE_RESOURCE_ERROR,"publication receipt allocation failed");
+      !yyjson_mut_obj_put(yyjson_mut_obj_get(root,"receipts"),receipt_key,receipt)))c=fail(e,DML_SERVICE_RESOURCE_ERROR,"publication receipt allocation failed");
   if(!c)c=canonical_mut(root,out,e);
   yyjson_doc_free(receipt_doc); yyjson_doc_free(doc); yyjson_mut_doc_free(mut); dml_buffer_free(&pruned); return c;
 }

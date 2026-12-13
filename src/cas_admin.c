@@ -169,13 +169,16 @@ static dml_service_code projection(dml_bytes id, dml_bytes bytes, yyjson_val *re
   char digest[65]; hex(info.updates_sha256, 32, digest);
   char *token = !c ? admin_malloc(bytes.len * 2 + 1) : NULL;
   if (!c && token) hex(bytes.data, bytes.len, token);
-  bool ok = root && token && yyjson_mut_obj_add_str(doc, root, "profile", "dml-push-receipt-v1") &&
+  yyjson_mut_val *updates_copy = root && token ? yyjson_val_mut_copy(doc, updates) : NULL;
+  yyjson_mut_val *roots_copy = updates_copy ? yyjson_val_mut_copy(doc, yyjson_obj_get(intent, "roots")) : NULL;
+  yyjson_mut_val *stream_copy = roots_copy ? yyjson_val_mut_copy(doc, yyjson_obj_get(intent, "stream_sha256")) : NULL;
+  bool ok = stream_copy && yyjson_mut_obj_add_str(doc, root, "profile", "dml-push-receipt-v1") &&
       yyjson_mut_obj_add_strncpy(doc, root, "operation_id", (const char *)id.data, id.len) &&
       yyjson_mut_obj_add_uint(doc, root, "created_at", info.created_at) &&
-      yyjson_mut_obj_add_val(doc, root, "updates", yyjson_val_mut_copy(doc, updates)) &&
+      yyjson_mut_obj_add_val(doc, root, "updates", updates_copy) &&
       yyjson_mut_obj_add_strcpy(doc, root, "updates_sha256", digest) &&
-      yyjson_mut_obj_add_val(doc, root, "roots", yyjson_val_mut_copy(doc, yyjson_obj_get(intent, "roots"))) &&
-      yyjson_mut_obj_add_val(doc, root, "stream_sha256", yyjson_val_mut_copy(doc, yyjson_obj_get(intent, "stream_sha256"))) &&
+      yyjson_mut_obj_add_val(doc, root, "roots", roots_copy) &&
+      yyjson_mut_obj_add_val(doc, root, "stream_sha256", stream_copy) &&
       yyjson_mut_obj_add_strcpy(doc, root, "token", token);
   if (!c && !ok) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "receipt projection allocation failed");
   if (!c) c = canonical_mut(root, DML_CAS_RECEIPT_LIST_MAX_SIZE, out, e);
@@ -235,7 +238,8 @@ dml_service_code dml_cas_receipt_list(const dml_cas_snapshot *snapshot, dml_buff
     if (!c && (envelope > LIST_LIMIT || report.len + (i != 0) > LIST_LIMIT - envelope))
       c = fail(e, DML_SERVICE_INVALID_BOUNDS, "receipt list envelope exceeds 10 MiB");
     if (!c) { envelope += report.len + (i != 0); row = parse(span(&report)); if (!row) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "list allocation failed"); }
-    if (!c && !yyjson_mut_arr_add_val(array, yyjson_val_mut_copy(mut, yyjson_doc_get_root(row))))
+    yyjson_mut_val *copy = !c ? yyjson_val_mut_copy(mut, yyjson_doc_get_root(row)) : NULL;
+    if (!c && (!copy || !yyjson_mut_arr_add_val(array, copy)))
       c = fail(e, DML_SERVICE_RESOURCE_ERROR, "list allocation failed");
     yyjson_doc_free(row); dml_buffer_free(&bytes); dml_buffer_free(&report);
     if (c) break;
@@ -249,7 +253,10 @@ dml_service_code dml_cas_receipt_list(const dml_cas_snapshot *snapshot, dml_buff
 static dml_service_code receipt_intent(yyjson_val *intent, dml_buffer *out, dml_service_error *e) {
   yyjson_mut_doc *doc = yyjson_mut_doc_new(&allocator);
   yyjson_mut_val *copy = doc ? yyjson_val_mut_copy(doc, intent) : NULL;
-  bool ok = copy && yyjson_mut_obj_put(copy, yyjson_mut_str(doc, "local"), yyjson_mut_null(doc));
+  /* obj_put accepts a NULL value as deletion, not allocation failure. */
+  yyjson_mut_val *local = copy ? yyjson_mut_null(doc) : NULL;
+  yyjson_mut_val *key = local ? yyjson_mut_str(doc, "local") : NULL;
+  bool ok = key && yyjson_mut_obj_put(copy, key, local);
   dml_service_code c = ok ? canonical_mut(copy, DML_OPERATION_MAX_SIZE, out, e) :
       fail(e, DML_SERVICE_RESOURCE_ERROR, "intent allocation failed");
   yyjson_mut_doc_free(doc); return c;

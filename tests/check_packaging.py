@@ -24,6 +24,9 @@ from packaging_audit import (
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
            "dml-remote-testnative", "cli-ssh", "dml-test-process-tree", "admin")
+# Four native 64-KiB transfer blocks per datum retain streaming boundaries while
+# avoiding repeated 8-MiB payload validation through the SDK loopback in CI.
+INCREMENTAL_RECORD_BYTES = 256 << 10
 
 
 def require(condition, message):
@@ -709,7 +712,8 @@ def installed_checks(checks, args, wheels):
         incremental_evidence = checks.work / ("incremental-" + backend)
         try:
             checks.run("installed-incremental-" + backend, [core_python, "-EB", ROOT / "tests/smoke_incremental_sync.py",
-                       incremental_evidence, "--backend", backend, "--s3-adapter", adapter], timeout=900)
+                       incremental_evidence, "--backend", backend, "--s3-adapter", adapter,
+                       "--record-bytes", str(INCREMENTAL_RECORD_BYTES)], timeout=900)
         finally:
             if incremental_evidence.exists():
                 shutil.copytree(incremental_evidence, checks.logs / ("incremental-" + backend), dirs_exist_ok=True)
@@ -738,7 +742,10 @@ def installed_checks(checks, args, wheels):
 
 
 def run(args, work):
-    require(not work.resolve().is_relative_to(ROOT), "consumer workspace must be outside checkout")
+    # Resolve only our newly created private workspace, not untrusted API input.
+    # Darwin's /tmp and /var aliases otherwise violate native no-follow rules.
+    work = work.resolve()
+    require(not work.is_relative_to(ROOT), "consumer workspace must be outside checkout")
     checks = Checks(args.log_dir, work)
     quint_command = [args.quint, args.quint_script] if args.quint_script else [args.quint]
     version = checks.run("quint-version", [*quint_command, "--version"])
