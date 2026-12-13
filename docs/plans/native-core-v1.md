@@ -1,9 +1,9 @@
 # Epic: native semantic core and a clean v1 baseline
 
 Status: Implementation plan with M00 architecture and installed-C discovery
-implementation. M01–M30 are unimplemented. M00 validation, reviewed tree and commit
-identity are reported separately in its completion report; this plan is not a
-passing test result.
+implementation. M28 guarded CAS GC is complete; other milestone statuses are not
+reassessed here. Validation, reviewed tree and commit identity are reported
+separately in completion reports; this plan is not a passing test result.
 
 Planning baseline: `0de22dcc1abc072874ecb4647186e5ebefc08e6c`. Recheck the
 source revision and prerequisite results before handing off each milestone.
@@ -258,7 +258,7 @@ Contract owners: [incremental sync](../spec/incremental-sync.md) and
 | **M25 — CAS metadata v1 authority** | Move typed metadata parsing, validation, identity, and bounded planning into C using the M00-selected bounded ephemeral LMDB index (replacing Python `sqlite3`); retain the metadata/receipt version-1 shape already established in M18. | Current refs/receipts are explicit and strict. Unsupported shapes reject before mutation. Native scratch-import validation is not replaced by hashes. SDK-specific behavior remains outside C. | M04, M16–M18 |
 | **M26 — CAS staging and publication** | Move all-published preflight, immutable staging decisions, original-ETag publication, and atomic refs-plus-receipt publication into a callback-driven native service integrated with the M22 driver. | Validate every retained root before PUT; staging must not repair an existing damaged closure. Never adopt a newer ETag or retry a lost CAS. Single and batch publication use the same authority. | M22, M25 |
 | **M27 — CAS receipt/ref administration** | Move exact receipt inspection/pruning, expiry policy, and guarded remote-ref deletion decisions into C. | Exact tokens and original guards are retained; ambiguous writes remain ambiguous. Native receipts and CAS receipts keep their different retention semantics. Routine operations require no list/delete permissions. | M21, M25, M26 |
-| **M28 — CAS GC planning and execution** | Move complete retention validation, bounded disk-backed inventory, guarded sweep planning, and partial/unknown-outcome handling into C. | Retain all live head/tag/receipt closures; reject foreign/incomplete inventories. Require explicit guards and quiescence. Partial sweep requires reinspection, not reuse of an old token. Routine sync never invokes GC. | M25, M27 |
+| **M28 — CAS GC planning and execution (complete)** | Native `dml/cas.h` and `src/cas_gc.c` own complete retention validation, bounded LMDB inventory, exact tokens/reports, guarded sweep planning, and partial/unknown-outcome handling. Python supplies transport and report conversion only. | Retain all live head/tag/receipt closures; reject foreign/incomplete inventories. Require explicit guards and quiescence. Partial sweep requires reinspection, not reuse of an old token. Routine sync never invokes GC. | M25, M27 |
 
 These are separate services over bounded I/O callbacks, not networking or SDK code
 inside `repo.c`.

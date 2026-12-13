@@ -276,15 +276,30 @@ def remote_gc(remote, *, expected=None, quiescent=False):
     remote._repo._ensure_writable()
     if type(quiescent) is not bool:
         raise InvalidArgumentError("quiescent must be bool")
-    with _endpoint(remote, write=True) as receiver:
-        cas = isinstance(receiver, ObjectStoreEndpoint)
-        if cas:
-            result = receiver.gc_collect(expected, quiescent)
-        else:
-            if expected is not None or quiescent:
-                raise InvalidArgumentError("native GC does not accept CAS token/quiescence guards")
-            result = receiver.gc_collect()
-        return GcReport._from_dict(result, cas=cas)
+    receiver = None
+    try:
+        with _endpoint(remote, write=True) as receiver:
+            cas = isinstance(receiver, ObjectStoreEndpoint)
+            if cas:
+                result = receiver.gc_collect(expected, quiescent)
+            else:
+                if expected is not None or quiescent:
+                    raise InvalidArgumentError("native GC does not accept CAS token/quiescence guards")
+                result = receiver.gc_collect()
+            return GcReport._from_dict(result, cas=cas)
+    except BaseException as error:
+        # Endpoint closure/porcelain translation may replace the inner error.
+        # Preserve copied native counts without retaining a plan or claiming the
+        # uncertain final deletion. The shared session owns final classification.
+        report = getattr(receiver, "_gc_report", None)
+        if report is not None:
+            try:
+                error.gc_report = dict(report)
+                if getattr(error, "status", None) == "outcome_unknown":
+                    error.gc_report["unknown"] = True
+            except BaseException:
+                pass  # Evidence allocation must not replace the primary failure.
+        raise
 
 
 class Staging:

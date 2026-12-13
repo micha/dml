@@ -49,6 +49,7 @@ libdml = static_library(
     'src/cas_metadata.c',
     'src/cas_publish.c',
     'src/cas_admin.c',
+    'src/cas_gc.c',
     'src/operation_state.c',
     'src/admin.c',
     'src/endpoint.c',
@@ -207,6 +208,12 @@ if get_option('quint_tests')
            sync_outcome_replay.full_path(), files('spec/sync_outcome_core_rules.qnt')] + quint_args,
     env: ['PYTHONPATH=' + meson.current_build_dir() / 'python'],
     depends: [public_python_core, sync_outcome_replay], timeout: 180)
+  cas_gc_replay = executable('cas_gc_replay',
+    'tests/cas_gc_replay.c', dependencies: dml_dep)
+  test('cas-gc-core-replay', python,
+    args: ['-B', files('tests/run_cas_gc_core.py'), quint.full_path(),
+           cas_gc_replay.full_path(), files('spec/cas_gc_core_rules.qnt')] + quint_args,
+    depends: cas_gc_replay, timeout: 180)
   endpoint_subject = static_library(
     'endpoint_subject', 'src/endpoint.c', 'src/endpoint_repository.c',
     include_directories: dml_inc,
@@ -289,13 +296,19 @@ if get_option('quint_tests')
   test('cas-binding-memory', python,
     args: ['-B', files('tests/test_cas_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
+  test('cas-gc-binding-allocation', python,
+    args: ['-B', files('tests/test_cas_gc_binding.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  test('cas-gc-binding-memory', python,
+    args: ['-B', files('tests/test_cas_gc_binding.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
   test('sync-driver-binding-allocation', python,
     args: ['-B', files('tests/test_sync_driver_binding.py'), '--allocation-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
   test('sync-driver-binding-memory', python,
     args: ['-B', files('tests/test_sync_driver_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
-  foreach suite : ['test_sync_driver_binding', 'test_sync_outcome_binding', 'test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_sync_driver_binding', 'test_sync_outcome_binding', 'test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_cas_gc_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -800,7 +813,7 @@ if get_option('quint_tests')
   test('native-operation-state', operation_state_test, timeout: 180)
 
   cas_subject = static_library(
-    'cas_subject', ['src/cas_metadata.c', 'src/cas_publish.c', 'src/cas_admin.c'],
+    'cas_subject', ['src/cas_metadata.c', 'src/cas_publish.c', 'src/cas_admin.c', 'src/cas_gc.c'],
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-DDML_CAS_TEST_ALLOCATOR'],

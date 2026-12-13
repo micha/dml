@@ -213,6 +213,28 @@ if sys.argv[3] == 'core':
                 raise RuntimeError('installed native CAS TTL width differs')
         finally:
             core.cas_admin_close(plan)
+        # Native GC token/report authority is available in the wheel. Keep the
+        # independent installed-C consumer responsible for callback IO coverage.
+        raw = cas_info['metadata']
+        initialized = core.cas_snapshot_open(raw, b'"gc"', cas_target)
+        try:
+            gc_plan = core.cas_gc_open(initialized, None, 8 << 20)
+        finally:
+            core.cas_snapshot_close(initialized)
+        try:
+            page = json.dumps({'objects': [{'key': 'metadata.json', 'size': len(raw)}],
+                               'continuation': None}, sort_keys=True, separators=(',', ':')).encode()
+            report = json.loads(core.cas_gc_inspect(gc_plan, lambda *args: page,
+                                                   lambda *args: None, lambda: (raw, b'"gc"')))
+            core.cas_gc_validate(report['token'].encode(), True)
+            result = json.loads(core.cas_gc_collect(gc_plan, report['token'].encode(), True, 0,
+                                lambda *args: page, lambda *args: None, lambda: (raw, b'"gc"'),
+                                lambda: None, lambda *args: True, lambda *args: None))
+            core.cas_gc_finish(gc_plan, True)
+            if result != {'metadata_etag': '"gc"', 'removed': 0, 'removed_bytes': 0}:
+                raise RuntimeError('installed native CAS GC identity differs')
+        finally:
+            core.cas_gc_close(gc_plan)
     finally:
         core.cas_snapshot_close(cas)
     structured_value = {'z': [1, 1.0, -0.0, 5e-324], 'é': 'e\\u0301'}
@@ -523,7 +545,7 @@ def installed_checks(checks, args, wheels):
             shutil.copytree(public_evidence, checks.logs / "public-sync-filesystem", dirs_exist_ok=True)
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_sync_driver_binding.py", "test_sync_outcome_binding.py", "test_endpoint_binding.py", "test_admin_binding.py", "test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
+    for suite in ("test_sync_driver_binding.py", "test_sync_outcome_binding.py", "test_endpoint_binding.py", "test_admin_binding.py", "test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_cas_gc_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):
@@ -747,7 +769,7 @@ def main():
     args.build_dir, args.log_dir = args.build_dir.absolute(), args.log_dir.absolute()
     args.log_dir.mkdir(parents=True, exist_ok=False)
     # Even if TMPDIR points into this checkout, never consume from that tree.
-    with TemporaryDirectory(prefix="m23-rebased-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="m28-rebased-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
         run(args, Path(temporary))
     return 0
 
