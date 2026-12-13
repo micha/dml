@@ -197,6 +197,200 @@ class CasBindingTests(unittest.TestCase):
             finally: core.cas_snapshot_close(handle)
 
 
+class CasAdminBindingTests(unittest.TestCase):
+    def open(self, value=None):
+        return core.cas_snapshot_open(None if value is None else encoded(value),
+                                      None if value is None else b'"original"', encoded(TARGET))
+
+    def plan(self, snapshot, kind, *, name=None, token=None, ref_kind=0,
+             expected=None, value=0, enabled=False):
+        return core.cas_admin_open(snapshot, kind, name, token, ref_kind, expected, value, enabled)
+
+    def test_copied_exact_projection_list_lookup_collision_and_token(self):
+        value = metadata(); stored = receipt(); value["receipts"]["op"] = stored
+        snapshot = self.open(value)
+        try:
+            row = json.loads(core.cas_receipt_inspect(snapshot, b"op"))
+            self.assertEqual(row["token"], encoded(stored).hex())
+            self.assertEqual(row["created_at"], (1 << 64) - 1)
+            self.assertEqual(row["roots"], [ID])
+            self.assertEqual(json.loads(core.cas_receipt_list(snapshot)), [row])
+            self.assertEqual(json.loads(core.cas_receipt_inspect_value(b"op", encoded(stored))), row)
+            self.assertEqual(json.loads(core.cas_receipt_lookup(snapshot, encoded(stored["intent"]))), row)
+            other = copy.deepcopy(stored["intent"]); other["updates"][0]["name"] = "other"
+            with self.assertRaises(core.Error) as caught: core.cas_receipt_lookup(snapshot, encoded(other))
+            self.assertEqual(caught.exception.cause, "invalid_state")
+            with self.assertRaises(core.Error) as caught: core.cas_receipt_inspect(snapshot, b"absent")
+            self.assertEqual(caught.exception.args[0], "not_found")
+            plan = self.plan(snapshot, 0, name=b"op", token=row["token"].encode("ascii"))
+        finally: core.cas_snapshot_close(snapshot)
+        calls = []
+        try:
+            core.cas_admin_apply(plan, lambda: None, lambda etag, data: calls.append((etag, data)) or True)
+            core.cas_admin_finish(plan, True)
+            self.assertEqual(calls[0][0], b'"original"')
+            self.assertEqual(json.loads(calls[0][1])["receipts"], {})
+            self.assertEqual(core.cas_admin_info(plan)["removed"], 1)
+            with self.assertRaises(core.Error): core.cas_admin_apply(plan, lambda: None, lambda *a: True)
+        finally:
+            core.cas_admin_close(plan); core.cas_admin_close(plan)
+        self.assertEqual(row["token"], encoded(stored).hex())
+
+    def test_inclusive_expiry_uint64_ttl_and_dangling_head_tag_deletion(self):
+        value = metadata(); value["receipts"]["op"] = receipt()
+        value["heads"]["main"] = pointer(); value["tags"]["release"] = pointer("tag", root="02" * 16)
+        for kind, kwargs in ((1, {"value": (1 << 64) - 1}),
+                             (2, {"value": (1 << 64) - 1, "enabled": True}),
+                             (2, {}),
+                             (3, {"name": b"main", "expected": bytes.fromhex(ID)}),
+                             (3, {"name": b"release", "ref_kind": 1, "expected": bytes.fromhex("02" * 16)})):
+            with self.subTest(kind=kind, kwargs=kwargs):
+                snapshot = self.open(value)
+                try: plan = self.plan(snapshot, kind, **kwargs)
+                finally: core.cas_snapshot_close(snapshot)
+                writes = []
+                try:
+                    core.cas_admin_apply(plan, lambda: None, lambda etag, data: writes.append(json.loads(data)) or True)
+                    core.cas_admin_finish(plan, True)
+                    self.assertTrue(core.cas_admin_info(plan)["closed"])
+                    if kind == 1: self.assertEqual(writes[0]["receipts"], {})
+                    if kind == 2 and kwargs: self.assertEqual(writes[0]["receipt_ttl_seconds"], (1 << 64) - 1)
+                    if kind == 3:
+                        namespace = "tags" if kwargs.get("ref_kind") else "heads"
+                        self.assertEqual(writes[0][namespace], {})
+                        self.assertEqual(writes[0]["receipts"], value["receipts"])
+                finally: core.cas_admin_close(plan)
+
+    def test_one_shot_rejection_unknown_bad_close_and_callback_contract(self):
+        for mode in ("reject", "timeout", "bad_close", "invalid_return"):
+            snapshot = self.open()
+            try: plan = self.plan(snapshot, 2, value=1, enabled=True)
+            finally: core.cas_snapshot_close(snapshot)
+            writes = []
+            def cas(etag, data):
+                writes.append(etag)
+                with self.assertRaises(RuntimeError): core.cas_admin_close(plan)
+                with self.assertRaises(RuntimeError): core.cas_admin_info(plan)
+                if mode == "timeout": raise TimeoutError("attempted write")
+                return None if mode == "invalid_return" else mode != "reject"
+            try:
+                if mode == "bad_close": core.cas_admin_apply(plan, lambda: None, cas)
+                else:
+                    with self.assertRaises({"reject": core.Error, "timeout": TimeoutError,
+                                            "invalid_return": TypeError}[mode]):
+                        core.cas_admin_apply(plan, lambda: None, cas)
+                if mode == "bad_close":
+                    with self.assertRaises(core.Error): core.cas_admin_finish(plan, False)
+                else: core.cas_admin_finish(plan, True)
+                self.assertEqual(core.cas_admin_info(plan)["unknown"], mode != "reject")
+                with self.assertRaises(core.Error): core.cas_admin_apply(plan, lambda: None, cas)
+                self.assertEqual(writes, [None])
+            finally: core.cas_admin_close(plan)
+
+    def test_invalid_operands_and_stale_token_root(self):
+        value = metadata(); value["receipts"]["op"] = receipt(); value["heads"]["main"] = pointer()
+        snapshot = self.open(value)
+        try:
+            for ttl in (True, 1.0, -1, 1 << 64):
+                with self.assertRaises((TypeError, OverflowError)): self.plan(snapshot, 2, value=ttl, enabled=True)
+            with self.assertRaises(core.Error): self.plan(snapshot, 2, value=0, enabled=True)
+            with self.assertRaises(TypeError): self.plan(snapshot, 3, name=b"main")
+            for token in (b"", b"f", b"GG", b"00", encoded(receipt()).hex().upper().encode()):
+                with self.assertRaises(core.Error): self.plan(snapshot, 0, name=b"op", token=token)
+            changed = receipt(); changed["created_at"] = 1
+            with self.assertRaises(core.Error) as caught:
+                self.plan(snapshot, 0, name=b"op", token=encoded(changed).hex().encode())
+            self.assertEqual(caught.exception.cause, "invalid_state")
+            with self.assertRaises(core.Error) as caught:
+                self.plan(snapshot, 3, name=b"main", expected=bytes(16))
+            self.assertEqual(caught.exception.cause, "invalid_state")
+        finally: core.cas_snapshot_close(snapshot)
+        with self.assertRaises(RuntimeError): core.cas_receipt_list(snapshot)
+
+
+    def test_host_admin_is_metadata_only_and_local_validation_precedes_get(self):
+        from daggerml._object_store import ObjectStoreEndpoint
+        from daggerml._sync_files import SyncError
+        from daggerml._push_receipts import inspection
+        class Store:
+            def __init__(self):
+                self.value = metadata(); self.value["receipts"]["op"] = receipt()
+                self.value["heads"]["main"] = pointer()
+                self.value["tags"]["release"] = pointer("tag")
+                self.gets, self.writes = 0, []
+            def get_metadata(self):
+                self.gets += 1
+                return '"original"', encoded(self.value)
+            def cas_metadata(self, etag, data):
+                self.writes.append((etag, data)); self.value = json.loads(data)
+                return True
+        store = Store(); endpoint = ObjectStoreEndpoint(store, TARGET, 8 << 20)
+        for call in (lambda: endpoint.prune_receipt("op", "z"),
+                     lambda: endpoint.set_receipt_ttl(True),
+                     lambda: endpoint.set_receipt_ttl(0),
+                     lambda: endpoint.prune_receipts_older_than(1.0)):
+            with self.assertRaises(SyncError): call()
+        self.assertEqual((store.gets, store.writes), (0, []))
+        row = endpoint.inspect_receipt("op")
+        self.assertEqual(row, inspection("op", encoded(store.value["receipts"]["op"])))
+        self.assertEqual(endpoint.list_receipts(), [row])
+        self.assertEqual(endpoint.lookup_batch(store.value["receipts"]["op"]["intent"]),
+                         {"heads": {"main": ID}, "tags": {}})
+        endpoint.delete_head("main", ID); endpoint.delete_tag("release", ID)
+        endpoint.set_receipt_ttl((1 << 64) - 1)
+        endpoint.prune_receipt("op", row["token"])
+        self.assertEqual(store.value["heads"], {}); self.assertEqual(store.value["tags"], {})
+        self.assertEqual(store.value["receipts"], {})
+        self.assertTrue(all(etag == '"original"' for etag, _ in store.writes))
+        before = len(store.writes)
+        self.assertEqual(endpoint.prune_receipts_older_than((1 << 64) - 1), 0)
+        self.assertEqual(len(store.writes), before)
+        store = Store(); endpoint = ObjectStoreEndpoint(store, TARGET, 8 << 20)
+        other = copy.deepcopy(receipt()["intent"]); other["target"]["label"] = "foreign"
+        with self.assertRaises(SyncError): endpoint.lookup_batch(other)
+        self.assertEqual(store.gets, 0)
+        def ambiguous(etag, data):
+            store.writes.append((etag, data))
+            raise SyncError("conflict", "callback failed after attempted CAS")
+        store.cas_metadata = ambiguous
+        with self.assertRaises(SyncError) as caught: endpoint.delete_head("main", ID)
+        self.assertEqual(caught.exception.status, "outcome_unknown")
+        self.assertEqual((store.gets, len(store.writes)), (1, 1))
+        self.assertEqual(caught.exception.__cause__.status, "conflict")
+
+
+def admin_fixture():
+    value = metadata(); value["receipts"]["op"] = receipt()
+    stored = encoded(value["receipts"]["op"])
+    return encoded(value), encoded(TARGET), encoded(value["receipts"]["op"]["intent"]), stored, stored.hex().encode()
+
+
+def admin_noop(): return None
+
+
+def admin_cas(*args): return True
+
+
+def admin_cycle(raw=None, target=None, intent=None, stored=None, token=None):
+    if raw is None: raw, target, intent, stored, token = admin_fixture()
+    snapshot = core.cas_snapshot_open(raw, b'"original"', target)
+    try:
+        core.cas_admin_validate(target, 0, b"op", token, 0, None, 0, False)
+        core.cas_receipt_inspect(snapshot, b"op")
+        core.cas_receipt_list(snapshot)
+        core.cas_receipt_lookup_validate(intent, target)
+        core.cas_receipt_lookup(snapshot, intent)
+        core.cas_receipt_inspect_value(b"op", stored)
+        plan = core.cas_admin_open(snapshot, 0, b"op", token, 0, None, 0, False)
+    finally: core.cas_snapshot_close(snapshot)
+    try:
+        core.cas_admin_info(plan)
+        core.cas_admin_apply(plan, admin_noop, admin_cas)
+        core.cas_admin_finish(plan, True)
+        core.cas_admin_info(plan)
+    finally: core.cas_admin_close(plan)
+
+
 class PublicationFixture:
     """Independent wire vectors; the callbacks only store immutable bytes."""
     def __init__(self, directory):
@@ -412,7 +606,16 @@ def allocation_sweep():
             if sorted(Path(directory).iterdir()) != expected_paths:
                 raise AssertionError("publication allocation failure leaked scratch")
         if failures == 0: raise AssertionError("publication allocation sweep injected no failures")
-    print("CAS snapshot/publication binding allocation sweep passed")
+    failures = 0
+    admin_args = admin_fixture()  # Never inject into CPython's JSON fixture encoder.
+    for position in range(256):
+        try:
+            _testcapi.set_nomemory(position, position + 1)
+            try: admin_cycle(*admin_args)
+            finally: _testcapi.remove_mem_hooks()
+        except MemoryError: failures += 1
+    if failures == 0: raise AssertionError("admin allocation sweep injected no failures")
+    print("CAS snapshot/publication/administration binding allocation sweep passed")
 
 
 def memory_sweep():
@@ -452,6 +655,12 @@ def memory_sweep():
         if sorted(Path(directory).iterdir()) != sorted(path for _, _, path in fixture.rows):
             raise AssertionError("publication memory cycle leaked scratch")
         print("CAS publication binding memory sweep passed", retained - baseline, "retained bytes")
+    for _ in range(16): admin_cycle()
+    gc.collect(); tracemalloc.start(); baseline = tracemalloc.get_traced_memory()[0]
+    for _ in range(256): admin_cycle()
+    gc.collect(); retained, peak = tracemalloc.get_traced_memory(); tracemalloc.stop()
+    if retained - baseline > 64 << 10: raise AssertionError((baseline, retained, peak))
+    print("CAS administration binding memory sweep passed", retained - baseline, "retained bytes")
 
 
 if __name__ == "__main__":

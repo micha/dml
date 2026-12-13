@@ -136,4 +136,90 @@ dml_service_code dml_cas_publication_inspect(const dml_cas_publication *publicat
     dml_cas_publication_info *out, dml_service_error *error);
 void dml_cas_publication_close(dml_cas_publication *publication);
 
+#define DML_CAS_RECEIPT_TOKEN_MAX_SIZE (512u * 1024u)
+#define DML_CAS_RECEIPT_LIST_MAX_SIZE (10u * 1024u * 1024u)
+/* Metadata-only receipt projections. Results are owned canonical JSON, freed
+ * with dml_buffer_free. inspect/list do not expire receipts or inspect objects.
+ * lookup compares the complete push intent with local=null, ignoring only the
+ * stored creation time. Absence is NOT_FOUND; ID collision is CORE_ERROR with
+ * cause INVALID_STATE. inspect_value accepts the complete canonical stored JSON
+ * receipt, not hex; it validates the matching operation ID without a repository.
+ * Tokens in projections are lowercase hex of those exact bytes (<=512 KiB).
+ * list is sorted by operation ID and bounds the complete {"ok":[...]} envelope
+ * to 10 MiB, never a truncated success. Outputs start empty and stay empty on
+ * failure; inputs, snapshot, output and error storage must be disjoint. */
+dml_service_code dml_cas_receipt_inspect(const dml_cas_snapshot *snapshot,
+    dml_bytes operation_id, dml_buffer *out, dml_service_error *error);
+dml_service_code dml_cas_receipt_inspect_value(dml_bytes operation_id,
+    dml_bytes receipt, dml_buffer *out, dml_service_error *error);
+dml_service_code dml_cas_receipt_list(const dml_cas_snapshot *snapshot,
+    dml_buffer *out, dml_service_error *error);
+dml_service_code dml_cas_receipt_lookup(const dml_cas_snapshot *snapshot,
+    dml_bytes intent, dml_buffer *out, dml_service_error *error);
+/* Validate a canonical complete push intent and explicit endpoint target before
+ * metadata IO. No receipt lookup, expiry, repository or network access. */
+dml_service_code dml_cas_receipt_lookup_validate(dml_bytes intent,
+    dml_bytes target, dml_service_error *error);
+
+typedef enum {
+  DML_CAS_ADMIN_PRUNE_RECEIPT = 0,
+  DML_CAS_ADMIN_PRUNE_OLDER_THAN = 1,
+  DML_CAS_ADMIN_SET_TTL = 2,
+  DML_CAS_ADMIN_DELETE_REF = 3
+} dml_cas_admin_kind;
+typedef struct {
+  dml_cas_admin_kind kind;
+  dml_bytes name; /* Receipt ID or ref name for exact prune/delete. */
+  dml_bytes token; /* Exact complete lowercase hex token for PRUNE_RECEIPT. */
+  dml_ref_kind ref_kind; /* HEAD or TAG for DELETE_REF. */
+  dml_object_id expected; /* Required exact root for DELETE_REF. */
+  uint64_t value; /* Inclusive epoch cutoff or positive TTL seconds. */
+  bool enabled; /* SET_TTL: false removes policy; true requires value>0. */
+} dml_cas_admin_request;
+/* Validate complete local operands, including token grammar/receipt identity and
+ * explicit target binding, before transport negotiation or metadata IO. No
+ * repository, network or mutation. Inputs and error storage must be disjoint. */
+dml_service_code dml_cas_admin_request_validate(const dml_cas_admin_request *request,
+    dml_bytes target, dml_service_error *error);
+typedef struct dml_cas_admin dml_cas_admin;
+typedef struct {
+  bool changed, attempted, published, unknown, terminal, closed;
+  uint64_t removed; /* Planned removals; not proof that apply/close succeeded. */
+} dml_cas_admin_info;
+/* Copies the original metadata/ETag and builds an immutable one-shot mutation
+ * plan. No closure read, TTL expiry, listing, object deletion or callback occurs
+ * here. Exact prune validates the complete token and target before looking up
+ * the stored row; a changed token/root is CORE_ERROR with INVALID_STATE cause.
+ * Inclusive age pruning is distinct from publication's strict TTL policy.
+ * SET_TTL never expires existing rows and preserves absent metadata until apply.
+ * Unused request fields must be zero. Source snapshot may close after success.
+ * out starts NULL and remains NULL on failure; all storage must be disjoint. */
+dml_service_code dml_cas_admin_open(const dml_cas_snapshot *snapshot,
+    const dml_cas_admin_request *request, dml_cas_admin **out,
+    dml_service_error *error);
+/* Exactly one ORIGINAL-ETag CAS when changed. attempt runs immediately before
+ * metadata_cas; callback failure after attempt makes uncertainty sticky. False
+ * CAS is a clean conflict only after finish(clean_close=true). Never retries or
+ * refreshes guards. No-op age prune invokes neither callback. Callbacks cannot
+ * reenter this plan and borrow payloads only for their call. */
+dml_service_code dml_cas_admin_apply(dml_cas_admin *plan,
+    dml_cas_attempt_fn attempt, dml_cas_metadata_fn metadata_cas, void *context,
+    dml_service_error *error);
+/* Finalize once after host EOF/exit/close. Failed close after an attempted write
+ * overrides success or rejection as unknown; before a write it is not_attempted.
+ * Failure never repairs or retries a mutation. inspect remains available after
+ * finalization and copies numeric state; zero-initialize its output. */
+dml_service_code dml_cas_admin_finish(dml_cas_admin *plan, bool clean_close,
+    dml_service_error *error);
+/* After a false CAS and clean finish, exact prune/delete may consume ONE latest
+ * metadata-only snapshot to classify absence (NOT_FOUND), a changed exact guard
+ * (CORE_ERROR/INVALID_STATE), or an unchanged guard (CONFLICT). Disappeared
+ * initialized metadata is integrity damage. This never mutates, refreshes the
+ * original ETag, authorizes another apply, or resolves an uncertain write. */
+dml_service_code dml_cas_admin_recheck(dml_cas_admin *plan,
+    const dml_cas_snapshot *latest, dml_service_error *error);
+dml_service_code dml_cas_admin_inspect(const dml_cas_admin *plan,
+    dml_cas_admin_info *out, dml_service_error *error);
+void dml_cas_admin_close(dml_cas_admin *plan);
+
 #endif

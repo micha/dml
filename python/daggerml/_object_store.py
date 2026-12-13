@@ -447,73 +447,85 @@ class ObjectStoreEndpoint:
             del state["receipts"][name]
         return len(dead)
 
+    def _admin(self, kind, *, name=None, token=None, ref_kind=0, expected=None,
+               value=0, enabled=False):
+        """Transport-only bridge for one original-ETag native administration plan."""
+        native_manifest(core.cas_admin_validate, encoded(self.target), kind, name,
+                        token, ref_kind, expected, value, enabled)
+        etag, data = self.store.get_metadata()
+        with self._native_snapshot(data, etag) as snapshot:
+            plan = native_manifest(core.cas_admin_open, snapshot, kind, name, token,
+                                   ref_kind, expected, value, enabled)
+        def attempt():
+            callback = getattr(self, "_driver_attempt", None)
+            if callback is not None:
+                callback()
+        def metadata_cas(guard, metadata):
+            return self.store.cas_metadata(None if guard is None else guard.decode("ascii"), metadata)
+        try:
+            try:
+                native_manifest(core.cas_admin_apply, plan, attempt, metadata_cas)
+            except BaseException as error:
+                info = core.cas_admin_info(plan)
+                # The native one-shot clean rejection may be classified with a
+                # second metadata read, never another CAS or a refreshed guard.
+                try:
+                    # Callback-scope completion cannot erase native uncertainty;
+                    # actual subprocess closure is finalized by its M21 reducer.
+                    native_manifest(core.cas_admin_finish, plan, True)
+                except BaseException as cleanup_error:
+                    error.cleanup_error = cleanup_error
+                if info["unknown"]:
+                    # The callback ABI has no framed-reply evidence. A subprocess
+                    # session has that richer M21 evidence and must finalize its
+                    # provisional rejection after clean close/EOF/exit itself.
+                    if getattr(self.store, "session", None) is not None:
+                        raise
+                    raise SyncError("outcome_unknown", "CAS administration write") from error
+                if (info["attempted"] and isinstance(error, SyncError)
+                        and error.status == "conflict" and kind in (0, 3)):
+                    latest_etag, latest = self.store.get_metadata()
+                    with self._native_snapshot(latest, latest_etag) as snapshot:
+                        native_manifest(core.cas_admin_recheck, plan, snapshot)
+                raise
+            native_manifest(core.cas_admin_finish, plan, True)
+            return core.cas_admin_info(plan)
+        finally:
+            core.cas_admin_close(plan)
+
     def set_receipt_ttl(self, seconds):
         from ._push_receipts import epoch
         require(seconds is None or epoch(seconds) > 0, "receipt TTL", "invalid_argument")
-        etag, state = self._snapshot()
-        if seconds is None:
-            state.pop("receipt_ttl_seconds", None)
-        else:
-            state["receipt_ttl_seconds"] = seconds
-        require(len(encoded(state)) <= METADATA_MAX, "S3 metadata capacity", "invalid_bounds")
-        require(self.store.cas_metadata(etag, encoded(state)), "receipt TTL metadata conflict", "conflict")
+        self._admin(2, value=0 if seconds is None else seconds, enabled=seconds is not None)
         return seconds
 
     def prune_receipts_older_than(self, cutoff):
         from ._push_receipts import epoch
-        cutoff = epoch(cutoff)
-        etag, state = self._snapshot()
-        dead = [name for name, receipt in state["receipts"].items() if receipt["created_at"] <= cutoff]
-        for name in dead:
-            del state["receipts"][name]
-        if dead:
-            require(self.store.cas_metadata(etag, encoded(state)), "receipt age pruning conflict", "conflict")
-        return len(dead)
+        return self._admin(1, value=epoch(cutoff))["removed"]
 
     def lookup(self, intent):
         return operation.scalar_result(intent, self.lookup_batch(intent))
 
+    def _receipt_read(self, method, *args):
+        etag, data = self.store.get_metadata()
+        with self._native_snapshot(data, etag) as snapshot:
+            return json.loads(native_manifest(method, snapshot, *args))
+
     def list_receipts(self):
-        from ._push_receipts import listing
-        _, state = self._snapshot()
-        return listing((name, encoded(intent)) for name, intent in sorted(state["receipts"].items()))
+        return self._receipt_read(core.cas_receipt_list)
 
     def inspect_receipt(self, operation_id):
-        from ._push_receipts import inspection
         from ._sync_files import checked_name
-        checked_name(operation_id)
-        _, state = self._snapshot()
-        intent = state["receipts"].get(operation_id)
-        require(intent is not None, "receipt as of metadata read", "not_found")
-        return inspection(operation_id, encoded(intent))
+        return self._receipt_read(core.cas_receipt_inspect, checked_name(operation_id).encode("ascii"))
 
     def prune_receipt(self, operation_id, token):
-        from ._push_receipts import inspection, token_bytes
-        # Guard identity is the complete canonical stored intent, not a root,
-        # operation ID alone, or an ETag adopted after a conflicting write.
-        value = token_bytes(token)
-        require(value.startswith(b"{"), "CAS receipt token format", "invalid_argument")
-        inspection(operation_id, value)
-        from ._push_receipts import receipt_intent
-        expected = receipt_intent(decoded(value))
-        require(expected["action"] == "push" and expected["target"] == self.target
-                and expected["operation_id"] == operation_id,
-                "receipt prune target/identity", "invalid_argument")
-        etag, state = self._snapshot()
-        actual = state["receipts"].get(operation_id)
-        require(actual is not None, "receipt as of metadata read", "not_found")
-        require(encoded(actual) == value, "receipt differs from expected", "invalid_state")
-        del state["receipts"][operation_id]
-        # No graph read, PUT, head motion or immutable deletion. This metadata
-        # CAS reclaims capacity and removes only this receipt's preflight pin.
-        if self.store.cas_metadata(etag, encoded(state)):
-            return
-        latest_etag, latest = self._snapshot()
-        require(etag is None or latest_etag is not None, "disappeared metadata")
-        actual = latest["receipts"].get(operation_id)
-        require(actual is not None, "receipt as of conflicting metadata read", "not_found")
-        require(encoded(actual) == value, "receipt differs from expected", "invalid_state")
-        raise SyncError("conflict", "receipt metadata pruning")
+        from ._sync_files import checked_name
+        require(isinstance(token, str), "receipt token", "invalid_argument")
+        try:
+            raw = token.encode("ascii")
+        except UnicodeError as error:
+            raise SyncError("invalid_argument", "receipt token") from error
+        self._admin(0, name=checked_name(operation_id).encode("ascii"), token=raw)
 
     def tip(self, ref):
         return self._tip(ref, "heads")
@@ -546,25 +558,9 @@ class ObjectStoreEndpoint:
 
     def _delete_ref(self, ref, expected, namespace):
         from ._sync_files import checked_name
-        checked_name(ref)
-        checked_id(expected)
-        # Metadata-only: exact damaged/dangling refs remain removable, while
-        # other kinds, retained receipts and immutable objects stay untouched.
-        etag, state = self._snapshot()
-        pointer = state[namespace].get(ref)
-        require(pointer is not None, "ref as of metadata read", "not_found")
-        require(pointer["root"] == expected, "ref differs from expected", "invalid_state")
-        del state[namespace][ref]
-        # Keep the empty namespace even for the last ref. Use the ORIGINAL ETag
-        # once; unrelated publication/pruning must not be overwritten or retried.
-        if self.store.cas_metadata(etag, encoded(state)):
-            return
-        latest_etag, latest = self._snapshot()
-        require(etag is None or latest_etag is not None, "disappeared metadata")
-        pointer = latest[namespace].get(ref)
-        require(pointer is not None, "ref as of conflicting metadata read", "not_found")
-        require(pointer["root"] == expected, "ref differs from expected", "invalid_state")
-        raise SyncError("conflict", "ref metadata deletion")
+        self._admin(3, name=checked_name(ref).encode("ascii"),
+                    ref_kind=0 if namespace == "heads" else 1,
+                    expected=checked_id(expected))
 
     def select_batch(self, updates):
         from ._atomic_sync import cas_select

@@ -353,6 +353,163 @@ static PyObject *publication_close(PyObject *self, PyObject *value) {
   (void)self; publication_owner *owner = publication_get(value, 1); if (owner == NULL) return NULL;
   dml_cas_publication_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
 }
+/* Administration only converts owned native results and transport callbacks. */
+static PyObject *admin_buffer(PyObject *self, dml_service_code code,
+    dml_buffer *out, dml_service_error *error) {
+  PyObject *result = NULL;
+  if (code == DML_SERVICE_OK)
+    result = PyBytes_FromStringAndSize((const char *)out->data, (Py_ssize_t)out->len);
+  dml_buffer_free(out);
+  return code == DML_SERVICE_OK ? result : dml_python_raise_service(self, code, error);
+}
+static PyObject *receipt_inspect_value(PyObject *self, PyObject *args) {
+  PyObject *id, *value; dml_bytes name = {0}, receipt = {0};
+  if (!PyArg_ParseTuple(args, "OO:cas_receipt_inspect_value", &id, &value) ||
+      !dml_python_read_bytes(id, &name) || !dml_python_read_bytes(value, &receipt)) return NULL;
+  dml_buffer out = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_receipt_inspect_value(name, receipt, &out, &error);
+  return admin_buffer(self, code, &out, &error);
+}
+static PyObject *receipt_read(PyObject *self, PyObject *args, int lookup) {
+  PyObject *value, *operand; dml_bytes bytes = {0};
+  if (!PyArg_ParseTuple(args, "OO", &value, &operand) || !dml_python_read_bytes(operand, &bytes)) return NULL;
+  cas_owner *owner = owner_open(value); if (owner == NULL) return NULL;
+  dml_buffer out = {0}; dml_service_error error = {0};
+  dml_service_code code = lookup ? dml_cas_receipt_lookup(owner->value, bytes, &out, &error) :
+      dml_cas_receipt_inspect(owner->value, bytes, &out, &error);
+  return admin_buffer(self, code, &out, &error);
+}
+static PyObject *receipt_lookup_validate(PyObject *self, PyObject *args) {
+  PyObject *intent, *target; dml_bytes a = {0}, b = {0};
+  if (!PyArg_ParseTuple(args, "OO:cas_receipt_lookup_validate", &intent, &target) ||
+      !dml_python_read_bytes(intent, &a) || !dml_python_read_bytes(target, &b)) return NULL;
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_receipt_lookup_validate(a, b, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *receipt_inspect(PyObject *self, PyObject *args) { return receipt_read(self, args, 0); }
+static PyObject *receipt_lookup(PyObject *self, PyObject *args) { return receipt_read(self, args, 1); }
+static PyObject *receipt_list(PyObject *self, PyObject *value) {
+  cas_owner *owner = owner_open(value); if (owner == NULL) return NULL;
+  dml_buffer out = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_receipt_list(owner->value, &out, &error);
+  return admin_buffer(self, code, &out, &error);
+}
+#define ADMIN_CAPSULE DML_PYTHON_MODULE_NAME ".cas_admin"
+typedef struct { dml_cas_admin *value; unsigned long thread; int busy; } admin_owner;
+static admin_owner *admin_get(PyObject *value, int closed) {
+  if (!PyCapsule_IsValid(value, ADMIN_CAPSULE)) {
+    PyErr_SetString(PyExc_TypeError, "expected CAS administration handle"); return NULL;
+  }
+  admin_owner *owner = PyCapsule_GetPointer(value, ADMIN_CAPSULE);
+  if (owner->thread != PyThread_get_thread_ident()) {
+    PyErr_SetString(PyExc_RuntimeError, "CAS administration used from another thread"); return NULL;
+  }
+  if (owner->busy || (!closed && owner->value == NULL)) {
+    PyErr_SetString(PyExc_RuntimeError, owner->busy ? "CAS administration is busy" : "CAS administration is closed"); return NULL;
+  }
+  return owner;
+}
+static void admin_destroy(PyObject *value) {
+  admin_owner *owner = PyCapsule_GetPointer(value, ADMIN_CAPSULE);
+  if (owner != NULL) { dml_cas_admin_close(owner->value); PyMem_Free(owner); }
+  else PyErr_Clear();
+}
+static int admin_operands(PyObject *args, PyObject **source, dml_cas_admin_request *request) {
+  PyObject *kind, *name, *token, *ref_kind, *expected, *number, *enabled;
+  if (!PyArg_ParseTuple(args, "OOOOOOOO", source, &kind, &name,
+      &token, &ref_kind, &expected, &number, &enabled)) return 0;
+  if (!PyLong_CheckExact(kind) || !PyLong_CheckExact(ref_kind) ||
+      !PyLong_CheckExact(number) || !PyBool_Check(enabled)) {
+    PyErr_SetString(PyExc_TypeError, "CAS administration requires integer kind, ref kind, value and boolean enabled"); return 0;
+  }
+  long k = PyLong_AsLong(kind); if (PyErr_Occurred()) return 0;
+  long r = PyLong_AsLong(ref_kind); if (PyErr_Occurred()) return 0;
+  if (k < 0 || k > DML_CAS_ADMIN_DELETE_REF || r < 0 || r > DML_REF_TAG) {
+    PyErr_SetString(PyExc_ValueError, "invalid CAS administration kind"); return 0;
+  }
+  if (k == DML_CAS_ADMIN_DELETE_REF && expected == Py_None) {
+    PyErr_SetString(PyExc_TypeError, "CAS ref deletion requires an explicit expected ID"); return 0;
+  }
+  request->kind = (dml_cas_admin_kind)k; request->ref_kind = (dml_ref_kind)r;
+  request->enabled = enabled == Py_True;
+  request->value = PyLong_AsUnsignedLongLong(number); if (PyErr_Occurred()) return 0;
+  if ((name != Py_None && !dml_python_read_bytes(name, &request->name)) ||
+      (token != Py_None && !dml_python_read_bytes(token, &request->token)) ||
+      (expected != Py_None && !dml_python_read_id(expected, &request->expected))) return 0;
+  return 1;
+}
+static PyObject *admin_validate(PyObject *self, PyObject *args) {
+  PyObject *target; dml_cas_admin_request request = {0}; dml_bytes bytes = {0};
+  if (!admin_operands(args, &target, &request) || !dml_python_read_bytes(target, &bytes)) return NULL;
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_admin_request_validate(&request, bytes, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *admin_open(PyObject *self, PyObject *args) {
+  PyObject *snapshot; dml_cas_admin_request request = {0};
+  if (!admin_operands(args, &snapshot, &request)) return NULL;
+  cas_owner *source = owner_open(snapshot); if (source == NULL) return NULL;
+  admin_owner *owner = PyMem_Calloc(1, sizeof(*owner)); if (owner == NULL) return PyErr_NoMemory();
+  owner->thread = PyThread_get_thread_ident(); dml_service_error error = {0};
+  dml_service_code code = dml_cas_admin_open(source->value, &request, &owner->value, &error);
+  if (code != DML_SERVICE_OK) { PyMem_Free(owner); return dml_python_raise_service(self, code, &error); }
+  PyObject *out = PyCapsule_New(owner, ADMIN_CAPSULE, admin_destroy);
+  if (out == NULL) { dml_cas_admin_close(owner->value); PyMem_Free(owner); }
+  return out;
+}
+static PyObject *admin_info(PyObject *self, PyObject *value) {
+  admin_owner *owner = admin_get(value, 0); if (owner == NULL) return NULL;
+  dml_cas_admin_info info = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_admin_inspect(owner->value, &info, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  return Py_BuildValue("{s:O,s:O,s:O,s:O,s:O,s:O,s:K}",
+      "changed", info.changed ? Py_True : Py_False, "attempted", info.attempted ? Py_True : Py_False,
+      "published", info.published ? Py_True : Py_False, "unknown", info.unknown ? Py_True : Py_False,
+      "terminal", info.terminal ? Py_True : Py_False, "closed", info.closed ? Py_True : Py_False,
+      "removed", (unsigned long long)info.removed);
+}
+static PyObject *admin_apply(PyObject *self, PyObject *args) {
+  PyObject *value, *attempt, *metadata;
+  if (!PyArg_ParseTuple(args, "OOO:cas_admin_apply", &value, &attempt, &metadata)) return NULL;
+  if (!PyCallable_Check(attempt) || !PyCallable_Check(metadata)) {
+    PyErr_SetString(PyExc_TypeError, "CAS administration requires attempt and metadata callbacks"); return NULL;
+  }
+  admin_owner *owner = admin_get(value, 0); if (owner == NULL) return NULL;
+  cas_callbacks callbacks = {.attempt = attempt, .metadata = metadata};
+  dml_service_error error = {0}; owner->busy = 1;
+  dml_service_code code = dml_cas_admin_apply(owner->value, attempt_callback, metadata_callback, &callbacks, &error);
+  owner->busy = 0;
+  if (PyErr_Occurred()) return NULL;
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *admin_finish(PyObject *self, PyObject *args) {
+  PyObject *value, *clean;
+  if (!PyArg_ParseTuple(args, "OO:cas_admin_finish", &value, &clean)) return NULL;
+  if (!PyBool_Check(clean)) { PyErr_SetString(PyExc_TypeError, "CAS clean close must be bool"); return NULL; }
+  admin_owner *owner = admin_get(value, 0); if (owner == NULL) return NULL;
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_admin_finish(owner->value, clean == Py_True, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *admin_recheck(PyObject *self, PyObject *args) {
+  PyObject *value, *snapshot;
+  if (!PyArg_ParseTuple(args, "OO:cas_admin_recheck", &value, &snapshot)) return NULL;
+  admin_owner *owner = admin_get(value, 0); if (owner == NULL) return NULL;
+  cas_owner *latest = owner_open(snapshot); if (latest == NULL) return NULL;
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_admin_recheck(owner->value, latest->value, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *admin_close(PyObject *self, PyObject *value) {
+  (void)self; admin_owner *owner = admin_get(value, 1); if (owner == NULL) return NULL;
+  dml_cas_admin_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
+}
 int dml_python_register_cas(PyObject *module) {
   static PyMethodDef methods[] = {
     {"cas_snapshot_open", snapshot_open, METH_VARARGS, NULL},
@@ -365,6 +522,18 @@ int dml_python_register_cas(PyObject *module) {
     {"cas_publication_stage", publication_stage, METH_VARARGS, NULL},
     {"cas_publication_publish", publication_publish, METH_VARARGS, NULL},
     {"cas_publication_close", publication_close, METH_O, NULL},
+    {"cas_receipt_inspect_value", receipt_inspect_value, METH_VARARGS, NULL},
+    {"cas_receipt_inspect", receipt_inspect, METH_VARARGS, NULL},
+    {"cas_receipt_lookup", receipt_lookup, METH_VARARGS, NULL},
+    {"cas_receipt_lookup_validate", receipt_lookup_validate, METH_VARARGS, NULL},
+    {"cas_receipt_list", receipt_list, METH_O, NULL},
+    {"cas_admin_validate", admin_validate, METH_VARARGS, NULL},
+    {"cas_admin_open", admin_open, METH_VARARGS, NULL},
+    {"cas_admin_info", admin_info, METH_O, NULL},
+    {"cas_admin_apply", admin_apply, METH_VARARGS, NULL},
+    {"cas_admin_finish", admin_finish, METH_VARARGS, NULL},
+    {"cas_admin_recheck", admin_recheck, METH_VARARGS, NULL},
+    {"cas_admin_close", admin_close, METH_O, NULL},
     {NULL, NULL, 0, NULL}
   };
   return PyModule_AddFunctions(module, methods) < 0 ||

@@ -240,8 +240,10 @@ publishing a replacement commit or changing tracking/receipt/object/staging rows
 The [incremental deletion contract](incremental-sync.md#guarded-remote-head-deletion)
 owns selection, concurrency, side-effect and ambiguity rules.
 
-CAS stores need no new capability or low-level verb. Shared `ObjectStoreEndpoint`
-reads one validated metadata body/ETag, requires exact
+CAS stores need no new capability or low-level verb. `ObjectStoreEndpoint`
+forwards one metadata body/ETag to the
+[native metadata-only administration service](cas.md#metadata-only-receipt-and-ref-administration),
+which requires exact
 `heads[ref].root == expected`, removes only that head entry and attempts exactly
 one `cas_metadata` with the observed ETag. It preserves `heads:{}` after deleting
 the last head, all profile fields, other heads, every tag and every receipt. Deletion is
@@ -268,8 +270,9 @@ or staging. Missing support rejects before sending mutation. Selection, local
 isolation and unknown-outcome/no-retry rules are owned by the
 [incremental tag deletion contract](incremental-sync.md#guarded-remote-tag-deletion).
 
-CAS stores require no new low-level feature or verb. Shared orchestration reads
-one validated metadata body/ETag, requires `tags[ref].root == expected`, removes
+CAS stores require no new low-level feature or verb. Shared orchestration forwards
+one metadata body/ETag to the [native administration service](cas.md#metadata-only-receipt-and-ref-administration),
+which requires `tags[ref].root == expected` and removes
 only that tag entry, then attempts one `cas_metadata` using the original ETag.
 It MUST preserve `tags:{}` after the last tag, every head, other tag, receipt and
 profile field. Payload is not read or deleted. After a definite CAS loss, one
@@ -346,9 +349,13 @@ not an atomic sweep. Missing replies, malformed responses and failed close remai
 
 `_object_store.ObjectStoreEndpoint` delegates strict metadata/ETag parsing,
 target-bound receipt identity, bounded typed closure validation, push expiry,
-absent-only staging and original-ETag publication to the installed
-[native CAS service](cas.md). Python supplies bounded cache/transport callbacks;
-it does not implement a second publication policy. Its sole accepted metadata shape remains
+absent-only staging, original-ETag publication and metadata-only receipt/ref
+administration to the installed [native CAS service](cas.md). Python supplies
+bounded cache/transport callbacks; it does not implement a second publication or
+administration policy. Receipt inspection, listing, exact pruning, inclusive age
+pruning, TTL configuration and exact-ID head/tag deletion require only metadata
+GET/CAS permissions, never `list_page` or `delete_object`. The separate GC
+inventory and sweep retain their explicit permission boundary. Its sole accepted metadata shape remains
 `dml-cas-typed-refs-v1` version **1**; this changes authority, not layout.
 Manifests are ref-kind agnostic. A missing metadata object is initialized by
 successful publication or explicit CAS receipt-TTL policy configuration.

@@ -5,7 +5,7 @@ import time
 from tempfile import TemporaryDirectory
 
 from . import core
-from ._sync_files import checked_name, checked_id, repository, require
+from ._sync_files import checked_name, checked_id, encoded, repository, require
 from ._incremental_files import (CanonicalManifest, capture_native,
                                  split_stream as split_canonical_stream)
 
@@ -155,25 +155,15 @@ def cas_select(endpoint, updates):
     return select(endpoint, updates, endpoint.target)
 
 
-def cas_receipt(state, intent):
-    actual = state["receipts"].get(intent["operation_id"])
-    if actual is None:
-        return None
-    from ._push_receipts import descriptor_inspection, receipt_intent
-    # Compare complete canonical descriptors as well as their validated digest.
-    # Descriptor order and creation time are not identity.
-    other = receipt_intent(actual)
-    require(other == {**intent, "local": None}, "batch operation ID collision", "invalid_state")
-    return result_for(intent["updates"])
-
-
 def cas_lookup(endpoint, intent):
     intent = validate_intent(intent)
-    require(intent["action"] == "push" and intent["target"] == endpoint.target, "batch lookup target", "invalid_argument")
-    _, state = endpoint._snapshot()
-    result = cas_receipt(state, intent)
-    require(result is not None, "batch receipt as of metadata read", "not_found")
-    return result
+    # Native compares complete target-bound historical identity without reading
+    # current refs/objects or treating absence as a publication rejection.
+    from ._incremental_files import native_manifest
+    raw = encoded(intent)
+    native_manifest(core.cas_receipt_lookup_validate, raw, encoded(endpoint.target))
+    endpoint._receipt_read(core.cas_receipt_lookup, raw)
+    return result_for(intent["updates"])
 
 
 def cas_publish(endpoint, intent):

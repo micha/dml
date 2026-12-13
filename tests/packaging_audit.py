@@ -37,7 +37,11 @@ CORE_ENDPOINT_METHODS = ("endpoint_validate_capabilities", "endpoint_validate_re
                          "endpoint_request", "endpoint_advance", "endpoint_close")
 CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_validate", "cas_snapshot_close",
                     "cas_publication_open", "cas_publication_info", "cas_publication_prepare",
-                    "cas_publication_stage", "cas_publication_publish", "cas_publication_close")
+                    "cas_publication_stage", "cas_publication_publish", "cas_publication_close",
+                    "cas_receipt_inspect_value", "cas_receipt_inspect", "cas_receipt_lookup",
+                    "cas_receipt_lookup_validate", "cas_receipt_list",
+                    "cas_admin_validate", "cas_admin_open", "cas_admin_info", "cas_admin_apply",
+                    "cas_admin_finish", "cas_admin_recheck", "cas_admin_close")
 CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",
                       "calls_load", "calls_literal", "calls_source", "calls_arguments",

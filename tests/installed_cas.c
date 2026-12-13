@@ -353,8 +353,57 @@ static void publication_driver_contract(const char *data,const char *parent,cons
   CHECK(dml_cas_snapshot_pointer_count(published)==1); dml_cas_snapshot_close(published);
   dml_cas_publication_close(plan); dml_sync_destroy(driver); dml_buffer_free(&intent); dml_buffer_free(&p.metadata);
 }
+static void administration_contract(void) {
+  const char raw[]=METADATA_PREFIX "\"heads\":{\"old\":" POINTER "},\"tags\":{\"tag\":{\"ref_kind\":\"tag\",\"root\":\"" ID "\",\"manifest_sha256\":\"" HASH "\",\"stream_sha256\":\"" HASH "\"}},\"receipts\":{\"receipt\":{\"created_at\":7,\"intent\":" INTENT "}}}";
+  dml_cas_snapshot *s=NULL; SERVICE(open_raw(raw,&s,NULL));
+  dml_buffer stored=canonical("{\"created_at\":7,\"intent\":" INTENT "}"), inspected={0}, detached={0}, listed={0}, normalized={0}, found={0};
+  SERVICE(dml_cas_receipt_inspect_value(bytes("receipt"),(dml_bytes){stored.data,stored.len},&detached,NULL));
+  SERVICE(dml_cas_receipt_inspect(s,bytes("receipt"),&inspected,NULL));
+  CHECK(inspected.len==detached.len&&!memcmp(inspected.data,detached.data,detached.len));
+  SERVICE(dml_cas_receipt_list(s,&listed,NULL)); CHECK(listed.len==inspected.len+2&&listed.data[0]=='[');
+  SERVICE(dml_operation_canonicalize(DML_OPERATION_INTENT,bytes(INTENT),false,&normalized,NULL));
+  SERVICE(dml_cas_receipt_lookup(s,(dml_bytes){normalized.data,normalized.len},&found,NULL));
+  CHECK(found.len==detached.len&&!memcmp(found.data,detached.data,detached.len)); dml_buffer_free(&found);
+  CHECK(dml_cas_receipt_inspect(s,bytes("absent"),&found,NULL)==DML_SERVICE_NOT_FOUND&&!found.data&&!found.len);
+  char *token=malloc(stored.len*2+1); CHECK(token); hex(stored.data,stored.len,token);
+  dml_cas_admin_request requests[]={
+    {.kind=DML_CAS_ADMIN_PRUNE_RECEIPT,.name=bytes("receipt"),.token=bytes(token)},
+    {.kind=DML_CAS_ADMIN_PRUNE_OLDER_THAN,.value=7},
+    {.kind=DML_CAS_ADMIN_SET_TTL,.value=UINT64_MAX,.enabled=true},
+    {.kind=DML_CAS_ADMIN_DELETE_REF,.name=bytes("old"),.ref_kind=DML_REF_HEAD},
+    {.kind=DML_CAS_ADMIN_DELETE_REF,.name=bytes("tag"),.ref_kind=DML_REF_TAG}
+  };
+  for(size_t i=0;i<sizeof(requests)/sizeof(*requests);i++) {
+    dml_cas_admin *plan=NULL; SERVICE(dml_cas_admin_open(s,&requests[i],&plan,NULL));
+    publisher io={.etag="\"original\"",.cas_result=true};
+    SERVICE(dml_cas_admin_apply(plan,pub_attempt,pub_cas,&io,NULL)); SERVICE(dml_cas_admin_finish(plan,true,NULL));
+    dml_cas_admin_info info={0}; SERVICE(dml_cas_admin_inspect(plan,&info,NULL));
+    CHECK(info.changed&&info.published&&info.closed&&!info.unknown&&io.cas==1&&io.attempts==1);
+    CHECK(info.removed==(i==2?0:1));
+    CHECK(dml_cas_admin_apply(plan,pub_attempt,pub_cas,&io,NULL)==DML_SERVICE_INVALID_ARGUMENT&&io.cas==1);
+    dml_cas_admin_close(plan); dml_buffer_free(&io.metadata);
+  }
+  for(size_t mode=0;mode<3;mode++) {
+    dml_cas_admin *plan=NULL; SERVICE(dml_cas_admin_open(s,&requests[3],&plan,NULL));
+    publisher io={.etag="\"original\"",.cas_result=mode==2,.fail_cas=mode==1};
+    CHECK(dml_cas_admin_apply(plan,pub_attempt,pub_cas,&io,NULL)==(mode==0?DML_SERVICE_CONFLICT:mode==1?DML_SERVICE_TRANSPORT_ERROR:DML_SERVICE_OK));
+    CHECK(dml_cas_admin_finish(plan,mode!=2,NULL)==(mode==2?DML_SERVICE_TRANSPORT_ERROR:DML_SERVICE_OK));
+    dml_cas_admin_info info={0}; SERVICE(dml_cas_admin_inspect(plan,&info,NULL)); CHECK(info.unknown==(mode!=0));
+    if(mode==0) CHECK(dml_cas_admin_recheck(plan,s,NULL)==DML_SERVICE_CONFLICT);
+    CHECK(dml_cas_admin_apply(plan,pub_attempt,pub_cas,&io,NULL)==DML_SERVICE_INVALID_ARGUMENT&&io.cas==1);
+    dml_cas_admin_close(plan); dml_buffer_free(&io.metadata);
+  }
+  dml_cas_admin *copied=NULL; SERVICE(dml_cas_admin_open(s,&requests[0],&copied,NULL));
+  dml_cas_snapshot_close(s); free(token); dml_buffer_free(&stored);
+  publisher io={.etag="\"original\"",.cas_result=true};
+  SERVICE(dml_cas_admin_apply(copied,pub_attempt,pub_cas,&io,NULL)); SERVICE(dml_cas_admin_finish(copied,true,NULL));
+  dml_cas_admin_close(copied); dml_buffer_free(&io.metadata);
+  CHECK(detached.len&&listed.len&&normalized.len);
+  dml_buffer_free(&inspected); dml_buffer_free(&detached); dml_buffer_free(&listed); dml_buffer_free(&normalized);
+  puts("Installed CAS administration: owned exact receipts, original-ETag prune/expiry/TTL/dangling typed deletion and sticky uncertainty passed.");
+}
 int main(int argc,char **argv) {
-  CHECK(argc==2); CHECK(mkdir_private(argv[1])==0); metadata_contract();
+  CHECK(argc==2); CHECK(mkdir_private(argv[1])==0); metadata_contract(); administration_contract();
   char repository[4096],data[4096]; path(repository,sizeof(repository),argv[1],"repo"); path(data,sizeof(data),argv[1],"data");
   dml_repo *repo=NULL; dml_txn *tx=NULL; dml_repo_options options={.create=true,.map_size=32u<<20};
   OK(dml_repo_open(repository,&options,&repo,NULL)); OK(dml_txn_begin(repo,DML_TXN_WRITE,&tx,NULL));

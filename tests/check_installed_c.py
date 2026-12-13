@@ -244,7 +244,7 @@ def main():
     parser.add_argument("--log-dir", type=Path, default=ROOT / "build/installed-c-logs")
     args = parser.parse_args()
     args.log_dir = args.log_dir.absolute()
-    with TemporaryDirectory(prefix="m26-installed-c-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="m27-installed-c-", dir="/tmp" if os.name != "nt" else None) as temporary:
         run(args, Path(temporary))
     return 0
 
