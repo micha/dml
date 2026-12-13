@@ -198,6 +198,21 @@ if sys.argv[3] == 'core':
         if cas_info['etag'] is not None or cas_info['target'] != cas_target or cas_info['pointers'] != ():
             raise RuntimeError('installed native CAS identity differs')
         core.cas_snapshot_validate(cas, lambda *args: None, None, None, 8 << 20)
+        if core.cas_receipt_list(cas) != b'[]':
+            raise RuntimeError('installed native CAS receipt list differs')
+        core.cas_admin_validate(cas_target, 2, None, None, 0, None, (1 << 64) - 1, True)
+        plan = core.cas_admin_open(cas, 2, None, None, 0, None, (1 << 64) - 1, True)
+        try:
+            writes = []
+            core.cas_admin_apply(plan, lambda: None, lambda etag, data: writes.append((etag, data)) or True)
+            core.cas_admin_finish(plan, True)
+            info = core.cas_admin_info(plan)
+            if not info['closed'] or not info['published'] or info['unknown'] or len(writes) != 1 or writes[0][0] is not None:
+                raise RuntimeError('installed native CAS administration identity differs')
+            if json.loads(writes[0][1])['receipt_ttl_seconds'] != (1 << 64) - 1:
+                raise RuntimeError('installed native CAS TTL width differs')
+        finally:
+            core.cas_admin_close(plan)
     finally:
         core.cas_snapshot_close(cas)
     structured_value = {'z': [1, 1.0, -0.0, 5e-324], 'é': 'e\\u0301'}
@@ -713,7 +728,7 @@ def main():
     args.build_dir, args.log_dir = args.build_dir.absolute(), args.log_dir.absolute()
     args.log_dir.mkdir(parents=True, exist_ok=False)
     # Even if TMPDIR points into this checkout, never consume from that tree.
-    with TemporaryDirectory(prefix="m26-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="m27-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
         run(args, Path(temporary))
     return 0
 

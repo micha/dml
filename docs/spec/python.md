@@ -1188,7 +1188,7 @@ repeating validation policy. Already-published CAS closure damage remains an
 integrity failure even when native assembly rejects before import. No Python
 implementation of the production DMLM codec remains.
 
-### Native CAS snapshots and publication
+### Native CAS snapshots, publication and administration
 
 `cas_snapshot_open(metadata, etag, target)` accepts bytes, with `None` for both
 metadata and ETag only when metadata is absent. Target is JSON bytes with an
@@ -1235,7 +1235,45 @@ propagate unchanged and post-write failure is terminal unknown. Native output
 allocation or caller-shape failure does not authorize another write. Transport
 clean-close confirmation remains separate. These calls share the
 [native publication contract](cas.md#publication-lifetime-and-ordering), not a
-Python publication policy; receipt/ref administration and GC remain separate.
+Python publication policy. Metadata-only administration uses the separate native
+service below; GC inventory and sweep remain separate.
+
+`cas_receipt_inspect(snapshot, operation_id_bytes)`,
+`cas_receipt_list(snapshot)`, `cas_receipt_lookup(snapshot, intent_bytes)` and
+`cas_receipt_inspect_value(operation_id_bytes, stored_receipt_bytes)` return owned
+canonical JSON bytes for the complete receipt projection or sorted list.
+`cas_receipt_lookup_validate(intent_bytes, target_bytes)` validates complete local
+lookup identity before transport I/O. Read calls do not expire rows or read
+current refs/payloads. The [native administration contract](cas.md#metadata-only-receipt-and-ref-administration)
+owns token, collision and list bounds.
+
+`cas_admin_validate(target_bytes, kind, name, token, ref_kind, expected, value,
+enabled)` validates local mutation operands before I/O.
+`cas_admin_open(snapshot, kind, name, token, ref_kind, expected, value, enabled)`
+copies a one-shot mutation plan. Both use exact integer `kind` values 0 (exact
+receipt prune), 1 (inclusive age prune), 2 (TTL configuration), or 3 (typed-ref
+deletion). `name` and lowercase-hex `token` are bytes or `None`; `ref_kind` is
+integer 0 (head) or 1 (tag). Deletion requires an explicit 16-byte `expected` ID;
+other operations use `None`. `value` is an exact non-Boolean uint64 cutoff or
+TTL; `enabled` is a bool. Unused fields must be zero/`None`.
+
+`cas_admin_apply(plan, attempt, metadata_cas)` invokes the same callback shapes as
+publication, without any immutable-object I/O. Callback exceptions propagate
+unchanged at this low-level boundary; `cas_admin_info(plan)` copies bool flags
+`changed`, `attempted`, `published`, `unknown`, `terminal`, `closed`, and integer
+`removed` (planned removals, not proof of publication).
+`cas_admin_finish(plan, clean_close_bool)` records the host's final transport
+verdict; failed close after an attempted write overrides success/rejection as
+sticky unknown. `cas_admin_recheck(plan, latest_snapshot)` permits one
+classification-only reread after a definite rejected CAS and clean close; it
+never retries or adopts a new guard. `cas_admin_close(plan)` is idempotent.
+Plans are independently owning and thread-bound; callbacks cannot reenter or
+close a busy plan. In-process endpoint wrappers project an uncertain native plan
+as `outcome_unknown`, preserving the original callback failure as its cause.
+Subprocess wrappers instead preserve framed rejection evidence for the session
+reducer, which finalizes rejection versus uncertainty after clean EOF/exit before
+the public operation returns. No routine administration call requires CAS list/delete-object
+permissions.
 
 `name_validate` and `record_dependencies` reject non-`bytes` inputs with `TypeError`;
 invalid native inputs raise `core.Error` with the unchanged native status. The

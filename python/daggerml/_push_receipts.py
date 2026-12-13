@@ -27,13 +27,6 @@ def duration(text):
     return value
 
 
-def receipt_intent(value):
-    from . import _operation
-    normalized = _operation.canonical("receipt", value)
-    require(normalized == value, "non-normalized CAS receipt", "invalid_argument")
-    return normalized["intent"]
-
-
 def token_bytes(token):
     require(isinstance(token, str) and 0 < len(token) <= TOKEN_MAX
             and len(token) % 2 == 0 and all(ch in "0123456789abcdef" for ch in token),
@@ -61,14 +54,9 @@ def inspection(operation_id, value):
             return core.push_receipt_inspect(operation_id.encode("ascii"), value)
         except core.Error as error:
             raise SyncError(error.args[0], "native receipt") from error
-    stored = decoded(value)
-    intent = receipt_intent(stored)
-    require(intent["action"] == "push" and intent["operation_id"] == operation_id
-            and encoded(stored) == value, "CAS receipt identity", "invalid_argument")
-    updates = intent["updates"]
-    return {"profile": "dml-push-receipt-v1", "operation_id": operation_id,
-            "created_at": stored["created_at"], **descriptor_inspection(updates),
-            "stream_sha256": intent["stream_sha256"], "token": value.hex()}
+    from ._incremental_files import native_manifest
+    return decoded(native_manifest(core.cas_receipt_inspect_value,
+                                   operation_id.encode("ascii"), value))
 
 
 def validate_inspection(value):

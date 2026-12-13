@@ -12,6 +12,7 @@
 #include <unistd.h>
 #endif
 #include "dml/cas.h"
+#include "../src/sha256.h"
 static size_t allocations, fail_allocation, events, fail_event, environments;
 static bool small_map;
 static size_t requested_map;
@@ -28,6 +29,7 @@ int dml_cas_remove(const char *path) {
   return remove(path);
 }
 uint64_t dml_cas_test_byte_limit = UINT64_C(1) << 40;
+size_t dml_cas_test_list_limit = DML_CAS_RECEIPT_LIST_MAX_SIZE;
 void *dml_cas_test_malloc(size_t n) {
   if (++allocations == fail_allocation) return NULL;
   return malloc(n);
@@ -65,6 +67,7 @@ static void native_extra(dml_cas_snapshot *,const char *,const char *);
 #define main installed_contract
 #include "installed_cas.c"
 #undef main
+#include "cas_admin_cases.h"
 
 static void no_scratch(const char *parent) {
 #ifndef _WIN32
@@ -231,7 +234,7 @@ int main(void) {
   parser_allocations(EMPTY);
   parser_allocations(METADATA_PREFIX "\"heads\":{\"main\":" POINTER "},\"tags\":{},\"receipts\":{}}");
   parser_allocations(METADATA_PREFIX "\"heads\":{},\"tags\":{},\"receipts\":{\"receipt\":{\"intent\":" INTENT ",\"created_at\":1}}}");
-  unicode_receipt(); target_boundaries();
+  unicode_receipt(); target_boundaries(); admin_cases();
   dml_service_error error={0},saved; dml_cas_snapshot *s=NULL;
   CHECK(dml_cas_snapshot_open(bytes(EMPTY),bytes("\"a\""),bytes(TARGET),NULL,&error)==DML_SERVICE_INVALID_ARGUMENT);
   saved=error;

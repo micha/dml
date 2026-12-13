@@ -1,14 +1,14 @@
-# Native CAS metadata, staging and publication
+# Native CAS metadata, publication and administration
 
 ## Authority boundary
 
 This document owns the installed [`dml/cas.h`](../../include/dml/cas.h)
 metadata-v1 parser, copied snapshot/publication identity, bounded root plan,
-callback-driven closure validation, immutable staging and original-ETag
-publication. [Saved-operation identity](operation.md) owns receipt-intent codecs;
+callback-driven closure validation, immutable staging, original-ETag
+publication and metadata-only receipt/ref administration. [Saved-operation identity](operation.md) owns receipt-intent codecs;
 [native manifests](manifest.md) owns DMLM and typed piece validation.
 [Remote adapters](remote-adapters.md#shared-repository-authority)
-owns transport and metadata administration;
+owns transport and permissions;
 [incremental sync](incremental-sync.md#explicit-cas-garbage-collection) owns GC.
 
 ## Metadata and snapshot identity
@@ -127,12 +127,63 @@ callback. Failures remove only owned scratch and preserve the first diagnostic;
 output and aliasing rules are the same as for snapshots. Fault injection remains
 test-only.
 
+## Metadata-only receipt and ref administration
+
+`dml_cas_receipt_inspect`, `dml_cas_receipt_list` and
+`dml_cas_receipt_lookup` return owned canonical JSON projections with the same
+complete descriptor identity as [native receipts](repository.md#push-receipt-metadata).
+`dml_cas_receipt_inspect_value` validates and projects one stored receipt without
+a snapshot. A token is lowercase hex of the complete canonical stored JSON,
+including its creation timestamp, with a 512-KiB encoded ceiling. Listing is
+sorted by operation ID and bounds the complete `{"ok":[...]}` envelope to 10 MiB;
+no truncated success is returned. Lookup compares the complete target-bound push
+intent with `local:null`, ignores only creation time and does not consult current
+refs or objects. Absence is `not_found`; an ID collision preserves native
+`invalid_state`. Inspection and lookup never expire or repair state. An absent or
+pruned receipt is not evidence that publication failed and cannot resolve an
+unknown outcome.
+
+`dml_cas_admin_request_validate` and `dml_cas_receipt_lookup_validate` validate
+complete local operands and explicit target identity before transport I/O. `dml_cas_admin_open` copies one snapshot's
+metadata, original ETag and complete request into an independently owning plan:
+
+- Exact pruning compares the complete validated token, operation ID and target.
+- Age pruning removes receipts with `created_at <= cutoff`, inclusively, without
+  uint64 addition or subtraction. No matching rows means no mutation callback.
+- TTL configuration accepts a positive uint64 duration or explicitly disables
+  TTL. It does not expire existing rows; publication's strict TTL expiry and
+  GC's separate expiry projection are unchanged.
+- Head/tag deletion compares an explicit expected root and removes only that
+  typed ref. Dangling or mutually inconsistent pointers remain removable without
+  reading a manifest or immutable object. Equal-named refs of the other kind,
+  receipts, metadata policy and immutable objects remain untouched.
+
+`dml_cas_admin_apply` invokes the attempt hook and exactly one metadata CAS using
+that original ETag. There is no automatic retry, rebase or guard adoption.
+`dml_cas_admin_finish` requires the host's clean-close verdict; the shared native
+session-outcome reducer makes attempted-write errors or failed closes sticky
+unknown, overriding a plausible success or rejection. The copied
+`dml_cas_admin_inspect` flags distinguish attempted/published/unknown/closed and
+include the planned removal count, which is not evidence of publication. After a definite CAS loss and clean close,
+`dml_cas_admin_recheck` may classify one new metadata snapshot: selected absence
+is `not_found`, a changed token/root preserves `invalid_state`, and an unchanged
+matching value is `conflict`. It never changes the original plan or retries.
+`dml_cas_admin_close` frees only owned memory; it neither cancels I/O nor creates
+tombstones.
+
+All outputs start empty, remain empty on failure and are detached from their
+inputs and source snapshots. Metadata remains bounded to 1 MiB. Administration
+uses no repository transaction, closure validation, staging, immutable repair,
+list/delete-object callback or GC permission. Pruning releases only the selected
+CAS receipt's retained put-root closures; native receipts retain no objects.
+
 ## Host workflow boundary
 
 Python's `_object_store`, CAS paths in `_atomic_sync` and `_sync_driver` delegate
 preflight, receipt expiry during push, typed staging and publication to this
 service. The transport-neutral sync driver still owns action order, deduplication,
 probe bounds and transfer budgets. Python owns bounded transport/cache I/O, SDKs,
-credentials and process cleanup, not publication decisions. Receipt/ref
-administration and the separate GC inventory remain host-owned; this service
-does not implement administrative mutation, sweep or GC tokens.
+credentials and process cleanup, not publication or receipt/ref administration
+decisions. `_push_receipts` delegates CAS stored-value projections to the native
+service; `_object_store` forwards metadata bytes and callbacks. The separate GC
+inventory, expiry projection, sweep and GC tokens remain host-owned.

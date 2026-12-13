@@ -82,8 +82,11 @@ all-parent fast-forward ancestry, not the lease CAS, replaced-tip structural
 checks, candidate closure validation, byte agreement, or original-ETag CAS.
 Tags reject force. Force and ordinary receipts cannot match one another.
 
-Single-ref receipt inspection exposes `created_at` (uint64 UTC epoch seconds) and `force`.
-Batch inspection exposes the timestamp, count, canonical descriptor digest and stream digest.
+Single and batch receipt inspection share the complete typed descriptor, uint64
+UTC creation timestamp, descriptor/stream digests, roots and exact stored-value
+token projection. The [native CAS administration contract](cas.md#metadata-only-receipt-and-ref-administration)
+owns CAS inspection, exact lookup/pruning, TTL configuration and guarded typed-ref
+mutation plans; Python supplies metadata I/O, not a second policy.
 Explicit age pruning removes timestamps **at or before** the supplied cutoff in
 one native write transaction or one original-ETag CAS. Malformed native receipts
 abort the whole prune. Lookup does not expire receipts or consult moving refs.
