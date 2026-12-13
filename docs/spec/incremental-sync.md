@@ -12,6 +12,8 @@ owns complete DMLL validation, bounded snapshot/record export and atomic publica
 [native manifests](manifest.md) owns DMLM, typed split/assembly, capture and native inventory;
 [saved-operation identity](operation.md) owns the native intent/seal/binding/state
 codecs and CAS receipt-intent shape;
+[native administration](admin.md) owns offline classification, cleanup tokens,
+recognized scratch grammar and OS no-follow containment;
 [repositories](repository.md) owns native objects, retention and GC.
 DMLB, whole-stream M1 export APIs and their remote commands are not supported.
 There is no format or saved-state migration promise.
@@ -382,8 +384,10 @@ inspect and optionally remove only the selected local or native remote repositor
 MUST NOT open LMDB, read/hash/write `data.mdb`, inspect/change `lock.mdb`, or mutate
 objects/refs/metadata/receipts. Local commands do not contact a remote; remote
 name resolution and capability negotiation may separately open LMDB. An ordinary `data.mdb` directory entry is checked only as a
-selection marker; this is not repository/schema or graph validation. No schema,
-core API or installed fault-injection state is added.
+selection marker; this is not repository/schema or graph validation.
+The installed [`dml/admin.h` service](admin.md) owns inspection and deletion;
+Python/CLI consumers convert options and reports only. No repository schema or
+installed fault-injection state is added.
 
 Caller-owned `--state` directories (sealed intent, binding, captured push payload
 and fetch cache), explicit CAS manifest caches, S3/CAS objects and other staging
@@ -395,78 +399,23 @@ lookup; sidecar cleanup does neither.
 
 ### Inspection and recognized entries
 
-Inspection MUST NOT intentionally write, create or unlink anything. OS access-time
-updates from ordinary reads are not a no-atime guarantee. It reports presence,
-counts and logical byte lengths of SHA-256-valid completed pieces/manifests,
-recognized temporary files/directories, and sorted issues. A completed piece must
-also pass native record-local framing, packed-record and exact typed-ID checks;
-a completed manifest must satisfy the sole canonical DMLM v1 multi-root header
-and row/count/total grammar. Reader validation uses the already no-follow opened
-file, never a reopened path. This is not a repository integrity audit or proof
-that every manifest dependency is present.
-
-The sidecar root permits only `pieces`, `manifests` and the following current
-DML temporary directories. Python temporary suffixes are exactly eight lowercase
-letters, digits or underscores (`SUFFIX`). Native temporary suffixes (`EXPORT_SUFFIX`)
-are six ASCII letters/digits on POSIX, or three hyphen-separated decimal fields
-of 1–10 digits on Windows. The directory/file grammar is closed:
-
-| Directory | Permitted files/directories |
-|---|---|
-| `pieces`, `manifests` | Completed lowercase 64-hex digest files; `.incoming-SUFFIX` or `.incoming-EXPORT_SUFFIX` regular files |
-| `.capture-SUFFIX` | `capture.dmll`, `manifest`; `dml-inventory-SUFFIX`, `.dml-export-EXPORT_SUFFIX` directories |
-| `.inventory-SUFFIX` | `frame` |
-| `.publish-SUFFIX` | `input.dmll`, `scratch` (regular native scratch file, not the repository) |
-| `.receive-SUFFIX` | `piece` |
-| `.manifest-SUFFIX` | `manifest` |
-| `.capture-SUFFIX/dml-inventory-SUFFIX` | `rows`, `piece` |
-| `.capture-SUFFIX/.dml-export-EXPORT_SUFFIX` | `index` (regular native LMDB scratch file) |
-
-Temporary contents may be partial and are not decoded. Their bytes and identities
-are nevertheless included in the guard; each file is limited to the 1-TiB stream
-bound. Unknown directories are opaque, never recursively explored. Unexpected
-names, wrong types, malformed completed files, hardlinked regular files, symlinks,
-Windows reparse points and unreadable files block the **entire** cleanup. This
-includes the sidecar root, its permanent subdirectories and temporary children.
-Repository path components must also be ordinary non-link directories; parent
-aliases such as a platform's `/tmp` symlink must be spelled by their resolved
-ordinary path. No link/reparse point is followed. Unix traversal uses anchored
-no-follow directory descriptors; Windows uses no-follow handles and holds every
-ancestor directory without delete sharing. No `rmtree` or generic recursive
-deletion is used.
+Native inspection reports presence, validated completed piece/manifest counts,
+recognized temporary files/directories and sorted issues. The exact closed
+[staging grammar](admin.md#recognized-staging-grammar) and
+[OS no-follow rules](admin.md#os-no-follow-containment) belong to native
+administration. Unknown directories remain opaque and any unsafe entry blocks
+the entire plan. Repository path aliases such as a platform's `/tmp` symlink must
+be spelled by their resolved ordinary path.
 
 ### Quiescence, guards and partial failure
 
-Before cleanup the operator MUST stop **every** local/SSH/adapter sync process
-that can use this sidecar, and keep its path entries trusted and stable until the
-command ends. `--quiescent` is an explicit operator assertion, **not** a process
-lock, active-session detector, cancellation request or authorization mechanism.
-A recent-looking temporary file can be active or interrupted; its name/age never
-proves quiescence. Read-only inspection need not stop writers but may reject an
-observed unstable scan.
-
-A safe, stable inspection yields an opaque SHA-256 token over the absolute
-sidecar path, repository identity, presence and full recognized inventory,
-including file/directory identities, sizes, timestamps and file content hashes.
-Cleanup MUST rescan everything and match `--expected` before its first deletion.
-An absent sidecar is a guarded zero-removal no-op, not an implicit creation.
-Observed changes or unsafe entries reject. Identical-byte/identity ABA is not a
-generation guarantee. This is not an atomic filesystem snapshot or a security
-boundary against a hostile actor replacing entries between validation and unlink;
-operator quiescence and stable administrator-controlled paths are preconditions.
-
-After preflight, cleanup unlinks only enumerated recognized regular files and
-removes only enumerated empty recognized temporary directories, rechecking
-attachment/identity as it proceeds. It leaves the sidecar root and any `pieces`
-and `manifests` directories. File handles are closed before unlink; temporary
-directory handles are closed before removal, including on Windows. An external
-open handle may still deny deletion on Windows: the command fails rather than
-forcing closure, moving files or claiming success. Interruption, storage errors
-and observed mid-flight changes can leave a **partial subset removed**; there is
-no rollback or automatic retry. Reinspect and explicitly clean the remainder
-with its new token. `removed_bytes` counts removed logical file lengths, not
-allocated blocks or guaranteed immediately reusable disk space; open handles,
-filesystem allocation and durability can differ.
+The operator stops every local/SSH/adapter sidecar user and keeps entries stable.
+`--quiescent` asserts this precondition; it does not lock, cancel or detect active
+sessions. Cleanup requires the exact inspection token and native reinspection,
+retains the permanent staging directories, and reports confirmed removals.
+[Native guards and partial-failure semantics](admin.md#reports-guards-and-partial-failure)
+are authoritative. After interruption or partial failure, inspect again and
+explicitly authorize the remainder with its new token; never retry the old token.
 
 ### Resuming after cleanup
 

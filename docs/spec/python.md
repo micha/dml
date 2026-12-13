@@ -10,6 +10,8 @@ porcelain recognition, resolution, selection and provenance, and
 [native authoring](author.md) owns frozen datum/staged-node plans, captured WIP
 append/retention, profile construction and the canonical porcelain Error payload.
 [Native structured data](structured.md) owns canonical JSON and target schemas.
+[Native administration](admin.md) owns offline classification, cleanup tokens,
+recognized file grammar and OS no-follow containment.
 The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
@@ -453,19 +455,11 @@ invalid intents, seals or lifecycle markers are `corrupt_or_foreign`. Unified
 typed operation intents and canonical DMLM v1 data are validated. Any foreign or
 corrupt entry blocks the **entire** cleanup and suppresses the token.
 
-Native runtime lifecycle evidence is intent-bound; its schemas and marker relationships
-are validated. Classification is:
-
-- `completed`: confirmed operation completion, including porcelain tracking CAS.
-- `pre_mutation_failed`: the latest explicit execution failed before final ref
-  publication/import; it implies neither empty transfer staging nor failure of
-  an earlier execution. For example, retry after receipt pruning and payload
-  removal records this status without undoing an earlier completed publication.
-- `paused`: prepared/unattempted selection, explicit transfer pause, or confirmed
-  remote ACK with unfinished local tracking publication.
-- `outcome_unknown`: attempted publication/import without confirmed completion;
-  an old attempted state without lifecycle evidence is conservative unknown.
-- `corrupt_or_foreign`: unrecognized or unverifiable entry, never cleanup-authorized.
+The installed native administration service owns the exact
+[classification rules](admin.md#caller-state-classification), using the public
+saved-operation codec and classifier plus mandatory `identity.json` attachment.
+Python converts copied reports to dataclasses; it has no traversal, token-minting
+or deletion policy. Remote ACK awaiting local integration is reported as paused.
 
 A durable unknown marker precedes final publication/import. Crashes do not imply
 failure. A prior unknown remains unknown on a later failed precheck; only explicit
@@ -487,7 +481,22 @@ This is not a lock or hostile-filesystem security boundary. No recursive deletio
 of unknown entries is allowed. An OS failure may leave a subset; the old token
 MUST NOT be retried. Reinspect first. If partial deletion destroyed envelope evidence,
 inspection classifies it corrupt and automatic cleanup remains blocked; manual
-operator investigation is required. No migration of old pre-1.0 state is provided.
+operator investigation is required. Native errors retain the primary diagnostic,
+secondary cleanup diagnostics, `cleanup_result` with exact confirmed counts
+and `reinspection_required`, and `cleanup_paths` identifying the confirmed removed
+file/directory paths from the copied native plan. No migration of old pre-1.0 state is provided.
+
+The direct binding exposes `core.admin_inspect(path, kind)` returning copied
+canonical report bytes and `core.admin_cleanup(path, kind, expected, quiescent,
+include_unresolved)` returning `(original_report_bytes, removal_bytes)`.
+`kind` is `core.ADMIN_STAGING` or `core.ADMIN_CALLER_STATE`; acknowledgements are
+strict booleans. Private removal bytes encode four little-endian unsigned 64-bit
+counts (states, files, directories, bytes) and one boolean. Return storage and a
+fallback error carrying the exact native diagnostic and copied deletion plan are
+allocated before mutation; partial native failures retain removal bytes and
+canonical `cleanup_plan` bytes on `core.Error`. Counts select exact leading
+prefixes of its file/directory arrays.
+The porcelain only projects these into immutable results or error attributes.
 
 ### Tag snapshot origin
 

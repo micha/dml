@@ -28,6 +28,7 @@ CORE_OPERATION_METHODS = ("operation_canonicalize", "operation_digest", "operati
                           "operation_inspect", "operation_classify", "operation_bind", "operation_check_binding",
                           "operation_attempt", "operation_acknowledge", "operation_complete",
                           "operation_pause", "operation_pre_mutation_failed", "operation_unknown")
+CORE_ADMIN_METHODS = ("admin_inspect", "admin_cleanup")
 CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_validate", "cas_snapshot_close")
 CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",
@@ -43,7 +44,7 @@ CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "
 
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/calls.py", "daggerml/_merge.py",
-                 "daggerml/_state_admin.py", "daggerml/_porcelain_maintenance.py",
+                 "daggerml/_state_admin.py", "daggerml/_staging_admin.py", "daggerml/_porcelain_maintenance.py",
                  "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/remotes.py",
                  "daggerml/_incremental_files.py", "daggerml/_atomic_sync.py", "daggerml/_operation.py",
                  "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",

@@ -10,8 +10,7 @@ from unittest.mock import patch
 
 from daggerml import core
 from daggerml._atomic_sync import BatchManifest, split_stream as split_batch
-from daggerml._incremental_files import Manifest, CanonicalManifest, split_stream
-from daggerml._staging_admin import _Scan
+from daggerml._incremental_files import Manifest, CanonicalManifest, native_manifest, split_stream
 from daggerml._sync_files import Files, SyncError
 
 TREE = bytes.fromhex("3d59a6a9e972e506439764c073478164")
@@ -59,7 +58,7 @@ class StreamGrammarTests(unittest.TestCase):
                 manifest = CanonicalManifest(self.path(raw))
                 self.assertEqual(manifest.roots, [root.hex() for root in roots])
                 self.assertEqual(manifest.total, len(stream))
-                _Scan.validate(BytesIO(raw), "manifests", len(raw))
+                self.assertEqual(native_manifest(core.manifest_validate_reader, BytesIO(raw))["manifest_bytes"], len(raw))
                 for frame in frames:
                     self.files.put("pieces", sha256(frame).hexdigest(), len(frame), BytesIO(frame))
                 output = self.directory / f"assembled-{self.index}"
@@ -121,7 +120,7 @@ class StreamGrammarTests(unittest.TestCase):
             with self.subTest(invalid=invalid[:90]), self.assertRaises((SyncError, UnicodeError)):
                 CanonicalManifest(self.path(invalid))
             with self.assertRaises((SyncError, UnicodeError)):
-                _Scan.validate(BytesIO(invalid), "manifests", len(invalid))
+                native_manifest(core.manifest_validate_reader, BytesIO(invalid))
         # The actual size guard runs before hashing a sparse oversized file.
         sparse = self.path(b"")
         with sparse.open("r+b") as output:
