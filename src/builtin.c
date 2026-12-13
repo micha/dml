@@ -150,7 +150,7 @@ static dml_service_code scalar(inspection *c,dml_object_view v,const char *name,
   if (code==DML_SERVICE_OK && out->kind!=kind) code=shape(c->error,"wrong datum kind in builtin profile");
   return code;
 }
-static dml_service_code link(inspection *c,dml_object_view v,const char *name,dml_object_id *out) {
+static dml_service_code profile_link(inspection *c,dml_object_view v,const char *name,dml_object_id *out) {
   dml_object_id id; dml_service_code code=field(c,v,name,&id);
   if (code!=DML_SERVICE_OK) return code;
   dml_object_view n=object(c,DML_REC_NODE,&id);
@@ -172,7 +172,7 @@ static dml_service_code inspect_one(inspection *,const dml_object_id *,dml_built
 static dml_service_code apply(inspection *,dml_bytes,const dml_builtin_profile *,const dml_builtin_profile *,dml_buffer *);
 static dml_service_code child(inspection *c,dml_object_view v,const char *name,dml_builtin_role role,
     dml_object_id *id,dml_builtin_profile **out) {
-  dml_service_code code=link(c,v,name,id);
+  dml_service_code code=profile_link(c,v,name,id);
   return code==DML_SERVICE_OK?inspect_one(c,id,role,out):code;
 }
 static dml_service_code inspect_one(inspection *c,const dml_object_id *id,dml_builtin_role expected,dml_builtin_profile **out) {
@@ -215,7 +215,7 @@ static dml_service_code inspect_one(inspection *c,const dml_object_id *id,dml_bu
   } else {
     code=value(c,v,p); if (code!=DML_SERVICE_OK) return code;
     if (p->role==DML_BUILTIN_SOURCE) {
-      code=link(c,v,"source",&p->source_dag);
+      code=profile_link(c,v,"source",&p->source_dag);
       if (code==DML_SERVICE_OK) code=charge(c,&p->source_dag);
       if (code==DML_SERVICE_OK) code=scalar(c,v,"name",DML_DATUM_STRING,&d);
       if (code==DML_SERVICE_OK) code=copy(&p->name,payload(d),c->error);

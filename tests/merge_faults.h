@@ -6,7 +6,7 @@
 #endif
 #ifndef DML_MERGE_FAULTS_H
 #define DML_MERGE_FAULTS_H
-#include <stddef.h>
+#include <stdlib.h>
 #include <lmdb.h>
 #include "dml/repo.h"
 dml_status dml_merge_borrow(dml_txn *, dml_record_type, const dml_object_id *, size_t, dml_bytes *, dml_error *);
@@ -25,4 +25,10 @@ int dml_merge_cursor_get(MDB_cursor *, MDB_val *, MDB_val *, MDB_cursor_op);
 int dml_merge_commit(MDB_txn *);
 int dml_merge_repo_put(MDB_txn *, MDB_dbi, MDB_val *, MDB_val *, unsigned);
 int dml_merge_repo_commit(MDB_txn *);
+
+/* The repo subject shares declarations, but not allocator injection. */
+#ifdef DML_MERGE_FAULT_LIBC
+#define malloc dml_merge_malloc
+#define calloc dml_merge_calloc
+#endif
 #endif

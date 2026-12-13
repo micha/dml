@@ -831,8 +831,7 @@ if get_option('quint_tests')
       '-Dmdb_env_open=dml_cas_env_open', '-Dmdb_env_close=dml_cas_env_close',
       '-Dmdb_txn_begin=dml_cas_begin', '-Dmdb_dbi_open=dml_cas_dbi',
       '-Dmdb_get=dml_cas_get', '-Dmdb_put=dml_cas_put', '-Dmdb_txn_commit=dml_cas_commit',
-      '-Dmdb_cursor_open=dml_cas_cursor_open', '-Dmdb_cursor_get=dml_cas_cursor_get',
-      '-Dremove=dml_cas_remove'] + cas_force_header,
+      '-Dmdb_cursor_open=dml_cas_cursor_open', '-Dmdb_cursor_get=dml_cas_cursor_get'] + cas_force_header,
   )
   cas_test = executable(
     'cas_metadata', 'tests/cas_metadata.c',
@@ -855,7 +854,7 @@ if get_option('quint_tests')
   dependency_fault_subject = static_library(
     'dependency_fault_subject', 'src/object.c',
     include_directories: dml_inc,
-    c_args: ['-Dmalloc=dml_dependency_malloc'] + dependency_force_header,
+    c_args: dependency_force_header,
   )
   dependencies_test = executable(
     'dependencies', 'tests/dependencies.c',
@@ -884,16 +883,13 @@ if get_option('quint_tests')
     export_subject = static_library(
       'export_subject_' + variant, 'src/transfer_export.c', 'src/commit_graph.c',
       include_directories: dml_inc, dependencies: vendor_headers,
-      c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_export_malloc', '-Dfree=dml_export_free',
+      c_args: ['-D_POSIX_C_SOURCE=200809L',
         '-Dmdb_env_create=dml_export_env_create', '-Dmdb_env_open=dml_export_env_open',
         '-Dmdb_env_close=dml_export_env_close', '-Dmdb_env_set_mapsize=dml_export_mapsize',
         '-Dmdb_txn_begin=dml_export_begin', '-Dmdb_dbi_open=dml_export_dbi',
         '-Dmdb_get=dml_export_get', '-Dmdb_put=dml_export_put', '-Dmdb_txn_commit=dml_export_commit',
         '-Ddml_dependencies_open=dml_export_dependencies_open', '-Ddml_dependencies_next=dml_export_dependencies_next',
-        '-Ddml_txn_borrow_object=dml_export_borrow', '-Dfwrite=dml_export_fwrite',
-        '-Dfsync=dml_export_sync', '-D_commit=dml_export_sync',
-        '-Dremove=dml_export_remove', '-Drmdir=dml_export_rmdir',
-        '-Dfdopen=dml_export_fdopen', '-D_fdopen=dml_export_fdopen'] + export_force_header + export_bounds)
+        '-Ddml_txn_borrow_object=dml_export_borrow'] + export_force_header + export_bounds)
     export_binary = executable('export_' + variant, 'tests/export_native.c',
       objects: export_subject.extract_all_objects(recursive: false),
       dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
@@ -930,16 +926,12 @@ if get_option('quint_tests')
     manifest_subject = static_library(
       'manifest_subject_' + variant, 'src/manifest.c', 'src/commit_graph.c',
       include_directories: dml_inc, dependencies: vendor_headers,
-      c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_manifest_malloc',
-        '-Dcalloc=dml_manifest_calloc', '-Dfree=dml_manifest_free',
+      c_args: ['-D_POSIX_C_SOURCE=200809L',
         '-Dmdb_env_create=dml_manifest_env_create', '-Dmdb_env_open=dml_manifest_env_open',
         '-Dmdb_env_close=dml_manifest_env_close', '-Dmdb_env_set_mapsize=dml_manifest_mapsize',
         '-Dmdb_txn_begin=dml_manifest_begin', '-Dmdb_dbi_open=dml_manifest_dbi',
         '-Dmdb_get=dml_manifest_get', '-Dmdb_put=dml_manifest_put',
-        '-Dmdb_txn_commit=dml_manifest_commit', '-Dfread=dml_manifest_fread',
-        '-Dfwrite=dml_manifest_fwrite', '-Dfsync=dml_manifest_sync',
-        '-D_commit=dml_manifest_sync', '-Dfclose=dml_manifest_fclose',
-        '-Dremove=dml_manifest_remove'] + manifest_force_header + manifest_bounds)
+        '-Dmdb_txn_commit=dml_manifest_commit'] + manifest_force_header + manifest_bounds)
     manifest_binary = executable('manifest_' + variant, 'tests/manifest_native.c',
       objects: manifest_subject.extract_all_objects(recursive: false),
       dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
@@ -975,13 +967,12 @@ if get_option('quint_tests')
       'history_subject_' + variant, 'src/history.c', 'src/commit_graph.c',
       include_directories: dml_inc,
       dependencies: vendor_headers,
-      c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_history_malloc', '-Dcalloc=dml_history_calloc', '-Dfree=dml_history_free',
+      c_args: ['-D_POSIX_C_SOURCE=200809L',
                '-Dmdb_env_create=dml_history_env_create', '-Dmdb_env_open=dml_history_env_open',
                '-Dmdb_env_close=dml_history_env_close', '-Dmdb_env_set_mapsize=dml_history_set_mapsize',
                '-Dmdb_txn_begin=dml_history_txn_begin', '-Dmdb_dbi_open=dml_history_dbi_open',
                '-Dmdb_get=dml_history_get', '-Dmdb_put=dml_history_put', '-Dmdb_del=dml_history_del',
-               '-Dmdb_txn_commit=dml_history_commit', '-Ddml_txn_borrow_object=dml_history_borrow',
-               '-Dremove=dml_history_remove', '-Drmdir=dml_history_rmdir'] +
+               '-Dmdb_txn_commit=dml_history_commit', '-Ddml_txn_borrow_object=dml_history_borrow'] +
               history_force_header + history_bounds,
     )
     history_binary = executable(
@@ -1046,7 +1037,7 @@ if get_option('quint_tests')
     merge_objects = []
     merge_test_source = 'tests/merge_bounds.c'
     if variant == 'full' or variant == 'memory'
-      merge_fault_args = ['-Dmalloc=dml_merge_malloc', '-Dcalloc=dml_merge_calloc',
+      merge_fault_args = ['-DDML_MERGE_FAULT_LIBC',
         '-Dmdb_env_create=dml_merge_env_create', '-Dmdb_env_open=dml_merge_env_open',
         '-Dmdb_env_set_mapsize=dml_merge_set_mapsize', '-Dmdb_txn_begin=dml_merge_txn_begin',
         '-Dmdb_dbi_open=dml_merge_dbi_open', '-Dmdb_get=dml_merge_get', '-Dmdb_put=dml_merge_put',
@@ -1083,7 +1074,7 @@ if get_option('quint_tests')
     profile_test_source = 'tests/profile_bounds.c'
     if variant == 'full'
       profile_test_source = 'tests/profile.c'
-      profile_args = ['-Dmalloc=dml_profile_malloc', '-Dcalloc=dml_profile_calloc',
+      profile_args = [
         '-Dmdb_env_create=dml_profile_env_create', '-Dmdb_env_open=dml_profile_env_open',
         '-Dmdb_env_set_mapsize=dml_profile_set_mapsize', '-Dmdb_txn_begin=dml_profile_txn_begin',
         '-Dmdb_dbi_open=dml_profile_dbi_open', '-Dmdb_get=dml_profile_get',
@@ -1136,10 +1127,9 @@ if get_option('quint_tests')
   builtin_subject = static_library('builtin_subject',
     'src/builtin.c', 'src/checked_dag.c', 'src/commit_graph.c',
     include_directories: dml_inc, dependencies: vendor_headers,
-    c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_builtin_malloc', '-Dcalloc=dml_builtin_calloc',
+    c_args: ['-D_POSIX_C_SOURCE=200809L', '-DDML_BUILTIN_FAULT_LIBC',
       '-Ddml_datum_encode=dml_builtin_datum_encode', '-Ddml_object_encode=dml_builtin_object_encode',
-      '-Dmdb_get=dml_builtin_get', '-Dmdb_put=dml_builtin_put', '-Dmdb_txn_commit=dml_builtin_commit',
-      '-Drmdir=dml_builtin_rmdir'] + builtin_force_header)
+      '-Dmdb_get=dml_builtin_get', '-Dmdb_put=dml_builtin_put', '-Dmdb_txn_commit=dml_builtin_commit'] + builtin_force_header)
   builtin_full = executable('builtin_full', 'tests/builtin.c',
     objects: [builtin_subject.extract_all_objects(recursive: false), builtin_repo_subject.extract_all_objects(recursive: false)],
     dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
@@ -1156,10 +1146,9 @@ if get_option('quint_tests')
       '-Dmdb_txn_commit=dml_calls_commit'] + calls_force_header)
   calls_subject = static_library('calls_subject', 'src/calls.c', 'src/checked_dag.c', 'src/commit_graph.c',
     include_directories: dml_inc, dependencies: vendor_headers,
-    c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_calls_malloc', '-Dcalloc=dml_calls_calloc',
+    c_args: ['-D_POSIX_C_SOURCE=200809L', '-DDML_CALLS_FAULT_LIBC',
       '-Ddml_datum_encode=dml_calls_datum_encode', '-Ddml_object_encode=dml_calls_object_encode',
-      '-Dmdb_get=dml_calls_get', '-Dmdb_put=dml_calls_put', '-Dmdb_txn_commit=dml_calls_commit',
-      '-Drmdir=dml_calls_rmdir'] + calls_force_header)
+      '-Dmdb_get=dml_calls_get', '-Dmdb_put=dml_calls_put', '-Dmdb_txn_commit=dml_calls_commit'] + calls_force_header)
   calls_full = executable('calls_full', 'tests/calls.c',
     objects: [calls_subject.extract_all_objects(recursive: false), calls_repo_subject.extract_all_objects(recursive: false)],
     dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
@@ -1173,11 +1162,9 @@ if get_option('quint_tests')
   author_subject = static_library('author_subject',
     'src/author.c', 'src/profile.c', 'src/checked_dag.c', 'src/commit_graph.c',
     include_directories: dml_inc, dependencies: vendor_headers,
-    c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_author_malloc',
-      '-Dcalloc=dml_author_calloc', '-Drealloc=dml_author_realloc',
+    c_args: ['-D_POSIX_C_SOURCE=200809L',
       '-Ddml_datum_encode=dml_author_datum_encode', '-Ddml_object_encode=dml_author_object_encode',
-      '-Ddml_txn_put_datum=dml_author_put_datum', '-Ddml_txn_put_object=dml_author_put_object',
-      '-Drmdir=dml_author_rmdir'] + author_force_header)
+      '-Ddml_txn_put_datum=dml_author_put_datum', '-Ddml_txn_put_object=dml_author_put_object'] + author_force_header)
   author_binaries = [executable('author_full', 'tests/author.c',
     objects: author_subject.extract_all_objects(recursive: false),
     dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])]
@@ -1205,8 +1192,7 @@ if get_option('quint_tests')
   author_wip_subject = static_library('author_wip_subject',
     'src/author_wip.c', 'src/author_finalize.c', 'src/author.c', 'src/profile.c', 'src/checked_dag.c', 'src/commit_graph.c',
     include_directories: dml_inc, dependencies: vendor_headers,
-    c_args: ['-D_POSIX_C_SOURCE=200809L', '-Dmalloc=dml_author_wip_malloc',
-      '-Dcalloc=dml_author_wip_calloc', '-Drealloc=dml_author_wip_realloc',
+    c_args: ['-D_POSIX_C_SOURCE=200809L', '-DDML_AUTHOR_WIP_FAULT_LIBC',
       '-Ddml_datum_encode=dml_author_wip_datum_encode', '-Ddml_object_encode=dml_author_wip_object_encode',
       '-Ddml_txn_put_datum=dml_author_wip_put_datum', '-Ddml_txn_put_object=dml_author_wip_put_object',
       '-Ddml_txn_ref_update_expected=dml_author_wip_update'] + author_wip_force_header)
@@ -1262,8 +1248,8 @@ if get_option('quint_tests')
     'maintenance_fault_subject', 'src/repo.c', 'src/receipt.c', 'src/repo_check.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
-    c_args: ['-Dmalloc=dml_maintenance_malloc', '-Dcalloc=dml_maintenance_calloc',
-             '-Drealloc=dml_maintenance_realloc', '-Dmdb_dbi_flags=dml_maintenance_flags',
+    c_args: ['-DDML_TEST_MALLOC=dml_maintenance_malloc', '-DDML_TEST_CALLOC=dml_maintenance_calloc',
+             '-DDML_TEST_REALLOC=dml_maintenance_realloc', '-Dmdb_dbi_flags=dml_maintenance_flags',
              '-Dmdb_stat=dml_maintenance_stat', '-Dmdb_env_info=dml_maintenance_info',
              '-Dmdb_cursor_open=dml_maintenance_cursor_open',
              '-Dmdb_cursor_get=dml_maintenance_cursor_get', '-Dmdb_env_copy2=dml_maintenance_copy'] + force_fault_header,
@@ -1359,8 +1345,7 @@ with tempfile.TemporaryDirectory() as tmp:
     'guarded_refs_subject', 'src/repo.c', 'src/receipt.c', 'src/object.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
-    c_args: ['-Dmalloc=dml_guard_malloc', '-Dcalloc=dml_guard_calloc',
-             '-Drealloc=dml_guard_realloc', '-Dmdb_put=dml_guard_put',
+    c_args: ['-Dmdb_put=dml_guard_put',
              '-Dmdb_del=dml_guard_del', '-Dmdb_txn_commit=dml_guard_commit',
              '-Dmdb_cursor_open=dml_guard_cursor_open',
              '-Dmdb_cursor_get=dml_guard_cursor_get', '-Dmdb_dbi_flags=dml_guard_flags'] + guarded_refs_force_header,
@@ -1387,7 +1372,7 @@ with tempfile.TemporaryDirectory() as tmp:
     'repo_check_fault_subject', 'src/repo_check.c', 'src/object_id.c', 'src/repo.c', 'src/receipt.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
-    c_args: ['-Dmalloc=dml_check_fault_malloc', '-Drealloc=dml_check_fault_realloc',
+    c_args: ['-DDML_TEST_MALLOC=dml_check_fault_malloc', '-DDML_TEST_REALLOC=dml_check_fault_realloc',
              '-Dmdb_del=dml_check_fault_del', '-Dmdb_cursor_open=dml_check_fault_cursor_open',
              '-Dmdb_cursor_get=dml_check_fault_cursor_get'] + force_fault_header,
   )
@@ -1783,8 +1768,8 @@ with tempfile.TemporaryDirectory() as tmp:
     'transfer_fault_subject', 'src/transfer.c', 'src/transfer_file.c', 'src/object.c', 'src/repo.c', 'src/receipt.c',
     include_directories: dml_inc,
     dependencies: vendor_headers,
-    c_args: ['-Dmalloc=dml_fault_malloc', '-Dcalloc=dml_fault_calloc', '-Drealloc=dml_fault_realloc',
-             '-Dfread=dml_fault_fread', '-Dfwrite=dml_fault_fwrite',
+    c_args: ['-DDML_TEST_MALLOC=dml_fault_malloc', '-DDML_TEST_CALLOC=dml_fault_calloc', '-DDML_TEST_REALLOC=dml_fault_realloc',
+             '-DDML_TEST_FREAD=dml_fault_fread', '-DDML_TEST_FWRITE=dml_fault_fwrite',
              '-Dmdb_put=dml_fault_put', '-Dmdb_del=dml_fault_del',
              '-Dmdb_cursor_del=dml_fault_cursor_del', '-Dmdb_txn_commit=dml_fault_commit'] + transfer_features + force_fault_header,
   )

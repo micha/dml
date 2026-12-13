@@ -4,7 +4,7 @@
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
 #endif
-#include <stddef.h>
+#include <stdlib.h>
 #include <lmdb.h>
 void *dml_guard_malloc(size_t);
 void *dml_guard_calloc(size_t, size_t);
@@ -15,3 +15,7 @@ int dml_guard_commit(MDB_txn *);
 int dml_guard_cursor_open(MDB_txn *, MDB_dbi, MDB_cursor **);
 int dml_guard_cursor_get(MDB_cursor *, MDB_val *, MDB_val *, MDB_cursor_op);
 int dml_guard_flags(MDB_txn *, MDB_dbi, unsigned *);
+
+#define malloc dml_guard_malloc
+#define calloc dml_guard_calloc
+#define realloc dml_guard_realloc

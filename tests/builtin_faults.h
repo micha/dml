@@ -6,7 +6,12 @@
 #endif
 #ifndef DML_BUILTIN_FAULTS_H
 #define DML_BUILTIN_FAULTS_H
-#include <stddef.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <unistd.h>
+#endif
 #include <lmdb.h>
 #include "dml/repo.h"
 void *dml_builtin_malloc(size_t);
@@ -17,4 +22,12 @@ int dml_builtin_get(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *);
 int dml_builtin_put(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *,unsigned);
 int dml_builtin_commit(MDB_txn *);
 int dml_builtin_rmdir(const char *);
+
+/* The repo subject shares declarations, but not libc injection. */
+#ifdef DML_BUILTIN_FAULT_LIBC
+#define malloc dml_builtin_malloc
+#define calloc dml_builtin_calloc
+#undef rmdir
+#define rmdir dml_builtin_rmdir
+#endif
 #endif

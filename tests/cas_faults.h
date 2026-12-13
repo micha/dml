@@ -9,6 +9,7 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include <stdio.h>
 #include <lmdb.h>
 int dml_cas_remove(const char *);
 int dml_cas_env_create(MDB_env **);
@@ -22,4 +23,6 @@ int dml_cas_put(MDB_txn *, MDB_dbi, MDB_val *, MDB_val *, unsigned);
 int dml_cas_commit(MDB_txn *);
 int dml_cas_cursor_open(MDB_txn *, MDB_dbi, MDB_cursor **);
 int dml_cas_cursor_get(MDB_cursor *, MDB_val *, MDB_val *, MDB_cursor_op);
+
+#define remove dml_cas_remove
 #endif

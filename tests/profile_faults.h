@@ -6,7 +6,7 @@
 #endif
 #ifndef DML_PROFILE_FAULTS_H
 #define DML_PROFILE_FAULTS_H
-#include <stddef.h>
+#include <stdlib.h>
 #include <lmdb.h>
 #include "dml/repo.h"
 void *dml_profile_malloc(size_t);
@@ -20,4 +20,7 @@ int dml_profile_dbi_open(MDB_txn *, const char *, unsigned, MDB_dbi *);
 int dml_profile_get(MDB_txn *, MDB_dbi, MDB_val *, MDB_val *);
 int dml_profile_put(MDB_txn *, MDB_dbi, MDB_val *, MDB_val *, unsigned);
 int dml_profile_commit(MDB_txn *);
+
+#define malloc dml_profile_malloc
+#define calloc dml_profile_calloc
 #endif

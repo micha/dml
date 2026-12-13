@@ -6,8 +6,14 @@
 #endif
 #ifndef DML_EXPORT_FAULTS_H
 #define DML_EXPORT_FAULTS_H
-#include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <io.h>
+#include <direct.h>
+#else
+#include <unistd.h>
+#endif
 #include <lmdb.h>
 #include "dml/object.h"
 #include "dml/repo.h"
@@ -30,4 +36,18 @@ int dml_export_sync(int);
 int dml_export_remove(const char *);
 int dml_export_rmdir(const char *);
 FILE *dml_export_fdopen(int, const char *);
+
+/* Redirect calls only after libc declarations, so Darwin's asm aliases and
+ * Windows CRT attributes stay on the real functions, not these test hooks. */
+#define malloc dml_export_malloc
+#define free dml_export_free
+#define fwrite dml_export_fwrite
+#define fsync dml_export_sync
+#define _commit dml_export_sync
+#define remove dml_export_remove
+#undef rmdir
+#define rmdir dml_export_rmdir
+#undef fdopen
+#define fdopen dml_export_fdopen
+#define _fdopen dml_export_fdopen
 #endif
