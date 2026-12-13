@@ -19,7 +19,7 @@ from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_c
 
 MODES = ("lying-inventory", "missing-after-probe", "corrupt-after-probe", "typed-row", "thin-native",
          "second-parent", "divergent", "cache-filesystem-fetch",
-         "m1-capability", "m1-manifest", "inventory-ack", "inventory-bad-ack", "inventory-truncated", "inventory-nonzero", "ssh-features", "ssh-fallback")
+         "m1-capability", "m1-manifest", "inventory-ack", "inventory-bad-ack", "inventory-truncated", "inventory-nonzero", "ssh-features", "ssh-scalar-only")
 FRAME_MODES = ("ssh-list-heads-large", "ssh-list-heads-server-overlimit", "ssh-list-heads-wire-overlimit", "scalar-reply-overlimit",
                "batch-reply-overlimit", "scalar-request-overlimit", "batch-request-overlimit", "heads-request-overlimit")
 
@@ -28,7 +28,8 @@ def frame_relay(mode):
     source, destination = sys.stdin.buffer, sys.stdout.buffer
     if read_message(source) != {"op": "capabilities", "profile": app.PROFILE}:
         return 8
-    caps = {**app.capabilities("44" * 32), "features": ["has_batch", "list_heads"], "batch_max": 256}
+    caps = {**app.capabilities("44" * 32, typed_refs=True),
+            "features": ["has_batch", "list_heads", "push_receipts", "atomic_batch"], "batch_max": 256}
     if mode == "scalar-reply-overlimit":
         value, maximum = caps, 4096
     else:
@@ -136,9 +137,10 @@ def relay(mode):
     if mode.startswith("ssh-"):
         if request != {"op": "capabilities", "profile": app.PROFILE}:
             return 8
-        caps = app.capabilities("44" * 32)
-        if mode == "ssh-features":
-            caps = {**caps, "features": ["has_batch", "list_heads"], "batch_max": 256}
+        caps = {**app.capabilities("44" * 32, typed_refs=True),
+                "features": ["has_batch", "list_heads", "push_receipts", "atomic_batch"], "batch_max": 256}
+        if mode == "ssh-scalar-only":
+            caps["features"].remove("has_batch")
         write_message(sys.stdout.buffer, {"ok": caps})
         if mode == "ssh-features":
             batch = read_message(sys.stdin.buffer, 64 << 10)
@@ -149,12 +151,7 @@ def relay(mode):
             if read_message(sys.stdin.buffer) != {"op": "list_heads"}:
                 return 8
             write_message(sys.stdout.buffer, {"ok": {"review": "33" * 16}})
-        else:
-            for digest, size, exists in (("11" * 32, 1, True), ("22" * 32, 2, False)):
-                if read_message(sys.stdin.buffer) != {"op": "has", "kind": "pieces", "digest": digest,
-                                                     "size": size, "scope": None}:
-                    return 8
-                write_message(sys.stdout.buffer, {"ok": exists})
+        # A scalar-only peer must receive no probes or staging after negotiation.
         if read_message(sys.stdin.buffer) != {"op": "close"}:
             return 8
         write_message(sys.stdout.buffer, {"ok": None})
@@ -184,12 +181,7 @@ def observe(mode, directory, scanner):
                                                              "--relay", mode)) as peer:
                 app.check_capabilities(peer.capabilities())
                 batch = peer.has_batch("pieces", [("11" * 32, 1), ("22" * 32, 2)])
-                # Catch locally unsupported enumeration so the legacy session
-                # still performs the clean close exchange observed by relay.
-                try:
-                    heads = [name + ":" + tip for name, tip in peer.list_heads().items()]
-                except SyncError as error:
-                    status = error.status
+                heads = [name + ":" + tip for name, tip in peer.list_heads().items()]
         elif mode.startswith("inventory-"):
             with SSHEndpoint("fixture", None, 10, ssh_command=(sys.executable, "-B", str(Path(__file__).absolute()),
                                                              "--relay", mode)) as peer:

@@ -124,9 +124,9 @@ def observe(backend, mode, directory):
         return process
 
     fault = mode.removeprefix("fetch-") if mode.startswith("fetch-") else mode
-    if mode not in ("workflow", "fallback", "list-heads", "list-heads-large", "list-heads-invalid-bounds", "list-heads-unsupported", "batch-bound", "batch-order", "receipt", "missing-executable", "invalid-backend", "invalid-options"):
+    if mode not in ("workflow", "scalar-only", "list-heads", "list-heads-large", "list-heads-invalid-bounds", "list-heads-unsupported", "batch-bound", "batch-order", "receipt", "missing-executable", "invalid-backend", "invalid-options"):
         options["fault"] = fault
-    if mode == "fallback":
+    if mode == "scalar-only":
         options["batch"] = False
     if mode == "list-heads-unsupported":
         options["list_heads"] = False
@@ -134,7 +134,7 @@ def observe(backend, mode, directory):
         args.timeout = 0.25
     args.runtime_options = options
     with patch.object(transport.subprocess, "Popen", spawn):
-        if mode in ("workflow", "fallback", "receipt"):
+        if mode in ("workflow", "receipt"):
             args.piece_budget = 1
             paused, _ = invoke(lambda: app.resume(changed, args))
             args.piece_budget = None

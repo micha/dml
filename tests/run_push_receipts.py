@@ -43,6 +43,9 @@ def workflow(o, backend):
     o.env["DML_TEST_CLI_SSH_LOG"] = str(work / "ssh.jsonl")
     metadata = destination / ("state.json" if backend == "testrepo" else "objects/metadata.json")
     native = backend in ("filesystem", "ssh", "testnative")
+    # Repository wire receipts use DMLP even when this independent fixture
+    # stores its opaque repository state in JSON. Only CAS tokens use JSON.
+    wire_native_receipts = backend != "testcas"
     watch = [destination] if native else []
     def snapshot():
         if native:
@@ -114,10 +117,12 @@ def workflow(o, backend):
             return int.from_bytes(value[8:16], "little")
         return json.loads(metadata.read_bytes())["receipts"][name]["created_at"]
     first_stamp = stamp("first")
-    token = native_token(intent, first_stamp) if native else encoded(receipt(intent, first_stamp)).hex()
-    # Timestamp is an observation; all exact intent bytes are independently
-    # reconstructed from the saved input, not trusted from CLI inspection.
-    o.aliases = {token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base",
+    token = native_token(intent, first_stamp) if wire_native_receipts else encoded(receipt(intent, first_stamp)).hex()
+    stored_token = token if native else encoded(receipt(intent, first_stamp)).hex()
+    # Timestamp is an observation; exact wire and storage receipt bytes are
+    # independently reconstructed from saved input, not CLI inspection. The
+    # opaque repository fixture has distinct wire/storage representations.
+    o.aliases = {token: "token-first", stored_token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base",
                  hashlib.sha256(receipt_descriptors(updates_for(intent))).hexdigest(): "updates-first"}
     def normalize_stamp(row):
         row["output"] = ["created_at=epoch" if item.startswith("created_at=") else
@@ -133,7 +138,7 @@ def workflow(o, backend):
     if native:
         normalize_stamp(observe("local-inspect", ["inspect", "first"], local=True))
     wrong_intent = alter_scalar(intent, stream_sha256="0" * 64)
-    wrong = native_token(wrong_intent, first_stamp) if native else encoded(receipt(wrong_intent, first_stamp)).hex()
+    wrong = native_token(wrong_intent, first_stamp) if wire_native_receipts else encoded(receipt(wrong_intent, first_stamp)).hex()
     observe("stale", ["prune", "first", "--remote", "upstream", "--expected", wrong])
     observe("unguarded", ["prune", "first", "--remote", "upstream"])
     observe("bad-token", ["prune", "first", "--remote", "upstream", "--expected", "zz"])
@@ -160,8 +165,9 @@ def workflow(o, backend):
     observe("retry", ["resume", "--state", state], state_watch=state)
     neighbor = sync.load_state(work / "neighbor-state")
     neighbor_stamp = stamp("neighbor")
-    neighbor_token = native_token(neighbor, neighbor_stamp) if native else encoded(receipt(neighbor, neighbor_stamp)).hex()
-    o.aliases = {neighbor_token: "token-neighbor", **o.aliases,
+    neighbor_token = native_token(neighbor, neighbor_stamp) if wire_native_receipts else encoded(receipt(neighbor, neighbor_stamp)).hex()
+    stored_neighbor_token = neighbor_token if native else encoded(receipt(neighbor, neighbor_stamp)).hex()
+    o.aliases = {neighbor_token: "token-neighbor", stored_neighbor_token: "token-neighbor", **o.aliases,
                  hashlib.sha256(receipt_descriptors(updates_for(neighbor))).hexdigest(): "updates-neighbor"}
     normalize_stamp(observe("neighbor", ["inspect", "neighbor", "--remote", "upstream"]))
     if backend == "testcas":

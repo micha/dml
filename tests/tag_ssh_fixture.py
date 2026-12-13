@@ -10,40 +10,43 @@ with Path(os.environ["DML_TEST_CLI_SSH_LOG"]).open("a", encoding="ascii") as out
     output.write(json.dumps(sys.argv[1:]) + "\n")
 os.environ["SSH_ORIGINAL_COMMAND"] = sys.argv[-1]
 fault = os.environ.get("DML_TAG_SSH_FAULT", "")
-original_publish = wire.LocalEndpoint.publish
-original_write = wire.write_message
+original_request = wire.core.endpoint_request
+original_advance = wire.core.endpoint_advance
 original_read = wire.read_message
 attempted = False
-current_operation = None
 
 
-def publish(self, intent):
+def endpoint_request(handle, data):
     global attempted
-    attempted = True
-    result = original_publish(self, intent)
-    if fault == "lost-reply":
+    operation = json.loads(data)["op"]
+    if operation == "publish":
+        attempted = True
+    action = original_request(handle, data)
+    if operation == "publish" and fault == "lost-reply":
         raise SystemExit(7)
-    return result
-
-
-def write_message(output, value, maximum=wire.JSON_MAX):
-    if isinstance(value.get("ok"), dict) and "ref_kinds" in value["ok"] and fault == "old-capabilities":
+    if operation == "capabilities" and fault == "old-capabilities":
+        kind, body, size = action
+        value = json.loads(body)
         del value["ok"]["ref_kinds"]
-    original_write(output, value, maximum)
-    if fault == "close-nonzero" and attempted and current_operation == "close":
+        action = kind, json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii"), size
+    return action
+
+
+def endpoint_advance(handle, data):
+    action = original_advance(handle, data)
+    if fault == "close-nonzero" and attempted and action[0] == "close":
         raise SystemExit(7)
+    return action
 
 
 def read_message(*args, **kwargs):
-    global current_operation
     request = original_read(*args, **kwargs)
-    current_operation = request.get("op")
     with Path(os.environ["DML_TEST_CLI_SSH_LOG"] + ".requests").open("a", encoding="ascii") as output:
         output.write(json.dumps(request) + "\n")
     return request
 
 
-wire.LocalEndpoint.publish = publish
-wire.write_message = write_message
+wire.core.endpoint_request = endpoint_request
+wire.core.endpoint_advance = endpoint_advance
 wire.read_message = read_message
 wire.serve(os.environ["DML_TEST_CLI_SSH_REPO"], int(os.environ.get("DML_TAG_MAP_SIZE", str(64 << 20))))

@@ -26,8 +26,8 @@ module adapter_tags_workflow_rules {
     else if (Set("same-tip-rejected", "stale-fetch", "kind-collision", "concurrent-fetch-stale").contains(label)) "invalid_state"
     else if (Set("wrong-root-manifest-rejected", "corrupt-selected-source").contains(label)) "integrity_error"
     else if (Set("nonabsent-before-launch", "bad-name-before-launch", "bad-source-before-launch", "bad-operation-before-launch", "bad-kind-before-launch").contains(label)) "invalid_argument"
-    else if (Set("old-capabilities", "old-capabilities-fetch", "old-layout").contains(label)) "unsupported_profile"
-    else if (Set("failed-close", "malformed-capabilities").contains(label)) "transport_error"
+    else if (Set("old-capabilities", "old-capabilities-fetch", "malformed-capabilities", "old-layout").contains(label)) "unsupported_profile"
+    else if (label == "failed-close") "transport_error"
     else if (label == "lost-reply") "outcome_unknown" else ""
   pure def verdict(a: Attempt): str = {
     val expected = status(a.label)

@@ -167,7 +167,8 @@ not deduplicate ref names, operation IDs or receipt identity.
 
 Native capabilities explicitly advertise `ref_kinds: ["head", "tag"]`. A tag
 client requires that exact support before source selection or remote staging.
-Base-only capabilities remain head-only; they never authorize tag requests.
+Base-only or omitted typed declarations reject negotiation for both head and
+tag work; there is no predecessor compatibility mode.
 Restricted SSH adds `tip_tag`, `select_tag`, `list_refs` and separately
 capability-gated `delete_tag` allowlisted operations. Existing `tip`, `select`, `list_heads`, head deletion and local apply
 remain head-only. `list_refs` returns separate `heads` and `tags` maps; typed
@@ -177,8 +178,8 @@ native inventory, exact stream/manifest verification, missing-only transfer,
 conservative unknown outcomes and explicit recovery rules apply to both kinds.
 
 Executable repository adapters require the explicit exact typed-ref capability
-in the [adapter contract](remote-adapters.md#repository-mode); older adapters
-remain head-only. Shared CAS orchestration supports tags only under its new exact
+in the [adapter contract](remote-adapters.md#repository-mode); omitted declarations
+reject before staging. Shared CAS orchestration supports tags only under its exact
 [typed metadata boundary](#cas-store-layout-and-integrity-boundary). Generic CAS
 IO remains kind-agnostic; it is not a native head-to-tag fallback.
 
@@ -322,7 +323,7 @@ fresh state and no old payload cache. Remaining frames are requested normally. B
 fetch also verifies availability/hash/size of the selected remote manifest and
 **every** selected frame, including locally reused frames. CAS stores use full-object
 checksum HEAD; filesystem/SSH sources rehash external files. Availability uses
-bounded ordered batches when negotiated, with scalar fallback. Local reuse cannot conceal
+mandatory bounded ordered batches, without scalar emulation. Local reuse cannot conceal
 corrupt selected source staging. Missing built-in filesystem source staging can
 be [reconstructed from native records](#external-staging-administration);
 SSH/adapter reconstruction is [live-reachable only](#reachable-only-wire-fetch-recovery).
@@ -533,8 +534,9 @@ runtime SSH configuration.
 ### SSH framing
 
 Requests/replies are canonical compact ASCII JSON objects plus newline; duplicate
-members, noise, unknown fields, truncation or oversized frames reject. Payloads
-follow their declared byte length without delimiters, using 64-KiB copy blocks.
+members, noise, unknown fields, truncation or oversized frames reject. Replies are
+exactly `{ok:VALUE}` or `{error:STATUS,terminal:BOOL}`. Payloads follow their
+declared byte length without delimiters, using 64-KiB copy blocks.
 An acknowledgment is authoritative only after clean close, stdout EOF and exit
 zero. After attempted publication, framing/timeout/exit failure is
 `outcome_unknown`; no automatic publication retry occurs. Before publication it
@@ -553,24 +555,32 @@ cleanly, without partial heads. A client rejects an oversized peer reply as a
 transport failure and reaps the subprocess. These exceptions do not change
 the separate 1-MiB CAS `metadata.json` limit.
 
-The first `capabilities` request requires this exact profile. Its base reply has
-`profile`, `inventory_scope: typed-sha256`, `identity`, and the piece, manifest,
-count and total bounds. New endpoints additionally advertise `features` containing
-`has_batch`, `list_heads`, `push_receipts` and `atomic_batch` (plus separately
-specified delete/force/expiry and `reachable_recovery` features, plus the
-administrator-gated `native_gc`/`staging_admin` grants), and `batch_max:256`. New clients accept an older
-base-only reply and use scalar probes; unsupported head enumeration rejects
-without guessing. Unknown/missing/extra fields otherwise reject. The additional
-request is `{op: inventory, manifest_sha256: DIGEST}`, acknowledged with JSON
-`null` only after materialization and snapshot close. `has`/`put`/`get` retain
-kind/digest/size fields but require JSON **null** `scope` for both pieces and
-manifests. The remaining select/tip/publish/lookup/close operations and conservative
-lost-final-reply classification follow these same rules. The optional
-`push_receipts` feature adds `list_receipts` (no fields), `inspect_receipt`
-(`operation_id`) and `prune_receipt` (`operation_id,token`), with the
-[unified native/CAS CLI inspection schema](cli.md#push-receipt-inspection-and-guarded-pruning) and
-JSON null prune acknowledgement. Prune is a mutation for lost-reply classification;
-missing support rejects before sending it. Unsupported profiles reject without downgrade.
+The first request is exactly `{op:capabilities,profile:dml-incremental-sync-v1}`.
+Its reply has exactly `profile`, `inventory_scope:typed-sha256`, `identity`,
+`piece_max`, `manifest_max`, `count_max`, `total_max`, `ref_kinds:[head,tag]`,
+`features` and `batch_max:256`. Native limits and mandatory versus independently
+optional features follow the
+[repository adapter capability contract](remote-adapters.md#repository-mode).
+Omitted, unknown, extra or mixed declarations and scalar-only peers reject with
+`unsupported_profile` before staging. Clients MUST NOT accept a base-only
+handshake, emulate batch probes with scalar calls or guess a missing enumeration.
+
+The additional request is `{op:inventory,manifest_sha256:DIGEST}`, acknowledged
+with JSON `null` only after native materialization and snapshot close.
+`has`/`put`/`get` retain kind/digest/size fields but require JSON **null** `scope`
+for both pieces and manifests. The remaining select/tip/publish/lookup/close
+operations and conservative lost-final-reply classification follow these same
+rules. Mandatory `push_receipts` includes `list_receipts` (no fields),
+`inspect_receipt` (`operation_id`) and `prune_receipt` (`operation_id,token`), with
+the [unified native/CAS CLI inspection schema](cli.md#push-receipt-inspection-and-guarded-pruning)
+and JSON null prune acknowledgement; receipt expiry remains separately
+permissioned. Prune is a mutation for lost-reply classification.
+
+The restricted `serve` implementation is a framing/process-I/O shell over the
+[native endpoint request/action service](endpoint.md). It supplies configured
+grants and moves bounded raw bytes; C validates requests/results and invokes
+native repository, manifest, receipt and maintenance operations. No repository
+transaction spans host I/O, and no separate C server binary is installed.
 
 ## CAS-store layout and integrity boundary
 

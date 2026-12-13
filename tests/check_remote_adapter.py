@@ -220,24 +220,28 @@ def capabilities(value, mode):
     fields = {"protocol", "mode", "identity", "limits", "features"}
     if actual == "cas-store":
         fields.add("checksum")
-    elif "ref_kinds" in value:
+    else:
         fields.add("ref_kinds")
-        equal(value["ref_kinds"], ["head", "tag"], "typed repository ref kinds")
+        equal(value.get("ref_kinds"), ["head", "tag"], "typed repository ref kinds")
     check(value.keys() == fields and value["protocol"] == PROTOCOL, "capability schema/protocol")
     check(isinstance(value["identity"], str) and re.fullmatch(r"(?:(?:posix|windows):)?[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
     known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
+    mandatory = {"has_batch", "list_heads", "push_receipts", "atomic_batch"} if actual == "repository" else {"head_batch"}
     check(isinstance(features, list) and all(isinstance(item, str) for item in features)
-          and len(set(features)) == len(features) and set(features) <= known, "capability features")
+          and len(set(features)) == len(features) and mandatory <= set(features) <= known,
+          "capability features")
+    if actual == "cas-store":
+        check(("list_page" in features) == ("delete_object" in features), "paired CAS GC features")
     minima = ({"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
                "count_max": 16777216, "total_max": 1 << 40} if actual == "repository" else
               {"object_max": 2 << 30, "metadata_max": 1 << 20})
     limits = value["limits"]
     check(isinstance(limits, dict) and limits.keys() == {*minima, "batch_max"}, "capability limit fields")
-    check(all(type(limits[key]) is int and limits[key] >= minimum for key, minimum in minima.items()),
-          "capability minimum limits")
-    check(type(limits["batch_max"]) is int and 1 <= limits["batch_max"] <= 256, "batch_max bound")
+    check(all(type(limits[key]) is int and (limits[key] == minimum if actual == "repository" else limits[key] >= minimum)
+              for key, minimum in minima.items()), "capability limits")
+    check(type(limits["batch_max"]) is int and limits["batch_max"] == 256, "batch_max bound")
     if actual == "cas-store":
         equal(value["checksum"], "sha256", "CAS checksum")
 
@@ -273,8 +277,7 @@ class Runner:
         with self.wire() as wire:
             self.caps = wire.caps
         self.report.update(mode=self.caps["mode"], identity=self.caps["identity"], limits=self.caps["limits"],
-                           features=self.caps["features"],
-                           scalar_fallback=not any(name.endswith("batch") for name in self.caps["features"]))
+                           features=self.caps["features"])
         def stable():
             for runtime in (self.options, self.alt_options or self.options):
                 previous, self.options = self.options, runtime
@@ -531,9 +534,6 @@ class Runner:
         result = decode(child.stdout)
         audit.update(reaped=result["reaped"], adapter_children=result["adapter_children"])
         check(result["reaped"], "client adapter children not reaped")
-        if self.report["scalar_fallback"]:
-            check(not ({"has_batch", "head_batch"} & set(result["operations"])),
-                  "client used unadvertised batching instead of scalar fallback")
         equal(result["status"], expected_status, f"client {operation} status")
         if operation not in ("gc_inspect", "gc_collect"):
             check(not ({"list_page", "delete_object"} & set(result["operations"])),

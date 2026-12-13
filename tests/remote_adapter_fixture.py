@@ -82,6 +82,20 @@ def drift_metadata(path):
     path.write_bytes(encoded(value))
 
 
+def capability_fault(caps, fault):
+    """Deliberately malformed declarations for strict negotiation controls."""
+    if fault == "unknown-feature":
+        caps["features"].append("unknown")
+    elif fault == "mixed-mode":
+        caps["checksum" if caps["mode"] == "repository" else "ref_kinds"] = (
+            "sha256" if caps["mode"] == "repository" else ["head", "tag"])
+    elif fault == "small-batch":
+        caps["limits"]["batch_max"] = 255
+    elif fault == "partial-gc":
+        caps["features"].remove("delete_object")
+    return caps
+
+
 def main():
     request = read_message()
     if (not isinstance(request, dict)
@@ -127,7 +141,8 @@ def main():
 
     identity = sha256(encoded({"backend": backend, **request["target"],
                               **({"options": options} if fault == "runtime-identity" else {})})).hexdigest()
-    features = (["head_batch", "list_page", "delete_object"] if mode == "cas-store" else ["has_batch", "list_heads", "push_receipts", "head_delete"])
+    features = (["head_batch", "list_page", "delete_object"] if mode == "cas-store" else
+                ["has_batch", "list_heads", "push_receipts", "atomic_batch", "head_delete"])
     if options.get("gc") is False:
         features = [feature for feature in features if feature not in ("list_page", "delete_object")]
     if options.get("batch") is False:
@@ -144,6 +159,9 @@ def main():
     caps = {"protocol": PROTOCOL, "mode": mode, "identity": identity, "limits": limits, "features": features}
     if mode == "cas-store":
         caps["checksum"] = "sha256"
+    elif options.get("typed_refs", True):
+        caps["ref_kinds"] = options.get("ref_kinds", ["head", "tag"])
+    capability_fault(caps, options.get("capability_fault"))
     if fault == "timeout":
         time.sleep(30)
         return 7
@@ -426,9 +444,12 @@ def main():
                 reply(result[:-1] if fault == "short-batch" else result)
             elif op == "inventory":
                 reply(None)
-            elif op == "tip":
-                pointer = state["heads"].get(request["ref"])
+            elif op in ("tip", "tip_tag"):
+                pointer = state["tags" if op == "tip_tag" else "heads"].get(request["ref"])
                 reply(pointer["root"]) if pointer is not None else rejected("not_found")
+            elif op == "list_refs":
+                reply({group: {name: pointer["root"] for name, pointer in state[group].items()}
+                       for group in ("heads", "tags")})
             elif op == "list_heads":
                 result = {name: pointer["root"] for name, pointer in state["heads"].items()}
                 if fault == "list-heads-over-limit":
@@ -462,11 +483,12 @@ def main():
             elif op in ("list_receipts", "inspect_receipt", "prune_receipt"):
                 def inspection(name, receipt):
                     # Independent fixture projection, not the production codec.
-                    from fixture_streams import receipt_descriptors
+                    from fixture_streams import receipt_descriptors, push_receipt
                     intent = receipt["intent"]
                     updates = intent["updates"]
                     return {"profile": "dml-push-receipt-v1", "operation_id": name,
-                            "token": encoded(receipt).hex(), "created_at": receipt["created_at"],
+                            "token": push_receipt(updates, intent["stream_sha256"], receipt["created_at"]).hex(),
+                            "created_at": receipt["created_at"],
                             "updates": updates, "roots": intent["roots"],
                             "updates_sha256": sha256(receipt_descriptors(updates)).hexdigest(),
                             "stream_sha256": intent["stream_sha256"]}
@@ -479,7 +501,7 @@ def main():
                         rejected("not_found")
                     elif op == "inspect_receipt":
                         reply(inspection(name, intent))
-                    elif request["token"] != encoded(intent).hex():
+                    elif request["token"] != inspection(name, intent)["token"]:
                         rejected("invalid_state")
                     else:
                         if fault == "crash-before-publish":

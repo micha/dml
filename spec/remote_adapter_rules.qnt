@@ -8,14 +8,14 @@ module remote_adapter_rules {
     safeArgv: bool, childrenReaped: bool, runtimeNotSaved: bool, listed: List[str],
     listedCount: int, listedBytes: int, sourceHeadsBytes: int, listedExact: bool, integrity: bool }
   type Observation = { attempts: List[Attempt] }
-  pure val common = List("workflow", "fallback", "badcap", "noise", "oversized", "duplicate", "timeout", "crash-before",
+  pure val common = List("workflow", "scalar-only", "badcap", "noise", "oversized", "duplicate", "timeout", "crash-before",
     "crash-before-publish", "crash-after-publish", "bad-publish-reply", "close-noise", "close-nonzero",
     "close-error", "publish-transport-error", "publish-protocol-error", "publish-rejected-close-nonzero", "write-rejected",
     "short-batch", "fetch-lying-get", "fetch-truncate", "batch-order", "batch-bound", "missing-executable", "invalid-backend", "invalid-options", "timer-failure")
   pure val unknown = Set("crash-before-publish", "crash-after-publish", "bad-publish-reply", "close-noise", "close-nonzero",
     "close-error", "publish-transport-error", "publish-protocol-error", "publish-rejected-close-nonzero", "conflict-close-nonzero")
   pure val notCommitted = Set("crash-before-publish", "publish-rejected-close-nonzero", "conflict-close-nonzero")
-  pure val flows = Set("workflow", "fallback")
+  pure val flows = Set("workflow")
   pure val fetches = Set("fetch-lying-get", "fetch-truncate")
   pure def modes(backend: str): List[str] = if (backend == "testrepo") common.append("list-heads").append("list-heads-large").append("list-heads-invalid-bounds").append("list-heads-over-limit").append("list-heads-unsupported")
     else common.append("lying-head").append("cas-conflict").append("conflict-close-nonzero")
@@ -28,7 +28,7 @@ module remote_adapter_rules {
       else if (ambiguous) "outcome_unknown" else if (a.mode == "write-rejected") "write_rejected"
       else if (a.mode == "cas-conflict") "conflict" else if (a.mode == "lying-head") "integrity_error"
       else if (Set("batch-bound", "list-heads-invalid-bounds").contains(a.mode)) "invalid_bounds" else if (Set("invalid-backend", "invalid-options").contains(a.mode)) "invalid_argument"
-      else if (a.mode == "list-heads-unsupported") "unsupported_profile" else "transport_error"
+      else if (Set("list-heads-unsupported", "scalar-only", "badcap").contains(a.mode)) "unsupported_profile" else "transport_error"
     val expectedPuts = if (flow) 13 else if (publication) 11 else if (a.mode == "short-batch" and a.backend == "testrepo") 1 else 0
     val expectedPublications = if (flow) 2 else if (publication) 1 else 0
     if (not(Set("testrepo", "testcas").contains(a.backend)) or not(modes(a.backend).indices().exists(i => modes(a.backend)[i] == a.mode))) "unknown-case"
@@ -42,9 +42,8 @@ module remote_adapter_rules {
     else if (a.recovery != (if (flow or committed) "ok" else if (ambiguous) "not_found" else "unobserved") or
              a.collision != (if (flow) "invalid_state" else "unobserved") or a.lookupPayload != 0) "exact-historical-receipt"
     else if (not(a.batchBound) or not(a.ordered)) "bounded-ordered-batch"
-    else if ((a.batches > 0) != (flow and a.mode != "fallback" or publication or Set("short-batch", "batch-order").contains(a.mode))) "batch-negotiation"
-    else if (a.mode == "fallback" and a.scalarPieceProbes <= 0) "scalar-fallback"
-    else if (a.mode != "fallback" and a.scalarPieceProbes != 0) "scalar-piece-probe"
+    else if ((a.batches > 0) != (flow or publication or Set("short-batch", "batch-order").contains(a.mode))) "batch-negotiation"
+    else if (a.scalarPieceProbes != 0) "scalar-piece-probe"
     else if (a.largeBatch != (a.mode == "batch-order") or a.mode == "batch-order" and a.batches != 1) "batch-frame-size"
     else if (a.listed != (if (a.mode == "list-heads") List("review:base") else List())) "head-enumeration"
     else if (not(a.listedExact) or a.listedCount != (if (a.mode == "list-heads-large") 8193 else 0)) "exact-large-heads"
@@ -63,7 +62,7 @@ module remote_adapter_rules {
         e[i].attempts[j].backend == backends[i] and e[i].attempts[j].mode == modes(backends[i])[j]))
   }
   pure val controlsPass = {
-    val rejected: Attempt = { backend: "testrepo", mode: "badcap", setup: "ok", status: "transport_error", root: "", paused: "unobserved",
+    val rejected: Attempt = { backend: "testrepo", mode: "badcap", setup: "ok", status: "unsupported_profile", root: "", paused: "unobserved",
       head: "base", tracking: "not_found", private: "base", nativeUnchanged: true, remoteUnchanged: true,
       recovery: "unobserved", collision: "unobserved", lookupPayload: 0, batches: 0, scalars: 0, scalarPieceProbes: 0,
       puts: 0, publications: 0, batchBound: true, ordered: true, largeBatch: false,
@@ -71,15 +70,15 @@ module remote_adapter_rules {
       listedCount: 0, listedBytes: 0, sourceHeadsBytes: 0, listedExact: true, integrity: true }
     val published: Attempt = { ...rejected, mode: "crash-after-publish", status: "outcome_unknown",
       head: "merge", remoteUnchanged: false, recovery: "ok", puts: 11, publications: 1, batches: 1 }
-    val fetched: Attempt = { ...rejected, mode: "fetch-truncate", head: "merge" }
+    val fetched: Attempt = { ...rejected, mode: "fetch-truncate", status: "transport_error", head: "merge" }
     val workflow: Attempt = { ...rejected, mode: "workflow", status: "ok", root: "merge", paused: "paused",
       head: "next", tracking: "next", nativeUnchanged: false, remoteUnchanged: false,
       recovery: "ok", collision: "invalid_state", puts: 13, publications: 2, batches: 1 }
-    val fallback: Attempt = { ...workflow, mode: "fallback", batches: 0, scalars: 1, scalarPieceProbes: 1 }
+    val scalarOnly: Attempt = { ...rejected, mode: "scalar-only" }
     val heads: Attempt = { ...rejected, mode: "list-heads-large", status: "ok", listedCount: 8193,
       listedBytes: 1360000, sourceHeadsBytes: 1360000 }
     val bounds: Attempt = { ...rejected, mode: "list-heads-invalid-bounds", status: "invalid_bounds", sourceHeadsBytes: 10879000 }
-    val wire: Attempt = { ...rejected, mode: "list-heads-over-limit", sourceHeadsBytes: 10879000 }
+    val wire: Attempt = { ...rejected, mode: "list-heads-over-limit", status: "transport_error", sourceHeadsBytes: 10879000 }
     all {
       verdictAccepted(verdict(heads)), verdictAccepted(verdict(bounds)), verdictAccepted(verdict(wire)),
       not(verdictAccepted(verdict({ ...heads, status: "transport_error" }))),
@@ -96,10 +95,10 @@ module remote_adapter_rules {
       verdictAccepted(verdict(rejected)), verdictAccepted(verdict(published)), verdictAccepted(verdict(fetched)),
       Set("testrepo", "testcas").forall(backend => all {
         verdictAccepted(verdict({ ...workflow, backend: backend })),
-        verdictAccepted(verdict({ ...fallback, backend: backend })),
+        verdictAccepted(verdict({ ...scalarOnly, backend: backend })),
         not(verdictAccepted(verdict({ ...workflow, backend: backend, scalarPieceProbes: 1 }))),
-        not(verdictAccepted(verdict({ ...fallback, backend: backend, scalarPieceProbes: 0 }))),
-        not(verdictAccepted(verdict({ ...fallback, backend: backend, batches: 1 }))),
+        not(verdictAccepted(verdict({ ...scalarOnly, backend: backend, scalarPieceProbes: 1 }))),
+        not(verdictAccepted(verdict({ ...scalarOnly, backend: backend, batches: 1 }))),
       }),
       not(verdictAccepted(verdict({ ...rejected, puts: 1 }))),
       not(verdictAccepted(verdict({ ...published, status: "transport_error" }))),

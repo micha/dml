@@ -122,7 +122,12 @@ class AdapterTests(unittest.TestCase):
     def test_capabilities_identity_options_not_durable(self):
         other = app.S3Store(TARGET, {"head_workers": 1}, lambda region: self.client)
         self.assertEqual(self.remote.capabilities(), other.capabilities())
-        self.assertEqual(self.remote.capabilities()["limits"], {
+        caps = self.remote.capabilities()
+        self.assertEqual(set(caps), {"protocol", "mode", "identity", "checksum", "limits", "features"})
+        self.assertEqual((caps["protocol"], caps["mode"], caps["checksum"]),
+                         ("dml-remote-adapter-v1", "cas-store", "sha256"))
+        self.assertEqual(caps["features"], ["head_batch", "list_page", "delete_object"])
+        self.assertEqual(caps["limits"], {
             "object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256})
         for options in ({"endpoint_url": "https://evil"}, {"head_workers": 33}, {"head_workers": True}):
             self.assert_status("invalid_argument", lambda: app.S3Store(TARGET, options, lambda r: self.client))
@@ -166,6 +171,23 @@ class AdapterTests(unittest.TestCase):
         for keys in ([], ["pieces/x"] * 257, ["../escape"]):
             self.assert_status("invalid_bounds" if len(keys) != 1 else "invalid_argument",
                                lambda: remote.head_batch(keys))
+
+    def test_current_batch_wire_accepts_full_batch_and_rejects_oversize(self):
+        key = "pieces/" + "1" * 64
+        self.client.objects[TARGET["prefix"] + "/" + key] = b"one"
+        handshake = {"op": "capabilities", "protocol": app.PROTOCOL, "backend": "s3",
+                     "target": TARGET, "runtime_options": {}}
+        batch = {"op": "head_batch", "keys": [key] * 256}
+        self.assertGreater(len(app.encoded(batch)), 4096)
+        requests = [handshake, batch, {"op": "head_batch", "keys": [key] * 257}, {"op": "close"}]
+        output = BytesIO()
+        self.assertEqual(app.serve(BytesIO(b"".join(app.encoded(row) + b"\n" for row in requests)),
+                                   output, lambda region: self.client), 0)
+        replies = [json.loads(row) for row in output.getvalue().splitlines()]
+        self.assertEqual(replies[1], {"ok": [{"exists": True, "size": 3,
+                                           "sha256": sha256(b"one").hexdigest()}] * 256})
+        self.assertEqual(replies[2:], [{"error": "invalid_bounds"}, {"ok": None}])
+        self.assertEqual([name for name, _ in self.client.calls], ["head"] * 256)
 
     def test_immutable_put_exact_condition_checksum_and_no_retry(self):
         body = b"z" * (app.BLOCK * 2 + 7)
@@ -375,6 +397,20 @@ class AdapterTests(unittest.TestCase):
             output = BytesIO()
             self.assertEqual(app.serve(BytesIO(data + b'{"op":"close"}\n'), output, lambda r: self.client), 0)
             self.assertIn("error", json.loads(output.getvalue().splitlines()[0]))
+        self.assertEqual(self.client.calls, [])
+
+    def test_current_handshake_requires_all_fields_and_no_repository_declarations(self):
+        valid = {"op": "capabilities", "protocol": app.PROTOCOL, "backend": "s3",
+                 "target": TARGET, "runtime_options": {}}
+        invalid = [{key: value for key, value in valid.items() if key != missing} for missing in valid]
+        invalid += [{**valid, "ref_kinds": ["head", "tag"]}, {**valid, "features": ["has_batch"]},
+                    {**valid, "protocol": "dml-remote-adapter-v0"}]
+        for index, handshake in enumerate(invalid):
+            with self.subTest(index=index):
+                output = BytesIO()
+                self.assertEqual(app.serve(BytesIO(app.encoded(handshake) + b"\n" + b'{"op":"close"}\n'),
+                                           output, lambda region: self.client), 0)
+                self.assertIn("error", json.loads(output.getvalue().splitlines()[0]))
         self.assertEqual(self.client.calls, [])
 
     def test_sdk_setup_retries_redirects_and_configured_endpoint_override(self):

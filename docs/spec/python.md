@@ -11,7 +11,8 @@ porcelain recognition, resolution, selection and provenance, and
 append/retention, profile construction and the canonical porcelain Error payload.
 [Native structured data](structured.md) owns canonical JSON and target schemas.
 [Native administration](admin.md) owns offline classification, cleanup tokens,
-recognized file grammar and OS no-follow containment.
+recognized file grammar and OS no-follow containment. [Native endpoints](endpoint.md)
+owns current protocol validators and repository endpoint dispatch.
 The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
@@ -30,6 +31,29 @@ It has no implicit ref selections, transactions, retries or publication workflow
 The separate local porcelain owns the explicit workflows described next. See
 [internal built-ins](../internal-builtins.md) for a separate installed module
 that records fixed calls through this binding.
+
+## Native endpoint binding
+
+`core.endpoint_validate_capabilities(kind, json_bytes)`,
+`core.endpoint_validate_request(kind, json_bytes)` and
+`core.endpoint_validate_reply(kind, request_bytes, reply_bytes)` accept kind
+`"ssh"`, `"repository"` or `"cas-store"` and return `None` after native validation.
+`core.endpoint_validate_result(operation, json_bytes)` validates the native
+maintenance result. Failures use the shared service `core.Error` diagnostics.
+
+`core.endpoint_open(path, map_size, grants, receipt_ttl_seconds, kind="ssh")`
+returns an owning, creating-thread-bound capsule. Numeric options MUST be exact
+nonnegative integers, not booleans; map size, grants and TTL are range-checked as
+`size_t`, uint32 and uint64 without truncation before path/native effects.
+`core.endpoint_request(handle,
+json_bytes)` and `core.endpoint_advance(handle, payload_bytes)` return detached
+`(action, bytes, size)` tuples using `"reply"`, `"read"`, `"write"`, `"done"` or
+`"close"`. The native [action lifecycle](endpoint.md#repository-dispatch) applies;
+no IO callback or Python domain dispatch occurs in the service.
+`core.endpoint_close(handle)` is idempotent. Capsule finalization also destroys
+owned native state, but explicit close is preferred. The SSH shell only performs
+bounded framing and process IO, maps native diagnostics and supplies configured
+grants. The standalone S3 adapter does not import this binding.
 
 ## Local Python porcelain
 

@@ -9,6 +9,7 @@
 #include "dml/calls.h"
 #include "dml/cas.h"
 #include "dml/error.h"
+#include "dml/endpoint.h"
 #include "dml/history.h"
 #include "dml/manifest.h"
 #include "dml/merge.h"

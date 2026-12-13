@@ -47,6 +47,8 @@ libdml = static_library(
     'src/cas_metadata.c',
     'src/operation_state.c',
     'src/admin.c',
+    'src/endpoint.c',
+    'src/endpoint_repository.c',
     'src/fs_identity.c',
     'src/commit_graph.c',
     'src/history.c',
@@ -86,6 +88,7 @@ install_headers(
   'include/dml/structured.h',
   'include/dml/operation.h',
   'include/dml/admin.h',
+  'include/dml/endpoint.h',
   'include/dml/cas.h',
   'include/dml/history.h',
   'include/dml/merge.h',
@@ -163,6 +166,19 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   # Fault controls belong only to this test copy, never installed libdml.
+  endpoint_subject = static_library(
+    'endpoint_subject', 'src/endpoint.c', 'src/endpoint_repository.c',
+    include_directories: dml_inc,
+    c_args: ['-DDML_ENDPOINT_TEST_ALLOCATOR=1', '-DDML_ENDPOINT_TEST_LIMITS=1'],
+  )
+  endpoint_test = executable(
+    'endpoint', 'tests/installed_endpoint.c',
+    objects: endpoint_subject.extract_all_objects(recursive: false),
+    c_args: ['-DDML_ENDPOINT_TEST_DRIVER=1'], dependencies: dml_dep,
+  )
+  test('native-endpoint', python,
+    args: ['-B', files('tests/run_endpoint_native.py'), endpoint_test.full_path()],
+    timeout: 180)
   admin_subject = static_library(
     'admin_subject', 'src/admin.c', 'src/fs_identity.c',
     include_directories: dml_inc,
@@ -188,7 +204,7 @@ if get_option('quint_tests')
   )
   test('native-admin-bounds', admin_bounds_test, timeout: 120)
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_operation.c', 'python/core_admin.c', 'python/core_cas.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_operation.c', 'python/core_admin.c', 'python/core_endpoint.c', 'python/core_cas.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
@@ -196,6 +212,12 @@ if get_option('quint_tests')
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
   binding_env.set('DML_ADMIN_TEST_DRIVER', admin_test.full_path())
+  test('endpoint-binding-allocation', python,
+    args: ['-B', files('tests/test_endpoint_binding.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  test('endpoint-binding-memory', python,
+    args: ['-B', files('tests/test_endpoint_binding.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
   test('admin-binding-allocation', python,
     args: ['-B', files('tests/test_admin_binding.py'), '--allocation-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
@@ -220,7 +242,7 @@ if get_option('quint_tests')
   test('cas-binding-memory', python,
     args: ['-B', files('tests/test_cas_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
-  foreach suite : ['test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],

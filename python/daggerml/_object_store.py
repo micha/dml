@@ -36,7 +36,10 @@ def _assemble_published(manifest, files, path):
 
 
 class ObjectStoreEndpoint:
-    features = ("force_push", "receipt_expiry", "atomic_batch")
+    # Shared metadata publication provides ref administration. CAS GC remains
+    # independently gated by the low-level listing/deletion pair, never these.
+    features = ("has_batch", "list_heads", "push_receipts", "atomic_batch",
+                "force_push", "receipt_expiry", "head_delete", "tag_delete")
     per_root_fetch = True
 
     def __init__(self, store, target, map_size, cache=None, manifest_cache=None):
@@ -88,7 +91,7 @@ class ObjectStoreEndpoint:
     def capabilities(self):
         native_capability()
         self._snapshot()  # Legacy or unsupported profiles fail before staging.
-        return capabilities(self.store.identity, typed_refs=True)
+        return capabilities(self.store.identity, features=self.features)
 
     def _roots(self, state):
         # Projected in-memory state has no publication guard; this handle is only
@@ -355,7 +358,8 @@ class ObjectStoreEndpoint:
         require(0 < len(items) <= self.batch_max, "HEAD batch bound", "invalid_bounds")
         keys = [self._key(kind, digest) for digest, _ in items]
         method = getattr(self.store, "head_batch", None)
-        results = method(keys) if method is not None else [self.store.head(key) for key in keys]
+        require(callable(method), "CAS HEAD batching", "unsupported_profile")
+        results = method(keys)
         require(isinstance(results, list) and len(results) == len(items), "HEAD batch shape", "protocol_error")
         return [self._head(value, kind, digest, size) for value, (digest, size) in zip(results, items)]
 
