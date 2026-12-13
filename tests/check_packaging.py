@@ -713,7 +713,7 @@ def main():
     args.build_dir, args.log_dir = args.build_dir.absolute(), args.log_dir.absolute()
     args.log_dir.mkdir(parents=True, exist_ok=False)
     # Even if TMPDIR points into this checkout, never consume from that tree.
-    with TemporaryDirectory(prefix="m22-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="m26-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
         run(args, Path(temporary))
     return 0
 

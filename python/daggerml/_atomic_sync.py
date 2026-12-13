@@ -5,8 +5,7 @@ import time
 from tempfile import TemporaryDirectory
 
 from . import core
-from ._sync_files import (Files, SyncError, checked_name, checked_id,
-                         encoded, repository, require)
+from ._sync_files import checked_name, checked_id, repository, require
 from ._incremental_files import (CanonicalManifest, capture_native,
                                  split_stream as split_canonical_stream)
 
@@ -156,13 +155,6 @@ def cas_select(endpoint, updates):
     return select(endpoint, updates, endpoint.target)
 
 
-def cas_guard(state, intent):
-    for row in intent["updates"]:
-        namespace = "tags" if row["kind"] == "tag" else "heads"
-        old = state[namespace].get(row["name"])
-        require((old["root"] if old else None) == row["expected"], "batch ref guard", "invalid_state")
-
-
 def cas_receipt(state, intent):
     actual = state["receipts"].get(intent["operation_id"])
     if actual is None:
@@ -185,94 +177,5 @@ def cas_lookup(endpoint, intent):
 
 
 def cas_publish(endpoint, intent):
-    intent = validate_intent(intent)
-    require(intent["action"] == "push" and intent["target"] == endpoint.target, "batch publish target", "invalid_argument")
-    if endpoint._publication is None or endpoint._publication[0] != encoded(intent):
-        etag, state = endpoint._snapshot()
-        expired = endpoint._expire(state, int(time.time()))
-        existing = cas_receipt(state, intent)
-        if existing is not None:
-            if expired:
-                require(endpoint._cas_metadata(etag, encoded(state)), "batch expiry conflict", "conflict")
-            return existing
-        endpoint.preflight(intent)
-    _, etag, state, expired = endpoint._publication
-    endpoint._publication = None
-    expired += endpoint._expire(state, int(time.time()))
-    existing = cas_receipt(state, intent)
-    if existing is not None:
-        if expired:
-            require(endpoint._cas_metadata(etag, encoded(state)), "batch expiry conflict", "conflict")
-        return existing
-    cas_guard(state, intent)
-    from . import _incremental_sync as sync
-    with TemporaryDirectory(prefix="dml-cas-batch-") as tmp:
-        tmp = Path(tmp)
-        files = endpoint.cache if endpoint.cache is not None else Files(tmp / "data")
-        with repository(tmp / "repo", endpoint.map_size, create=True) as repo:
-            # Old published closures are validated BEFORE candidate insertion.
-            old_pointers = []
-            for index, row in enumerate(intent["updates"]):
-                namespace = "tags" if row["kind"] == "tag" else "heads"
-                old = state[namespace].get(row["name"])
-                if old is None:
-                    continue
-                old_pointers.append(old)
-                path = endpoint._load(old, files, tmp, f"old{index}", published=True)
-                try:
-                    root = core.repo_import_file(repo, path, tmp / f"old-index{index}")
-                    tx = core.txn_begin(repo, core.TXN_WRITE)
-                    try:
-                        create = core.txn_tag_create if row["kind"] == "tag" else core.txn_ref_create
-                        create(tx, row["name"].encode("ascii"), root)
-                        core.txn_commit(tx)
-                    finally:
-                        core.txn_abort(tx)
-                except core.Error as error:
-                    if error.args[0] in ("map_full", "out_of_memory", "storage_error"):
-                        raise
-                    raise SyncError("integrity_error", "old batch closure") from error
-            union = sync._manifest_from_remote(endpoint, intent["manifest_sha256"], files)
-            union.check_intent(intent)
-            sync._copy_fetch(endpoint, files, union)
-            stream = tmp / "new.dmll"
-            union.assemble(files, stream)
-            core.repo_apply_batch_file_receipt(repo, stream, tmp / "new-index", intent["updates"],
-                intent["operation_id"].encode("ascii"), int(time.time()), 0)
-            # Independently validate each per-root publication pointer.
-            for index, pointer in enumerate(intent["pointers"]):
-                path = endpoint._load(pointer, files, tmp, f"candidate{index}")
-                root = core.repo_import_file(repo, path, tmp / f"candidate-index{index}")
-                require(root.hex() == pointer["root"], "candidate pointer root")
-            checked = set()
-            for pointer in [*intent["pointers"], {"manifest_sha256": union.digest}, *old_pointers]:
-                digest = pointer["manifest_sha256"]
-                if digest in checked:
-                    continue
-                checked.add(digest)
-                current = manifest(files.path("manifests", digest), digest)
-                require(endpoint.has("manifests", current.digest, current.size), "batch remote manifest")
-                for group in sync.batches(current.rows(), endpoint.batch_max):
-                    require(all(endpoint.has_batch("pieces", group)), "batch remote piece")
-    pointers = {(pointer["ref_kind"], pointer["root"]): pointer for pointer in intent["pointers"]}
-    for row in intent["updates"]:
-        namespace = "tags" if row["kind"] == "tag" else "heads"
-        if row["op"] == "delete":
-            del state[namespace][row["name"]]
-        else:
-            state[namespace][row["name"]] = pointers[row["kind"], row["target"]]
-    now = int(time.time())
-    endpoint._expire(state, now, exclude=intent["operation_id"])
-    state["receipts"][intent["operation_id"]] = operation.receipt(intent, now)
-    data = encoded(state)
-    from ._object_store import METADATA_MAX
-    require(len(data) <= METADATA_MAX, "batch metadata capacity", "invalid_bounds")
-    if endpoint._cas_metadata(etag, data):
-        return result_for(intent["updates"])
-    latest_etag, latest = endpoint._snapshot()
-    require(etag is None or latest_etag is not None, "batch metadata disappeared")
-    existing = cas_receipt(latest, intent)
-    if existing is not None:
-        return existing
-    cas_guard(latest, intent)
-    raise SyncError("conflict", "batch metadata publication")
+    # Single, batch, delete-only and historical retries share native authority.
+    return endpoint._publish_native(intent)

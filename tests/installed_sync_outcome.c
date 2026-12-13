@@ -96,7 +96,7 @@ static void failure_paths(void) {
 }
 #define TEXT(s) (dml_bytes){(const uint8_t *)(s), strlen(s)}
 static void projections(void) {
-  const char *const operations[] = {"publish", "publish_batch", "cas_metadata",
+  const char *const operations[] = {"publish", "publish_batch", "cas_metadata", "put_immutable",
     "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag",
     "delete_object", "gc_collect", "staging_cleanup"};
   for (size_t n = 0; n < sizeof(operations) / sizeof(*operations); ++n) {

@@ -47,6 +47,7 @@ libdml = static_library(
     'src/structured.c',
     'src/operation.c',
     'src/cas_metadata.c',
+    'src/cas_publish.c',
     'src/operation_state.c',
     'src/admin.c',
     'src/endpoint.c',
@@ -798,7 +799,7 @@ if get_option('quint_tests')
   test('native-operation-state', operation_state_test, timeout: 180)
 
   cas_subject = static_library(
-    'cas_subject', 'src/cas_metadata.c',
+    'cas_subject', ['src/cas_metadata.c', 'src/cas_publish.c'],
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-DDML_CAS_TEST_ALLOCATOR'],

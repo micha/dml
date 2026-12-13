@@ -10,9 +10,9 @@ closure decisions.
 [incremental sync](incremental-sync.md#ssh-framing) and
 [remote adapters](remote-adapters.md#framing-and-lifecycle-normative) own framing,
 process IO, deadlines and their workflows. [Saved operations](operation.md) own
-durable recovery markers. [Native CAS](cas.md) owns metadata parsing and retained
-closure validation; endpoint publication services own guarded repository or CAS
-publication and receipt editing.
+durable recovery markers. [Native CAS](cas.md) owns metadata parsing, retained
+closure validation, immutable staging and original-ETag publication; endpoint
+repository services own guarded repository publication.
 
 ## Transport-neutral driver
 
@@ -51,9 +51,10 @@ optional error storage must be disjoint.
   not resubmit publication.
 - CAS push captures one metadata snapshot and its original ETag, checks the
   original publication guards, validates every retained closure through the native
-  CAS service, and passes that same snapshot to publication. The endpoint bridge may project receipt expiry before
-  snapshot acceptance, but must preserve the original ETag. No later action
-  adopts a newer guard or retries a lost conditional write.
+  CAS publication service, and passes that same snapshot to publication. Native
+  preparation and final publication own receipt expiry; the host never projects
+  a replacement metadata body or ETag. No later action adopts a newer guard or
+  retries a lost conditional write.
 - Push stages missing pointer/union manifests, requests native receiver inventory,
   probes bounded piece batches and stages only missing pieces. Shared roots use
   one union piece traversal. The transfer budget counts completed missing-piece
@@ -68,7 +69,13 @@ optional error storage must be disjoint.
   Host IO hooks report this at the actual request write or native atomic apply,
   not before composed candidate validation. An exact receipt discovered during
   publication can instead report `FOUND` without a manufactured mutation attempt.
-  Transport failure, cancellation or failed close cannot establish an ACK.
+  CAS `STAGE` also accepts an actual-write `ATTEMPT`, but only for session
+  uncertainty: successful immutable staging does not persist the saved metadata
+  publication marker or authorize a publication ACK. Clean budget pauses remain
+  resumable. PUT timeout or partial/failed close makes the session unknown.
+  Successful stages cannot turn a later definite metadata-CAS rejection into an
+  acknowledged publication. Transport failure, cancellation or failed close
+  cannot establish an ACK.
 - `CLOSED` reports close acknowledgment, EOF, process exit and completed reaping;
   `FINISH` separately finalizes the session. A clean historical or publication ACK
   is recorded durably only then. Paused transfer never records an ACK.

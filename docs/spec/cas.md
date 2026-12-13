@@ -1,13 +1,14 @@
-# Native CAS metadata and bounded planning
+# Native CAS metadata, staging and publication
 
 ## Authority boundary
 
 This document owns the installed [`dml/cas.h`](../../include/dml/cas.h)
-metadata-v1 parser, copied snapshot identity, bounded root plan and read-only
-callback-driven closure validation. [Saved-operation identity](operation.md)
-owns receipt-intent codecs; [native manifests](manifest.md) owns DMLM and typed
-piece validation. [Remote adapters](remote-adapters.md#shared-repository-authority)
-owns transport, original-ETag publication and administration;
+metadata-v1 parser, copied snapshot/publication identity, bounded root plan,
+callback-driven closure validation, immutable staging and original-ETag
+publication. [Saved-operation identity](operation.md) owns receipt-intent codecs;
+[native manifests](manifest.md) owns DMLM and typed piece validation.
+[Remote adapters](remote-adapters.md#shared-repository-authority)
+owns transport and metadata administration;
 [incremental sync](incremental-sync.md#explicit-cas-garbage-collection) owns GC.
 
 ## Metadata and snapshot identity
@@ -70,11 +71,68 @@ cleanup diagnostics preserve the first operation failure. Resource errors retain
 native causes such as `map_full`, `out_of_memory` and `storage_error`. Test-only
 fault injection is not part of the installed library.
 
+## Publication lifetime and ordering
+
+`dml_cas_publication_open` copies a snapshot, complete canonical push intent,
+original ETag, scratch-parent path and import-map size, applies strict optional
+receipt expiry at the supplied time and checks complete receipt identity or
+original ref guards. The snapshot can then be closed. Single, batch, delete-only and exact historical receipt retries
+use the same publication service. `dml_cas_publication_inspect` copies prepared,
+historical, attempted, published, unknown and terminal flags (`attempted` includes
+immutable PUTs as well as metadata CAS);
+`dml_cas_publication_close` releases the plan and its private inventory.
+
+`dml_cas_publication_prepare` validates **every retained published closure before
+any PUT** using that already-checked, expiry-projected original snapshot. Fetch and availability-probe
+callbacks are mandatory; a verified local cache cannot hide remote absence.
+Preparation never repairs a published object.
+
+`dml_cas_publication_stage` accepts one local immutable path, its exact typed row
+and the captured union-manifest path. It builds a bounded disk-backed membership
+index from the captured union; pieces must match its kind, ID, digest and size.
+Only the captured union/per-root manifest digests may be staged. Native byte
+validation precedes a fresh availability probe; only absent objects reach the
+PUT callback. The host conditionally creates the immutable key and performs an
+independent full GET readback. No list/delete permission is required.
+
+`dml_cas_publication_publish` re-evaluates expiry and receipt/guard matching at the
+final caller-supplied time without rereading metadata. An exact receipt that has
+expired can no longer bypass the original guards. Native validation imports all
+remaining old closures before inserting any candidate, then independently checks
+candidate per-root closures, the exact captured union, remote availability and
+target-specific native batch rules, including all-parent fast-forward ancestry,
+exact-lease force, create-only tags and guarded deletion. After complete
+old-before-candidate scratch validation, a fresh bounded availability pass checks
+the candidate union, per-root manifests and every distinct retained old closure
+before metadata CAS. It reuses checked files without payload GETs. The service
+constructs updated refs, one complete receipt and TTL pruning under the 1-MiB
+metadata limit.
+The sole metadata callback receives **the original ETag**, never a newer token.
+A false CAS is terminal conflict: there is no metadata refresh, adoption or retry.
+Historical success without expiry needs no write.
+
+The mandatory attempt callback runs immediately before each possible PUT/CAS.
+For a subprocess transport the actual-write hook reports the attempt after
+complete local framing/operand validation. Write callback failure is terminal
+sticky uncertainty; the host separately establishes clean close/EOF/exit through
+the [native sync outcome boundary](sync.md). A reply alone is not a durable ACK.
+A successful immutable staging attempt does not persist the saved operation's
+metadata-publication attempt marker, so budget pauses remain resumable; failed
+staging write, or failed close after a write, still makes that session unknown.
+
+The staging membership index lives until publication or close and is closed
+before final validation. Final old and candidate validators may own two bounded
+private inventories concurrently. No LMDB transaction spans any transport
+callback. Failures remove only owned scratch and preserve the first diagnostic;
+output and aliasing rules are the same as for snapshots. Fault injection remains
+test-only.
+
 ## Host workflow boundary
 
-Python's shared object-store endpoint delegates metadata validity, target/receipt
-identity, bounded roots and preflight closure planning to this service. Python
-still owns transport/cache I/O, expiry decisions, staging, original-ETag
-publication and metadata administration. The separate GC inventory remains
-host-owned; this service does not implement sweep or GC tokens. Planning never
-refreshes the captured publication ETag or retries a mutation.
+Python's `_object_store`, CAS paths in `_atomic_sync` and `_sync_driver` delegate
+preflight, receipt expiry during push, typed staging and publication to this
+service. The transport-neutral sync driver still owns action order, deduplication,
+probe bounds and transfer budgets. Python owns bounded transport/cache I/O, SDKs,
+credentials and process cleanup, not publication decisions. Receipt/ref
+administration and the separate GC inventory remain host-owned; this service
+does not implement administrative mutation, sweep or GC tokens.

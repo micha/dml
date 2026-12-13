@@ -1188,7 +1188,7 @@ repeating validation policy. Already-published CAS closure damage remains an
 integrity failure even when native assembly rejects before import. No Python
 implementation of the production DMLM codec remains.
 
-### Native CAS snapshots
+### Native CAS snapshots and publication
 
 `cas_snapshot_open(metadata, etag, target)` accepts bytes, with `None` for both
 metadata and ETag only when metadata is absent. Target is JSON bytes with an
@@ -1210,7 +1210,32 @@ callbacks cannot close or reenter a busy snapshot. All callback I/O runs without
 a native transaction, and native cleanup owns partial destination files.
 Scratch-parent PathLike conversion precedes handle revalidation. Map size is an
 exact non-boolean integer; it is separate from the fixed native index ceiling.
-`CAS_METADATA_MAX_SIZE` is 1 MiB. These calls perform no publication or sweep.
+`CAS_METADATA_MAX_SIZE` is 1 MiB. Snapshot calls perform no publication or sweep.
+
+`cas_publication_open(snapshot, intent_bytes, now, scratch_parent, import_map_size)`
+creates an independently owning, thread-bound capsule. The snapshot may then be
+closed. Time and map size are exact non-Boolean integers.
+`cas_publication_prepare(handle, fetch, probe)` requires both callbacks and
+validates every retained closure before staging.
+`cas_publication_stage(handle, kind, row, path, union_manifest_path, available,
+attempt, put)` validates captured membership and local bytes before absent-only
+PUT. `row` is `(record_kind, id_bytes, sha256_bytes, size)`; manifest kind/ID are
+zero. `available(kind, digest_size_pairs)` returns an exact list/tuple of bools.
+`attempt()` returns `None`; `put(kind, digest_hex, size, path)` conditionally
+creates the immutable object, checks independent readback and returns `None`.
+
+`cas_publication_publish(handle, fetch, probe, attempt, metadata_cas, now)` performs
+final native old/candidate, guard, ancestry and expiry checks. The sole
+`metadata_cas(original_etag_bytes_or_None, canonical_metadata_bytes)` callback
+returns a bool; false is terminal conflict without refresh or retry.
+`cas_publication_info(handle)` returns bools `prepared`, `historical`, `attempted`,
+`published`, `unknown` and `terminal`. `cas_publication_close(handle)` is
+idempotent. Callbacks cannot reenter/close a busy plan; callback exceptions
+propagate unchanged and post-write failure is terminal unknown. Native output
+allocation or caller-shape failure does not authorize another write. Transport
+clean-close confirmation remains separate. These calls share the
+[native publication contract](cas.md#publication-lifetime-and-ordering), not a
+Python publication policy; receipt/ref administration and GC remain separate.
 
 `name_validate` and `record_dependencies` reject non-`bytes` inputs with `TypeError`;
 invalid native inputs raise `core.Error` with the unchanged native status. The

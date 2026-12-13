@@ -79,4 +79,61 @@ dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *snapshot,
     dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, void *context, const char *scratch_parent,
     size_t import_map_size, dml_service_error *error);
 
+/* Original-snapshot staging/publication authority. The copied plan owns no
+ * repository transaction and never refreshes an ETag or retries a write.
+ * Outputs start NULL/zero and are disjoint from inputs, handle and error.
+ * Callbacks must not reenter the active plan. close accepts NULL and releases
+ * only owned scratch; it does not cancel IO or delete caller staging. */
+typedef struct dml_cas_publication dml_cas_publication;
+typedef struct {
+  bool prepared, historical, attempted, published, unknown, terminal;
+} dml_cas_publication_info;
+typedef dml_service_code (*dml_cas_available_fn)(void *context,
+    dml_cas_object object, const dml_manifest_row *rows, size_t count,
+    bool *available, dml_service_error *error);
+typedef dml_service_code (*dml_cas_attempt_fn)(void *context,
+    dml_service_error *error);
+typedef dml_service_code (*dml_cas_put_fn)(void *context, dml_cas_object object,
+    const uint8_t sha256[32], uint64_t size, const char *path,
+    dml_service_error *error);
+typedef dml_service_code (*dml_cas_metadata_fn)(void *context, dml_bytes etag,
+    dml_bytes metadata, bool *published, dml_service_error *error);
+
+/* Inputs are copied; snapshot may subsequently be closed. now_epoch_s controls
+ * strict TTL pruning in this original snapshot. Preparation validates every
+ * remaining retained closure before any stage callback can execute a PUT.
+ * Both fetch and independent exact-availability probe callbacks are mandatory
+ * for prepare/publish, so caches cannot hide missing remote objects.
+ * scratch/map limits are exactly those of snapshot_validate. */
+dml_service_code dml_cas_publication_open(const dml_cas_snapshot *snapshot,
+    dml_bytes intent, uint64_t now_epoch_s, const char *scratch_parent,
+    size_t import_map_size, dml_cas_publication **out, dml_service_error *error);
+dml_service_code dml_cas_publication_prepare(dml_cas_publication *publication,
+    dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, void *context,
+    dml_service_error *error);
+/* manifest_path is the captured union manifest. Native builds a private bounded
+ * disk membership index once, checks exact typed piece membership and permits
+ * only captured union/per-root manifests. Caller keeps union bytes unchanged.
+ * Native validates local immutable bytes, probes exact availability and invokes
+ * attempt immediately before put, only when absent. No transaction spans IO.
+ * A failed write is terminal and uncertain, never permission to retry. */
+dml_service_code dml_cas_publication_stage(dml_cas_publication *publication,
+    dml_cas_object object, const dml_manifest_row *row, const char *path,
+    const char *manifest_path, dml_cas_available_fn available, dml_cas_attempt_fn attempt,
+    dml_cas_put_fn put, void *context, dml_service_error *error);
+/* Revalidates old closures independently before candidate insertion, verifies
+ * exact union/per-root closures and target-specific native batch rules, then
+ * atomically publishes refs+receipt+TTL with the ORIGINAL ETag exactly once.
+ * attempt is mandatory immediately before metadata_cas. A false CAS is a
+ * terminal conflict; callback errors after attempt are terminal unknown. An
+ * exact retained receipt is historical success and never refreshes guards.
+ * The host separately establishes clean transport close/EOF/exit. */
+dml_service_code dml_cas_publication_publish(dml_cas_publication *publication,
+    dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, dml_cas_attempt_fn attempt,
+    dml_cas_metadata_fn metadata_cas, void *context, uint64_t now_epoch_s,
+    dml_service_error *error);
+dml_service_code dml_cas_publication_inspect(const dml_cas_publication *publication,
+    dml_cas_publication_info *out, dml_service_error *error);
+void dml_cas_publication_close(dml_cas_publication *publication);
+
 #endif

@@ -25,7 +25,7 @@ or current validation gates.
 | Native bounded snapshot/record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Canonical DMLM v1, native typed pieces, split/assembly, per-root/union capture and native inventory | [Native manifests](manifest.md) |
 | Native saved-operation identity, durable lifecycle, portable filesystem identity, local envelopes, seals, bindings, marker schemas and CAS receipt-intent codecs | [Saved-operation identity and lifecycle](operation.md) |
-| Native CAS metadata v1, copied original-ETag snapshots, bounded root plans and callback scratch-import closure validation | [Native CAS](cas.md) |
+| Native CAS metadata v1, copied original-ETag publication plans, all-retained closure validation and absent-only staging/publication | [Native CAS](cas.md) |
 | Offline staging/caller-state classification, exact-token cleanup plans, OS no-follow containment and partial-deletion diagnostics | [Native administration](admin.md) |
 | Strict current protocol validators, native transport-neutral repository endpoint dispatch, copied options/identity and borrowed IO actions | [Native endpoints](endpoint.md) |
 | Native transport-neutral sync actions/events, bounded missing-piece planning, original-snapshot publication ordering, shared session outcomes, first attempted mutation and final close/EOF/exit aggregation | [Native synchronization and session outcomes](sync.md) |

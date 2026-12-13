@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from runpy import run_path
 import sys
+import struct
 from tempfile import TemporaryDirectory
 import tracemalloc
 import unittest
@@ -196,6 +197,167 @@ class CasBindingTests(unittest.TestCase):
             finally: core.cas_snapshot_close(handle)
 
 
+class PublicationFixture:
+    """Independent wire vectors; the callbacks only store immutable bytes."""
+    def __init__(self, directory):
+        vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
+        self.root, frames = vectors["BASE"], vectors["FRAMES"][:2]
+        stream, manifest = vectors["vector"]([self.root], frames)
+        self.directory = Path(directory)
+        self.objects, self.local, self.rows = {}, {}, []
+        for kind, data in [("manifests", manifest), *[("pieces", frame) for frame in frames]]:
+            digest = hashlib.sha256(data).hexdigest()
+            path = self.directory / digest
+            path.write_bytes(data)
+            if kind == "pieces":
+                record_kind, _, _, identifier = struct.unpack_from("<HHI16s", data)
+            else:
+                record_kind, identifier = 0, bytes(16)
+            self.rows.append((kind, (record_kind, identifier, bytes.fromhex(digest), len(data)), path))
+            self.local[kind, digest] = data
+        self.intent = receipt(self.root.hex(), hashlib.sha256(manifest).hexdigest(), hashlib.sha256(stream).hexdigest())["intent"]
+        self.intent_bytes, self.target_bytes = encoded(self.intent), encoded(TARGET)
+        self.directory_bytes = os.fsencode(self.directory)
+        self.decode_metadata = True
+        self.writes, self.attempts, self.cas_calls, self.data = [], 0, [], None
+
+    def open(self, value=None, etag=b'"original"'):
+        snapshot = core.cas_snapshot_open(None if value is None else encoded(value),
+                                          None if value is None else etag, self.target_bytes)
+        try: return core.cas_publication_open(snapshot, self.intent_bytes, 10, self.directory_bytes, 8 << 20)
+        finally: core.cas_snapshot_close(snapshot)
+
+    def fetch(self, kind, digest, size, destination):
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try: os.write(descriptor, self.local[kind, digest])
+        finally: os.close(descriptor)
+
+    def available(self, kind, rows):
+        return [self.objects.get((kind, digest)) == self.local[kind, digest] for digest, _ in rows]
+
+    def probe(self, kind, rows):
+        if not all(self.available(kind, rows)): raise OSError("missing published object")
+
+    def attempt(self):
+        self.attempts += 1
+
+    def put(self, kind, digest, size, path):
+        descriptor = os.open(path, os.O_RDONLY)
+        try: self.objects[kind, digest] = os.read(descriptor, size)
+        finally: os.close(descriptor)
+        self.writes.append((kind, digest))
+
+    def cas(self, etag, data):
+        self.cas_calls.append(etag)
+        self.data = json.loads(data) if self.decode_metadata else data
+        return True
+
+    def stage(self, handle):
+        for kind, row, path in self.rows:
+            core.cas_publication_stage(handle, kind, row, path, self.rows[0][2], self.available, self.attempt, self.put)
+
+
+class CasPublicationBindingTests(unittest.TestCase):
+    def test_native_publication_copies_snapshot_stages_absent_only_and_retries_exact_receipt(self):
+        with TemporaryDirectory(prefix="m26-binding-") as directory:
+            fixture = PublicationFixture(directory)
+            handle = fixture.open()
+            try:
+                self.assertFalse(core.cas_publication_info(handle)["prepared"])
+                core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
+                fixture.stage(handle); fixture.stage(handle)
+                self.assertEqual(len(fixture.writes), 3)
+                core.cas_publication_publish(handle, fixture.fetch, fixture.probe, fixture.attempt, fixture.cas, 10)
+                info = core.cas_publication_info(handle)
+                self.assertTrue(info["published"] and info["terminal"])
+                self.assertFalse(info["unknown"])
+                self.assertEqual(fixture.cas_calls, [None])
+                self.assertEqual(fixture.data["heads"]["main"]["root"], fixture.root.hex())
+                with self.assertRaises(core.Error): fixture.stage(handle)
+            finally:
+                core.cas_publication_close(handle)
+                core.cas_publication_close(handle)
+            historical = fixture.open(fixture.data)
+            try:
+                core.cas_publication_prepare(historical, fixture.fetch, fixture.probe)
+                core.cas_publication_publish(historical, fixture.fetch, fixture.probe, fixture.attempt, fixture.cas, 10)
+                self.assertTrue(core.cas_publication_info(historical)["historical"])
+                self.assertEqual(fixture.cas_calls, [None])
+            finally: core.cas_publication_close(historical)
+            self.assertEqual(sorted(Path(directory).iterdir()), sorted(path for _, _, path in fixture.rows))
+
+    def test_prepared_native_plan_rejects_wrong_typed_piece_and_callback_failure_is_terminal_unknown(self):
+        with TemporaryDirectory(prefix="m26-binding-fault-") as directory:
+            fixture = PublicationFixture(directory)
+            for operation in ("wrong_type", "put", "cas", "stale"):
+                with self.subTest(operation=operation):
+                    handle = fixture.open()
+                    try:
+                        core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
+                        def failure(*args): raise TimeoutError("injected callback timeout")
+                        if operation == "wrong_type":
+                            kind, row, path = fixture.rows[1]
+                            with self.assertRaises(core.Error):
+                                core.cas_publication_stage(handle, kind, (6, *row[1:]), path, fixture.rows[0][2],
+                                                           fixture.available, fixture.attempt, fixture.put)
+                            self.assertFalse(core.cas_publication_info(handle)["attempted"])
+                        elif operation == "put":
+                            kind, row, path = fixture.rows[0]
+                            fixture.objects.clear()
+                            with self.assertRaises(TimeoutError):
+                                core.cas_publication_stage(handle, kind, row, path, fixture.rows[0][2],
+                                                           fixture.available, fixture.attempt, failure)
+                            self.assertTrue(core.cas_publication_info(handle)["unknown"])
+                            with self.assertRaises(core.Error): fixture.stage(handle)
+                        else:
+                            fixture.stage(handle)
+                            callback = failure if operation == "cas" else lambda *args: False
+                            with self.assertRaises(TimeoutError if operation == "cas" else core.Error):
+                                core.cas_publication_publish(handle, fixture.fetch, fixture.probe,
+                                                             fixture.attempt, callback, 11)
+                            info = core.cas_publication_info(handle)
+                            self.assertTrue(info["terminal"])
+                            self.assertEqual(info["unknown"], operation == "cas")
+                            with self.assertRaises(core.Error):
+                                core.cas_publication_publish(handle, fixture.fetch, fixture.probe,
+                                                             fixture.attempt, fixture.cas, 11)
+                    finally: core.cas_publication_close(handle)
+
+    def test_binding_shape_callback_contract_and_reentrancy(self):
+        with TemporaryDirectory(prefix="m26-binding-shape-") as directory:
+            fixture = PublicationFixture(directory)
+            handle = fixture.open()
+            try:
+                with self.assertRaises(TypeError): core.cas_publication_prepare(handle, None, fixture.probe)
+                core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
+                kind, row, path = fixture.rows[0]
+                for malformed in ((True, *row[1:]), (*row[:3], True), row[:3]):
+                    with self.assertRaises(TypeError):
+                        core.cas_publication_stage(handle, kind, malformed, path, fixture.rows[0][2],
+                                                   fixture.available, fixture.attempt, fixture.put)
+                with self.assertRaises(ValueError):
+                    core.cas_publication_stage(handle, kind, row, "bad\0path", fixture.rows[0][2],
+                                               fixture.available, fixture.attempt, fixture.put)
+                def reentrant():
+                    with self.assertRaises(RuntimeError): core.cas_publication_info(handle)
+                    with self.assertRaises(RuntimeError): core.cas_publication_close(handle)
+                core.cas_publication_stage(handle, kind, row, path, fixture.rows[0][2], fixture.available, reentrant, fixture.put)
+            finally: core.cas_publication_close(handle)
+            with self.assertRaises(RuntimeError): core.cas_publication_info(handle)
+
+
+def publication_cycle(fixture):
+    fixture.objects.clear(); fixture.writes.clear(); fixture.cas_calls.clear()
+    handle = fixture.open()
+    try:
+        core.cas_publication_info(handle)
+        core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
+        fixture.stage(handle)
+        core.cas_publication_publish(handle, fixture.fetch, fixture.probe, fixture.attempt, fixture.cas, 10)
+        core.cas_publication_info(handle)
+    finally: core.cas_publication_close(handle)
+
+
 def allocation_sweep():
     import _testcapi
     raw, target = encoded(metadata()), encoded(TARGET)
@@ -234,7 +396,23 @@ def allocation_sweep():
                     if actual != expected: raise AssertionError((function, position, actual))
             if failures == 0: raise AssertionError("allocation sweep did not inject failures")
     finally: core.cas_snapshot_close(handle)
-    print("CAS binding allocation sweep passed")
+    with TemporaryDirectory(prefix="m26-binding-allocation-") as directory:
+        fixture = PublicationFixture(directory)
+        fixture.decode_metadata = False
+        fixture.rows = [(kind, row, os.fsencode(path)) for kind, row, path in fixture.rows]
+        expected_paths = sorted(Path(os.fsdecode(path)) for _, _, path in fixture.rows)
+        failures = 0
+        for position in range(256):
+            try:
+                _testcapi.set_nomemory(position, position + 1)
+                try: publication_cycle(fixture)
+                finally: _testcapi.remove_mem_hooks()
+            except MemoryError:
+                failures += 1
+            if sorted(Path(directory).iterdir()) != expected_paths:
+                raise AssertionError("publication allocation failure leaked scratch")
+        if failures == 0: raise AssertionError("publication allocation sweep injected no failures")
+    print("CAS snapshot/publication binding allocation sweep passed")
 
 
 def memory_sweep():
@@ -263,7 +441,17 @@ def memory_sweep():
     for _ in range(256): cycle()
     gc.collect(); retained, peak = tracemalloc.get_traced_memory(); tracemalloc.stop()
     if retained - baseline > 64 << 10: raise AssertionError((baseline, retained, peak))
-    print("CAS binding memory sweep passed", retained - baseline, "retained bytes")
+    print("CAS snapshot binding memory sweep passed", retained - baseline, "retained bytes")
+    with TemporaryDirectory(prefix="m26-binding-memory-") as directory:
+        fixture = PublicationFixture(directory)
+        for _ in range(16): publication_cycle(fixture)
+        gc.collect(); tracemalloc.start(); baseline = tracemalloc.get_traced_memory()[0]
+        for _ in range(256): publication_cycle(fixture)
+        gc.collect(); retained, peak = tracemalloc.get_traced_memory(); tracemalloc.stop()
+        if retained - baseline > 64 << 10: raise AssertionError((baseline, retained, peak))
+        if sorted(Path(directory).iterdir()) != sorted(path for _, _, path in fixture.rows):
+            raise AssertionError("publication memory cycle leaked scratch")
+        print("CAS publication binding memory sweep passed", retained - baseline, "retained bytes")
 
 
 if __name__ == "__main__":

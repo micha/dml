@@ -345,8 +345,10 @@ not an atomic sweep. Missing replies, malformed responses and failed close remai
 ### Shared repository authority
 
 `_object_store.ObjectStoreEndpoint` delegates strict metadata/ETag parsing,
-target-bound receipt identity and bounded typed root/closure planning to the
-installed [native CAS service](cas.md). Its sole accepted metadata shape remains
+target-bound receipt identity, bounded typed closure validation, push expiry,
+absent-only staging and original-ETag publication to the installed
+[native CAS service](cas.md). Python supplies bounded cache/transport callbacks;
+it does not implement a second publication policy. Its sole accepted metadata shape remains
 `dml-cas-typed-refs-v1` version **1**; this changes authority, not layout.
 Manifests are ref-kind agnostic. A missing metadata object is initialized by
 successful publication or explicit CAS receipt-TTL policy configuration.
@@ -388,9 +390,11 @@ snapshot. Opt-in TTL pruning is atomic with this CAS and excludes the new receip
 The successfully preflighted metadata body/ETag is retained for this publication;
 a writer between preflight, staging and publication MUST NOT be silently adopted.
 The final CAS uses that original ETag once. A direct publication without a prior
-preflight first establishes the same validated snapshot. No native write
-transaction spans network I/O. One lost CAS permits one metadata reread for an exact historical receipt or stale-guard detection,
-never a hidden CAS retry. Lookup is metadata-only and requires the **entire** saved
+preflight first establishes the same native validated plan. No native write
+transaction spans network I/O. A lost publication CAS is terminal conflict,
+without a metadata reread, newer-ETag adoption or hidden retry. Administrative
+ref/receipt mutations retain their separate contracts below. Lookup is
+metadata-only and requires the **entire** saved
 intent including kind, even after ref removal/advancement or payload removal.
 Neither a same-ID head nor a different-kind operation-ID collision authorizes tag
 recovery. Typed fetch selects an exact remote tag pointer and imports only guarded
