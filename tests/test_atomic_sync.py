@@ -11,6 +11,7 @@ from unittest.mock import patch
 import daggerml as dml
 from daggerml import core, _atomic_sync as batch, _incremental_sync as sync
 from daggerml._sync_files import Files, SyncError
+from daggerml._incremental_files import CanonicalManifest
 
 
 class AtomicSyncTests(unittest.TestCase):
@@ -51,7 +52,7 @@ class AtomicSyncTests(unittest.TestCase):
         operation = self.origin.prepare([self.main, self.side, self.repo.refs.tags["main"]], state=self.base / "state", operation_id="mixed")
         self.assertIsInstance(operation, dml.SyncOperation)
         intent = sync.load_state(operation.state_path)
-        union = batch.BatchManifest(Files(operation.state_path / "data").path("manifests", intent["manifest_sha256"]))
+        union = CanonicalManifest(Files(operation.state_path / "data").path("manifests", intent["manifest_sha256"]))
         self.assertEqual(union.roots, [self.main.id.hex()])
         records = list(union.records())
         self.assertEqual(len(records), len({(kind, identifier) for kind, identifier, _, _ in records}))
@@ -387,7 +388,7 @@ class AtomicSyncTests(unittest.TestCase):
         operation = self.origin.prepare([self.main], state=self.base / "callback-source")
         intent = sync.load_state(operation.state_path)
         files = Files(operation.state_path / "data")
-        union = batch.BatchManifest(files.path("manifests", intent["manifest_sha256"]))
+        union = CanonicalManifest(files.path("manifests", intent["manifest_sha256"]))
         stream = self.base / "callbacks.dmll"
         union.assemble(files, stream)
         rows = [dict(row) for row in intent["updates"]]

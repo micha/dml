@@ -242,9 +242,12 @@ def main():
                         help="Quint executable (or Node with --quint-script)")
     parser.add_argument("--quint-script", type=lambda value: Path(value).absolute())
     parser.add_argument("--log-dir", type=Path, default=ROOT / "build/installed-c-logs")
+    parser.add_argument("--work-parent", type=Path, default=os.environ.get("DML_CONSUMER_WORK_PARENT"),
+                        help="parent of disposable external workspace (default: system temporary directory)")
     args = parser.parse_args()
     args.log_dir = args.log_dir.absolute()
-    with TemporaryDirectory(prefix="m28-installed-c-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="dml-installed-c-",
+                            dir=args.work_parent or ("/tmp" if os.name != "nt" else None)) as temporary:
         run(args, Path(temporary))
     return 0
 

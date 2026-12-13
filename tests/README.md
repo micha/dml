@@ -1177,6 +1177,9 @@ include both automatically. Packaging repeats the installed-C runner and require
 its success report, separately from wheel consumers. Logs, the generated `dml.pc`
 and `result.json` are retained under `build/installed-c-logs/` for direct runs
 (or the caller's `--log-dir`); temporary install/consumer trees are removed.
+Both installed-consumer runners accept `--work-parent DIR` (or
+`DML_CONSUMER_WORK_PARENT`) to place their disposable external workspaces under
+an explicit existing directory. Checkout-local consumer workspaces are rejected.
 A failed rerun removes any previous success report. No relocation guarantee is
 claimed for pkg-config metadata. POSIX execution does not establish Windows
 runtime verification; disabled Windows CI remains a reported gap.
@@ -1211,16 +1214,20 @@ Checks run outside the checkout with `PYTHONPATH` unset:
 
 - Build both wheels and audit ZIP metadata/payload with
   [`packaging_audit.py`](packaging_audit.py): core has **no `Requires-Dist`
-  headers**, its `dml` entry point and native extension, and no headers, static
-  libraries, pkg-config files, tests or former `_incremental_s3` bridge; adapter declares bounded
-  Boto3, not daggerml, and includes
-  its module and console entry point. `wheel-audit-controls` in the Quint Meson
-  gate runs [`test_check_packaging.py`](test_check_packaging.py) with synthetic
-  positive/negative wheels, including marked dependencies and payload leaks.
-- Venv A installs only the core wheel with `--no-deps`; current private
-  incremental helpers must import without Boto3. Removed Gen1/Gen2/public
-  incremental modules and Boto3 must be absent. Installed `dml --json version` must match canonical
-  installed package/library versions.
+  headers**, exactly its `dml` entry point, reviewed current host modules and
+  native extension, and no C development files, tests or extra aliases. Empty
+  modules, duplicate private client grammar, same-wheel native feature fallbacks
+  and production SQLite inventories reject. The independent adapter declares
+  bounded Boto3, not daggerml, and includes its module and console entry point.
+  `wheel-audit-controls` in the Quint Meson gate runs
+  [`test_check_packaging.py`](test_check_packaging.py) with synthetic
+  positive/negative wheels and verifies source/install-manifest agreement.
+- Venv A installs only the core wheel with `--no-deps`; every current host
+  module must import without Boto3. Native methods must match the exact current
+  surface. An obsolete module alias cannot import or execute; private sync
+  module execution (`--help`, `push`, `serve`) rejects with public CLI guidance.
+  Public console/module help shares one grammar. Installed `dml --json version`
+  must match canonical installed package/library versions.
 - A also runs all nine porcelain unittest suites (Spike 1 and Spike 2 local
   tags/tracking/remote descriptors), all nine smokes (including M3 native tag,
   M4 executable/CAS tag and M5 descriptor-only consumers), named-remote and public
@@ -1234,9 +1241,14 @@ Checks run outside the checkout with `PYTHONPATH` unset:
 - On **every OS**, A runs the complete installed `run_cli_workflow.py --dml`,
   `run_maintenance_workflow.py --dml`, staging workflow/boundaries, and receipt workflows with Quint verdicts,
   then `check_remote_adapter.py` through the
-  native/CAS fixture driver (single/two-target, batching/scalar fallback and the
-  opaque repository fixture). SSH is a portable executable fixture, not OpenSSH.
-- On Unix, A runs [`smoke_adapter_conformance_s3.py`](smoke_adapter_conformance_s3.py)
+  native/CAS fixture driver (single/two-target, current batching and strict-v1
+  rejection, plus the opaque repository fixture). The migrated incremental
+  filesystem/protocol drivers also run through the installed public CLI grammar.
+  SSH is a portable executable fixture, not OpenSSH.
+- On Unix, A also runs the migrated [`smoke_incremental_sync.py`](smoke_incremental_sync.py)
+  for filesystem and installed SDK S3 endpoints, including pause/resume,
+  native reuse, source-integrity and exact historical-receipt recovery.
+  A runs [`smoke_adapter_conformance_s3.py`](smoke_adapter_conformance_s3.py)
   against B's installed adapter and the SigV4 HTTP loopback, requiring every
   configured check to pass for both two-target and single-target arrangements. Windows
   explicitly skips this check because its test wrappers need Unix shebangs and
@@ -1246,9 +1258,9 @@ Temporary venvs/workspaces are removed; wheels, command/stdout/stderr logs, CLI
 observations and Unix S3 reports are retained in the selected log directory. CI
 uploads these plus helper Meson logs even on failure. This provides neither
 coverage measurement nor real AWS, IAM, TLS or OpenSSH authentication evidence;
-large consumers and real OpenSSH CLI loopbacks below remain opt-in. Packaging
-runs the filesystem and SDK S3 CLI workflows, plus public Python synchronization
-for both endpoint modes.
+real OpenSSH and the full all-backend manual consumer below remain opt-in.
+Packaging includes the large filesystem/SDK S3 incremental consumers, their CLI
+workflows and public Python synchronization for both endpoint modes.
 
 ## Spike 2 M3 explicit native tag transport
 
@@ -1912,8 +1924,14 @@ The default first closure exceeds 64 MiB. A changed value adds six frames totali
 1452 bytes to 45 shared frames. The installed filesystem/restricted OpenSSH/SigV4
 Boto3 loopbacks independently verify exact all-parent contents and count actual
 record body bytes both directions, including S3 PUT readback and cold old-history
-validation GETs. S3 also records **all** metadata/manifest bodies and GET/HEAD/PUT
-counts. The fixture has two heads/three receipts before the changed push. It uses
+validation GETs. Fresh CAS SELECT independently downloads the complete selected
+closure to construct its union; the later sealed FETCH transfers only missing
+frames. The S3 oracle checks exact digest/size multiplicities for both phases,
+not just a combined byte total. Source-damage cases separately check fresh
+selection rejection without state/publication and sealed resume with complete
+local native reuse, zero record GETs and no tracking mutation. S3 also records
+**all** metadata/manifest bodies and GET/HEAD/PUT counts. The fixture has two
+heads/three receipts before the changed push. It uses
 explicit global `--manifest-cache PATH` for warm S3 publication checks and turns
 it off for the cold control comparison. Preflight's per-phase dedup assertion is
 in the focused Quint suite; total installed-operation HEAD counts include final
@@ -1949,7 +1967,9 @@ uses `StrictModes no`; it is not a production SSH configuration recipe.
 Both transports cover init and named remote add/list/show, offline prepare,
 paused push/resume after source retirement, tip/ls-remote, paused fetch/resume,
 tracking inspection, offline guarded apply, changed push/fetch with exactly
-**1452 new frame bytes**, and payload-free historical lookup. The CLI fixture uses
+**1452 new frame bytes** in missing-piece transfer, and payload-free historical
+lookup. Fresh S3 SELECT's full-closure validation GETs are reported and checked
+separately, not counted as a missing-only operation. The CLI fixture uses
 nine 64-KiB values; the separate default incremental smoke above supplies the
 75-MiB evidence. S3 additionally compares cold/warm verified manifest caches,
 forces overlapping real HTTP HEADs at default 8 and explicit 16/32 workers, checks

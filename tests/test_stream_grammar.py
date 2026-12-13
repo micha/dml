@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import patch
 
 from daggerml import core
-from daggerml._atomic_sync import BatchManifest, split_stream as split_batch
+from daggerml._atomic_sync import split_stream as split_batch
 from daggerml._incremental_files import Manifest, CanonicalManifest, native_manifest, split_stream
-from daggerml._sync_files import Files, SyncError
+from daggerml._sync_files import Files, SyncError, encoded
 
 TREE = bytes.fromhex("3d59a6a9e972e506439764c073478164")
 BASE = bytes.fromhex("d371ef52cac51307726f79c02f367a56")
@@ -76,13 +76,22 @@ class StreamGrammarTests(unittest.TestCase):
                         Manifest(manifest.path)
                     with self.assertRaises(SyncError):
                         split_stream(self.path(stream), self.files, self.directory / f"scalar-{self.index}")
-        empty = BatchManifest(self.path(vector([], [])[1]))
-        intent = {"roots": [], "manifest_sha256": empty.digest, "stream_sha256": empty.stream_hash,
-                  "action": "push", "updates": [{"op": "delete"}]}
+        empty = CanonicalManifest(self.path(vector([], [])[1]))
+        from runpy import run_path
+        batch = run_path(str(Path(__file__).with_name("operation_fixtures.py")))["batch"]
+        row = {"kind": "head", "name": "main", "op": "delete", "expected": BASE.hex(), "target": None}
+        intent = batch("push", {"backend": "plugin", "label": "grammar"}, [row],
+                       {"pointers": [], "manifest_sha256": empty.digest, "stream_sha256": empty.stream_hash})
+        core.operation_canonicalize("intent", encoded(intent))
         empty.check_intent(intent)
-        for change in ({"action": "fetch"}, {"updates": []}, {"updates": [{"op": "put"}]}):
+        # Admissibility is checked by the native operation owner, never by a
+        # Python manifest subtype or a partial saved-intent grammar.
+        for change in ({"action": "fetch"}, {"updates": []}, {"updates": [{**row, "op": "put"}]}):
+            with self.assertRaises(core.Error):
+                core.operation_canonicalize("intent", encoded({**intent, **change}))
+        for key in ("stream_sha256", "manifest_sha256"):
             with self.assertRaises(SyncError):
-                empty.check_intent({**intent, **change})
+                empty.check_intent({**intent, key: "0" * 64})
 
     def test_empty_fetch_cannot_be_looked_up_as_publication(self):
         from daggerml import _atomic_sync as batch, _incremental_sync as sync

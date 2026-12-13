@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 from daggerml import core, _incremental_sync as app
 from daggerml._incremental_files import Manifest, capture
 from daggerml._object_store import ObjectStoreEndpoint
-from daggerml._sync_files import Files, HEADER, SyncError, encoded, repository
+from daggerml._sync_files import Files, SyncError, encoded, repository
+from fixture_streams import HEADER
 from check_remote_adapter import seed
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 

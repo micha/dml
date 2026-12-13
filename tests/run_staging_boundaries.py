@@ -14,7 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from daggerml import cli
-from daggerml._sync_files import FRAME, HEADER
+from fixture_streams import FRAME, HEADER
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 SIDECAR = ".dml-incremental-sync-v1"

@@ -255,15 +255,6 @@ def _freeze(value, scalar, collection):
     return values[0]
 
 
-def _write_datum(tx, datum, cache):
-    """Native publication of a frozen plan in the caller's transaction."""
-    if datum.key not in cache:
-        plan = getattr(datum, "_native_plan", None) or _prepare_native(datum)
-        cache[datum.key] = core.author_plan_write(tx, plan)
-        cache.update((identifier, identifier) for identifier in datum._native_ids)
-    return cache[datum.key]
-
-
 def _children(datum):
     if datum.kind == core.DATUM_MAP:
         return tuple(part for pair in datum.members for part in pair)

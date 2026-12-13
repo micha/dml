@@ -9,6 +9,10 @@ import re
 import struct
 
 
+HEADER = struct.Struct("<4sIIIQ")
+FRAME = struct.Struct("<HHI16s")
+
+
 def receipt_descriptors(updates):
     """Independent test codec; intentionally does not call production helpers."""
     value = bytearray()

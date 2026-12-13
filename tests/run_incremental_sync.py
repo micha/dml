@@ -8,8 +8,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from daggerml import core
-from daggerml._incremental_files import Manifest
+from daggerml import core, remotes
+from daggerml._sync_files import MAP_SIZE
 from sync_test_helpers import repo, seed
 from native_stream_helpers import import_expected
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
@@ -39,6 +39,10 @@ def run(directory, scanner):
             finally:
                 core.txn_abort(txn)
 
+    for path in (source, local):
+        with repo(path) as handle:
+            remotes.add_remote(handle, b"upstream", b"filesystem", {"repository": str(remote)})
+
     def ref(path, name, tracking=False):
         with repo(path) as handle:
             txn = core.txn_begin(handle, core.TXN_READ)
@@ -60,7 +64,7 @@ def run(directory, scanner):
     def observe(label, command):
         report = directory / (label + ".json")
         before = inventory()
-        child = subprocess.run([sys.executable, "-B", str(driver), *map(str, command)],
+        child = subprocess.run([sys.executable, "-B", str(driver), "--map-size", str(MAP_SIZE), *map(str, command)],
                                capture_output=True, text=True, encoding="utf-8", timeout=90,
                                env={**os.environ, "DML_INCREMENTAL_OBSERVATIONS": str(report)})
         transfers = json.loads(report.read_bytes())["transfers"]
@@ -81,29 +85,36 @@ def run(directory, scanner):
                      "receivedBytes": sum(t["bytes"] for t in transfers if t["op"] == "get" and t["kind"] == "pieces"),
                      "fetchPieces": pieces(fetched), "nextFetchPieces": pieces(fetched_next)})
 
-    target = ["--backend", "filesystem", "--repository", remote]
-    observe("prepare", ["prepare", source, ids["merge"].hex(), state, "review", "absent", "operation-1", *target])
-    observe("paused", ["--piece-budget", "2", "push", state])
+    def prepare(label, source_path, root, saved, name, expected, operation):
+        observe(label, ["-R", source_path, "prepare", "upstream", name, "--source-id", ids[root].hex(),
+                        "--state", saved, "--expected", expected, "--operation-id", operation])
+
+    def fetch(label, root, saved, name):
+        observe(label, ["-R", local, "fetch", "upstream", name, "--source-id", ids[root].hex(),
+                        "--expected", "absent", "--state", saved])
+
+    prepare("prepare", source, "merge", state, "review", "absent", "operation-1")
+    observe("paused", ["--piece-budget", "2", "push", "--state", state])
     source.rename(directory / "retired-source")
     observe("resumed", ["resume", state])
     # Destroy only fixture-owned incremental cache: all shared availability in
     # the next operation must come from actual native receiver records.
     shutil.rmtree(remote / ".dml-incremental-sync-v1")
-    observe("next-prepare", ["prepare", directory / "retired-source", ids["next2"].hex(), next_state,
-                             "next-review", "absent", "operation-2", *target])
-    observe("next-paused", ["--piece-budget", "1", "push", next_state])
+    prepare("next-prepare", directory / "retired-source", "next2", next_state,
+            "next-review", "absent", "operation-2")
+    observe("next-paused", ["--piece-budget", "1", "push", "--state", next_state])
     observe("next-resumed", ["resume", next_state])
-    observe("fetch", ["fetch", fetched, ids["merge"].hex(), local, "upstream", "review", "absent", *target])
+    fetch("fetch", "merge", fetched, "review")
     shutil.rmtree(fetched / "data")
-    observe("next-fetch", ["fetch", fetched_next, ids["next2"].hex(), local, "upstream", "next-review", "absent", *target])
+    fetch("next-fetch", "next2", fetched_next, "next-review")
     same = directory / "same"
-    observe("same-prepare", ["prepare", directory / "retired-source", ids["merge"].hex(), same,
-                             "review", ids["merge"].hex(), "same", *target])
-    observe("same-tip", ["push", same])
+    prepare("same-prepare", directory / "retired-source", "merge", same,
+            "review", ids["merge"].hex(), "same")
+    observe("same-tip", ["push", "--state", same])
     stale = directory / "stale"
-    observe("stale-prepare", ["prepare", directory / "retired-source", ids["merge"].hex(), stale,
-                              "review", "absent", "stale", *target])
-    observe("stale-push", ["push", stale])
+    prepare("stale-prepare", directory / "retired-source", "merge", stale,
+            "review", "absent", "stale")
+    observe("stale-push", ["push", "--state", stale])
     # Offline inspect/apply via a separate process, with no endpoint instance.
     def offline(label, args):
         before = inventory()

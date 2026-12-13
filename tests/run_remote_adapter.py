@@ -26,6 +26,12 @@ from run_histories import (add_quint_arguments, check_verdicts, evaluate, quint_
                            read_histories)
 
 
+def fixture_encoded(value):
+    """Independent fixture codec, including deliberately over-limit peer state."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
 def invoke(call):
     try:
         return "ok", call()
@@ -108,7 +114,7 @@ def observe(backend, mode, directory):
         count = 8192 if mode == "list-heads-large" else 65536
         # Insert in reverse order so exact sorted output is independently tested.
         saved["heads"].update({f"head-{index:05}" + "x" * 118: pointer for index in reversed(range(count))})
-        (remote / "state.json").write_bytes(transport._encoded(saved))
+        (remote / "state.json").write_bytes(fixture_encoded(saved))
         expected_heads = dict(sorted((name, value["root"]) for name, value in saved["heads"].items()))
     before_native = file_hash(local / "data.mdb", 1 << 40)[0]
     before = snapshot(remote)
@@ -182,7 +188,7 @@ def observe(backend, mode, directory):
                     result = remote_endpoint.list_heads()
                     if mode == "list-heads-large":
                         listed_count = len(result)
-                        listed_bytes = len(transport._encoded({"ok": result}))
+                        listed_bytes = len(fixture_encoded({"ok": result}))
                         listed_exact = (result == expected_heads and list(result) == list(expected_heads))
                     else:
                         listed = [f"{name}:{aliases.get(value, value)}" for name, value in result.items()]
@@ -281,7 +287,7 @@ def observe(backend, mode, directory):
             "runtimeNotSaved": b"runtime_options" not in durable and b'"fault"' not in durable
                                and b"temporary-secret" not in durable and b"different-secret" not in durable,
             "listed": listed, "listedCount": listed_count, "listedBytes": listed_bytes,
-            "sourceHeadsBytes": len(transport._encoded({"ok": expected_heads})) if expected_heads else 0,
+            "sourceHeadsBytes": len(fixture_encoded({"ok": expected_heads})) if expected_heads else 0,
             "listedExact": listed_exact, "integrity": integrity}
 
 

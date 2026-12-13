@@ -5,7 +5,7 @@ import time
 from tempfile import TemporaryDirectory
 
 from . import core
-from ._sync_files import checked_name, checked_id, encoded, repository, require
+from ._sync_files import SyncError, checked_id, encoded, repository, require
 from ._incremental_files import (CanonicalManifest, capture_native,
                                  split_stream as split_canonical_stream)
 
@@ -21,19 +21,11 @@ def validate_updates(updates, *, tracking=False):
         from ._push_receipts import descriptor_inspection
         descriptor_inspection(updates)
         return updates
-    seen = set()
-    for row in updates:
-        require(type(row) is dict and row.keys() == {"kind", "name", "op", "expected", "target"},
-                "batch descriptor", "invalid_argument")
-        require(row["kind"] in ("head", "tag") and row["op"] in ("put", "force_put", "delete"),
-                "batch operation", "invalid_argument")
-        checked_name(row["name"])
-        checked_id(row["expected"], absent=True)
-        checked_id(row["target"], absent=True)
-        key = row["kind"], row["name"]
-        require(key not in seen, "duplicate batch destination", "invalid_argument")
-        seen.add(key)
-        require(row["op"] == "put" and row["target"] is not None, "tracking batch put", "invalid_argument")
+    if updates:
+        try:
+            core.endpoint_validate_request("ssh", encoded({"op": "select_batch", "updates": updates}, JSON_MAX))
+        except core.Error as error:
+            raise SyncError("invalid_argument", "tracking descriptors") from error
     return updates
 
 
@@ -56,19 +48,8 @@ def validate_intent(intent):
     return operation.intent(intent)
 
 
-class BatchManifest(CanonicalManifest):
-    def check_intent(self, intent):
-        require("roots" in intent, "batch manifest roots")
-        super().check_intent(intent)
-
-
-def manifest(path, digest=None):
-    return CanonicalManifest(path, digest)
-
-
 def split_stream(path, files, output_path):
-    result = split_canonical_stream(path, files, output_path, scalar=False)
-    return BatchManifest(files.path("manifests", result.digest), result.digest)
+    return split_canonical_stream(path, files, output_path, scalar=False)
 
 
 def capture_batch(path, updates, files, map_size, *, repo_handle=None, selections=False, pointers=True,
@@ -97,8 +78,6 @@ def check_endpoint(remote):
     from ._incremental_sync import check_capabilities
     caps = check_capabilities(remote.capabilities(), "tag")
     require("atomic_batch" in getattr(remote, "features", ()), "atomic batch capability", "unsupported_profile")
-    require(all(hasattr(core, name) for name in ("repo_apply_batch_file_receipt", "repo_lookup_batch_push_receipt",
-                "repo_import_file_tracking_batch_remote_expected")), "native atomic batch capability", "unsupported_profile")
     return caps
 
 
@@ -125,7 +104,7 @@ def local_publish(endpoint, intent):
         except core.Error as error:
             if error.args[0] != "not_found":
                 raise
-    union = BatchManifest(endpoint.files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
+    union = CanonicalManifest(endpoint.files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
     union.check_intent(intent)
     with TemporaryDirectory(prefix="dml-batch-publish-") as tmp:
         stream = Path(tmp) / "input.dmll"
@@ -137,17 +116,6 @@ def local_publish(endpoint, intent):
             core.repo_apply_batch_file_receipt(repo, stream, Path(tmp) / "scratch", intent["updates"],
                 intent["operation_id"].encode("ascii"), int(time.time()), endpoint.receipt_ttl_seconds)
     return result_for(intent["updates"])
-
-
-def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None, saved=None):
-    if saved is None:
-        from ._operation import State
-        with State(state) as opened:
-            return resume(state, args, lookup=lookup, local_handle=local_handle,
-                          expected_remote=expected_remote, saved=opened)
-    from ._sync_driver import resume as drive
-    return drive(state, args, lookup=lookup, local_handle=local_handle,
-                 expected_remote=expected_remote, batch_result=True, saved=saved)
 
 
 def cas_select(endpoint, updates):

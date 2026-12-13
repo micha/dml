@@ -115,7 +115,7 @@ def _fresh_state(state):
         if os.path.lexists(path):
             raise InvalidStateError("state directory already exists")
         path = path.absolute()
-        codec.directory_identity(path.parent)  # Preserve no-follow checks before capture/allocation.
+        codec.path_identity(path.parent)  # Preserve no-follow checks before capture/allocation.
         return path
     except (TypeError, ValueError, OSError):
         raise InvalidArgumentError("state must be a fresh directory path") from None
@@ -138,7 +138,7 @@ def _identifier(value):
 def _envelope(repo, remote, intent, expected, operation_id, owned, state_path):
     """Capture local guards inside the sole intent, never a second state file."""
     repo._ensure_identity()
-    ownership = ({"path": str(state_path.resolve()), "identity": codec.directory_identity(state_path)} if owned else None)
+    ownership = ({"path": str(state_path.resolve()), "identity": codec.path_identity(state_path)} if owned else None)
     updates = intent["updates"]
     guards = (expected if type(expected) is list else [
         {"kind": updates[0]["kind"], "name": updates[0]["name"], "expected": expected}])
@@ -243,7 +243,7 @@ class SyncOperation:
         ownership = self._envelope["owned_directory"]
         if ownership is not None and self.state_path.exists():
             if (str(self.state_path.resolve()) == ownership["path"]
-                    and codec.directory_identity(self.state_path) == ownership["identity"]):
+                    and codec.path_identity(self.state_path) == ownership["identity"]):
                 report = inspect_state(self.state_path)
                 self._state.close()
                 cleanup_state(self.state_path, expected=report.token)

@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 import daggerml as dml
-from daggerml import _incremental_sync as sync, _state_admin as admin
+from daggerml import _incremental_sync as sync
+from daggerml._operation import State
 from daggerml._sync_files import SyncError
 from runpy import run_path
 partial_cleanup = run_path(str(Path(__file__).with_name("admin_fault_adapter.py")))["partial_cleanup"]
@@ -125,7 +126,6 @@ class StateAdminTests(unittest.TestCase):
         from daggerml import core
         operation = self.prepare("atomic-marker")
         state = operation.state_path
-        intent = sync.load_state(state)
         def snapshot():
             return {path.relative_to(state).as_posix(): path.read_bytes()
                     for path in state.rglob("*") if path.is_file()}
@@ -135,11 +135,13 @@ class StateAdminTests(unittest.TestCase):
         with patch.object(core, "operation_pre_mutation_failed", side_effect=core.Error("storage_error")), \
              patch.object(os, "replace", side_effect=AssertionError("host persistence")), \
              self.assertRaises(core.Error):
-            admin.lifecycle(state, intent, "pre_mutation_failed")
+            with State(state) as saved:
+                saved.mark("pre_mutation_failed")
         self.assertEqual(snapshot(), before)
-        self.assertEqual(admin.lifecycle_class(state, intent), "paused")
-        admin.lifecycle(state, intent, "pre_mutation_failed")
-        self.assertEqual(admin.lifecycle_class(state, intent), "pre_mutation_failed")
+        with State(state) as saved:
+            self.assertEqual(saved.info["classification"], "paused")
+            saved.mark("pre_mutation_failed")
+            self.assertEqual(saved.info["classification"], "pre_mutation_failed")
 
     def test_foreign_and_corrupt_entries_block_entire_parent_without_reading_foreign(self):
         parent = self.path / "states"
@@ -213,7 +215,8 @@ class StateAdminTests(unittest.TestCase):
             for metadata in state.glob("*.json"):
                 metadata.unlink()
             sync.save_state(state, {**value, "local": None})
-            admin.lifecycle(state, sync.load_state(state), "paused")
+            with State(state) as saved:
+                saved.mark("paused")
             def run(*options):
                 with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
                     return cli.main(["--json", *options, "resume", "--state", str(state)])
@@ -238,7 +241,7 @@ class StateAdminTests(unittest.TestCase):
                     core.txn_tracking_ref_advance_expected(tx, b"origin", b"main", self.head.id, None)
 
     def test_acknowledgment_cannot_be_downgraded_to_safe_pre_mutation_failure(self):
-        from daggerml import core, _operation
+        from daggerml import core
         from daggerml._sync_files import encoded
         operation = self.prepare("ack-contradiction")
         with self.repo._transaction(write=True) as tx:
@@ -249,7 +252,10 @@ class StateAdminTests(unittest.TestCase):
         token = dml.inspect_state(operation.state_path).token
         intent = sync.load_state(operation.state_path)
         marker = operation.state_path / "lifecycle.json"
-        marker.write_bytes(encoded(_operation.marker(intent, "pre_mutation_failed")))
+        # Independent contradictory-state fixture, not a production marker builder.
+        marker.write_bytes(encoded({"profile": "dml-operation-state-v1", "version": 1,
+            "intent_sha256": core.operation_digest(encoded(intent)).hex(),
+            "stage": "pre_mutation_failed"}))
         report = dml.inspect_state(operation.state_path)
         self.assertEqual(report.entries[0].classification, "corrupt_or_foreign")
         self.assertIsNone(report.token)

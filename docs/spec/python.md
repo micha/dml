@@ -34,6 +34,39 @@ The separate local porcelain owns the explicit workflows described next. See
 [internal built-ins](../internal-builtins.md) for a separate installed module
 that records fixed calls through this binding.
 
+## Installed host surface
+
+The wheel installs one native extension and the current host adapters below.
+`dml` and `python -m daggerml` share one grammar, including restricted `serve`.
+Private sync modules cannot be executed as alternate clients. Native methods are
+part of the same wheel: host adapters call them directly, without feature probes
+or compatibility fallbacks. Remote protocol capability negotiation is separate
+and remains required.
+
+| Modules | Host responsibility |
+| --- | --- |
+| `__init__`, `__main__` | Public exports and dispatch to the sole CLI. |
+| `cli` | Arguments, presentation and explicit user confirmation. |
+| `_porcelain` | Repository/context lifetime and ergonomic ref/snapshot wrappers. |
+| `_porcelain_errors`, `_merge` | Exception and copied native merge-result conversion. |
+| `_porcelain_datums` | Freeze/thaw exact Python values and exception diagnostics; native authoring owns encoding. |
+| `_porcelain_nodes`, `_porcelain_profiles` | Read-only wrappers, native role/query conversion and host projection topology. |
+| `_porcelain_builder` | User context/exception handling and native author-plan lifetime; no writer spans user code. |
+| `builtin`, `calls` | Copied native profiles and scoped Python callbacks, thread/context and object ownership. |
+| `remotes`, `_porcelain_remotes`, `_porcelain_tracking` | Typed descriptors, runtime-option conversion and lazy/offline selectors over native guarded operations. |
+| `_porcelain_sync`, `_porcelain_batch`, `_operation` | Saved-operation handles and ergonomic recovery/result conversion; native state and guards remain authoritative. |
+| `_record_stream`, `_incremental_files`, `_atomic_sync` | Export/manifest handle lifetime, copied selection consistency and bounded disk-I/O adapters. |
+| `_sync_files` | Chunked file I/O, host-value conversion and native structured-data calls, not a domain codec. |
+| `_incremental_sync`, `_sync_driver`, `_sync_outcome` | Transport selection, execution of native requested I/O and forwarding process evidence to native reducers. |
+| `_sync_ssh`, `_incremental_ssh`, `remote_adapter` | Spawn, pipes, deadlines and bounded framing; restricted serving forwards to native endpoint dispatch under explicit grants. |
+| `_object_store` | Bounded transport/cache callbacks and native CAS-plan lifetime, not metadata/publication/GC policy. |
+| `_push_receipts`, `_porcelain_maintenance`, `_remote_admin`, `_state_admin`, `_staging_admin` | Option/report conversion, presentation and explicit administration; native services own receipts, classification, tokens and cleanup policy. |
+
+The separately packaged SDK adapter remains independent of `daggerml`; see
+[remote adapters](remote-adapters.md). Wheel audits assert this current module,
+native-method and console-entrypoint surface, rather than loading historical
+aliases. Removed interfaces reject; they are not compatibility shims.
+
 ## Native sync-driver binding
 
 `core.sync_driver_open(intent, directory, state_directory=None, protocol="ssh",
@@ -151,7 +184,7 @@ provenance-preserving collections, immutable local tags, offline typed tracking 
 guarded local merging, typed remote definitions/lazy selection and explicit guarded
 synchronization with sealed recovery.
 They compose the native API without changing native records, CLI initialization,
-`builtin`, `calls` or the compatible `remotes` plumbing module. Repository and thread restrictions in
+`builtin`, `calls` or the `remotes` host-adapter module. Repository and thread restrictions in
 [Handles and errors](#handles-and-errors) also apply.
 
 ### Repository and snapshots
@@ -447,6 +480,10 @@ network transaction: selection can reject if the inventory moves before capture.
 and exposes `remote_name`. An atomic batch error does not identify an arbitrarily
 chosen `remote_ref`; `operation` exists only after its sealed checkpoint.
 Missing remote refs do not prune tracking and no fetched ref is adopted locally.
+Fresh CAS selection obtains the complete selected closures and constructs their
+union before the saved FETCH phase can reuse local native records. Its full-body
+reads are separate from missing-piece transfer; see
+[native selection and fetch ordering](sync.md#ordering-and-publication).
 
 `Remote.pull(head, *, ff_only=True, strict=False, state=None, operation_id=None, **options)`
 requires a same-Repository local `Head`; `ff_only` and `strict` require exact

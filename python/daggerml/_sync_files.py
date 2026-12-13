@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import struct
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 
 from daggerml import core
 
@@ -19,12 +19,9 @@ MANIFEST_MAX = 2 << 30
 JSON_MAX = 4096
 BLOCK = 64 << 10
 MAP_SIZE = (256 << 20) if os.name == "nt" or struct.calcsize("P") < 8 else (4 << 30)
-HEADER = struct.Struct("<4sIIIQ")
-FRAME = struct.Struct("<HHI16s")
 HEX = re.compile(r"[0-9a-f]{64}")
 IDENTITY = re.compile(r"(?:(?:posix|windows):)?[0-9a-f]{64}")
 ID = re.compile(r"[0-9a-f]{32}")
-DECIMAL = re.compile(rb"(?:0|[1-9][0-9]*)")
 
 
 CORE_FAILURES = frozenset({
@@ -108,26 +105,6 @@ def sync_directory(path):
             os.fsync(fd)
         finally:
             os.close(fd)
-
-
-def save_json(path, value, maximum=JSON_MAX):
-    data = encoded(value)
-    require(len(data) <= maximum, "intent", "invalid_bounds")
-    with open(path, "xb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    sync_directory(Path(path).parent)
-
-
-def read_exact(stream, size):
-    # Only headers use this helper; payloads always pass through copy_bytes.
-    result = bytearray()
-    while len(result) < size:
-        data = stream.read(size - len(result))
-        require(isinstance(data, bytes) and bool(data), "truncated input")
-        result.extend(data)
-    return bytes(result)
 
 
 def copy_bytes(source, destination, size, *hashes):
@@ -247,16 +224,3 @@ class Files:
             copy_bytes(source, stream, length, actual)
             require(not source.read(1) and actual.hexdigest() == digest, "staged file changed")
         return length
-
-
-class StreamManifest:
-    """Shared complete-stream verification for typed incremental manifests."""
-
-    def check_intent(self, intent):
-        roots = intent.get("roots") if "roots" in intent else [intent.get("root")]
-        if not self.roots:
-            updates = intent.get("updates", [])
-            require(intent.get("action") == "push" and bool(updates)
-                    and all(row.get("op") == "delete" for row in updates), "empty delete-only manifest")
-        require(self.roots == roots and self.stream_hash == intent.get("stream_sha256")
-                and self.digest == intent.get("manifest_sha256"), "manifest intent")

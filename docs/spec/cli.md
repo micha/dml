@@ -8,8 +8,9 @@ This document owns the unified CLI's command syntax, selection, output and exit
 contract. [Repositories](repository.md), [Python](python.md),
 [incremental sync](incremental-sync.md) and [remote adapters](remote-adapters.md)
 own native invariants, decoders, saved-state/transport semantics and executable
-protocols. `dml` is the sole public sync CLI; underscored modules are private.
-See the [compatibility policy](README.md#transfer-entry-points-and-compatibility)
+protocols. `dml` (also `python -m daggerml`) is the sole sync CLI, including
+restricted `serve`. Underscored modules are private; `_incremental_sync` has no
+client argument parser and rejects direct module execution. See the [compatibility policy](README.md#transfer-entry-points-and-compatibility)
 for removed entry points.
 
 Normative sections describe implemented behavior. Examples are informative.
@@ -648,9 +649,12 @@ Fetch checks that the explicitly selected remote kind/name still equals
 `--source-id`, seals that selection and expected same-kind local tracking tip,
 then receives only that guarded tracking ref. It never changes local heads/tags.
 A concurrent tracking change rejects without adopting its new guard. See
-[typed identity/compatibility](incremental-sync.md#explicit-native-tag-identity-and-compatibility). Resume uses only the sealed saved
-intent and receiver binding, **not current remote definitions**. Removing or
-retargeting a named remote cannot redirect an existing operation.
+[typed identity/compatibility](incremental-sync.md#explicit-native-tag-identity-and-compatibility).
+Resume uses the sealed endpoint, selection, guards and receiver binding; removing
+or retargeting a named remote cannot redirect an existing operation. Named fetch
+state also binds the original local remote definition, which MUST still match
+at guarded tracking publication. A definition change rejects without adopting
+the new endpoint or weakening the local guard.
 
 Lookup requires saved push state. It validates the intent seal and any existing
 receiver binding without creating/changing binding files, loading local payload,

@@ -8,6 +8,7 @@ import tracemalloc
 
 tracemalloc.start()
 from daggerml import _incremental_sync as app
+from daggerml.cli import main
 
 records = []
 class Counted:
@@ -48,11 +49,9 @@ def endpoint(*args, **kwargs):
     with original_endpoint(*args, **kwargs) as remote:
         yield ObservedEndpoint(remote)
 app.endpoint = endpoint
-if os.environ.get("DML_INCREMENTAL_HIDE_CAPABILITY"):
-    delattr(app.core, "txn_export_record_file")
 
 try:
-    result = app.main(sys.argv[1:])
+    result = main(sys.argv[1:])
 finally:
     report = os.environ.get("DML_INCREMENTAL_OBSERVATIONS")
     if report:

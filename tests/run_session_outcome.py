@@ -133,7 +133,7 @@ def observe(transport, mode, directory, adapter_exe):
                 if mode == "invalid-local":
                     peer.request("delete_head", ref="review", expected="not-an-id")
                 elif mode == "allocation-before":
-                    module = "daggerml._sync_ssh.encoded" if transport == "ssh" else "daggerml.remote_adapter._encoded"
+                    module = "daggerml._sync_ssh.encoded" if transport == "ssh" else "daggerml.remote_adapter.encoded"
                     with patch(module, side_effect=MemoryError("injected frame allocation")):
                         peer.request("delete_head", ref="review", expected="11" * 16)
                 else:

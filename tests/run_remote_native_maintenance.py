@@ -11,7 +11,7 @@ from unittest.mock import patch
 from daggerml import core
 from daggerml import _atomic_sync as batch, _incremental_sync as sync
 from daggerml._sync_files import Files, SyncError, encoded
-from daggerml._incremental_files import native_manifest
+from daggerml._incremental_files import CanonicalManifest, Manifest, native_manifest
 from run_cli_workflow import seed, repo, transaction, DEFAULT_MAP_SIZE
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
@@ -167,7 +167,7 @@ def workflow(o, work):
         core.txn_ref_create(txn, b"temporary", ids["base"])
     selected = endpoint.select("temporary", ids["base"].hex())
     stream = work / "base.dmll"
-    sync.Manifest(endpoint.files.path("manifests", selected["manifest_sha256"])).assemble(endpoint.files, stream)
+    Manifest(endpoint.files.path("manifests", selected["manifest_sha256"])).assemble(endpoint.files, stream)
     with repo(source) as handle:
         core.repo_import_file_tracking(handle, stream, work / "tracking-index", b"origin", b"old", None)
     endpoint.delete_head("temporary", ids["base"].hex())
@@ -198,7 +198,7 @@ def workflow(o, work):
     o.observe("missing-recovery-capability", source, lambda: drive_recovery(WireSource(endpoint, ()), intent))
     o.observe("helper-recovery", source, lambda: drive_recovery(WireSource(endpoint), intent))
     o.observe("helper-complete", source, lambda: drive_recovery(WireSource(endpoint), intent))
-    manifest = sync.Manifest(endpoint.files.path("manifests", base["manifest_sha256"]))
+    manifest = Manifest(endpoint.files.path("manifests", base["manifest_sha256"]))
     piece, _ = next(manifest.rows())
     endpoint.files.path("pieces", piece).unlink()
     o.observe("helper-missing-piece", source, lambda: drive_recovery(WireSource(endpoint), intent))
@@ -238,7 +238,7 @@ def workflow(o, work):
     # Batch receipt identity survives GC but is NOT a native retention root.
     receipt = work / "receipt"
     with repo(receipt, True) as handle:
-        union = batch.BatchManifest(Path(work / "batch/manifests") / saved["manifest_sha256"])
+        union = CanonicalManifest(Path(work / "batch/manifests") / saved["manifest_sha256"])
         union.assemble(Files(work / "batch"), work / "batch.dmll")
         core.repo_apply_batch_file_receipt(handle, work / "batch.dmll", work / "receipt-index", updates, b"retained", 1, 0)
     maintenance = sync.LocalEndpoint(receipt, DEFAULT_MAP_SIZE)

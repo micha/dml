@@ -6,7 +6,7 @@ from threading import Event, Timer
 from ._sync_outcome import SessionOutcome
 from daggerml import core
 from ._sync_files import (JSON_MAX, Files, SyncError, checked_digest, copy_bytes, decoded, encoded,
-                         file_hash, require, checked_id)
+                         require, checked_id)
 from ._sync_files import CORE_FAILURES as _CORE_FAILURES
 _ERRORS = {value.decode("ascii") for value in _CORE_FAILURES} | {"unsupported_profile", "protocol_error"}
 
@@ -35,10 +35,6 @@ def write_message(stream, value, maximum=JSON_MAX):
     require(len(data) <= maximum, "SSH frame", "protocol_error")
     stream.write(data + b"\n")
     stream.flush()
-
-
-def _fields(message, *keys):
-    require(message.keys() == {"op", *keys}, "SSH request fields", "protocol_error")
 
 
 class SSHEndpoint:

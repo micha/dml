@@ -12,10 +12,9 @@ from ._sync_files import (Files, SyncError, checked_digest, checked_id,
                          encoded, require)
 from ._incremental_files import native_manifest
 from . import _operation as operation
-from ._incremental_sync import capabilities, native_capability, validate_target
+from ._incremental_sync import capabilities, validate_target
 
 METADATA_MAX = 1 << 20
-METADATA_PROFILE = "dml-cas-typed-refs-v1"
 
 class ObjectStoreEndpoint:
     # Shared metadata publication provides ref administration. CAS GC remains
@@ -72,30 +71,8 @@ class ObjectStoreEndpoint:
                 json.loads(info["metadata"]))
 
     def capabilities(self):
-        native_capability()
-        self._snapshot()  # Legacy or unsupported profiles fail before staging.
+        self._snapshot()  # Unsupported profiles fail before staging.
         return capabilities(self.store.identity, features=self.features)
-
-    def _roots(self, state):
-        # Projected in-memory state has no publication guard; this handle is only
-        # a bounded native root plan. Publication retains its original ETag.
-        with self._native_snapshot(encoded(state), '""') as snapshot:
-            yield from core.cas_snapshot_info(snapshot)["pointers"]
-
-    def _manifest(self, pointer, files):
-        from ._incremental_sync import _manifest_from_remote
-        digest = pointer["manifest_sha256"]
-        if not files.has("manifests", digest) and self.manifest_cache is not None and self.manifest_cache.has("manifests", digest):
-            path = self.manifest_cache.path("manifests", digest)
-            with path.open("rb") as source:
-                files.put("manifests", digest, path.stat().st_size, source)
-        manifest = _manifest_from_remote(self, digest, files)
-        require(len(manifest.roots) == 1, "S3 published pointer requires a single-root manifest")
-        manifest.check_intent(pointer)
-        if self.manifest_cache is not None and not self.manifest_cache.has("manifests", digest, manifest.size):
-            with manifest.path.open("rb") as source:
-                self.manifest_cache.put("manifests", digest, manifest.size, source)
-        return manifest
 
     def _driver_capabilities(self):
         session = getattr(self.store, "session", None)
