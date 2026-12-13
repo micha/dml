@@ -4,12 +4,40 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from check_installed_c import Commands, consumer_environment
+from check_installed_c import Commands, ROOT, audit_private_symbols, consumer_environment, run
 
 
 class InstalledCControls(unittest.TestCase):
+    def test_workspace_alias_is_resolved_before_builds(self):
+        with TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            actual, alias = work / "actual", work / "alias"
+            actual.mkdir()
+            try:
+                alias.symlink_to(actual, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"directory symlinks unavailable: {error}")
+            with patch("check_installed_c.Commands", side_effect=RuntimeError("before-build")) as commands:
+                with self.assertRaisesRegex(RuntimeError, "before-build"):
+                    run(SimpleNamespace(log_dir=work / "logs"), alias)
+            self.assertEqual(commands.call_args.args[1], actual.resolve())
+
+    def test_checkout_workspace_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "outside checkout"):
+            run(None, ROOT)
+
+    def test_private_symbols_rejected_with_elf_and_macho_spelling(self):
+        for name in (b"yyjson_read", b"d2s_buffered_n", b"s2d_n", b"ryu_d2s",
+                     b"dml_endpoint_test_malloc", b"dml_admin_test_malloc", b"dml_sync_test_malloc"):
+            for prefix in (b"", b"_"):
+                with self.subTest(name=name, prefix=prefix), self.assertRaisesRegex(ValueError, "private"):
+                    audit_private_symbols(b"libdml.a(structured.o):\n00000000 T " + prefix + name + b"\n")
+        audit_private_symbols(b"libdml.a(dml.o):\n00000000 T _dml_version\n         U _malloc\n")
+
     def test_consumer_paths_do_not_inherit_checkout_or_system_package_overrides(self):
         inherited = {key: "bad-checkout" for key in (
             "PYTHONPATH", "PYTHONHOME", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
@@ -50,7 +78,6 @@ class InstalledCControls(unittest.TestCase):
             self.assertEqual(commands.rows, [{"label": "negative-control", "status": "passed", "exit": 1}])
 
     def test_timeout_preserves_output_without_recording_success(self):
-        from unittest.mock import patch
         with TemporaryDirectory() as temporary:
             work = Path(temporary)
             commands = Commands(work / "logs", work)

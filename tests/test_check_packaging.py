@@ -2,11 +2,13 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import warnings
 from zipfile import ZipFile, ZipInfo
 
+from check_packaging import INCREMENTAL_RECORD_BYTES, ROOT, run
 from packaging_audit import CORE_SOURCES, CORE_STRUCTURED_LICENSES, audit_source, audit_wheel
 
 
@@ -37,6 +39,29 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
     else:
         result["dml_remote_s3.py"] = "# test wheel\n"
     return result
+
+
+class PackagingHarnessTests(unittest.TestCase):
+    def test_workspace_alias_is_resolved_before_builds(self):
+        with TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            actual, alias = work / "actual", work / "alias"
+            actual.mkdir()
+            try:
+                alias.symlink_to(actual, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"directory symlinks unavailable: {error}")
+            with patch("check_packaging.Checks", side_effect=RuntimeError("before-build")) as checks:
+                with self.assertRaisesRegex(RuntimeError, "before-build"):
+                    run(SimpleNamespace(log_dir=work / "logs"), alias)
+            self.assertEqual(checks.call_args.args[1], actual.resolve())
+
+    def test_checkout_workspace_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "outside checkout"):
+            run(None, ROOT)
+
+    def test_incremental_fixture_spans_multiple_native_blocks(self):
+        self.assertEqual(INCREMENTAL_RECORD_BYTES, 4 * 65536)
 
 
 class WheelAuditTests(unittest.TestCase):

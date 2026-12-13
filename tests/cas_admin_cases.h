@@ -163,6 +163,7 @@ static void admin_allocation_cases(dml_cas_snapshot *s,dml_buffer receipt) {
     if(mode>=8&&mode<10)SERVICE(dml_cas_admin_request_validate(&requests[mode==8?0:2],bytes(TARGET),&error));
     if(mode==10)SERVICE(dml_cas_receipt_lookup_validate((dml_bytes){intent.data,intent.len},bytes(TARGET),&error));
     size_t count=allocations; CHECK(count); total+=count; dml_cas_admin_close(p); dml_buffer_free(&out);
+    char sweep[64]; snprintf(sweep,sizeof(sweep),"admin mode %u allocation",mode);
     for(size_t i=1;i<=count;i++) {
       allocations=0; fail_allocation=i; p=NULL; dml_service_code code=DML_SERVICE_OK;
       if(mode==0)code=dml_cas_receipt_inspect(s,bytes("receipt"),&out,&error);
@@ -172,7 +173,8 @@ static void admin_allocation_cases(dml_cas_snapshot *s,dml_buffer receipt) {
       if(mode>=4&&mode<8)code=dml_cas_admin_open(s,&requests[mode-4],&p,&error);
       if(mode>=8&&mode<10)code=dml_cas_admin_request_validate(&requests[mode==8?0:2],bytes(TARGET),&error);
       if(mode==10)code=dml_cas_receipt_lookup_validate((dml_bytes){intent.data,intent.len},bytes(TARGET),&error);
-      CHECK(code==DML_SERVICE_RESOURCE_ERROR&&!p&&!out.data&&!out.len&&error.cause==DML_OUT_OF_MEMORY);
+      resource_fault(sweep,i,code,&error);
+      CHECK(!p&&!out.data&&!out.len&&error.cause==DML_OUT_OF_MEMORY);
     }
     fail_allocation=0;
   }
@@ -225,7 +227,8 @@ static void admin_recheck_cases(dml_cas_snapshot *s) {
     p=admin_plan(s,request); fault_io=(publisher){.etag="\"original\""};
     CHECK(dml_cas_admin_apply(p,pub_attempt,pub_cas,&fault_io,NULL)==DML_SERVICE_CONFLICT); SERVICE(dml_cas_admin_finish(p,true,NULL));
     allocations=0; fail_allocation=i;
-    CHECK(dml_cas_admin_recheck(p,s,NULL)==DML_SERVICE_RESOURCE_ERROR);
+    dml_service_error error={0};
+    resource_fault("admin recheck allocation",i,dml_cas_admin_recheck(p,s,&error),&error);
     fail_allocation=0; CHECK(fault_io.cas==1&&!admin_info(p).unknown);
     dml_cas_admin_close(p); dml_buffer_free(&fault_io.metadata);
   }

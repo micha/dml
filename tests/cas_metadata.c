@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -70,8 +71,16 @@ static void gc_faults(dml_cas_snapshot *,const char *,const char *,const dml_cap
 #define main installed_contract
 #include "installed_cas.c"
 #undef main
-#include "cas_admin_cases.h"
 
+static void resource_fault(const char *sweep,size_t index,dml_service_code code,
+    const dml_service_error *error) {
+  if(getenv("DML_CAS_TRACE_FAULTS")||code!=DML_SERVICE_RESOURCE_ERROR)
+    fprintf(stderr,"CAS %s fault #%zu: code=%d cause=%d stage=%s detail=%s\n",
+        sweep,index,(int)code,(int)error->cause,error->stage,error->detail);
+  CHECK(code==DML_SERVICE_RESOURCE_ERROR);
+  if(strstr(sweep,"allocation"))CHECK(allocations>=index&&error->cause==DML_OUT_OF_MEMORY);
+}
+#include "cas_admin_cases.h"
 static void no_scratch(const char *parent) {
 #ifndef _WIN32
   DIR *d=opendir(parent); CHECK(d); struct dirent *entry;
@@ -155,12 +164,14 @@ static void gc_faults(dml_cas_snapshot *snapshot,const char *data,const char *pa
     size_t allocation_total=allocations,event_total=events; CHECK(allocation_total&&event_total&&!environments); dml_buffer_free(&g.metadata); no_scratch(parent);
     for(size_t i=1;i<=allocation_total;i++) {
       gc_setup(&g,snapshot,data,capture); allocations=0; fail_allocation=i;
-      CHECK(gc_once(snapshot,&g,parent,operation?token:NULL,&error)==DML_SERVICE_RESOURCE_ERROR);
+      resource_fault(operation?"GC collect allocation":"GC inspect allocation",i,
+          gc_once(snapshot,&g,parent,operation?token:NULL,&error),&error);
       fail_allocation=0; CHECK(!environments&&!error.cleanup_native_code); dml_buffer_free(&g.metadata); no_scratch(parent);
     }
     for(size_t i=1;i<=event_total;i++) {
       gc_setup(&g,snapshot,data,capture); events=0; fail_event=i;
-      CHECK(gc_once(snapshot,&g,parent,operation?token:NULL,&error)==DML_SERVICE_RESOURCE_ERROR);
+      resource_fault(operation?"GC collect LMDB":"GC inspect LMDB",i,
+          gc_once(snapshot,&g,parent,operation?token:NULL,&error),&error);
       fail_event=0; CHECK(!environments&&!error.cleanup_native_code); dml_buffer_free(&g.metadata); no_scratch(parent);
     }
     printf("CAS GC %s fault sweep: %zu allocations, %zu LMDB operations.\n",operation?"collect":"inspect",allocation_total,event_total);
@@ -211,13 +222,15 @@ static void publication_faults(dml_cas_snapshot *existing,const char *data,const
   size_t allocation_total=allocations,event_total=events; CHECK(allocation_total&&event_total); no_scratch(parent);
   for(size_t i=1;i<=allocation_total;i++) {
     allocations=0; fail_allocation=i;
-    CHECK(publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error)==DML_SERVICE_RESOURCE_ERROR);
+    resource_fault("publication allocation",i,
+        publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error),&error);
     CHECK(!environments&&!error.cleanup_native_code); no_scratch(parent);
   }
   fail_allocation=0;
   for(size_t i=1;i<=event_total;i++) {
     events=0; fail_event=i;
-    CHECK(publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error)==DML_SERVICE_RESOURCE_ERROR);
+    resource_fault("publication LMDB",i,
+        publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error),&error);
     CHECK(!environments&&!error.cleanup_native_code); no_scratch(parent);
   }
   fail_event=0; small_map=true;
@@ -253,13 +266,15 @@ static void native_extra(dml_cas_snapshot *s,const char *data,const char *parent
 #endif
   for(size_t i=1;i<=allocation_total;i++) {
     allocations=0; fail_allocation=i;
-    CHECK(dml_cas_snapshot_validate(s,fetch,probe,&t,parent,32u<<20,&error)==DML_SERVICE_RESOURCE_ERROR);
+    resource_fault("snapshot allocation",i,
+        dml_cas_snapshot_validate(s,fetch,probe,&t,parent,32u<<20,&error),&error);
     CHECK(!environments&&!error.cleanup_native_code); no_scratch(parent);
   }
   fail_allocation=0;
   for(size_t i=1;i<=event_total;i++) {
     events=0; fail_event=i;
-    CHECK(dml_cas_snapshot_validate(s,fetch,probe,&t,parent,32u<<20,&error)==DML_SERVICE_RESOURCE_ERROR);
+    resource_fault("snapshot LMDB",i,
+        dml_cas_snapshot_validate(s,fetch,probe,&t,parent,32u<<20,&error),&error);
     CHECK(!environments&&!error.cleanup_native_code); no_scratch(parent);
   }
   fail_event=0; small_map=true;
@@ -295,7 +310,8 @@ static void parser_allocations(const char *raw) {
   size_t count=allocations; CHECK(count>0); dml_cas_snapshot_close(s); s=NULL;
   for(size_t i=1;i<=count;i++) {
     allocations=0; fail_allocation=i;
-    CHECK(dml_cas_snapshot_open(input,bytes("\"original\""),bytes(TARGET),&s,&error)==DML_SERVICE_RESOURCE_ERROR);
+    resource_fault("parser allocation",i,
+        dml_cas_snapshot_open(input,bytes("\"original\""),bytes(TARGET),&s,&error),&error);
     CHECK(!s&&error.cause==DML_OUT_OF_MEMORY);
   }
   fail_allocation=0; dml_buffer_free(&canonical_input);
@@ -334,6 +350,10 @@ int main(void) {
 #else
   const char *tmp=getenv("TMPDIR"); if(!tmp||!*tmp)tmp="/tmp";
   CHECK(snprintf(base,sizeof(base),"%s/dml-cas-native-XXXXXX",tmp)>0); CHECK(mkdtemp(base));
+  /* Darwin's /tmp and common TMPDIR parents are aliases. Give no-follow
+   * services the physical spelling of this newly created private fixture. */
+  char *physical=realpath(base,NULL); CHECK(physical&&strlen(physical)<sizeof(base));
+  strcpy(base,physical); free(physical);
 #endif
   char work[32768]; path(work,sizeof(work),base,"contract");
   char *argv[]={"cas_metadata",work,NULL}; CHECK(installed_contract(2,argv)==0);
