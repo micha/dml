@@ -12,6 +12,9 @@ from run_histories import quint_literal, quint_state, VERDICT_TIMEOUT
 
 REF_FIELDS = ("kind", "name", "id")
 UPDATE_FIELDS = ("kind", "name", "op", "expected", "target", "trackingExpected")
+# Four backends each retain exact 256-descriptor plans and ref inventories.
+# Keep the larger verdict budget local; ordinary replay stays on its own bound.
+ATOMIC_VERDICT_TIMEOUT = 2 * VERDICT_TIMEOUT
 
 
 def evaluate(quint, rules, directory, observations):
@@ -70,4 +73,4 @@ def evaluate(quint, rules, directory, observations):
         '  action step = all { verdicts\' = verdicts, accepting\' = accepting, coverage\' = coverage, controls\' = controls }\n'
         '}\n', encoding="utf-8")
     return quint_state(quint, source, Path(directory) / "verdicts.itf.json",
-                       {"verdicts", "accepting", "coverage", "controls"}, timeout=VERDICT_TIMEOUT)
+                       {"verdicts", "accepting", "coverage", "controls"}, timeout=ATOMIC_VERDICT_TIMEOUT)
