@@ -125,11 +125,20 @@ def observe(mode, directory):
         remote.store.batch_max = 3
         from daggerml import _sync_driver as driver
         original_validate, original_publish = driver._validate_retained, remote.publish
+        original_preflight = remote._driver_preflight
         original_has, original_head, original_batch = remote.has, remote.store.head, remote.store.head_batch
         publishing, manifest_probes, batch_depth = None, 0, 0
 
+        def preflight(*values):
+            store.preflight_sequence += 1
+            before, store.phase = store.phase, f"preflight-{store.preflight_sequence}"
+            try:
+                return original_preflight(*values)
+            finally:
+                store.phase = before
+
         def validate_retained(selected_remote, *values):
-            if selected_remote is not remote:
+            if selected_remote is not remote or values[0]["push"]:
                 return original_validate(selected_remote, *values)
             store.preflight_sequence += 1
             before, store.phase = store.phase, f"preflight-{store.preflight_sequence}"
@@ -158,8 +167,9 @@ def observe(mode, directory):
                 closure = "candidate" if digest == publishing["manifest_sha256"] else "old"
                 store.phase = f"publish-{publishing['operation_id']}-{closure}"
                 if publishing["operation_id"] == "changed" and mode.startswith(f"publish-{closure}-"):
-                    # _load has already assembled BOTH streams from warm local
-                    # bytes. Old-loop damage occurs after candidate rechecks.
+                    # Native scratch validation has checked old and candidate
+                    # closures from warm bytes. Final old availability follows
+                    # candidate checks; faults must never reach metadata CAS.
                     rows = list(manifest.rows()) if closure == "candidate" else list(old_manifest.rows())
                     old_rows = dict(old_manifest.rows())
                     fault_digest, _ = next(row for row in reversed(rows)
@@ -197,7 +207,7 @@ def observe(mode, directory):
             finally:
                 batch_depth -= 1
 
-        remote.publish, remote.has = publish, has
+        remote.publish, remote.has, remote._driver_preflight = publish, has, preflight
         remote.store.head, remote.store.head_batch = head, head_batch
         before_endpoint, store.phase = store.phase, "transfer"
         try:

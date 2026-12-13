@@ -171,7 +171,7 @@ dml_service_code dml_sync_outcome_request(dml_sync_outcome *h,
   if (input_alias(h, operation, error)) return DML_SERVICE_INVALID_ARGUMENT;
   if (!h || !text_valid(operation, false)) return invalid(error);
   static const char *const mutations[] = {
-    "publish", "publish_batch", "cas_metadata", "prune_receipt",
+    "publish", "publish_batch", "cas_metadata", "put_immutable", "prune_receipt",
     "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object",
     "gc_collect", "staging_cleanup"};
   dml_sync_outcome_event_kind kind = DML_SYNC_READ_REQUEST;

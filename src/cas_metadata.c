@@ -12,6 +12,7 @@
 #include <unistd.h>
 #endif
 #include "dml/cas.h"
+#include "cas_internal.h"
 #include "dml/operation.h"
 #include "commit_graph.h"
 #include "service_internal.h"
@@ -292,16 +293,19 @@ dml_service_code dml_cas_snapshot_open(dml_bytes metadata, dml_bytes etag,
   else { *out = s; dml_service_error_clear(e); }
   return code;
 }
-static dml_service_code output(const dml_cas_snapshot *s, void *out, size_t n,
-    dml_service_error *e) {
-  if (overlaps(out, n, e, sizeof(*e)) || overlaps(out, n, s, s ? sizeof(*s) : 0) ||
-      overlaps(e, sizeof(*e), s, s ? sizeof(*s) : 0)) return DML_SERVICE_INVALID_ARGUMENT;
+bool dml_cas_snapshot_alias(const dml_cas_snapshot *s,const void *storage,size_t size) {
+  if (overlaps(storage,size,s,s ? sizeof(*s) : 0)) return true;
   if (s) {
     const dml_buffer *buffers[] = {&s->metadata, &s->etag, &s->target};
     for (size_t i = 0; i < 3; i++)
-      if (overlaps(out, n, buffers[i]->data, buffers[i]->len) ||
-          overlaps(e, sizeof(*e), buffers[i]->data, buffers[i]->len)) return DML_SERVICE_INVALID_ARGUMENT;
+      if (overlaps(storage,size,buffers[i]->data,buffers[i]->len)) return true;
   }
+  return false;
+}
+static dml_service_code output(const dml_cas_snapshot *s, void *out, size_t n,
+    dml_service_error *e) {
+  if (overlaps(out,n,e,sizeof(*e)) || dml_cas_snapshot_alias(s,out,n) ||
+      dml_cas_snapshot_alias(s,e,sizeof(*e))) return DML_SERVICE_INVALID_ARGUMENT;
   if (!s || !out || !empty(out, n)) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "empty snapshot output required");
   return DML_SERVICE_OK;
 }
@@ -492,8 +496,9 @@ static dml_service_code fetch_pieces(dml_commit_graph *g, const char *pieces,
   }
   return code;
 }
-dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *s, dml_cas_fetch_fn fetch,
-    dml_cas_probe_fn probe, void *ctx, const char *parent, size_t map_size, dml_service_error *e) {
+dml_service_code dml_cas_validate_then(dml_cas_snapshot *s, dml_cas_fetch_fn fetch,
+    dml_cas_probe_fn probe, void *ctx, const char *parent, size_t map_size,
+    dml_cas_checked_fn checked, void *checked_ctx, dml_service_error *e) {
   dml_service_error local = {0};
   if (!e) e = &local;
   if (overlaps(e, sizeof(*e), s, s ? sizeof(*s) : 0) ||
@@ -536,7 +541,7 @@ dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *s, dml_cas_fetch_fn
   if (!code) code = fetch_pieces(&g, pieces, fetch, probe, ctx, e);
   if (!code) code = dml_graph_flush(&g, e);
   dml_repo *repo = NULL; dml_error cause = {0}; bool repo_owned = false;
-  if (!code && count) {
+  if (!code && (count || checked)) {
     dml_repo_options options = {.create = true, .map_size = map_size};
     /* A fresh private path only. Even partially failed initialization is ours. */
     repo_owned = true;
@@ -556,6 +561,7 @@ dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *s, dml_cas_fetch_fn
       code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "scratch imported root mismatch");
     remove_owned(stream, false, &code, e);
   }
+  if (!code && checked) code = checked(repo, g.directory, checked_ctx, e);
   if (repo) {
     dml_status status = dml_repo_close(&repo, &cause);
     if (status != DML_OK) {
@@ -573,4 +579,13 @@ dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *s, dml_cas_fetch_fn
   s->busy = false;
   if (!code) dml_service_error_clear(e);
   return code;
+}
+dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *s, dml_cas_fetch_fn fetch,
+    dml_cas_probe_fn probe, void *ctx, const char *parent, size_t map_size, dml_service_error *e) {
+  return dml_cas_validate_then(s, fetch, probe, ctx, parent, map_size, NULL, NULL, e);
+}
+char *dml_cas_private_join(const char *parent, const char *name) { return join(parent, name); }
+char *dml_cas_private_object_path(const char *directory, const uint8_t digest[32]) { return object_path(directory, digest); }
+void dml_cas_private_remove(const char *path, bool directory, dml_service_code *code, dml_service_error *e) {
+  remove_owned(path, directory, code, e);
 }

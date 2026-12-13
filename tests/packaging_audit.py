@@ -35,7 +35,9 @@ CORE_SYNC_METHODS = ("sync_outcome_open", "sync_outcome_event", "sync_outcome_re
 CORE_ENDPOINT_METHODS = ("endpoint_validate_capabilities", "endpoint_validate_request",
                          "endpoint_validate_reply", "endpoint_validate_result", "endpoint_open",
                          "endpoint_request", "endpoint_advance", "endpoint_close")
-CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_validate", "cas_snapshot_close")
+CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_validate", "cas_snapshot_close",
+                    "cas_publication_open", "cas_publication_info", "cas_publication_prepare",
+                    "cas_publication_stage", "cas_publication_publish", "cas_publication_close")
 CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",
                       "calls_load", "calls_literal", "calls_source", "calls_arguments",

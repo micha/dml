@@ -75,6 +75,8 @@ struct dml_sync {
   dml_sync_action action;
   bool pending, push, force, historical, attempted, closed, finished, paused;
   bool unknown_saved, local_ready, local_attempted, recovery_allowed, recovery_used;
+  bool stage_pending; /* Session-only immutable write, never saved publication. */
+  bool publication_ack;
   dml_service_code failure;
 };
 static bool overlap(const void *a, size_t an, const void *b, size_t bn) {
@@ -370,8 +372,12 @@ static dml_service_code emit(dml_sync *h, dml_sync_action_kind kind, dml_service
   code = dml_sync_outcome_inspect(h->outcome, &info, e);
   if (code) return code;
   h->action.outcome = info.outcome;
+  /* The session reducer records any successful immutable mutation. The driver
+   * reports ref publication, never promotes a staging ACK over a lost CAS. */
+  if (h->finished && info.outcome == DML_SYNC_ACKNOWLEDGED && !h->historical && !h->publication_ack)
+    h->action.outcome = h->attempted ? DML_SYNC_REJECTED : DML_SYNC_NOT_ATTEMPTED;
   h->action.acknowledged = h->finished && !h->failure &&
-      (h->historical || info.outcome == DML_SYNC_ACKNOWLEDGED);
+      (h->historical || (h->publication_ack && info.outcome == DML_SYNC_ACKNOWLEDGED));
   h->pending = true;
   return DML_SERVICE_OK;
 }
@@ -872,7 +878,18 @@ dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
       } else goto invalid;
       break;
     case DML_SYNC_ACTION_STAGE:
+      if (v->kind == DML_SYNC_EVENT_ATTEMPT) {
+        if (h->options.protocol != DML_ENDPOINT_CAS_STORE || h->stage_pending) goto invalid;
+        code = dml_sync_outcome_event(h->outcome, DML_SYNC_MUTATION_ATTEMPT, e);
+        if (!code) h->stage_pending = true;
+        return code;
+      }
       if (v->kind != DML_SYNC_EVENT_COMPLETE) goto invalid;
+      if (h->stage_pending) {
+        code = dml_sync_outcome_event(h->outcome, DML_SYNC_REPLY_ACK, e);
+        if (code) return code;
+        h->stage_pending = false;
+      }
       if (h->phase == P_MANIFEST_STAGE) h->phase = h->selection_index ? P_NEXT_MANIFEST : P_INVENTORY;
       else if (h->phase == P_ROW_TRANSFER) { h->transferred++; h->row_index++; }
       else goto invalid;
@@ -905,6 +922,7 @@ dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
       if (!code) {
         if (v->kind == DML_SYNC_EVENT_NOT_FOUND)
           h->failure = v->failure ? v->failure : DML_SERVICE_CONFLICT;
+        else h->publication_ack = true;
         h->phase = P_CLOSE;
       }
       break;
@@ -929,7 +947,7 @@ dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
           h->finished = true;
           if (!h->failure) h->failure = info.failure;
           if (!h->failure && h->push && h->operation && !h->options.lookup_only &&
-              (h->historical || info.outcome == DML_SYNC_ACKNOWLEDGED)) {
+              (h->historical || (h->publication_ack && info.outcome == DML_SYNC_ACKNOWLEDGED))) {
             if (h->historical && !h->attempted) code = dml_operation_attempt(h->operation, e);
             if (!code) code = dml_operation_acknowledge(h->operation, e);
           }

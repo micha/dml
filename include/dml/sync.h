@@ -190,8 +190,11 @@ typedef struct {
  * from inputs, handle and error storage. Options/identity/intent/path inputs are
  * copied at create. Action payloads borrow the driver until the next accepted
  * event, advance or destroy. next_action is repeatable while pending. Invalid
- * events leave the pending action unchanged. ATTEMPT is mandatory immediately
- * before the first possible PUBLISH write; it persists attempt+unknown first.
+ * events leave the pending action unchanged. CAS STAGE accepts ATTEMPT immediately
+ * before an absent immutable PUT; its reply/uncertainty belongs to the session,
+ * not saved ref publication, so clean budget pauses remain resumable. PUBLISH
+ * ATTEMPT is mandatory immediately before the first possible metadata/ref write;
+ * it persists publication attempt+unknown first, independently of earlier stages.
  * CLOSE consumes CLOSED only after host cleanup/reaping, then FINISH separately;
  * ACK is durable only after clean FINISH. LOCAL_READY is NOT local completion:
  * Fetch LOCAL_READY accepts a separate ATTEMPT immediately before receiving

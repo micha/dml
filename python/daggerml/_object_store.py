@@ -15,7 +15,7 @@ from ._sync_files import (Files, SyncError, checked_digest, checked_id,
                          decoded, encoded, repository, require)
 from ._incremental_files import Manifest, native_manifest
 from . import _operation as operation
-from ._incremental_sync import capabilities, native_capability, validate_intent, validate_target
+from ._incremental_sync import capabilities, native_capability, validate_target
 
 METADATA_MAX = 1 << 20
 METADATA_PROFILE = "dml-cas-typed-refs-v1"
@@ -126,95 +126,103 @@ class ObjectStoreEndpoint:
                 "limits": {"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX,
                            "batch_max": 256}, "features": ["head_batch"]}
 
+    def _close_publication(self):
+        publication, self._publication = self._publication, None
+        if publication is not None:
+            core.cas_publication_close(publication[3])
+
     def _driver_snapshot(self):
-        self._publication = None
-        etag, data = self.store.get_metadata()
-        with self._native_snapshot(data, etag) as snapshot:
-            metadata = core.cas_snapshot_info(snapshot)["metadata"]
-        state = json.loads(metadata)
-        self._driver_expired = self._expire(state, int(time.time()))
-        return etag, None if data is None else encoded(state)
+        self._close_publication()
+        # Snapshot bytes and guard remain untouched. Native publication owns TTL.
+        return self.store.get_metadata()
+
+    def _publication_io(self):
+        """Byte/cache IO only; native code owns closure and publication policy."""
+        def fetch(kind, digest, size, destination):
+            other = self.manifest_cache if kind == "manifests" else None
+            cache = next((cache for cache in (self.cache, other)
+                          if cache is not None and cache.has(kind, digest, size or None)), None)
+            if cache is not None:
+                with cache.path(kind, digest).open("rb") as source, open(destination, "wb") as output:
+                    shutil.copyfileobj(source, output, 64 << 10)
+            else:
+                with open(destination, "wb") as output:
+                    self.get(kind, digest, output, size or None)
+            actual = Path(destination).stat().st_size
+            for cache in (self.cache, other):
+                if cache is not None and not cache.has(kind, digest, actual):
+                    with open(destination, "rb") as source:
+                        cache.put(kind, digest, actual, source)
+
+        def available(kind, rows):
+            if kind == "manifests":
+                return [self.has(kind, digest, size) for digest, size in rows]
+            from ._incremental_sync import batches
+            return [flag for group in batches(rows, self.batch_max) for flag in self.has_batch(kind, group)]
+
+        def probe(kind, rows):
+            require(all(available(kind, rows)), "missing published object", "integrity_error")
+
+        return fetch, probe, available
 
     def _driver_preflight(self, intent, metadata, etag):
-        # The driver already validated every retained closure from these exact
-        # bytes. Preserve its original guard; never take a second snapshot here.
-        self._publication = None
-        intent = validate_intent(intent)
-        require(intent["target"] == self.target and intent["action"] == "push",
-                "CAS intent target", "invalid_argument")
-        state = json.loads(metadata)
-        if self._receipt(state, intent) is None:
-            self._guard(state, intent)
-        self._publication = (encoded(intent), None if etag is None else etag.decode("ascii"),
-                             state, self._driver_expired)
+        self._close_publication()
+        raw = encoded(operation.intent(intent))
+        with self._native_snapshot(None if etag is None else metadata,
+                                   None if etag is None else etag.decode("ascii")) as snapshot:
+            original = core.cas_snapshot_info(snapshot)["metadata"]
+            handle = native_manifest(core.cas_publication_open, snapshot, raw, int(time.time()), None, self.map_size)
+        try:
+            fetch, probe, _ = self._publication_io()
+            native_manifest(core.cas_publication_prepare, handle, fetch, probe)
+        except BaseException:
+            core.cas_publication_close(handle)
+            raise
+        self._publication = raw, etag, original, handle
 
-    def _cas_metadata(self, etag, data):
-        callback = getattr(self, "_driver_attempt", None)
-        if callback is not None and getattr(self.store, "session", None) is None:
-            callback()
-        return self.store.cas_metadata(etag, data)
+    def _driver_validate_retained(self):
+        require(self._publication is not None and core.cas_publication_info(self._publication[3])["prepared"],
+                "native CAS preflight missing", "invalid_state")
+
+    def _driver_stage(self, action, files, attempt):
+        require(self._publication is not None, "native CAS preflight missing", "invalid_state")
+        _, _, available = self._publication_io()
+        def put(kind, digest, size, path):
+            with open(path, "rb") as source:
+                self.put(kind, digest, size, source)
+        manifest = files.path("manifests", json.loads(self._publication[0])["manifest_sha256"])
+        native_manifest(core.cas_publication_stage, self._publication[3], action["object"], action["rows"][0],
+                        action["path"], manifest, available, attempt, put)
 
     def _driver_publish(self, intent, metadata, etag, *, scalar=False):
-        expected = None if etag is None else etag.decode("ascii")
         publication = self._publication
-        require(publication is not None and publication[0] == encoded(intent)
-                and publication[1] == expected and encoded(publication[2]) == metadata,
+        require(publication is not None and publication[:3] == (encoded(intent), etag, metadata),
                 "CAS driver original preflight snapshot", "invalid_state")
         return (self.publish if scalar else self.publish_batch)(intent)
 
     def preflight(self, intent):
-        self._publication = None
-        etag, state, expired = self._preflight(intent)
-        self._publication = (encoded(validate_intent(intent)), etag, state, expired)
+        etag, metadata = self._driver_snapshot()
+        self._driver_preflight(intent, metadata, None if etag is None else etag.encode("ascii"))
 
-    def _preflight(self, intent):
-        # Global keys MUST NOT let staging repair ANY published history,
-        # including another head/tag or any retained historical receipt.
-        # Explicit pruning releases that receipt's pin, never a live ref's.
-        # Check all remaining pointers BEFORE any PUT, independently of cache.
-        intent = validate_intent(intent)
-        require(intent["target"] == self.target and intent["action"] == "push", "S3 intent target", "invalid_argument")
-        etag, state = self._snapshot()
-        expired = self._expire(state, int(time.time()))
-        if self._receipt(state, intent) is None:
-            self._guard(state, intent)
-        # Explicit preflight always validates ALL retained publication roots:
-        # callers may stage afterward even if this operation is historical.
-        with TemporaryDirectory(prefix="dml-incremental-preflight-") as tmp:
-            files = self.cache if self.cache is not None else Files(Path(tmp) / "data")
-
-            def fetch(kind, digest, size, destination):
-                cache = files
-                if (not cache.has(kind, digest, size or None) and kind == "manifests"
-                        and self.manifest_cache is not None
-                        and self.manifest_cache.has(kind, digest, size or None)):
-                    cache = self.manifest_cache
-                if cache.has(kind, digest, size or None):
-                    with cache.path(kind, digest).open("rb") as source, open(destination, "wb") as output:
-                        shutil.copyfileobj(source, output, 64 << 10)
-                else:
-                    with open(destination, "wb") as output:
-                        self.get(kind, digest, output, size or None)
-                actual_size = Path(destination).stat().st_size
-                for output_cache in (files, self.manifest_cache if kind == "manifests" else None):
-                    if output_cache is not None and not output_cache.has(kind, digest, actual_size):
-                        with open(destination, "rb") as source:
-                            output_cache.put(kind, digest, actual_size, source)
-
-            def probe(kind, rows):
-                if kind == "manifests":
-                    for digest, size in rows:
-                        require(self.has(kind, digest, size), "missing published manifest")
-                    return
-                from ._incremental_sync import batches
-                for group in batches(rows, self.batch_max):
-                    require(all(self.has_batch(kind, group)), "missing published object")
-
-            # C owns disk-backed dedup, typed identity, all-parent closure and
-            # complete scratch import. No repository transaction spans host IO.
-            with self._native_snapshot(encoded(state), etag if etag is not None else '""') as snapshot:
-                core.cas_snapshot_validate(snapshot, fetch, probe, tmp, self.map_size)
-        return etag, state, expired
+    def _publish_native(self, intent):
+        intent = operation.intent(intent)
+        raw = encoded(intent)
+        if self._publication is None or self._publication[0] != raw:
+            self.preflight(intent)
+        handle = self._publication[3]
+        fetch, probe, _ = self._publication_io()
+        def attempt():
+            callback = getattr(self, "_driver_attempt", None)
+            if callback is not None:
+                callback()
+        def metadata_cas(etag, metadata):
+            return self.store.cas_metadata(None if etag is None else etag.decode("ascii"), metadata)
+        try:
+            native_manifest(core.cas_publication_publish, handle, fetch, probe, attempt, metadata_cas, int(time.time()))
+        finally:
+            self._close_publication()
+        from ._atomic_sync import result_for
+        return result_for(intent["updates"])
 
     def _gc_stable(self, etag, state):
         current_etag, current = self._snapshot()
@@ -462,11 +470,6 @@ class ObjectStoreEndpoint:
             require(self.store.cas_metadata(etag, encoded(state)), "receipt age pruning conflict", "conflict")
         return len(dead)
 
-    @staticmethod
-    def _receipt(state, intent):
-        from ._atomic_sync import cas_receipt
-        return cas_receipt(state, intent)
-
     def lookup(self, intent):
         return operation.scalar_result(intent, self.lookup_batch(intent))
 
@@ -590,22 +593,6 @@ class ObjectStoreEndpoint:
         checked_name(ref)
         from ._sync_driver import select_scalar
         return select_scalar(self, "tag" if namespace == "tags" else "head", ref, root, self.target)
-
-    @staticmethod
-    def _guard(state, intent):
-        from ._atomic_sync import cas_guard
-        return cas_guard(state, intent)
-
-    def _load(self, pointer, files, work, label, *, published=False):
-        from ._incremental_sync import _copy_fetch
-        manifest = self._manifest(pointer, files)
-        _copy_fetch(self, files, manifest)
-        path = Path(work) / f"{label}.dmll"
-        if published:
-            _assemble_published(manifest, files, path)
-        else:
-            manifest.assemble(files, path)
-        return path
 
     def publish(self, intent):
         return operation.scalar_result(intent, self.publish_batch(intent))

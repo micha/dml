@@ -76,6 +76,61 @@ static void no_scratch(const char *parent) {
   WIN32_FIND_DATAA entry; HANDLE h=FindFirstFileA(pattern,&entry); CHECK(h==INVALID_HANDLE_VALUE);
 #endif
 }
+static dml_service_code publication_once(dml_cas_snapshot *snapshot,dml_bytes intent,
+    const char *source,const dml_manifest_row *row,const char *data,const char *parent,dml_service_error *error) {
+  dml_cas_publication *plan=NULL;
+  publisher p={.io={.data=data},.cas_result=true};
+  dml_service_code code=dml_cas_publication_open(snapshot,intent,100,parent,32u<<20,&plan,error);
+  if(!code)code=dml_cas_publication_prepare(plan,pub_fetch,pub_probe,&p,error);
+  if(!code)code=dml_cas_publication_stage(plan,DML_CAS_MANIFEST,row,source,source,pub_available,pub_attempt,pub_put,&p,error);
+  if(!code)code=dml_cas_publication_publish(plan,pub_fetch,pub_probe,pub_attempt,pub_cas,&p,101,error);
+  dml_cas_publication_close(plan); dml_buffer_free(&p.metadata); return code;
+}
+static void publication_faults(dml_cas_snapshot *existing,const char *data,const char *parent) {
+  dml_cas_pointer pointer={0}; SERVICE(dml_cas_snapshot_pointer(existing,0,&pointer,NULL));
+  char root[33],manifest[65],stream[65],source[32768],raw[8192],typed[512];
+  hex(pointer.root.bytes,16,root); hex(pointer.manifest_sha256,32,manifest); hex(pointer.stream_sha256,32,stream);
+  CHECK(snprintf(source,sizeof(source),"%s/manifests/%s",data,manifest)>0);
+  dml_manifest *opened=NULL; dml_manifest_info info={0}; SERVICE(dml_manifest_open(source,pointer.manifest_sha256,&opened,NULL)); SERVICE(dml_manifest_get_info(opened,&info,NULL)); dml_manifest_close(opened);
+  pointer_json(typed,sizeof(typed),"head",&info);
+  CHECK(snprintf(raw,sizeof(raw),"{\"profile\":\"dml-sync-operation-v1\",\"version\":1,\"action\":\"push\",\"target\":" TARGET ",\"operation_id\":\"fault\",\"updates\":[{\"kind\":\"head\",\"name\":\"fresh\",\"op\":\"put\",\"expected\":null,\"target\":\"%s\"}],\"roots\":[\"%s\"],\"pointers\":[%s],\"stream_sha256\":\"%s\",\"manifest_sha256\":\"%s\",\"local\":null}",root,root,typed,stream,manifest)>0);
+  dml_buffer normalized={0}; SERVICE(dml_operation_canonicalize(DML_OPERATION_INTENT,bytes(raw),false,&normalized,NULL));
+  dml_cas_snapshot *snapshot=NULL; SERVICE(dml_cas_snapshot_open((dml_bytes){0},(dml_bytes){0},bytes(TARGET),&snapshot,NULL));
+  dml_manifest_row row={.size=info.manifest_bytes}; memcpy(row.sha256,info.manifest_sha256,32);
+  dml_service_error error={0}; allocations=0; events=0;
+  SERVICE(publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error));
+  size_t allocation_total=allocations,event_total=events; CHECK(allocation_total&&event_total); no_scratch(parent);
+  for(size_t i=1;i<=allocation_total;i++) {
+    allocations=0; fail_allocation=i;
+    CHECK(publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error)==DML_SERVICE_RESOURCE_ERROR);
+    CHECK(!environments&&!error.cleanup_native_code); no_scratch(parent);
+  }
+  fail_allocation=0;
+  for(size_t i=1;i<=event_total;i++) {
+    events=0; fail_event=i;
+    CHECK(publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error)==DML_SERVICE_RESOURCE_ERROR);
+    CHECK(!environments&&!error.cleanup_native_code); no_scratch(parent);
+  }
+  fail_event=0; small_map=true;
+  CHECK(publication_once(snapshot,(dml_bytes){normalized.data,normalized.len},source,&row,data,parent,&error)==DML_SERVICE_RESOURCE_ERROR);
+  CHECK(error.cause==DML_MAP_FULL&&!environments); no_scratch(parent); small_map=false;
+  union { dml_cas_publication *plan; dml_service_error error; } aliased={0};
+  CHECK(dml_cas_publication_open(snapshot,(dml_bytes){normalized.data,normalized.len},100,parent,32u<<20,&aliased.plan,&aliased.error)==DML_SERVICE_INVALID_ARGUMENT); CHECK(!aliased.plan);
+  dml_cas_publication *plan=NULL;
+  CHECK(dml_cas_publication_open(snapshot,(dml_bytes){normalized.data,normalized.len},100,parent,32u<<20,&plan,(dml_service_error *)snapshot)==DML_SERVICE_INVALID_ARGUMENT); CHECK(!plan);
+  CHECK(dml_cas_publication_open(snapshot,(dml_bytes){normalized.data,normalized.len},100,parent,32u<<20,(dml_cas_publication **)snapshot,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  SERVICE(dml_cas_publication_open(snapshot,(dml_bytes){normalized.data,normalized.len},100,parent,32u<<20,&plan,NULL));
+  dml_service_error unchanged={0}; unchanged.code=DML_SERVICE_CANCELLED; error=unchanged;
+  CHECK(dml_cas_publication_inspect(plan,(dml_cas_publication_info *)&error,&error)==DML_SERVICE_INVALID_ARGUMENT); CHECK(!memcmp(&error,&unchanged,sizeof(error)));
+  publisher p={.io={.data=data}};
+  CHECK(dml_cas_publication_prepare(plan,pub_fetch,NULL,&p,NULL)==DML_SERVICE_INVALID_ARGUMENT); CHECK(!p.io.manifests&&!p.io.pieces&&!p.attempts); no_scratch(parent);
+  SERVICE(dml_cas_publication_prepare(plan,pub_fetch,pub_probe,&p,NULL));
+  CHECK(dml_cas_publication_publish(plan,pub_fetch,NULL,pub_attempt,pub_cas,&p,101,NULL)==DML_SERVICE_INVALID_ARGUMENT); CHECK(!p.io.manifests&&!p.io.pieces&&!p.attempts); no_scratch(parent);
+  CHECK(dml_cas_publication_stage(plan,DML_CAS_MANIFEST,(const dml_manifest_row *)plan,source,source,pub_available,pub_attempt,pub_put,&p,NULL)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_publication_stage(plan,DML_CAS_MANIFEST,(const dml_manifest_row *)&error,source,source,pub_available,pub_attempt,pub_put,&p,&error)==DML_SERVICE_INVALID_ARGUMENT); CHECK(!memcmp(&error,&unchanged,sizeof(error))&&!p.attempts);
+  dml_cas_publication_close(plan); dml_cas_snapshot_close(snapshot); dml_buffer_free(&normalized); no_scratch(parent);
+  printf("CAS publication fault sweeps: %zu allocations, %zu LMDB operations; alias outputs and cleanup.\n",allocation_total,event_total);
+}
 static void native_extra(dml_cas_snapshot *s,const char *data,const char *parent) {
   dml_service_error error={0}; transport t={.data=data,.snapshot=s};
   allocations=0; events=0;
@@ -120,6 +175,7 @@ static void native_extra(dml_cas_snapshot *s,const char *data,const char *parent
   t.fail_fetch=false;
 #endif
   printf("CAS fault sweeps: %zu allocations, %zu LMDB operations, reduced-map exhaustion.\n",allocation_total,event_total);
+  publication_faults(s,data,parent);
 }
 static void parser_allocations(const char *raw) {
   dml_buffer canonical_input=canonical(raw);

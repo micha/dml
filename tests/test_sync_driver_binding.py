@@ -1,5 +1,6 @@
 """Native sync action ownership, strict progress and installed host integration."""
 import gc
+import hashlib
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -243,6 +244,88 @@ class SyncDriverTests(unittest.TestCase):
                     core.txn_abort(txn)
         finally:
             core.sync_driver_close(handle)
+
+    def test_cas_native_plan_m22_bridge_and_staging_timeout_uncertainty(self):
+        from daggerml._object_store import ObjectStoreEndpoint
+        from daggerml._sync_driver import _execute, _report_failure, _close_events
+        class DiskStore:
+            identity, batch_max = "a" * 64, 3
+            def __init__(self, directory):
+                self.directory, self.events = directory, []
+                directory.mkdir()
+            def get_metadata(self):
+                self.events.append("read")
+                path = self.directory / "metadata.json"
+                return ('"original"', path.read_bytes()) if path.exists() else (None, None)
+            def cas_metadata(self, expected, data):
+                self.events.append("cas")
+                if self.get_metadata()[0] != expected: return False
+                (self.directory / "metadata.json").write_bytes(data)
+                return True
+            def head(self, key):
+                path = self.directory / key
+                return ({"size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                        if path.exists() else None)
+            def head_batch(self, keys):
+                self.events.append("head_batch")
+                self.assert_bound(keys)
+                return [self.head(key) for key in keys]
+            def assert_bound(self, keys):
+                if not 0 < len(keys) <= self.batch_max: raise AssertionError("unbounded probe")
+            def get(self, key, stream, limit):
+                data = (self.directory / key).read_bytes()
+                if len(data) > limit: raise AssertionError("unbounded GET")
+                stream.write(data)
+                return self.head(key)
+            def put_immutable(self, key, size, digest, stream):
+                self.events.append("put")
+                data = stream.read(size + 1)
+                if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                    raise AssertionError("invalid immutable PUT")
+                path = self.directory / key
+                path.parent.mkdir(exist_ok=True)
+                with path.open("xb") as output: output.write(data)
+        target = {"backend": "plugin", "label": "m26-driver"}
+        intent = operation.scalar("push", target, "head", "main", None,
+            {"root": CHILD.hex(), "manifest_sha256": self.info["manifest_sha256"].hex(),
+             "stream_sha256": self.info["stream_sha256"].hex()}, operation_id="m26-native")
+        for mode in ("success", "put_timeout", "cas_conflict", "failed_close"):
+            with self.subTest(mode=mode):
+                store = DiskStore(self.directory / mode)
+                remote = ObjectStoreEndpoint(store, target, 32 << 20, self.files)
+                if mode == "put_timeout":
+                    def timeout(*args): raise TimeoutError("PUT may have been partially written")
+                    store.put_immutable = timeout
+                if mode == "cas_conflict":
+                    def conflict(*args):
+                        store.events.append("cas")
+                        return False
+                    store.cas_metadata = conflict
+                def close():
+                    if mode == "failed_close": raise OSError("close failed after acknowledged PUT/CAS")
+                handle = core.sync_driver_open(encoded(intent), self.files.directory, protocol="cas-store")
+                try:
+                    if mode == "success":
+                        result = _execute(handle, remote, self.files, SimpleNamespace(map_size=32 << 20),
+                                          intent=intent, close=close)
+                        self.assertEqual(result, {"heads": {"main": CHILD.hex()}, "tags": {}})
+                        self.assertEqual(core.sync_driver_next(handle)["outcome"], "acknowledged")
+                    else:
+                        with self.assertRaises((TimeoutError, SyncError, OSError)) as caught:
+                            _execute(handle, remote, self.files, SimpleNamespace(map_size=32 << 20),
+                                     intent=intent, close=close)
+                        _report_failure(handle, caught.exception)
+                        action = core.sync_driver_next(handle)
+                        if action["kind"] == "close":
+                            _close_events(handle, action["sequence"], remote, mode == "cas_conflict")
+                        self.assertEqual(core.sync_driver_next(handle)["outcome"],
+                                         "rejected" if mode == "cas_conflict" else "unknown")
+                        if mode == "cas_conflict":
+                            self.assertEqual(store.events.count("read"), 2)
+                            self.assertEqual(store.events.count("cas"), 1)
+                finally:
+                    remote._close_publication()
+                    core.sync_driver_close(handle)
 
     def test_first_write_hook_ignores_reads_and_preserves_prewrite_failure(self):
         from daggerml._sync_outcome import SessionOutcome

@@ -1,5 +1,6 @@
 """Bounded host IO interpreter for the native transport-neutral sync driver."""
 
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import sys
@@ -25,6 +26,9 @@ def _capabilities(remote):
 
 def _validate_retained(remote, action, files, args):
     """C owns the root plan/closure verdict; callbacks only copy and probe IO."""
+    if action["push"] and hasattr(remote, "store"):
+        remote._driver_validate_retained()
+        return
     def fetch(kind, digest, size, destination):
         cache = files
         other = remote.manifest_cache if kind == "manifests" else None
@@ -57,6 +61,26 @@ def _validate_retained(remote, action, files, args):
             native_manifest(core.cas_snapshot_validate, snapshot, fetch, probe, temporary, args.map_size)
     finally:
         core.cas_snapshot_close(snapshot)
+
+
+@contextmanager
+def _attempt_hook(handle, sequence, remote):
+    session = getattr(remote, "session", None)
+    if session is None and hasattr(remote, "store"):
+        session = getattr(remote.store, "session", None)
+    outcome = getattr(session if session is not None else remote, "outcome", None)
+    owner, attribute = (outcome, "on_attempt") if outcome is not None else (remote, "_driver_attempt")
+    previous = getattr(owner, attribute, None)
+    require(previous is None, "nested publication attempt hook", "invalid_state")
+    def attempt():
+        native_manifest(core.sync_driver_event, handle, sequence, "attempt")
+    setattr(owner, attribute, attempt)
+    try:
+        # Subprocess bridges signal at the first possible request write, after
+        # complete framing/operand validation, not merely callback entry.
+        yield attempt if outcome is None else lambda: None
+    finally:
+        setattr(owner, attribute, previous)
 
 
 def _close_events(handle, sequence, remote, clean):
@@ -141,9 +165,13 @@ def _execute(handle, remote, files, args, *, intent=None, local_handle=None, clo
                          if action["object"] == "manifests" else has_batch(remote, "pieces", rows))
             event, values = "available", {"available": tuple(available)}
         elif kind == "stage":
-            digest, size = rows[0]
-            with open(action["path"], "rb") as source:
-                remote.put(action["object"], digest, size, source)
+            if hasattr(remote, "store"):
+                with _attempt_hook(handle, sequence, remote) as attempt:
+                    remote._driver_stage(action, files, attempt)
+            else:
+                digest, size = rows[0]
+                with open(action["path"], "rb") as source:
+                    remote.put(action["object"], digest, size, source)
         elif kind == "get_piece":
             digest, size = rows[0]
             files.directory.mkdir(parents=True, exist_ok=True)
@@ -158,21 +186,9 @@ def _execute(handle, remote, files, args, *, intent=None, local_handle=None, clo
             remote.set_scope(manifest.stream_hash)
             remote.inventory(manifest.digest)
         elif kind == "publish":
-            session = getattr(remote, "session", None)
-            if session is None and hasattr(remote, "store"):
-                session = getattr(remote.store, "session", None)
-            outcome = getattr(session if session is not None else remote, "outcome", None)
-            owner, attribute = (outcome, "on_attempt") if outcome is not None else (remote, "_driver_attempt")
-            previous = getattr(owner, attribute, None)
-            require(previous is None, "nested publication attempt hook", "invalid_state")
-            def attempt():
-                native_manifest(core.sync_driver_event, handle, sequence, "attempt")
-            setattr(owner, attribute, attempt)
-            try:
+            with _attempt_hook(handle, sequence, remote):
                 result = result_copy(remote._driver_publish(intent, action["metadata"], action["etag"], scalar=scalar)
                     if hasattr(remote, "store") else (remote.publish if scalar else remote.publish_batch)(intent))
-            finally:
-                setattr(owner, attribute, previous)
             event = "complete" if core.sync_driver_next(handle)["attempted"] else "found"
         elif kind == "close":
             try:

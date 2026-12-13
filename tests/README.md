@@ -1059,14 +1059,38 @@ Fault controls are absent from installed libdml and wheels. Linux evidence does
 not establish Windows/macOS runtime behavior.
 
 [`installed_cas.c`](installed_cas.c) exercises the installed
-[native CAS metadata API](../docs/spec/cas.md), copied original-ETag identity,
-bounded typed roots and callback-driven complete scratch validation without
-Python. `native-cas-metadata` adds parser/allocation, scratch LMDB and reduced-map
-fault checks through test-only objects. `test_cas_binding` uses independent
-stdlib metadata/receipt and manifest vectors, callback failure/cleanup and busy
-handle checks. Separate `cas-binding-allocation` and `cas-binding-memory` modes
-check CPython allocation recovery and bounded retained Python growth; native
-Valgrind is separate. Packaging repeats the binding vectors.
+[native CAS publication API](../docs/spec/cas.md), copied original-ETag identity,
+bounded typed roots, callback scratch validation, absent-only staging and atomic
+single/batch/delete-only publication without Python. Its real C-only M22 action
+loop invokes native prepare/stage/publish against a separate disk-backed remote,
+including actual-write attempt events and clean-close acknowledgment.
+It checks exact receipts,
+TTL crossing, no-repair preflight, captured typed membership, lost original ETag
+and uncertain PUT/CAS failures. `native-cas-metadata` adds parser/publication
+allocation sweeps, scratch LMDB faults, aliased outputs and reduced-map exhaustion
+through test-only objects. `test_cas_binding` uses independent stdlib
+metadata/receipt and manifest vectors, callback failure/cleanup and busy-handle
+checks. Separate `cas-binding-allocation` and `cas-binding-memory` modes check
+both snapshot and publication CPython allocation recovery and bounded retained
+Python growth; native Valgrind is separate. Packaging repeats the binding vectors.
+`test_sync_driver_binding` also checks the live M22/CAS publication bridge,
+immutable PUT timeout, original-ETag conflict without refresh and failed close.
+
+[`cas_publication_design.qnt`](../spec/cas_publication_design.qnt) is a finite
+M26 design recheck, separate from implementation replay. It bounds one retained
+root, one candidate piece and one rival metadata writer, distinguishes immutable
+staging attempts from metadata-publication markers, and checks no repair before
+preflight, original ETag, sticky uncertainty and no staging-only publication ACK.
+Strong immutable checksums and native all-parent validation are assumptions;
+it establishes no crash-durability or liveness result. Run with Quint 0.33.1:
+
+```sh
+quint verify spec/cas_publication_design.qnt --backend=tlc --invariant=safety
+# Each negative control must produce an invariant counterexample:
+for step in badRepair badRefresh badStageAck; do
+  quint verify spec/cas_publication_design.qnt --backend=tlc --invariant=safety --step="$step"
+done
+```
 
 [`installed_endpoint.c`](installed_endpoint.c) exercises strict protocol
 validators and native repository dispatch/publication/receipts through the

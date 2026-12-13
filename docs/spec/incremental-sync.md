@@ -606,8 +606,9 @@ Pointers retain explicit typed identity. Receipts use the
 [complete push-intent envelope with `local:null`](operation.md#cas-receipt-identity).
 The [native CAS contract](cas.md#metadata-and-snapshot-identity) owns exact
 metadata fields, target/receipt identity, the optional positive TTL and the
-1-MiB bound; [shared orchestration](remote-adapters.md#shared-repository-authority)
-owns transport and publication. Previous
+1-MiB bound, native preflight/staging and original-ETag publication;
+[shared orchestration](remote-adapters.md#shared-repository-authority) owns bounded
+transport callbacks. Previous
 layouts (including metadata version 2), unknown fields and mixed identities
 reject untouched before staging PUT/CAS/delete. There is no in-place upgrade or
 metadata repair; use a new authorized empty namespace without deleting unrelated
@@ -630,9 +631,10 @@ staging PUT**:
    damage belongs only to another head or historical manifest.
 4. Upload only missing candidate frames conditionally, with full-object checksum
    and independent bounded full GET readback. Immutable keys are never replaced.
-5. Before publication, reconstruct and natively validate the destination's old
-   and candidate complete closures in scratch LMDB, recheck their remote objects,
-   then publish ref and receipt together with **one** original metadata ETag CAS.
+5. Before publication, the native publication plan reconstructs and validates
+   the destination's old and candidate complete closures in scratch LMDB,
+   rechecks their remote objects, applies final receipt expiry and publishes refs
+   and receipt together with **one** original metadata ETag CAS.
    A metadata change after the captured snapshot, including another head/tag, makes
    this attempt lose its CAS; no hidden resubmission.
 
