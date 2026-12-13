@@ -7,7 +7,7 @@ from unittest.mock import patch
 import warnings
 from zipfile import ZipFile, ZipInfo
 
-from packaging_audit import CORE_STRUCTURED_LICENSES, audit_wheel
+from packaging_audit import CORE_SOURCES, CORE_STRUCTURED_LICENSES, audit_source, audit_wheel
 
 
 def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.so"):
@@ -31,12 +31,7 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
                                      "dml-remote-s3 = dml_remote_s3:main\n")),
     }
     if kind == "core":
-        result.update({f"daggerml/{name}.py": "# test wheel\n" for name in
-                       ("__init__", "__main__", "cli", "builtin", "calls", "_merge", "_state_admin", "_staging_admin", "_porcelain_maintenance",
-                        "_record_stream", "_sync_files", "_sync_outcome", "_sync_driver", "_incremental_files", "_atomic_sync", "_operation",
-                        "remotes", "_porcelain_builder",
-                        "_porcelain_sync", "_porcelain_batch", "_porcelain_tracking", "_push_receipts",
-                        "_porcelain_profiles", "_porcelain_nodes", "_porcelain_datums")})
+        result.update({member: "VALUE = 1\n" for member in CORE_SOURCES})
         result[extension] = b"native extension placeholder"
         result.update({f"{info}/licenses/{name}": "vendor license notice\n" for name in CORE_STRUCTURED_LICENSES})
     else:
@@ -72,11 +67,57 @@ class WheelAuditTests(unittest.TestCase):
                 self.assertEqual(summary["requires_dist"], [])
                 self.assertIn(extension, summary["files"])
 
-    def test_new_runtime_python_module_and_extra_dist_info_allowed(self):
+    def test_current_runtime_surface_is_exact_but_extra_dist_info_allowed(self):
         contents = members()
-        contents["daggerml/new_runtime_module.py"] = "# new legitimate runtime module\n"
         contents["daggerml-0.1.0.dist-info/NOTICE"] = "Additional distribution metadata\n"
         self.audit(contents)
+        contents["daggerml/obsolete_alias.py"] = "from .cli import main\n"
+        with self.assertRaisesRegex(ValueError, "current core runtime sources differ"):
+            self.audit(contents)
+
+    def test_empty_runtime_module_rejected(self):
+        for source in ("", "# unused module\n", '\"\"\"No implementation.\"\"\"\n'):
+            with self.subTest(source=source):
+                contents = members()
+                contents["daggerml/_operation.py"] = source
+                with self.assertRaisesRegex(ValueError, "empty runtime module"):
+                    self.audit(contents)
+
+    def test_same_wheel_native_fallbacks_rejected(self):
+        for source in ('def native_capability(): pass\n',
+                       'from . import core\nif hasattr(core, "manifest_open"): pass\n',
+                       'from . import core as native\nx = getattr(native, "manifest_open", None)\n',
+                       'from ._incremental_sync import native_capability\nnative_capability()\n'):
+            with self.subTest(source=source):
+                contents = members()
+                contents["daggerml/_operation.py"] = source
+                with self.assertRaisesRegex(ValueError, "same-wheel native"):
+                    self.audit(contents)
+
+    def test_host_domain_json_codec_rejected(self):
+        contents = members()
+        contents["daggerml/remote_adapter.py"] = 'import json\ndef encoded(value): return json.dumps(value)\n'
+        with self.assertRaisesRegex(ValueError, "native structured encoding"):
+            self.audit(contents)
+
+    def test_redundant_incremental_client_grammar_rejected(self):
+        for source in ('import argparse\n', 'def main(argv=None): pass\n', 'def parser(): pass\n'):
+            with self.subTest(source=source):
+                contents = members()
+                contents["daggerml/_incremental_sync.py"] = source
+                with self.assertRaisesRegex(ValueError, "redundant incremental client grammar"):
+                    self.audit(contents)
+
+    def test_checkout_matches_current_surface(self):
+        root = Path(__file__).resolve().parents[1]
+        package = root / "python/daggerml"
+        self.assertEqual({f"daggerml/{path.name}" for path in package.glob("*.py")}, CORE_SOURCES)
+        import re
+        manifest = (package / "meson.build").read_text()
+        installed = set(re.findall(r"'([a-zA-Z_][a-zA-Z_0-9]*)'", manifest.split("package_sources +=")[0]))
+        self.assertEqual({f"daggerml/{name}.py" for name in installed}, CORE_SOURCES)
+        for member in CORE_SOURCES:
+            audit_source(member, (root / "python" / member).read_bytes())
 
     def test_production_sqlite_import_rejected(self):
         for source in ("import sqlite3\n", "import sqlite3 as inventory\n", "from sqlite3 import connect\n"):
@@ -87,17 +128,11 @@ class WheelAuditTests(unittest.TestCase):
                     self.audit(contents)
 
     def test_missing_required_core_source_rejected(self):
-        for missing in ("daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/calls.py", "daggerml/_merge.py",
-                        "daggerml/_state_admin.py", "daggerml/_staging_admin.py", "daggerml/_porcelain_maintenance.py",
-                        "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/_sync_driver.py", "daggerml/_operation.py", "daggerml/remotes.py",
-                        "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",
-                        "daggerml/_porcelain_batch.py", "daggerml/_porcelain_tracking.py",
-                        "daggerml/_porcelain_profiles.py", "daggerml/_porcelain_nodes.py",
-                        "daggerml/_porcelain_datums.py"):
+        for missing in sorted(CORE_SOURCES):
             with self.subTest(missing=missing):
                 contents = members()
                 del contents[missing]
-                with self.assertRaisesRegex(ValueError, "missing core runtime sources"):
+                with self.assertRaisesRegex(ValueError, "current core runtime sources differ"):
                     self.audit(contents)
 
     def test_missing_structured_vendor_notices_rejected(self):
@@ -133,7 +168,9 @@ class WheelAuditTests(unittest.TestCase):
 
     def test_missing_or_wrong_dml_entrypoint(self):
         for entry in (None, "[console_scripts]\n", "[console_scripts]\ndml = wrong:main\n",
-                      "[console_scripts]\nDML = daggerml.cli:main\n"):
+                      "[console_scripts]\nDML = daggerml.cli:main\n",
+                      "[console_scripts]\ndml = daggerml.cli:main\nincremental = daggerml._incremental_sync:main\n",
+                      "[console_scripts]\ndml = daggerml.cli:main\n[obsolete]\nsync = daggerml.cli:main\n"):
             with self.subTest(entry=entry):
                 contents = members()
                 key = "daggerml-0.1.0.dist-info/entry_points.txt"
@@ -170,22 +207,6 @@ class WheelAuditTests(unittest.TestCase):
                 contents = members()
                 contents[leak] = "leak"
                 with self.assertRaisesRegex(ValueError, "development/test file"):
-                    self.audit(contents)
-
-    def test_removed_legacy_sync_rejected(self):
-        for name in ("ssh_transfer", "s3_transfer", "_push_receipt", "full_sync", "_sync_s3", "incremental_sync"):
-            with self.subTest(name=name):
-                contents = members()
-                contents[f"daggerml/{name}.py"] = "# removed legacy module\n"
-                with self.assertRaisesRegex(ValueError, "removed legacy sync module"):
-                    self.audit(contents)
-
-    def test_removed_incremental_s3_bridge_rejected(self):
-        for name in ("_incremental_s3", "incremental_s3_bridge"):
-            with self.subTest(name=name):
-                contents = members()
-                contents[f"daggerml/{name}.py"] = "# test-only bridge must not ship\n"
-                with self.assertRaisesRegex(ValueError, "test-only incremental S3 bridge"):
                     self.audit(contents)
 
     def test_unexpected_runtime_payload_rejected(self):

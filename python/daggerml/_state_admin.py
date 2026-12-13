@@ -3,11 +3,7 @@
 from dataclasses import dataclass
 import json
 
-from . import core, _staging_admin as staging, _operation as operation
-from ._sync_files import require
-
-PROFILE = "dml-caller-state-admin-v1"
-CLASSES = frozenset({"completed", "pre_mutation_failed", "paused", "outcome_unknown"})
+from . import core, _staging_admin as staging
 
 
 @dataclass(frozen=True)
@@ -36,22 +32,6 @@ class StateReport:
     removed_states: int = 0
     removed_files: int = 0
     removed_bytes: int = 0
-
-
-def lifecycle(state, intent, classification):
-    """Forward runtime evidence to the native lifecycle owner."""
-    require(classification in CLASSES, "state lifecycle", "invalid_argument")
-    with operation.State(state) as saved:
-        saved.check_intent(intent)
-        saved.mark(classification)
-
-
-def lifecycle_class(state, intent):
-    with operation.State(state) as saved:
-        saved.check_intent(intent)
-        # Remote ACK awaiting local integration is presented as paused.
-        value = saved.info["classification"]
-        return "paused" if value == "acknowledged" else value
 
 
 def _report(raw, removed=None):

@@ -58,17 +58,43 @@ CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "
                        "author_abort", "author_retain_error")
 
 
-CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/calls.py", "daggerml/_merge.py",
-                 "daggerml/_state_admin.py", "daggerml/_staging_admin.py", "daggerml/_porcelain_maintenance.py",
-                 "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/_sync_outcome.py", "daggerml/_sync_driver.py", "daggerml/remotes.py",
-                 "daggerml/_incremental_files.py", "daggerml/_atomic_sync.py", "daggerml/_operation.py",
-                 "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",
-                 "daggerml/_porcelain_batch.py", "daggerml/_porcelain_tracking.py",
-                 "daggerml/_push_receipts.py", "daggerml/_porcelain_profiles.py",
-                 "daggerml/_porcelain_nodes.py", "daggerml/_porcelain_datums.py"}
-CORE_REMOVED = {f"daggerml/{name}.py" for name in
-                ("ssh_transfer", "s3_transfer", "_push_receipt", "full_sync", "_sync_s3", "incremental_sync")}
-CORE_TEST_BRIDGES = {"daggerml/_incremental_s3.py", "daggerml/incremental_s3_bridge.py"}
+# Current installed surface, not an inventory of historical names. Adding a
+# runtime module or native method requires reviewing this boundary explicitly.
+CORE_SOURCES = {f"daggerml/{name}.py" for name in (
+    "__init__", "__main__", "builtin", "calls", "cli", "remote_adapter", "remotes",
+    "_atomic_sync", "_incremental_files", "_incremental_ssh", "_incremental_sync", "_merge",
+    "_object_store", "_operation", "_porcelain", "_porcelain_batch", "_porcelain_builder",
+    "_porcelain_datums", "_porcelain_errors", "_porcelain_maintenance", "_porcelain_nodes",
+    "_porcelain_profiles", "_porcelain_remotes", "_porcelain_sync", "_porcelain_tracking",
+    "_push_receipts", "_record_stream", "_remote_admin", "_staging_admin", "_state_admin",
+    "_sync_driver", "_sync_files", "_sync_outcome", "_sync_ssh")}
+CORE_BASE_METHODS = (
+    "datum_decode", "datum_encode", "datum_members", "name_validate", "object_decode", "object_encode",
+    "object_view_binding", "object_view_entry", "object_view_info", "object_view_parent",
+    "push_receipt_inspect", "record_dependencies", "ref_updates_digest", "ref_updates_inspect",
+    "repo_apply_batch_file_receipt", "repo_apply_tracking", "repo_close", "repo_compact",
+    "repo_import_file", "repo_import_file_expected", "repo_import_file_expected_force",
+    "repo_import_file_staged", "repo_import_file_tracking", "repo_import_file_tracking_batch_remote_expected",
+    "repo_import_file_tracking_remote_expected", "repo_import_file_tracking_tag",
+    "repo_import_file_tracking_tag_remote_expected", "repo_import_incremental_file_expected_receipt",
+    "repo_import_incremental_file_tag_receipt", "repo_lookup_batch_push_receipt",
+    "repo_lookup_incremental_file_push_receipt", "repo_lookup_incremental_file_tag_push_receipt",
+    "repo_open", "repo_open_readonly", "repo_schema", "txn_abort", "txn_begin", "txn_check_integrity",
+    "txn_collect_garbage", "txn_commit", "txn_export_file", "txn_export_record_file", "txn_get_datum",
+    "txn_get_object", "txn_index_create", "txn_index_delete_expected", "txn_index_get", "txn_index_list",
+    "txn_index_update", "txn_lookup_node", "txn_push_receipt_delete_expected", "txn_push_receipt_get",
+    "txn_push_receipt_list", "txn_push_receipt_prune_older_than", "txn_put_datum", "txn_put_object",
+    "txn_ref_check_expected", "txn_ref_create", "txn_ref_delete_expected", "txn_ref_get", "txn_ref_list",
+    "txn_ref_read_raw", "txn_ref_update", "txn_ref_update_expected", "txn_remote_apply_expected",
+    "txn_remote_create", "txn_remote_delete_expected", "txn_remote_get", "txn_remote_list", "txn_stats",
+    "txn_tag_create", "txn_tag_delete_expected", "txn_tag_get", "txn_tag_list",
+    "txn_tracking_ref_advance_expected", "txn_tracking_ref_delete_expected", "txn_tracking_ref_get",
+    "txn_tracking_ref_list", "txn_tracking_tag_advance_expected", "txn_tracking_tag_delete_expected",
+    "txn_tracking_tag_get", "txn_tracking_tag_list", "uri_canonicalize")
+CORE_METHODS = frozenset(CORE_BASE_METHODS + CORE_HISTORY_METHODS + CORE_MANIFEST_METHODS +
+    CORE_MERGE_METHODS + CORE_PROFILE_METHODS + CORE_STRUCTURED_METHODS + CORE_OPERATION_METHODS +
+    CORE_ADMIN_METHODS + CORE_SYNC_METHODS + CORE_ENDPOINT_METHODS + CORE_CAS_METHODS +
+    CORE_CALLS_METHODS + CORE_AUTHOR_METHODS + CORE_BUILTIN_METHODS)
 CORE_SOURCE = re.compile(r"daggerml/[a-zA-Z_][a-zA-Z_0-9]*\.py\Z")
 NATIVE_CORE = re.compile(r"daggerml/core\.[^/]+\.(?:so|pyd)\Z")
 
@@ -98,12 +124,48 @@ def _adapter_requirement(requirement):
     return len(bounds.split(",")) == 2 and set(bounds.split(",")) == {">=1.35.69", "<2"}
 
 
+def audit_source(member, source):
+    """Reject empty modules, duplicate client grammar and same-wheel fallbacks."""
+    tree = ast.parse(source, filename=member)
+    _require(any(not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                          and isinstance(node.value.value, str)) for node in tree.body),
+             f"empty runtime module: {member}")
+    core_names = {"core", "_core"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            core_names.update(alias.asname or alias.name for alias in node.names if alias.name == "core")
+    for node in ast.walk(tree):
+        modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                   else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+        _require(not any(name.split(".")[0] == "sqlite3" for name in modules),
+                 f"production SQLite inventory must not be installed: {member}")
+        name = (node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute)
+                else node.name if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else None)
+        _require(name != "native_capability", f"same-wheel native capability shim: {member}")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
+            first = node.args[0]
+            same_wheel = (isinstance(first, ast.Name) and first.id in core_names or
+                          isinstance(first, ast.Attribute) and first.attr == "core")
+            _require(not (same_wheel and (node.func.id == "hasattr" or
+                         node.func.id == "getattr" and len(node.args) > 2)),
+                     f"same-wheel native feature fallback: {member}")
+        if member != "daggerml/cli.py" and isinstance(node, ast.Call):
+            _require(not (isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                         and node.func.value.id == "json" and node.func.attr == "dumps"),
+                     f"host adapter must use native structured encoding: {member}")
+        if member == "daggerml/_incremental_sync.py":
+            _require(not any(name.split(".")[0] == "argparse" for name in modules)
+                     and not (isinstance(node, ast.FunctionDef) and node.name in {"main", "parser"}),
+                     "redundant incremental client grammar must not be installed")
+    return tree
+
+
 def audit_wheel(path, kind):
     """Audit a core/adapter wheel, raising ValueError on a contract violation.
 
-    Payload boundaries reject test launchers, headers, static archives and SDKs
-    without freezing the set of legitimate daggerml Python modules. Returned
-    data is JSON-serializable for the packaging runner's evidence log.
+    Payload boundaries assert the reviewed current module set and reject test
+    launchers, headers, static archives and SDKs. Returned data is JSON-serializable
+    for the packaging runner's evidence log.
     """
     _require(kind in {"core", "adapter"}, f"unknown wheel kind: {kind}")
     expected_name = "daggerml" if kind == "core" else "dml-remote-s3"
@@ -165,25 +227,19 @@ def audit_wheel(path, kind):
                 entries.read_string(wheel.read(f"{dist_info}/entry_points.txt").decode("utf-8"))
             except (UnicodeError, configparser.Error) as error:
                 raise ValueError(f"malformed entry_points.txt: {error}") from error
-            _require(entries.has_section("console_scripts")
+            _require(entries.sections() == ["console_scripts"]
                      and dict(entries.items("console_scripts")) == {script: entry},
                      f"expected console script {script} = {entry}")
             payload = {member for member in files if not member.startswith(dist_info + "/")}
             if kind == "core":
-                _require(not payload & CORE_REMOVED, "removed legacy sync module must not be installed")
-                _require(not payload & CORE_TEST_BRIDGES,
-                         "test-only incremental S3 bridge must not be installed")
                 extensions = {member for member in payload if NATIVE_CORE.fullmatch(member)}
                 _require(len(extensions) == 1, "expected exactly one compiled daggerml/core.* native extension")
                 sources = {member for member in payload if CORE_SOURCE.fullmatch(member)}
-                _require(CORE_REQUIRED <= sources, f"missing core runtime sources: {sorted(CORE_REQUIRED - sources)}")
+                _require(sources == CORE_SOURCES,
+                         f"current core runtime sources differ: missing={sorted(CORE_SOURCES - sources)}, "
+                         f"extra={sorted(sources - CORE_SOURCES)}")
                 for member in sources:
-                    tree = ast.parse(wheel.read(member), filename=member)
-                    for node in ast.walk(tree):
-                        modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                                   else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-                        _require(not any(name.split(".")[0] == "sqlite3" for name in modules),
-                                 f"production SQLite inventory must not be installed: {member}")
+                    audit_source(member, wheel.read(member))
                 expected_payload = sources | extensions
             else:
                 expected_payload = {"dml_remote_s3.py"}

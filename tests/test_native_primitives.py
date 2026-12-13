@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import builtin_fixtures
 from daggerml import builtin, cli, core, remotes
 from daggerml import _porcelain, _porcelain_nodes, _record_stream, _sync_files
-from daggerml._incremental_sync import _validate_builtin_target
+from daggerml._incremental_sync import validate_target
 
 
 A, B, C = (bytes([number]) * 16 for number in (1, 2, 3))
@@ -194,11 +194,11 @@ class NativePrimitivesTest(unittest.TestCase):
 
     def test_s3_name_components_do_not_weaken_other_target_rules(self):
         target = {"backend": "s3", "bucket": "valid-bucket", "prefix": "a.b/c_d-0", "region": "us-east-1"}
-        self.assertEqual(_validate_builtin_target(target), target)
+        self.assertEqual(validate_target(target), target)
         for key, value in (("prefix", "a//b"), ("prefix", "a/" + "b" * 129),
                            ("prefix", "a/\u00e9"), ("bucket", "INVALID"), ("region", "bad_region")):
             with self.assertRaises(_sync_files.SyncError):
-                _validate_builtin_target({**target, key: value})
+                validate_target({**target, key: value})
         with self.assertRaises(_sync_files.SyncError):
             remotes.canonical_target(b"\xff", {})
 
@@ -232,7 +232,7 @@ class NativePrimitivesTest(unittest.TestCase):
                     binding = builtin.put_binding(tx, b"dml://source/builtin/map/get/v1")
                     self.assertEqual(builtin.inspect_binding(tx, binding).source_uri,
                                      b"dml://source/builtin/map/get/v1")
-                    malformed = builtin_fixtures._record(tx, builtin.BINDING_ROLE, fields=((b"extra", first),))
+                    malformed = builtin_fixtures._record(tx, b"builtin-binding-v1", fields=((b"extra", first),))
                     with self.assertRaises(builtin.BuiltinError):
                         builtin.inspect_binding(tx, malformed)
 

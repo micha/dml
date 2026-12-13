@@ -15,6 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from packaging_audit import (
+    CORE_METHODS, CORE_SOURCES,
     CORE_AUTHOR_METHODS, CORE_BUILTIN_METHODS, CORE_CALLS_METHODS, CORE_HISTORY_METHODS, CORE_MANIFEST_METHODS,
     CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, CORE_STRUCTURED_METHODS,
     CORE_OPERATION_METHODS, CORE_ADMIN_METHODS, CORE_CAS_METHODS, CORE_ENDPOINT_METHODS, CORE_SYNC_METHODS, audit_wheel,
@@ -119,15 +120,14 @@ if sys.argv[3] == 'core':
     expected_record_constants = __RECORD_CONSTANTS__
     if {name: getattr(core, name) for name in dir(core) if name.startswith('REC_')} != expected_record_constants:
         raise RuntimeError('installed record-kind constants differ from the supported public surface')
-    removed = ('repo_export_commit', 'repo_export_ref', 'repo_import_commit',
-               'repo_import_commit_staged', 'repo_import_commit_expected',
-               'repo_import_commit_expected_receipt', 'repo_lookup_push_receipt',
-               'repo_import_commit_tracking', 'repo_export_commit_file',
-               'repo_export_ref_file', 'repo_import_file_expected_receipt',
-               'repo_lookup_file_push_receipt')
-    for name in removed:
-        if hasattr(core, name):
-            raise RuntimeError(f'removed native API unexpectedly installed: {name}')
+    from types import BuiltinFunctionType
+    methods = {name for name in dir(core) if isinstance(getattr(core, name), BuiltinFunctionType)}
+    if methods != __CORE_METHODS__:
+        raise RuntimeError(f'installed native methods differ from current surface: {methods ^ __CORE_METHODS__}')
+    from daggerml import _incremental_sync as sync
+    forbidden = {'native_capability', 'main', 'parser', '_validate_builtin_target'} & vars(sync).keys()
+    if forbidden:
+        raise RuntimeError(f'redundant private client surface installed: {forbidden}')
     for name in ('name_validate', 'record_dependencies', 'txn_lookup_node',
                  'push_receipt_inspect', 'ref_updates_inspect', 'ref_updates_digest',
                  'txn_ref_read_raw', 'txn_ref_check_expected', 'txn_ref_update_expected',
@@ -456,7 +456,7 @@ elif sys.argv[3] == 'adapter':
                               ensure_ascii=True, allow_nan=False).encode('ascii')
         if adapter.encoded(value) != expected:
             raise RuntimeError('independent installed S3 canonical parity differs')
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MANIFEST_METHODS__', repr(CORE_MANIFEST_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__OPERATION_METHODS__', repr(CORE_OPERATION_METHODS)).replace('__ADMIN_METHODS__', repr(CORE_ADMIN_METHODS)).replace('__CAS_METHODS__', repr(CORE_CAS_METHODS)).replace('__ENDPOINT_METHODS__', repr(CORE_ENDPOINT_METHODS)).replace('__SYNC_METHODS__', repr(CORE_SYNC_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
+'''.replace('__CORE_METHODS__', repr(set(CORE_METHODS))).replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MANIFEST_METHODS__', repr(CORE_MANIFEST_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__OPERATION_METHODS__', repr(CORE_OPERATION_METHODS)).replace('__ADMIN_METHODS__', repr(CORE_ADMIN_METHODS)).replace('__CAS_METHODS__', repr(CORE_CAS_METHODS)).replace('__ENDPOINT_METHODS__', repr(CORE_ENDPOINT_METHODS)).replace('__SYNC_METHODS__', repr(CORE_SYNC_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
 
 
 def protocol(checks, executable):
@@ -514,10 +514,10 @@ def installed_checks(checks, args, wheels):
     checks.run("install-core", [core_python, "-I", "-m", "pip", "install", "--no-deps", wheels["core"]])
     checks.run("install-adapter", [adapter_python, "-I", "-m", "pip", "install", wheels["adapter"]])
     provenance = checks.run("core-provenance", [core_python, "-I", "-c", PROVENANCE,
-                                               "daggerml,daggerml.core,daggerml._incremental_sync,daggerml.remote_adapter",
-                                               "boto3,daggerml._incremental_s3,daggerml.ssh_transfer,"
-                                               "daggerml.s3_transfer,daggerml.full_sync,daggerml._sync_s3,"
-                                               "daggerml._push_receipt,daggerml.incremental_sync", "core"])
+                                               ",".join(["daggerml", "daggerml.core"] + sorted(
+                                                   member[:-3].replace("/", ".") for member in CORE_SOURCES
+                                                   if not member.endswith(("/__init__.py", "/__main__.py")))),
+                                               "boto3,daggerml.incremental_sync", "core"])
     checks.run("adapter-provenance", [adapter_python, "-I", "-c", PROVENANCE,
                                       "dml_remote_s3,boto3", "daggerml", "adapter"])
     checks.run("installed-porcelain-foundations", [core_python, "-IB",
@@ -552,6 +552,21 @@ def installed_checks(checks, args, wheels):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
     dml = checks.script(core_python, "dml")
     adapter = checks.script(adapter_python, "dml-remote-s3")
+    for command in ("--help", "push", "serve"):
+        rejection = checks.run("private-client-rejected-" + command.lstrip("-"),
+            [core_python, "-I", "-m", "daggerml._incremental_sync", command], expected=1)
+        require(not rejection.stdout and b"dml" in rejection.stderr,
+                "private client execution must fail explicitly with the public CLI guidance")
+    checks.run("obsolete-module-execution-rejected",
+               [core_python, "-I", "-m", "daggerml.incremental_sync", "--help"], expected=1)
+    checks.run("obsolete-manifest-alias-load-rejected", [core_python, "-I", "-c",
+               "from daggerml._atomic_sync import BatchManifest"], expected=1)
+    for suffix in ("", ".exe"):
+        require(not (dml.parent / ("dml-incremental-sync" + suffix)).exists(),
+                "redundant incremental client console script installed")
+    help_result = checks.run("installed-dml-help", [dml, "--help"])
+    module_help = checks.run("installed-dml-module-help", [core_python, "-I", "-m", "daggerml", "--help"])
+    require(help_result.stdout == module_help.stdout, "public client entrypoints have different grammars")
     version = checks.run("installed-dml-version", [dml, "--json", "version"])
     # CLI JSON is text output with native line endings (CRLF on Windows),
     # unlike the adapter's binary protocol frames, which must always use LF.
@@ -615,6 +630,10 @@ def installed_checks(checks, args, wheels):
                "--ssh-exe", helper["cli-ssh"], "--testnative-exe", helper["dml-remote-testnative"],
                "--testcas-exe", helper["dml-remote-testcas"], "--process-launcher", helper["dml-test-process-tree"],
                "--evidence", checks.logs / "porcelain-sync-observations.json", *extra])
+    for workflow, rules in (("incremental_sync", "incremental_sync_rules.qnt"),
+                            ("incremental_protocol", "incremental_protocol_rules.qnt")):
+        checks.run("installed-" + workflow, [core_python, "-EB", ROOT / "tests" / ("run_" + workflow + ".py"),
+                   *quint, helper["lmdb_inventory"], ROOT / "spec" / rules, *extra])
     checks.run("installed-tag-transport-workflow", [core_python, "-EB", ROOT / "tests/run_tag_transport.py",
                *quint, helper["lmdb_inventory"], ROOT / "spec/tag_transport_workflow_rules.qnt",
                "--ssh-exe", helper["cli-ssh"], "--evidence", checks.logs / "tag-transport-observations.json", *extra])
@@ -676,7 +695,7 @@ def installed_checks(checks, args, wheels):
                "--testrepo-exe", helper["dml-remote-testrepo"], "--dml", dml,
                "--evidence", checks.logs / "cas-gc-observations.json", *extra])
     # This driver invokes check_remote_adapter.py from the core venv against
-    # native repository and CAS fixtures, single/two-target and scalar fallback.
+    # native repository and CAS fixtures, single/two-target and strict v1 rejection.
     checks.run("installed-native-cas-conformance", [core_python, "-EB",
                ROOT / "tests/test_remote_adapter_conformance.py",
                "--testrepo-exe", helper["dml-remote-testrepo"],
@@ -686,6 +705,14 @@ def installed_checks(checks, args, wheels):
         print("SKIP real SDK S3 loopback: test wrappers require Unix shebangs/symlinks; "
               "Windows installed adapter protocol, CLI and native/CAS checks ran above.", flush=True)
         return {"s3_loopback": "skipped (Unix-only test wrappers)"}
+    for backend in ("filesystem", "s3"):
+        incremental_evidence = checks.work / ("incremental-" + backend)
+        try:
+            checks.run("installed-incremental-" + backend, [core_python, "-EB", ROOT / "tests/smoke_incremental_sync.py",
+                       incremental_evidence, "--backend", backend, "--s3-adapter", adapter], timeout=900)
+        finally:
+            if incremental_evidence.exists():
+                shutil.copytree(incremental_evidence, checks.logs / ("incremental-" + backend), dirs_exist_ok=True)
     evidence = checks.work / "s3-evidence"
     try:
         checks.run("installed-s3-loopback", [core_python, "-EB", ROOT / "tests/smoke_adapter_conformance_s3.py",
@@ -741,7 +768,7 @@ def run(args, work):
     checks.run("compile-test-helpers", ["meson", "compile", "-C", args.build_dir, *HELPERS], env=helper_env)
     checks.env["DML_ADMIN_TEST_DRIVER"] = str(args.build_dir / ("admin.exe" if os.name == "nt" else "admin"))
     checks.run("installed-c-consumers", [sys.executable, "-B", ROOT / "tests/check_installed_c.py",
-               args.quint, "--log-dir", checks.logs / "installed-c",
+               args.quint, "--log-dir", checks.logs / "installed-c", "--work-parent", checks.work,
                *(["--quint-script", args.quint_script] if args.quint_script else [])], timeout=900)
     results = installed_checks(checks, args, wheels)
     results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=31 if os.name == "nt" else 32)
@@ -758,6 +785,8 @@ def main():
     parser.add_argument("--quint", type=Path, help="Quint executable, or Node with --quint-script")
     parser.add_argument("--quint-script", type=Path, default=os.environ.get("DML_QUINT_SCRIPT") or None)
     parser.add_argument("--no-build-isolation", action="store_true", help="use preinstalled wheel build backends")
+    parser.add_argument("--work-parent", type=Path, default=os.environ.get("DML_CONSUMER_WORK_PARENT"),
+                        help="parent of disposable external workspace (default: system temporary directory)")
     args = parser.parse_args()
     if args.quint_script:
         args.quint_script = args.quint_script.absolute()
@@ -769,7 +798,8 @@ def main():
     args.build_dir, args.log_dir = args.build_dir.absolute(), args.log_dir.absolute()
     args.log_dir.mkdir(parents=True, exist_ok=False)
     # Even if TMPDIR points into this checkout, never consume from that tree.
-    with TemporaryDirectory(prefix="m28-rebased-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="dml-installed-packaging-",
+                            dir=args.work_parent or ("/tmp" if os.name != "nt" else None)) as temporary:
         run(args, Path(temporary))
     return 0
 

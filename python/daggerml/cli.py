@@ -2,7 +2,6 @@
 
 import argparse
 from contextlib import contextmanager
-import hashlib
 from importlib import metadata
 import json
 import math
@@ -373,7 +372,6 @@ def _sync(args):
     if command in ('prepare', 'push') and kind == 'tag' and args.expected is not None:
         raise UsageError('tag publication requires --expected absent')
     _cache_guard(target, args)
-    sync.native_capability()
     if command in ('tip', 'ls-remote'):
         with sync.endpoint(target, args) as remote:
             sync.check_capabilities(remote.capabilities(), 'tag' if kind in ('tag', 'all') else 'head')

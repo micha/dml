@@ -7,7 +7,6 @@ from ._sync_files import SyncError, decoded, encoded
 
 PROFILE = "dml-sync-operation-v1"
 JSON_MAX = 256 << 10
-STATE_MAX = 4096
 
 
 def canonical(kind, value):
@@ -21,35 +20,8 @@ def intent(value):
     return canonical("intent", value)
 
 
-def digest(value):
-    try:
-        return core.operation_digest(encoded(value, JSON_MAX)).hex()
-    except core.Error as error:
-        raise SyncError(error.args[0], "operation intent") from error
-
-
-def seal(value):
-    return canonical("seal", {"profile": "dml-operation-seal-v1", "version": 1,
-                              "intent_sha256": digest(value)})
-
-
-def binding(value, receiver, destination=None):
-    return canonical("binding", {"profile": "dml-operation-binding-v1", "version": 1,
-        "intent_sha256": digest(value), "receiver_identity": receiver,
-        "destination_identity": destination})
-
-
-def marker(value, stage):
-    return canonical("state", {"profile": "dml-operation-state-v1", "version": 1,
-                              "intent_sha256": digest(value), "stage": stage})
-
-
 def path_identity(path, repository=False):
     return core.operation_path_identity(path, repository).decode("ascii")
-
-
-def directory_identity(path):
-    return path_identity(path)
 
 
 class State:
@@ -96,12 +68,6 @@ class State:
         method(self.handle)
 
 
-def classify(value, documents):
-    names = ("binding.json", "attempt.json", "acknowledged.json", "completed.json", "lifecycle.json")
-    return core.operation_classify(encoded(value, JSON_MAX), *[
-        encoded(documents[name], STATE_MAX) if name in documents else None for name in names])
-
-
 def local(repository, repository_identity, remote_name, updates, *, definition=None,
           owned_directory=None, guards=None):
     return {"repository": str(repository), "repository_identity": repository_identity,
@@ -130,10 +96,6 @@ def scalar(action, target, kind, name, expected, selection, *, operation_id=None
                                   ("root", "manifest_sha256", "stream_sha256")}}
     return make(action, target, [row], {**selection, "pointers": [pointer]},
                 operation_id=operation_id, local=local)
-
-
-def receipt(value, created_at):
-    return canonical("receipt", {"intent": {**value, "local": None}, "created_at": created_at})
 
 
 def scalar_result(value, result):

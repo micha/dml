@@ -8,10 +8,11 @@ import sys
 import subprocess
 from tempfile import TemporaryDirectory
 
-from daggerml import core, _incremental_sync as app
+from daggerml import core, remotes, _incremental_sync as app
 from native_stream_helpers import export_commit, import_expected
 from daggerml._incremental_files import Manifest, capture
-from daggerml._sync_files import Files, SyncError, HEADER, encoded, repository
+from daggerml._sync_files import Files, SyncError, encoded, repository
+from fixture_streams import HEADER
 from daggerml._incremental_ssh import SSHEndpoint
 from daggerml._sync_ssh import read_message, write_message
 from sync_test_helpers import seed, repo
@@ -202,13 +203,18 @@ def observe(mode, directory, scanner):
             native_before = subprocess.run([scanner, dest], check=True, capture_output=True).stdout.hex()
             if mode == "cache-filesystem-fetch":
                 state = directory / "invalid-cache-state"
-                child = subprocess.run([sys.executable, "-B", "-m", "daggerml._incremental_sync", "--manifest-cache",
-                                        str(directory / "cache"), "fetch", str(state), ids["merge"].hex(), str(dest),
-                                        "upstream", "private", "absent", "--backend", "filesystem", "--repository", str(source)],
+                with repo(dest) as handle:
+                    remotes.add_remote(handle, b"upstream", b"filesystem", {"repository": str(source)})
+                before_cli = subprocess.run([scanner, dest], check=True, capture_output=True).stdout
+                child = subprocess.run([sys.executable, "-B", "-m", "daggerml", "-R", str(dest), "--manifest-cache",
+                                        str(directory / "cache"), "fetch", "upstream", "private", "--source-id",
+                                        ids["merge"].hex(), "--expected", "absent", "--state", str(state)],
                                        capture_output=True, text=True, timeout=30)
-                status = child.stderr.strip().split(": ")[-1]
+                status = "invalid_argument" if "invalid_argument:" in child.stderr else child.stderr.strip()
+                after_cli = subprocess.run([scanner, dest], check=True, capture_output=True).stdout
                 return {"mode": mode, "status": status, "published": state.exists(),
-                        "unchanged": child.returncode == 1 and not child.stdout and not state.exists(), "batch": [], "heads": []}
+                        "unchanged": child.returncode == 2 and not child.stdout and not state.exists()
+                                     and before_cli == after_cli, "batch": [], "heads": []}
             data = Files(directory / "capture")
             manifest = capture(source, ids["side"] if mode == "divergent" else ids["merge"], data, app.MAP_SIZE)
             from operation_fixtures import scalar, selection, alter_scalar

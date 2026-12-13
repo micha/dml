@@ -1,5 +1,6 @@
 """Installed all-backend incremental evidence; loopback only, actual body counts."""
 import argparse
+from collections import Counter
 from contextlib import contextmanager
 import hashlib
 import json
@@ -9,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from daggerml import core
+from daggerml import core, remotes
 from daggerml._incremental_files import Manifest
 import sync_smoke_helpers as full
 from s3_loopback_support import s3_adapter_environment, s3_server, wire_snapshot
@@ -24,6 +25,15 @@ class Client:
         shutil.copyfile(Path(__file__).with_name("incremental_consumer.py"), self.driver)
         self.results = []
         self.use_manifest_cache = server is not None
+
+    def prepare(self, label, source, root, state, ref, expected, operation):
+        return self.run(label, "-R", source, "prepare", "upstream", ref, "--source-id", root,
+                        "--state", state, "--expected", expected, "--operation-id", operation)
+
+    def fetch(self, label, state, root, local, ref, expected, **kwargs):
+        return self.run(label, "-R", local, "fetch", "upstream", ref, "--source-id", root,
+                        "--state", state, "--expected", expected, **kwargs)
+
     def run(self, label, *args, ok=True, status=None):
         report = self.work / (label + ".json")
         command = [sys.executable, "-IB", str(self.driver), "--map-size", str(MAP)]
@@ -87,6 +97,22 @@ def manifest(state):
     return intent, Manifest(state / "data" / "manifests" / intent["manifest_sha256"])
 
 
+def piece_reads(wire):
+    return Counter((row["key"].rsplit("/", 1)[1], row["response_body_bytes"])
+                   for row in wire if row["method"] == "GET" and row["status"] == 200
+                   and "/pieces/" in row["key"])
+
+
+def audit_cas_fetch(selection, continuation, manifest, transferred):
+    """Separate native SELECT closure validation from sealed FETCH transfer."""
+    boundaries = [index for index, row in enumerate(selection["wire"])
+                  if row["method"] == "GET" and row["key"].endswith("/manifests/" + manifest.digest)]
+    assert len(boundaries) == 2, boundaries
+    boundary = boundaries[1]
+    assert piece_reads(selection["wire"][:boundary]) == Counter(manifest.rows())
+    assert piece_reads(selection["wire"][boundary:] + continuation) == Counter(transferred)
+
+
 def exercise(work, backend, size, s3_adapter=None):
     work.mkdir()
     source, peer, local = (work / name for name in ("source", "peer", "local"))
@@ -99,62 +125,52 @@ def exercise(work, backend, size, s3_adapter=None):
     def transport():
         if backend == "ssh":
             with full.ssh_server(work, peer) as (config, marker):
-                wrapper = work / "forced.py"
-                text = wrapper.read_text()
-                text = text.replace('raise SystemExit(main', '''original_put=incremental_sync.LocalEndpoint.put
-def put(self,kind,digest,size,stream):
- result=original_put(self,kind,digest,size,stream)
- marker=Path(sys.argv[2]).with_name("drop-piece")
- if kind=="pieces" and marker.exists():
-  marker.unlink();os._exit(0)
- return result
-incremental_sync.LocalEndpoint.put=put
-raise SystemExit(main''')
-                wrapper.write_text(text)
-                yield Client(work, config=config), ("--backend", "ssh", "--host", "dml-full-loopback"), marker, None
+                yield Client(work, config=config), {"host": "dml-full-loopback"}, marker, None
         elif backend == "s3":
             with s3_server(work) as server, s3_adapter_environment(work, server, adapter=s3_adapter) as env:
-                yield Client(work, env, server=server), (
-                    "--backend", "s3", "--bucket", "dml-full-fixture", "--prefix", "repository", "--region", "us-east-1"), None, server
+                yield Client(work, env, server=server), {
+                    "bucket": "dml-full-fixture", "prefix": "repository", "region": "us-east-1"}, None, server
         else:
-            yield Client(work), ("--backend", "filesystem", "--repository", peer), None, None
+            yield Client(work), {"repository": str(peer)}, None, None
 
     with transport() as (client, target, drop, server):
+        for path in (source, local):
+            with full.core_repo(path) as handle:
+                remotes.add_remote(handle, b"upstream", backend.encode("ascii"), target)
         state, fetched = work / "push-state", work / "fetch-state"
-        client.run("prepare", "prepare", source, selected.hex(), state, "main", "absent", "initial", *target)
+        client.prepare("prepare", source, selected.hex(), state, "main", "absent", "initial")
         intent, first = manifest(state)
         assert first.count == 45 and (first.total > 64 << 20 if size * 9 > 64 << 20 else first.total > size * 9)
         before = full.identity(peer)
-        if backend == "filesystem":
-            client.env["DML_INCREMENTAL_HIDE_CAPABILITY"] = "1"
-            client.run("capability-refused", "push", state, ok=False, status="unsupported_profile")
-            client.env.pop("DML_INCREMENTAL_HIDE_CAPABILITY")
-            assert not (peer / ".dml-incremental-sync-v1").exists()
-        elif backend == "ssh":
+        if backend == "ssh":
             (work / "unsupported-profile").touch()
-            client.run("capability-refused", "push", state, ok=False, status="unsupported_profile")
+            client.run("capability-refused", "push", "--state", state, ok=False, status="unsupported_profile")
             (work / "unsupported-profile").unlink()
             assert not (peer / ".dml-incremental-sync-v1").exists()
-        else:
+        elif server:
             metadata = server.objects / "repository" / "metadata.json"
             metadata.parent.mkdir()
-            metadata.write_bytes(b'{"profile":"dml-full-sync-v1","progress_scope":"stream-sha256","version":1,"heads":{},"receipts":{}}')
-            refused = client.run("m1-layout-refused", "push", state, ok=False, status="unsupported_profile")
+            metadata.write_bytes(encoded_json({"profile": "dml-full-sync-v1", "progress_scope": "stream-sha256",
+                                               "version": 1, "heads": {}, "receipts": {}}))
+            refused = client.run("m1-layout-refused", "push", "--state", state, ok=False, status="unsupported_profile")
             assert refused["requests"]["PUT"] == 0
             metadata.unlink()
-        paused = client.run("push-paused", "--piece-budget", "3", "push", state, ok=False, status="paused")
+        paused = client.run("push-paused", "--piece-budget", "3", "push", "--state", state, ok=False, status="paused")
         assert full.identity(peer) == before and full.head(peer) is None
         source.rename(work / "retired-source")
         source = work / "retired-source"
         resumed = client.run("push-resumed", "resume", state)
-        assert paused["piece_body_sent"] + resumed["piece_body_sent"] == first.total - 32
-        assert paused["piece_body_received"] + resumed["piece_body_received"] == (first.total - 32 if server else 0)
+        # Actual record bodies exclude the current multi-root DMLL header.
+        first_frame_bytes = sum(length for _, length in first.rows())
+        assert paused["piece_body_sent"] + resumed["piece_body_sent"] == first_frame_bytes
+        assert paused["piece_body_received"] + resumed["piece_body_received"] == (first_frame_bytes if server else 0)
         if not server:
             verify(peer, selected, expected)
         pieces = server.objects / "repository" / "pieces" if server else peer / ".dml-incremental-sync-v1" / "pieces"
         original_pieces = full.staged(pieces)
-        received = client.run("fetch-paused", "--piece-budget", "3", "fetch", fetched, selected.hex(), local,
-                              "upstream", "main", "absent", *target, ok=False, status="paused")
+        received = client.run("fetch-paused", "--piece-budget", "3", "-R", local, "fetch", "upstream", "main",
+                              "--state", fetched, "--source-id", selected.hex(), "--expected", "absent",
+                              ok=False, status="paused")
         assert full.head(local) == local_head.hex() and full.head(local, remote="upstream") is None
         # Verify captured source selection survives head movement in a new process.
         if not server:
@@ -166,37 +182,75 @@ raise SystemExit(main''')
             metadata.write_bytes(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
         # A completed but damaged local frame is never trusted on resume.
         corrupt = next((fetched / "data" / "pieces").glob("[0-9a-f]" * 64))
+        reacquired = corrupt.name, corrupt.stat().st_size
         corrupt.write_bytes(corrupt.read_bytes()[:-1])
         client.run("fetch-corrupt", "resume", fetched, ok=False, status="integrity_error")
         assert full.head(local, remote="upstream") is None
         corrupt.unlink()  # Explicit repair of this fixture's own completion file.
-        client.run("fetch-resumed", "resume", fetched)
+        fetch_resumed = client.run("fetch-resumed", "resume", fetched)
+        if server:
+            audit_cas_fetch(received, fetch_resumed["wire"], first, [*first.rows(), reacquired])
         verify(local, selected, expected)
         assert full.head(local) == local_head.hex() and full.head(local, remote="upstream") == selected.hex()
         if not server:
             full.point(peer, "main", selected)
         else:
             metadata.write_bytes(saved_metadata)
-            # Exact local native bytes must not mask damaged selected source
-            # storage. Fresh fetch states contain no earlier completion bits.
-            victim = pieces / next(iter(original_pieces))
+            # Capture a real paused public fetch, then populate native bytes
+            # unpinned through bounded disk APIs. Sealed FETCH must still reject
+            # damaged source storage without downloading reused record bodies.
+            reuse_local, reuse_state = work / "reuse-local", work / "reuse-state"
+            reuse_head = full.seed(reuse_local, "main", 101, 1024)
+            with full.core_repo(reuse_local) as handle:
+                remotes.add_remote(handle, b"upstream", b"s3", target)
+            client.run("reuse-fetch-paused", "--piece-budget", "1", "-R", reuse_local,
+                       "fetch", "upstream", "main", "--source-id", selected.hex(), "--expected", "absent",
+                       "--state", reuse_state, ok=False, status="paused")
+            physical = core.operation_path_identity(reuse_local, True)
+            stream = work / "reuse-input.dmll"
+            with full.txn(source) as tx:
+                core.txn_export_file(tx, stream, work, (selected,), (), False)
+            with full.core_repo(reuse_local) as handle:
+                core.repo_import_file(handle, stream, work / "reuse-import")
+            stream.unlink()
+            assert core.operation_path_identity(reuse_local, True) == physical
+            assert full.head(reuse_local) == reuse_head.hex() and full.head(reuse_local, remote="upstream") is None
+            verify(reuse_local, selected, expected)
+            reuse_before, local_before = full.identity(reuse_local), full.identity(local)
+            source_rows = list(first.rows())  # This fixture has exactly 45 rows.
+            victim_digest, victim_size = source_rows[-1]
+            victim = pieces / victim_digest
             saved_piece = victim.read_bytes()
             victim.unlink()
-            bad = client.run("fetch-source-missing", "fetch", work / "fetch-source-missing", selected.hex(), local,
-                             "upstream", "main", selected.hex(), *target, ok=False, status="integrity_error")
-            assert bad["piece_body_received"] == 0 and not victim.exists()
-            assert full.head(local, remote="upstream") == selected.hex()
+            missing_state = work / "fetch-source-missing"
+            bad = client.fetch("fetch-source-missing", missing_state, selected.hex(), local,
+                               "main", selected.hex(), ok=False, status="not_found")
+            assert bad["requests"]["PUT"] == 0 and not missing_state.exists() and not victim.exists()
+            assert piece_reads(bad["wire"]) == Counter(source_rows[:-1])
+            assert full.identity(local) == local_before and full.head(local, remote="upstream") == selected.hex()
+            bad = client.run("sealed-fetch-source-missing", "resume", reuse_state, ok=False, status="integrity_error")
+            assert bad["piece_body_received"] == 0 and bad["requests"]["PUT"] == 0
+            assert full.identity(reuse_local) == reuse_before and full.head(reuse_local, remote="upstream") is None
             victim.write_bytes(saved_piece[:-1])
-            bad = client.run("fetch-source-corrupt", "fetch", work / "fetch-source-corrupt", selected.hex(), local,
-                             "upstream", "main", selected.hex(), *target, ok=False, status="integrity_error")
-            assert bad["piece_body_received"] == 0 and full.head(local, remote="upstream") == selected.hex()
+            corrupt_state = work / "fetch-source-corrupt"
+            bad = client.fetch("fetch-source-corrupt", corrupt_state, selected.hex(), local,
+                               "main", selected.hex(), ok=False, status="integrity_error")
+            assert bad["requests"]["PUT"] == 0 and not corrupt_state.exists()
+            assert piece_reads(bad["wire"]) == Counter([*source_rows[:-1], (victim_digest, victim_size - 1)])
+            assert full.identity(local) == local_before and full.head(local, remote="upstream") == selected.hex()
+            bad = client.run("sealed-fetch-source-corrupt", "resume", reuse_state, ok=False, status="integrity_error")
+            assert bad["piece_body_received"] == 0 and bad["requests"]["PUT"] == 0
+            assert full.identity(reuse_local) == reuse_before and full.head(reuse_local, remote="upstream") is None
             victim.write_bytes(saved_piece)
+            repaired = client.run("sealed-fetch-source-resumed", "resume", reuse_state)
+            assert repaired["piece_body_received"] == 0
+            assert full.head(reuse_local) == reuse_head.hex() and full.head(reuse_local, remote="upstream") == selected.hex()
         # Two heads and three receipts share the original closure. S3's broad
         # preflight must dedup those 45 records, not HEAD them per receipt.
         for ref, expected_tip, operation in (("mirror", "absent", "mirror"), ("main", selected.hex(), "old-same")):
             saved = work / (operation + "-state")
-            client.run(operation + "-prepare", "prepare", source, selected.hex(), saved, ref, expected_tip, operation, *target)
-            extra_result = client.run(operation + "-push", "push", saved)
+            client.prepare(operation + "-prepare", source, selected.hex(), saved, ref, expected_tip, operation)
+            extra_result = client.run(operation + "-push", "push", "--state", saved)
             assert extra_result["piece_body_sent"] == extra_result["piece_body_received"] == 0
         # Real changed snapshot: five new typed records with a small changed
         # value, then another commit; >99.99% of old payload remains shared.
@@ -204,7 +258,7 @@ raise SystemExit(main''')
         next_root = full.extend_same_tree(source, changed)
         expected_next = {**expected, changed.hex(): (10, 1024), next_root.hex(): (10, 1024)}
         next_state, next_fetch = work / "next-state", work / "next-fetch"
-        client.run("next-prepare", "prepare", source, next_root.hex(), next_state, "main", selected.hex(), "next", *target)
+        client.prepare("next-prepare", source, next_root.hex(), next_state, "main", selected.hex(), "next")
         next_intent, second = manifest(next_state)
         old_hashes = {digest for digest, _ in first.rows()}
         new_rows = [(digest, length) for digest, length in second.rows() if digest not in old_hashes]
@@ -217,41 +271,51 @@ raise SystemExit(main''')
             saved = victim.read_bytes()
             frozen = metadata.read_bytes()
             victim.unlink()
-            missing = client.run("old-missing-no-repair", "push", next_state, ok=False, status="integrity_error")
+            missing = client.run("old-missing-no-repair", "push", "--state", next_state, ok=False, status="integrity_error")
             assert not victim.exists() and metadata.read_bytes() == frozen and missing["requests"]["PUT"] == 0
             victim.write_bytes(saved[:-1])
-            damaged = client.run("old-corrupt-no-repair", "push", next_state, ok=False, status="integrity_error")
+            damaged = client.run("old-corrupt-no-repair", "push", "--state", next_state, ok=False, status="integrity_error")
             assert victim.read_bytes() == saved[:-1] and metadata.read_bytes() == frozen and damaged["requests"]["PUT"] == 0
             victim.write_bytes(saved)
-        changed_push = client.run("changed-push", "push", next_state)
+        changed_push = client.run("changed-push", "push", "--state", next_state)
         assert changed_push["piece_body_sent"] == 1452 and changed_push["piece_body_received"] == (1452 if server else 0)
         if not server:
             verify(peer, next_root, expected_next)
         # New fetch state with no earlier state/payload cache. Only native
         # receiver records can account for skipping the 45 shared old frames.
         shutil.rmtree(fetched / "data")
-        changed_fetch = client.run("changed-fetch", "fetch", next_fetch, next_root.hex(), local,
-                                  "upstream", "main", selected.hex(), *target)
-        assert changed_fetch["piece_body_received"] == 1452 and changed_fetch["piece_body_sent"] == 0
+        changed_fetch = client.fetch("changed-fetch", next_fetch, next_root.hex(), local,
+                                    "main", selected.hex())
+        assert changed_fetch["piece_body_sent"] == 0
+        if server:
+            audit_cas_fetch(changed_fetch, [], second, new_rows)
+            assert changed_fetch["piece_body_received"] == sum(length for _, length in second.rows()) + 1452
+        else:
+            assert changed_fetch["piece_body_received"] == 1452
         verify(local, next_root, expected_next)
         assert full.head(local) == local_head.hex()
         same = work / "same-state"
-        client.run("same-prepare", "prepare", source, next_root.hex(), same, "main", next_root.hex(), "same", *target)
+        client.prepare("same-prepare", source, next_root.hex(), same, "main", next_root.hex(), "same")
         client.use_manifest_cache = False  # Explicit default/cold control behavior.
-        same_push = client.run("same-tip-cold", "push", same)
+        same_push = client.run("same-tip-cold", "push", "--state", same)
         client.use_manifest_cache = server is not None
         assert same_push["piece_body_sent"] == same_push["piece_body_received"] == 0
         if server:
             old_manifest_gets = [row for row in same_push["wire"] if row["method"] == "GET" and "/manifests/" in row["key"]]
             assert sum(row["response_body_bytes"] for row in old_manifest_gets) == first.size
             warm_state = work / "same-warm"
-            client.run("warm-prepare", "prepare", source, next_root.hex(), warm_state, "main", next_root.hex(), "same-warm", *target)
-            warm = client.run("same-tip-warm", "push", warm_state)
+            client.prepare("warm-prepare", source, next_root.hex(), warm_state, "main", next_root.hex(), "same-warm")
+            warm = client.run("same-tip-warm", "push", "--state", warm_state)
             assert warm["piece_body_sent"] == warm["piece_body_received"] == 0
             assert not [row for row in warm["wire"] if row["method"] == "GET" and "/manifests/" in row["key"]]
-        same_fetch = client.run("same-fetch", "fetch", work / "same-fetch", next_root.hex(), local,
-                               "upstream", "main", next_root.hex(), *target)
-        assert same_fetch["piece_body_sent"] == same_fetch["piece_body_received"] == 0
+        same_fetch = client.fetch("same-fetch", work / "same-fetch", next_root.hex(), local,
+                                 "main", next_root.hex())
+        assert same_fetch["piece_body_sent"] == 0
+        if server:
+            audit_cas_fetch(same_fetch, [], second, [])
+            assert same_fetch["piece_body_received"] == sum(length for _, length in second.rows())
+        else:
+            assert same_fetch["piece_body_received"] == 0
         # Offline inspect and guarded apply do not instantiate any endpoint.
         wire_before = len(server.wire) if server else 0
         with full.core_repo(local) as repo:
@@ -263,13 +327,26 @@ raise SystemExit(main''')
         # Lost piece ACK: durable completed frame is skipped by a NEW process.
         extra = full.seed(source, "extra", 11, 1024, next_root)
         lost_piece = work / "lost-piece"
-        client.run("piece-prepare", "prepare", source, extra.hex(), lost_piece, "piece-review", "absent", "piece", *target)
+        client.prepare("piece-prepare", source, extra.hex(), lost_piece, "piece-review", "absent", "piece")
         if drop:
             (work / "drop-piece").touch()
         if server:
             server.fault = "piece_ack"
         if backend != "filesystem":
-            client.run("piece-ack-lost", "push", lost_piece, ok=False, status="transport_error")
+            # CAS immutable PUT attempts participate in native session
+            # uncertainty; repository-side staging is not ref publication.
+            piece_failure = client.run("piece-ack-lost", "push", "--state", lost_piece, ok=False,
+                                       status="outcome_unknown" if server else "transport_error")
+            saved = core.operation_load(lost_piece)
+            try:
+                lifecycle = core.operation_inspect(saved)
+            finally:
+                core.operation_close(saved)
+            piece_failure["publication_lifecycle"] = lifecycle
+            assert not lifecycle["attempted"] and not lifecycle["acknowledged"] and not lifecycle["completed"]
+            if server:
+                assert not any(row["method"] == "PUT" and row["key"].endswith("/metadata.json")
+                               for row in piece_failure["wire"])
             completed = full.staged(pieces)
             retried = client.run("piece-resumed", "resume", lost_piece)
             assert all(full.staged(pieces).get(key) == value for key, value in completed.items())
@@ -277,31 +354,31 @@ raise SystemExit(main''')
                 assert not [row for row in retried["wire"] if row["method"] in ("GET", "PUT")
                             and "/pieces/" in row["key"] and row["key"].split("/")[-1] in completed]
         else:
-            client.run("piece-resumed", "push", lost_piece)
+            client.run("piece-resumed", "push", "--state", lost_piece)
         lost = work / "lost-final"
-        client.run("lost-prepare", "prepare", source, next_root.hex(), lost, "lost-review", "absent", "lost", *target)
+        client.prepare("lost-prepare", source, next_root.hex(), lost, "lost-review", "absent", "lost")
         if drop:
             drop.touch()
         if server:
             server.fault = "lost_ack"
-        client.run("lost-publication", "push", lost, ok=backend == "filesystem", status="outcome_unknown")
+        client.run("lost-publication", "push", "--state", lost, ok=backend == "filesystem", status="outcome_unknown")
         client.run("lost-lookup", "lookup", lost)
         stale = work / "stale-state"
-        client.run("stale-prepare", "prepare", source, next_root.hex(), stale, "main", selected.hex(), "stale", *target)
+        client.prepare("stale-prepare", source, next_root.hex(), stale, "main", selected.hex(), "stale")
         frozen = metadata.read_bytes() if server else full.identity(peer)
-        stale_result = client.run("stale-rejected", "push", stale, ok=False, status="invalid_state")
+        stale_result = client.run("stale-rejected", "push", "--state", stale, ok=False, status="invalid_state")
         assert (metadata.read_bytes() if server else full.identity(peer)) == frozen
         if server:
             assert stale_result["requests"]["PUT"] == 0
             racing = work / "racing-state"
-            client.run("race-prepare", "prepare", source, next_root.hex(), racing, "raced", "absent", "raced", *target)
+            client.prepare("race-prepare", source, next_root.hex(), racing, "raced", "absent", "raced")
             old_metadata = json.loads(metadata.read_bytes())
             # Existing loopback writer copies review, so provide that unrelated
             # source pointer before the deliberately racing conditional write.
             old_metadata["heads"]["review"] = old_metadata["heads"]["main"]
             metadata.write_bytes(encoded_json(old_metadata))
             server.fault = "unrelated"
-            race = client.run("unrelated-cas", "push", racing, ok=False, status="conflict")
+            race = client.run("unrelated-cas", "push", "--state", racing, ok=False, status="conflict")
             current = json.loads(metadata.read_bytes())
             assert current["receipts"] == old_metadata["receipts"] and current["heads"]["unrelated"] == old_metadata["heads"]["review"]
             assert sum(row["method"] == "PUT" and row["key"].endswith("metadata.json") for row in race["wire"]) == 1
@@ -309,9 +386,9 @@ raise SystemExit(main''')
             # honestly GETs the complete old payload; this is not delta cost.
             foreign = full.seed(source, "foreign", 12, 1024)
             cold = work / "cold-state"
-            client.run("cold-prepare", "prepare", source, foreign.hex(), cold, "main", next_root.hex(), "cold", *target)
-            cold_result = client.run("cold-divergent", "push", cold, ok=False, status="invalid_state")
-            assert cold_result["piece_body_received"] >= second.total - 32
+            client.prepare("cold-prepare", source, foreign.hex(), cold, "main", next_root.hex(), "cold")
+            cold_result = client.run("cold-divergent", "push", "--state", cold, ok=False, status="invalid_state")
+            assert cold_result["piece_body_received"] >= sum(length for _, length in second.rows())
         # Historical lookup works with source, captured payload and receiver
         # published history gone. S3 deletion here is only fixture-owned fault
         # injection, not a remote-GC implementation or supported lifecycle.
@@ -329,7 +406,7 @@ raise SystemExit(main''')
         shutil.rmtree(state / "data")
         frozen = metadata.read_bytes() if server else full.identity(peer)
         lookup = client.run("historical-lookup", "lookup", state)
-        retry = client.run("historical-retry", "push", state)
+        retry = client.run("historical-retry", "push", "--state", state)
         assert (metadata.read_bytes() if server else full.identity(peer)) == frozen
         if server:
             assert all(row["method"] == "GET" and row["key"].endswith("metadata.json") for result in (lookup, retry) for row in result["wire"])

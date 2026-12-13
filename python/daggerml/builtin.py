@@ -17,18 +17,8 @@ MAP_INSERT = b"dml://builtin/map/insert"
 MAP_GET = b"dml://builtin/map/get"
 LIST_GET = b"dml://builtin/list/get"
 
-BINDING_ROLE = b"builtin-binding-v1"
-LITERAL_ROLE = b"builtin-literal-v1"
-SOURCE_ROLE = b"builtin-literal-source-v1"
-ARGUMENTS_ROLE = b"builtin-arguments-v1"
-OPERATION_ROLE = b"builtin-operation-v1"
-TRACE_ROLE = b"builtin-trace-v1"
-RETURN_ROLE = b"builtin-return-v1"
-
 MAX_ARGUMENTS = 16
-MAX_POSITIONS = 16
 MAX_RECORDS = 64
-MAX_MAP_ENTRIES = 16
 
 
 class BuiltinError(ValueError):

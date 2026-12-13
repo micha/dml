@@ -323,9 +323,15 @@ snapshot ends before any subsequent network exchange. Native GC/deletion or
 concurrent publication cannot invalidate these copied files: transfer progress
 is not a retention root. No native inventory index or pin is installed.
 
-Fetch materializes matching local native records in the same way, even with a
-fresh state and no old payload cache. Remaining frames are requested normally. Before local tracking publication,
-fetch also verifies availability/hash/size of the selected remote manifest and
+Sealed FETCH materializes matching local native records in the same way, even
+with a fresh state and no old payload cache. Remaining frames are requested
+normally. A preceding fresh CAS SELECT is a separate validation phase: it obtains
+the complete selected closures and constructs their exact union, and can GET the
+full selected record payload independently of receiving-repository reuse.
+The [native driver ordering](sync.md#ordering-and-publication) owns these phases;
+missing-only transfer below describes sealed FETCH, not the combined SELECT and
+FETCH traffic. Before local tracking publication, FETCH also verifies
+availability/hash/size of the selected remote manifest and
 **every** selected frame, including locally reused frames. CAS stores use full-object
 checksum HEAD; filesystem/SSH sources rehash external files. Availability uses
 mandatory bounded ordered batches, without scalar emulation. Local reuse cannot conceal
@@ -741,10 +747,18 @@ not new delete privileges for routine publishers; see the
 Use [`dml` commands and operands](cli.md#sync-and-saved-state): `prepare`, `push`,
 `fetch`, `resume`, `lookup`, `tip`, `ls-remote`, `receipt list/inspect/prune`,
 explicit remote native/CAS `gc`, native remote `staging`, and restricted `serve`.
-`daggerml._incremental_sync` is private implementation/test plumbing, not a public
-CLI. Global `--map-size`, `--ssh-config`, `--timeout`, `--piece-budget`,
+`daggerml._incremental_sync` is private host plumbing with no client argument
+parser; direct module execution rejects. Restricted serving uses the same
+`dml serve` entry point. The installed binding supplies the native services
+directly, without same-wheel native-method capability probes. Protocol capability
+negotiation with remote endpoints remains mandatory.
+
+Global `--map-size`, `--ssh-config`, `--timeout`, `--piece-budget`,
 `--manifest-cache`, and `--runtime-option KEY=JSON` are runtime controls, not saved
 credentials or changed intent. Manifest caches apply only to CAS stores; other
 endpoints reject them before mutation. Named remote definitions are resolved and
-sealed by the CLI. Sync does not merge, force, delete refs, publish multiple refs
-or transfer URI artifacts.
+sealed by the CLI. Explicit [force publication](#guarded-force-push-and-receipt-expiry),
+[typed batches](#atomic-typed-batches), guarded remote
+[head](#guarded-remote-head-deletion)/[tag deletion](#guarded-remote-tag-deletion)
+and the separate [merge/pull commands](cli.md#guarded-merge-and-pull) retain their
+own guards and contracts. Sync does not transfer URI artifacts.

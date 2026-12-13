@@ -1,19 +1,14 @@
 """Typed missing-record sync over filesystem, restricted SSH or executable adapters."""
 
-import argparse
 from contextlib import contextmanager
-import os
 from pathlib import Path
-import re
-import sys
-import time
 from tempfile import TemporaryDirectory
 
 from daggerml import core
 from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
                          Files, SyncError, checked_digest, checked_id,
-                         checked_name, checked_identity, encoded, file_hash, repository, require)
-from ._incremental_files import PROFILE, Manifest, capture, materialize
+                         checked_name, encoded, file_hash, repository, require)
+from ._incremental_files import PROFILE, CanonicalManifest, capture, materialize
 from . import _operation as operation
 
 COMMAND = PROFILE
@@ -53,23 +48,6 @@ def prepare_capabilities(target, args, ref_kind, force=False):
             check_capabilities(remote.capabilities(), ref_kind)
             if force:
                 require("force_push" in getattr(remote, "features", ()), "force push capability", "unsupported_profile")
-
-
-def _validate_builtin_target(target):
-    # Compatibility seam for local callers; descriptor policy lives in C.
-    require(isinstance(target, dict) and target.get("backend") in ("filesystem", "ssh", "s3"),
-            "target", "unsupported_profile")
-    return validate_target(target)
-
-
-def native_capability():
-    require(all(hasattr(core, name) for name in (
-        "repo_import_file_tracking", "manifest_open", "manifest_next", "manifest_assemble",
-        "manifest_capture", "manifest_inventory", "manifest_union",
-        "repo_import_incremental_file_expected_receipt", "repo_lookup_incremental_file_push_receipt",
-        "repo_import_file_tracking_tag", "repo_import_incremental_file_tag_receipt",
-        "repo_lookup_incremental_file_tag_push_receipt")),
-            "native capability", "unsupported_profile")
 
 
 BASE_FEATURES = ("has_batch", "list_heads", "push_receipts", "atomic_batch")
@@ -118,7 +96,6 @@ class LocalEndpoint:
         return self.files
 
     def capabilities(self):
-        native_capability()
         with repository(self.path, self.map_size, repo_handle=self.repo_handle):
             pass
         return capabilities(receiver_identity(self.path), features=self.features)
@@ -158,8 +135,7 @@ class LocalEndpoint:
         validate_intent(intent)
 
     def inventory(self, digest):
-        from ._atomic_sync import manifest as read_manifest
-        manifest = read_manifest(self.files.path("manifests", digest), digest)
+        manifest = CanonicalManifest(self.files.path("manifests", digest), digest)
         materialize(self.path, self.files, manifest, self.map_size, repo_handle=self.repo_handle)
 
     def select_batch(self, updates):
@@ -443,8 +419,7 @@ def _manifest_from_remote(remote, digest, files):
             require(actual == digest, "manifest digest")
             with path.open("rb") as source:
                 files.put("manifests", digest, size, source)
-    from ._atomic_sync import manifest as read_manifest
-    return read_manifest(files.path("manifests", digest), digest)
+    return CanonicalManifest(files.path("manifests", digest), digest)
 
 
 def batches(rows, maximum=256):
@@ -469,25 +444,21 @@ def _copy_push(remote, files, manifest, budget=None):
     return transfer(remote, files, manifest, True, budget)
 
 
-def _copy_fetch(remote, files, manifest, budget=None):
-    from ._sync_driver import transfer
-    return transfer(remote, files, manifest, False, budget)
-
-
 def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False, saved=None):
+    from ._sync_driver import resume as drive
     if saved is None:
         with operation.State(state) as opened:
             return resume(state, args, lookup, local_handle=local_handle, expected_remote=expected_remote,
                           batch_result=batch_result, saved=opened)
     intent = saved.intent
     if lookup:
-        result = _resume(state, args, lookup=True, local_handle=local_handle, expected_remote=expected_remote,
-                         batch_result=batch_result, saved=saved)
+        result = drive(state, args, lookup=True, local_handle=local_handle, expected_remote=expected_remote,
+                       batch_result=batch_result, saved=saved)
         saved.info  # Recheck attachment after clean endpoint closure.
         return result
     try:
-        result = _resume(state, args, local_handle=local_handle, expected_remote=expected_remote,
-                         batch_result=batch_result, saved=saved)
+        result = drive(state, args, local_handle=local_handle, expected_remote=expected_remote,
+                       batch_result=batch_result, saved=saved)
     except BaseException as error:
         try:
             info = saved.info
@@ -500,177 +471,5 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
     return result  # Native FINISH/INTEGRATED own ACK and completion.
 
 
-def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False, saved):
-    from ._sync_driver import resume as drive
-    return drive(state, args, lookup=lookup, local_handle=local_handle,
-                 expected_remote=expected_remote, batch_result=batch_result, saved=saved)
-
-
-def target_arguments(command):
-    command.add_argument("--backend", required=True, help="filesystem, ssh, or dml-remote-BACKEND on PATH")
-    command.add_argument("--target-json", help="JSON target object without backend or runtime options")
-    command.add_argument("--repository", help="filesystem remote's existing repository")
-    command.add_argument("--host", help="SSH alias; identity, port and user belong in trusted SSH configuration")
-    command.add_argument("--bucket")
-    command.add_argument("--prefix")
-    command.add_argument("--region")
-
-
-def target_from_args(args):
-    values = {name: getattr(args, name) for name in ("repository", "host", "bucket", "prefix", "region")}
-    if args.target_json is not None:
-        from ._sync_files import decoded
-        require(all(value is None for value in values.values()), "mixed target operands", "invalid_argument")
-        target = decoded(args.target_json.encode("utf-8"), require_canonical=False)
-        require(isinstance(target, dict) and "backend" not in target, "target object", "invalid_argument")
-        return validate_target({"backend": args.backend, **target})
-    used = {"filesystem": {"repository"}, "ssh": {"host"}, "s3": {"bucket", "prefix", "region"}}.get(args.backend)
-    require(used is not None, "plugin requires --target-json", "invalid_argument")
-    require(all((value is not None) == (name in used) for name, value in values.items()),
-            "target fields", "invalid_argument")
-    target = {"backend": args.backend, **{name: values[name] for name in used}}
-    if args.backend == "filesystem":
-        target["repository"] = str(Path(target["repository"]).resolve(strict=True))
-    return validate_target(target)
-
-
-def id_text(text):
-    if re.fullmatch(r"[0-9a-fA-F]{32}", text):
-        return text.lower()
-    raise argparse.ArgumentTypeError("expected a 32-digit hexadecimal commit ID")
-
-
-def expectation(text):
-    return None if text == "absent" else id_text(text)
-
-
-def positive(text):
-    value = int(text)
-    if value <= 0:
-        raise argparse.ArgumentTypeError("expected a positive integer")
-    return value
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--map-size", type=positive, default=MAP_SIZE,
-                        help=f"explicit local LMDB map capacity in bytes (default {MAP_SIZE}; no auto-growth)")
-    parser.add_argument("--ssh-config", help="trusted runtime OpenSSH config; never copied into saved intent")
-    from ._sync_files import timeout
-    parser.add_argument("--timeout", type=timeout, default=120.0)
-    parser.add_argument("--piece-budget", type=positive, help="pause after at most this many new payload pieces")
-    parser.add_argument("--manifest-cache", help="explicit CAS-store verified control-manifest cache; never saved in intent")
-    parser.add_argument("--runtime-option", action="append", default=[], metavar="KEY=JSON",
-                        help="ephemeral adapter option (JSON value); never saved in intent")
-    commands = parser.add_subparsers(dest="command", required=True)
-    prepare = commands.add_parser("prepare", help="capture immutable source and save exact push intent offline")
-    prepare.add_argument("source")
-    prepare.add_argument("source_id", type=id_text)
-    prepare.add_argument("state")
-    prepare.add_argument("ref")
-    prepare.add_argument("expected", type=expectation)
-    prepare.add_argument("operation_id")
-    target_arguments(prepare)
-    prepare.add_argument("--ref-kind", choices=("head", "tag"), default="head")
-    prepare.add_argument("--force", action="store_true")
-    fetch = commands.add_parser("fetch", help="capture selected remote head, then receive only a local tracking ref")
-    fetch.add_argument("state")
-    fetch.add_argument("source_id", type=id_text)
-    fetch.add_argument("local_repository")
-    fetch.add_argument("remote_label")
-    fetch.add_argument("ref")
-    fetch.add_argument("expected", type=expectation)
-    target_arguments(fetch)
-    fetch.add_argument("--ref-kind", choices=("head", "tag"), default="head")
-    for name in ("push", "resume", "lookup"):
-        commands.add_parser(name).add_argument("state")
-    tip = commands.add_parser("tip", help="observe a remote head ID, not a reservation or closure scan")
-    tip.add_argument("ref")
-    target_arguments(tip)
-    tip.add_argument("--ref-kind", choices=("head", "tag"), default="head")
-    serve = commands.add_parser("serve", help="restricted fixed-repository incremental-sync-v1 SSH endpoint")
-    serve.add_argument("repository")
-    from ._push_receipts import duration
-    serve.add_argument("--receipt-ttl", type=duration, default=0)
-    args = parser.parse_args(argv)
-    try:
-        from ._sync_files import decoded
-        args.runtime_options = {}
-        for option in args.runtime_option:
-            key, separator, value = option.partition("=")
-            require(separator and key and key not in args.runtime_options, "runtime option", "invalid_argument")
-            args.runtime_options[key] = decoded(value.encode("utf-8"), require_canonical=False)
-        native_capability()
-        if args.command == "serve":
-            require(args.manifest_cache is None, "manifest cache requires S3", "invalid_argument")
-            from ._incremental_ssh import serve
-            serve(args.repository, args.map_size, receipt_ttl_seconds=args.receipt_ttl)
-            return 0
-        if args.command == "prepare":
-            target = validate_ref_target(target_from_args(args), args.ref_kind)
-            require(args.ref_kind == "head" or args.expected is None, "tag publication requires absence", "invalid_argument")
-            require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
-                    "manifest cache requires CAS store", "invalid_argument")
-            checked_name(args.ref)
-            checked_name(args.operation_id)
-            checked_id(args.source_id)
-            checked_id(args.expected, absent=True)
-            state = Path(args.state)
-            require(not state.exists(), "fresh state directory", "invalid_state")
-            require(not args.force or args.ref_kind == "head" and args.expected is not None,
-                    "force requires an exact head lease", "invalid_argument")
-            prepare_capabilities(target, args, args.ref_kind, args.force)
-            state.mkdir()
-            manifest = capture(args.source, checked_id(args.source_id), Files(state / "data"), args.map_size,
-                               ref_kind=args.ref_kind)
-            intent = operation.scalar("push", target, args.ref_kind, args.ref, args.expected,
-                {"root": manifest.root, "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest},
-                operation_id=args.operation_id, force=args.force)
-            save_state(state, intent)
-            result = manifest.root
-        elif args.command == "fetch":
-            target = validate_ref_target(target_from_args(args), args.ref_kind)
-            require(args.manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
-                    "manifest cache requires CAS store", "invalid_argument")
-            checked_name(args.ref)
-            checked_name(args.remote_label)
-            state = Path(args.state)
-            require(not state.exists(), "fresh state directory", "invalid_state")
-            with endpoint(target, args) as remote:
-                caps = remote.capabilities()
-                check_capabilities(caps, args.ref_kind)
-                from ._sync_driver import select_scalar
-                selection = select_scalar(remote, args.ref_kind, args.ref, args.source_id, target)
-                require(selection["root"] == args.source_id, "source", "invalid_state")
-            receiving = str(Path(args.local_repository).resolve(strict=True))
-            guards = [{"kind": args.ref_kind, "name": args.ref, "expected": args.expected}]
-            local_data = operation.local(receiving, receiver_identity(receiving), args.remote_label,
-                                         guards, definition=None)
-            intent = operation.scalar("fetch", target, args.ref_kind, args.ref, args.expected,
-                                      selection, local=local_data)
-            state.mkdir()
-            save_state(state, intent)
-            local = LocalEndpoint(receiving, args.map_size)
-            bind_state(state, intent, caps, local.capabilities()["identity"])
-            result = resume(state, args)
-        elif args.command == "tip":
-            with endpoint(validate_ref_target(target_from_args(args), args.ref_kind), args) as remote:
-                caps = remote.capabilities()
-                check_capabilities(caps, args.ref_kind)
-                result = (remote.tip_tag if args.ref_kind == "tag" else remote.tip)(args.ref)
-        else:
-            if args.command == "push":
-                require(load_state(args.state)["action"] == "push", "push state", "invalid_argument")
-            result = resume(args.state, args, lookup=args.command == "lookup")
-        print(result)
-    except core.Error as error:
-        print(f"repository: {error.args[0]}", file=sys.stderr)
-        return 1
-    except (SyncError, OSError, ValueError, UnicodeError) as error:
-        print(error, file=sys.stderr)
-        return 1
-    return 0
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit("Private sync plumbing is not a command; use dml (or python -m daggerml).")

@@ -9,7 +9,6 @@ from threading import current_thread
 from . import builtin, core
 
 
-CLOSURE_ROLE = b"implementation-call-closure-v1"
 MAX_CAPTURES = 16
 
 

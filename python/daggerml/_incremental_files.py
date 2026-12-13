@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from daggerml import core
-from ._sync_files import StreamManifest, SyncError, checked_digest, repository, require
+from ._sync_files import SyncError, checked_digest, repository, require
 
 PROFILE = "dml-incremental-sync-v1"
 
@@ -20,7 +20,7 @@ def native_manifest(call, *args, **kwargs):
         raise SyncError(status, getattr(error, "stage", "manifest")) from error
 
 
-class CanonicalManifest(StreamManifest):
+class CanonicalManifest:
     """Copied metadata; each traversal owns and closes its native file handle."""
 
     def __init__(self, path, digest=None):
@@ -44,6 +44,13 @@ class CanonicalManifest(StreamManifest):
     def root(self):
         require(len(self.roots) == 1, "single-root manifest")
         return self.roots[0]
+
+    def check_intent(self, intent):
+        # Copied-value consistency only. Native operation validation owns which
+        # selections/actions (including delete-only batches) are admissible.
+        roots = intent["roots"] if "roots" in intent else [intent["root"]]
+        require(self.roots == roots and self.stream_hash == intent["stream_sha256"]
+                and self.digest == intent["manifest_sha256"], "manifest identity")
 
     def records(self):
         handle = native_manifest(core.manifest_open, self.path, bytes.fromhex(self.digest))

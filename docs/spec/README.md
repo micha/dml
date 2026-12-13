@@ -98,18 +98,18 @@ is historical evidence, not current scope or coverage.
 ## Transfer entry points and compatibility
 
 `dml` (also `python -m daggerml`) is the sole public repository sync CLI.
-`daggerml._incremental_sync` and other underscored modules are private plumbing.
+`daggerml._incremental_sync` and other underscored modules are private host
+plumbing, not alternate executable clients. Restricted serving uses `dml serve`.
+The [host-surface contract](python.md#installed-host-surface) assigns each module
+its retained responsibility; wheel audits assert the reviewed current surface.
 Non-filesystem/non-SSH backends resolve separately installed
 `dml-remote-BACKEND` executables; `dml-remote-s3` alone owns its Boto3 dependency.
 The embedded-client S3 replay bridge remains test-only and is not installed.
 
-The Gen1 `ssh_transfer`, `s3_transfer`, `_push_receipt`, Gen2 `full_sync`,
-`_sync_s3` and public `incremental_sync` module entry points are removed.
-DMLB APIs/formats and M1 whole-stream exports are removed; complete DMLL
-imports (sole multi-root DMLL v1), bounded snapshot/record exports, timestamped
-DMLP v1 complete-descriptor receipts remain. Every other development receipt format,
-including v5/v6, rejects; these are not
-compatibility interfaces. DMLM v1 is the sole canonical manifest grammar;
+No historical module, command or native-method aliases are installed. Complete
+multi-root DMLL v1 imports, bounded snapshot/record exports and timestamped
+DMLP v1 complete-descriptor receipts are the current transfer surface.
+Other transfer/receipt formats reject; no compatibility reader is installed. DMLM v1 is the sole canonical manifest grammar;
 head/tag identity belongs to explicit operations and pointers. CAS metadata requires
 the sole `dml-cas-typed-refs-v1` version-1 layout and
 [complete saved-operation v1 receipt intents](operation.md), without migration. Mixed artifacts

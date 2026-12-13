@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from daggerml import remotes
 from daggerml._incremental_files import Manifest, capture
-from daggerml._sync_files import Files, HEADER, MAP_SIZE, SyncError, encoded
+from daggerml._sync_files import Files, MAP_SIZE, SyncError, encoded
+from fixture_streams import HEADER
 from run_cli_workflow import repo, seed
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 

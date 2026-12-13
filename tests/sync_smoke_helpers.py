@@ -122,30 +122,46 @@ def ssh_server(work, peer):
     host, member = work / "host-key", work / "member-key"
     host_pub, member_pub = keygen(host), keygen(member)
     authorized, marker, wrapper = work / "authorized_keys", work / "drop-reply", work / "forced.py"
+    # Faults wrap only the test process's native action boundary. Successful
+    # reply actions establish durable completion before an ACK is discarded.
     wrapper.write_text('''import os,sys,json,resource
 from pathlib import Path
-from daggerml import _incremental_sync as incremental_sync
+from daggerml import _incremental_ssh as wire
 from daggerml.cli import main
-original=incremental_sync.LocalEndpoint.publish
-caps=incremental_sync.LocalEndpoint.capabilities
-def capabilities(self):
- result=caps(self)
- if Path(sys.argv[2]).with_name("unsupported-profile").exists(): result["profile"]="unsupported"
- return result
-incremental_sync.LocalEndpoint.capabilities=capabilities
-def publish(self,intent):
- result=original(self,intent)
+original_request=wire.core.endpoint_request
+original_advance=wire.core.endpoint_advance
+request={}
+marker=Path(sys.argv[2])
+def successful_reply(action):
+ return action[0]=="reply" and "ok" in json.loads(action[1])
+def record_memory(intent):
  values={"rss_kib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
  status=Path("/proc/self/status")
  if status.exists():
   for line in status.read_text().splitlines():
    if line.startswith(("VmHWM:","VmRSS:","RssAnon:")):
     name,value,*_=line.split();values[name.rstrip(":")+"_kib"]=int(value)
- Path(sys.argv[2]).with_name("server-memory-"+intent["operation_id"]+".json").write_text(json.dumps(values))
- marker=Path(sys.argv[2])
- if marker.exists(): marker.unlink();os._exit(0)
- return result
-incremental_sync.LocalEndpoint.publish=publish
+ marker.with_name("server-memory-"+intent["operation_id"]+".json").write_text(json.dumps(values))
+def endpoint_request(handle,data):
+ global request
+ request=json.loads(data)
+ action=original_request(handle,data)
+ if request["op"]=="capabilities" and successful_reply(action) and marker.with_name("unsupported-profile").exists():
+  kind,body,size=action
+  value=json.loads(body);value["ok"]["profile"]="unsupported"
+  action=kind,json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii"),size
+ if request["op"] in ("publish","publish_batch") and successful_reply(action):
+  record_memory(request["intent"])
+  if marker.exists(): marker.unlink();os._exit(0)
+ return action
+def endpoint_advance(handle,data):
+ action=original_advance(handle,data)
+ piece_marker=marker.with_name("drop-piece")
+ if request.get("op")=="put" and request.get("kind")=="pieces" and successful_reply(action) and piece_marker.exists():
+  piece_marker.unlink();os._exit(0)
+ return action
+wire.core.endpoint_request=endpoint_request
+wire.core.endpoint_advance=endpoint_advance
 raise SystemExit(main(["--map-size",sys.argv[3],"serve",sys.argv[1]]))
 ''')
     import shlex

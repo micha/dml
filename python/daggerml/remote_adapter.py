@@ -6,7 +6,6 @@ invariants for dumb CAS stores remain in the shared ObjectStoreEndpoint.
 
 from contextlib import contextmanager
 import hashlib
-import json
 import shutil
 import subprocess
 from threading import Event, Timer
@@ -34,11 +33,6 @@ _ERRORS = {value.decode("ascii") for value in _CORE_FAILURES} | {
 
 class _RemoteError(SyncError):
     """A framed rejection, authoritative only after a clean close and exit."""
-
-
-def _encoded(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
-                      allow_nan=False).encode("ascii")
 
 
 def _fields(value, names):
@@ -146,9 +140,8 @@ class AdapterSession:
             raise SyncError("unsupported_profile", "adapter capabilities") from error
 
     def _write(self, operation, fields):
-        data = _encoded({"op": operation, **fields})
         limit = (1 << 20) if operation == "prune_receipt" else (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select", "publish", "lookup") else BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
-        require(len(data) <= limit, "adapter header", "protocol_error")
+        data = encoded({"op": operation, **fields}, limit)
         try:
             # Capability request fields are shared by both executable modes;
             # the peer's mode is unknown until its validated first reply.
@@ -170,8 +163,8 @@ class AdapterSession:
                  BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX)
         line = self.process.stdout.readline(limit + 2)
         require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
-        value = decoded(line[:-1])
-        require(isinstance(value, dict) and _encoded(value) == line[:-1], "adapter canonical JSON", "protocol_error")
+        value = decoded(line[:-1], maximum=limit)
+        require(isinstance(value, dict), "adapter canonical JSON", "protocol_error")
         if operation != "capabilities":
             try:
                 core.endpoint_validate_reply(self.caps["mode"], self._request_bytes, line[:-1])

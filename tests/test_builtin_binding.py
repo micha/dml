@@ -126,7 +126,7 @@ class BuiltinBindingTests(unittest.TestCase):
         _, binding, arguments, dag = self.records[2]
         fields = ((b"value", builtin_fixtures._put_literal(tx, core.DATUM_I64, 99)),
                   (b"func", builtin_fixtures._put_literal(tx, core.DATUM_URI, builtin.MAP_GET)))
-        wrong = builtin_fixtures._record(tx, builtin.OPERATION_ROLE, fields=fields,
+        wrong = builtin_fixtures._record(tx, b"builtin-operation-v1", fields=fields,
                                 links=((b"binding", binding), (b"arguments", arguments)), root=b"value")
         core.txn_commit(tx)
         tx = core.txn_begin(self.repo, core.TXN_READ)

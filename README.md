@@ -120,8 +120,11 @@ The wheel targets the CPython ABI and platform used to build it. It includes
 executable-adapter incremental sync. Daggerml has zero third-party runtime
 dependencies; non-filesystem/non-SSH incremental backends are separately installed
 `dml-remote-BACKEND` executables on trusted PATH. The wheel contains no C development
-files or historical `daggerml` application modules. The
-standalone C build does not require Python headers; pass `-Dpython_bindings=true`
+files or historical module/command aliases. Its
+[host adapters](docs/spec/python.md#installed-host-surface) call the same-wheel
+native services directly; protocol negotiation remains required for remote
+endpoints. `dml serve` is the restricted server entry point, not a second client
+grammar. `daggerml._incremental_sync` rejects direct execution. The standalone C build does not require Python headers; pass `-Dpython_bindings=true`
 to also build and install the binding with Meson. See the
 [Python contract](docs/spec/python.md) for supported operations and an example.
 
