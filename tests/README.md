@@ -1066,9 +1066,21 @@ fault checks through test-only objects. `test_cas_binding` uses independent
 stdlib metadata/receipt and manifest vectors, callback failure/cleanup and busy
 handle checks. Separate `cas-binding-allocation` and `cas-binding-memory` modes
 check CPython allocation recovery and bounded retained Python growth; native
-Valgrind is separate. Packaging repeats the binding vectors. The installed-C
-runner requires the exact 18-header/23-artifact manifest and 29 checks on POSIX
-(28 on Windows, where the `nm` symbol audit does not run).
+Valgrind is separate. Packaging repeats the binding vectors.
+
+[`installed_endpoint.c`](installed_endpoint.c) exercises strict protocol
+validators and native repository dispatch/publication/receipts through the
+[public endpoint API](../docs/spec/endpoint.md), without Python. `native-endpoint`
+adds test-only allocation sweeps for creation/request/payload advance and reduced
+listing bounds; those controls are absent from installed libdml.
+`test_endpoint_binding` checks lifetime, grants, canonical/envelope/payload bounds,
+64-KiB streaming and native no-follow reads. `endpoint-binding-allocation` and
+`endpoint-binding-memory` check scoped host allocation recovery and retained
+Python growth. Maintenance transport tests independently check exact native
+receipt projection and two-process pending-upload ownership. Native Valgrind is
+separate. Packaging repeats the binding suite and public-only C consumer.
+The installed-C runner requires the exact 19-header/24-artifact manifest and
+30 checks on POSIX (29 on Windows, where the `nm` symbol audit does not run).
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit

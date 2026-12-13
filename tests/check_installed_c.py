@@ -15,8 +15,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADERS = ("admin.h", "author.h", "builtin.h", "calls.h", "cas.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "operation.h", "transfer.h")
-SOURCES = ("tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
+HEADERS = ("endpoint.h", "admin.h", "author.h", "builtin.h", "calls.h", "cas.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "operation.h", "transfer.h")
+SOURCES = ("tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
            "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/installed_cas.c", "tests/installed_calls.c", "tests/installed_manifest.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
@@ -34,6 +34,7 @@ foreach symbol : ['DML_REC_REF', 'DML_REC_TOMBSTONE', 'DML_REC_EXEC', 'DML_REC_E
   endif
 endforeach
 executable('installed_discovery', 'tests/installed_discovery.c', dependencies: dml)
+executable('installed_endpoint', 'tests/installed_endpoint.c', dependencies: dml)
 executable('installed_maintenance', 'tests/installed_maintenance.c', dependencies: dml)
 executable('installed_dependencies', 'tests/dependencies.c', dependencies: dml)
 executable('installed_guarded_refs', 'tests/installed_guarded_refs.c', dependencies: dml)
@@ -109,7 +110,8 @@ def run(args, work):
     pkgconfig = shutil.which("pkg-config")
     require(meson is not None and pkgconfig is not None, "installed C checks require Meson and pkg-config")
     core, prefix = work / "core-build", work / "installed prefix"
-    build_env = consumer_environment(os.environ, work / "no-pkgconfig")
+    temp_env = {**os.environ, "TMPDIR": str(work), "TEMP": str(work), "TMP": str(work)}
+    build_env = consumer_environment(temp_env, work / "no-pkgconfig")
     commands.run("configure-core-only", [meson, "setup", core, ROOT, "--wrap-mode=forcefallback",
                  "--buildtype=debug", "--prefix", prefix, "--libdir=lib",
                  "-Dpython_bindings=false", "-Dquint_tests=false"], env=build_env)
@@ -126,7 +128,7 @@ def run(args, work):
             require((prefix / "share/licenses/dml" / vendor / name).read_bytes() ==
                     (ROOT / "vendor" / vendor / name).read_bytes(), "installed vendor notice differs")
 
-    env = consumer_environment(os.environ, prefix / "lib/pkgconfig")
+    env = consumer_environment(temp_env, prefix / "lib/pkgconfig")
     version = commands.run("installed-package-version", [pkgconfig, "--modversion", "dml"], env=env).stdout.strip()
     require(version, "installed pkg-config version is empty")
     found = commands.run("installed-package-prefix", [pkgconfig, "--variable=prefix", "dml"], env=env)
@@ -146,12 +148,12 @@ def run(args, work):
         require(nm is not None, "vendor symbol audit requires nm")
         symbols = commands.run("installed-private-structured-symbols", [nm, "-g", prefix / "lib/libdml.a"], env=env)
         require(not any(token in symbols.stdout for token in
-                        (b"yyjson_", b"d2s_buffered", b"s2d_n", b"ryu_")),
+                        (b"yyjson_", b"d2s_buffered", b"s2d_n", b"ryu_", b"dml_endpoint_test_", b"dml_admin_test_")),
                 "installed archive exports private structured vendor symbols")
     missing = work / "missing-pkgconfig"
     missing.mkdir()
     commands.run("no-system-package-fallback", [pkgconfig, "--exists", "dml"],
-                 env=consumer_environment({**os.environ, "PKG_CONFIG_PATH": str(prefix / "lib/pkgconfig")},
+                 env=consumer_environment({**temp_env, "PKG_CONFIG_PATH": str(prefix / "lib/pkgconfig")},
                                           missing), expected=1)
 
     consumer = work / "consumer"
@@ -201,6 +203,7 @@ def run(args, work):
     commands.run("installed-cas", [executable("installed_cas"), work / "cas"], env=env)
     commands.run("installed-calls", [executable("installed_calls"), work / "calls"], env=env)
     commands.run("installed-manifest", [executable("installed_manifest"), work / "manifest"], env=env)
+    commands.run("installed-endpoint", [executable("installed_endpoint"), work / "endpoint"], env=env)
     maintenance = work / "maintenance"
     maintenance.mkdir()
     commands.run("installed-maintenance", [executable("installed_maintenance"), maintenance], env=env)
@@ -218,7 +221,7 @@ def run(args, work):
         "installed-header-library-version", "installed-dependencies", "installed-receipts",
         "installed-history", "installed-merge", "installed-profile", "installed-author",
         "installed-builtin", "installed-structured", "installed-operation", "installed-admin", "installed-cas",
-        "installed-calls", "installed-manifest", "installed-maintenance",
+        "installed-calls", "installed-manifest", "installed-endpoint", "installed-maintenance",
         "installed-guarded-refs", "installed-process-handoff",
     ]
     require([row["label"] for row in commands.rows] == expected_checks,
@@ -226,7 +229,7 @@ def run(args, work):
     report = {"ok": True, "platform": sys.platform, "version": os.fsdecode(version),
               "installed": sorted(installed), "checks": commands.rows}
     (args.log_dir / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, operation, administration, CAS, calls, manifest, maintenance and Quint process handoff passed.", flush=True)
+    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, operation, administration, CAS, calls, manifest, strict endpoints, maintenance and Quint process handoff passed.", flush=True)
 
 
 def main():
@@ -237,7 +240,7 @@ def main():
     parser.add_argument("--log-dir", type=Path, default=ROOT / "build/installed-c-logs")
     args = parser.parse_args()
     args.log_dir = args.log_dir.absolute()
-    with TemporaryDirectory(prefix="dml-installed-c-") as temporary:
+    with TemporaryDirectory(prefix="m20-installed-c-") as temporary:
         run(args, Path(temporary))
     return 0
 

@@ -11,8 +11,9 @@ import shutil
 import subprocess
 from threading import Event, Timer
 
-from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, Files,
-                         SyncError, checked_digest, checked_identity, checked_id, checked_name,
+from . import core
+from ._sync_files import (MANIFEST_MAX, Files,
+                         SyncError, checked_digest, checked_id, checked_name,
                          copy_bytes, decoded, encoded, require)
 
 PROTOCOL = "dml-remote-adapter-v1"
@@ -74,7 +75,7 @@ class AdapterSession:
                 self.deadline.start()
                 self.caps = self.request("capabilities", protocol=PROTOCOL, backend=backend,
                                          target=target, runtime_options=runtime_options or {})
-                self._capabilities(self.caps)
+            self._capabilities(self.caps)
         except BaseException:
             if not self.closed:
                 self._cleanup()
@@ -122,40 +123,25 @@ class AdapterSession:
 
     @staticmethod
     def _capabilities(caps):
-        require(isinstance(caps, dict), "adapter capabilities", "unsupported_profile")
-        mode = caps.get("mode")
-        names = {"protocol", "mode", "identity", "limits", "features"}
-        if mode == "cas-store":
-            names.add("checksum")
-        elif "ref_kinds" in caps:
-            names.add("ref_kinds")
-            require(caps["ref_kinds"] == ["head", "tag"],
-                    "adapter ref kinds", "unsupported_profile")
-        _fields(caps, names)
-        require(caps["protocol"] == PROTOCOL and mode in ("repository", "cas-store"),
-                "adapter protocol/mode", "unsupported_profile")
-        checked_identity(caps["identity"])
-        features = caps["features"]
-        known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if mode == "repository" else {"head_batch", "list_page", "delete_object"}
-        require(isinstance(features, list) and all(isinstance(item, str) for item in features)
-                and len(features) == len(set(features)) and set(features) <= known,
-                "adapter features", "unsupported_profile")
-        limits = caps["limits"]
-        expected = ({"piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX,
-                     "count_max": COUNT_MAX, "total_max": TOTAL_MAX} if mode == "repository"
-                    else {"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX})
-        _fields(limits, {*expected, "batch_max"})
-        for key, minimum in expected.items():
-            require(type(limits[key]) is int and limits[key] >= minimum,
-                    "adapter limits", "unsupported_profile")
-        _integer(limits["batch_max"], 1, BATCH_MAX)
-        if mode == "cas-store":
-            require(caps["checksum"] == "sha256", "adapter checksum", "unsupported_profile")
+        require(isinstance(caps, dict) and caps.get("mode") in ("repository", "cas-store"),
+                "adapter capabilities", "unsupported_profile")
+        try:
+            core.endpoint_validate_capabilities(caps["mode"], encoded(caps))
+        except (core.Error, SyncError) as error:
+            raise SyncError("unsupported_profile", "adapter capabilities") from error
 
     def _write(self, operation, fields):
         data = _encoded({"op": operation, **fields})
         limit = (1 << 20) if operation == "prune_receipt" else (256 << 10) if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select", "publish", "lookup") else BATCH_JSON_MAX if operation in ("has_batch", "head_batch") else JSON_MAX
         require(len(data) <= limit, "adapter header", "protocol_error")
+        try:
+            # Capability request fields are shared by both executable modes;
+            # the peer's mode is unknown until its validated first reply.
+            kind = "repository" if operation == "capabilities" else self.caps["mode"]
+            core.endpoint_validate_request(kind, data)
+        except core.Error as error:
+            raise SyncError("protocol_error", "adapter request") from error
+        self._request_bytes = data
         # Conservative at the first write: a partial publication header is also
         # ambiguous. The flag is sticky through close/EOF/exit validation.
         if operation in ("publish", "publish_batch", "cas_metadata", "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object", "gc_collect", "staging_cleanup"):
@@ -173,6 +159,11 @@ class AdapterSession:
         require(line.endswith(b"\n") and len(line) <= limit + 1, "adapter frame", "protocol_error")
         value = decoded(line[:-1])
         require(isinstance(value, dict) and _encoded(value) == line[:-1], "adapter canonical JSON", "protocol_error")
+        if operation != "capabilities":
+            try:
+                core.endpoint_validate_reply(self.caps["mode"], self._request_bytes, line[:-1])
+            except core.Error as error:
+                raise SyncError("protocol_error", "adapter reply") from error
         if value.keys() == {"error"}:
             require(isinstance(value["error"], str) and value["error"] in _ERRORS,
                     "adapter error status", "protocol_error")
@@ -245,7 +236,7 @@ class SubprocessRepoEndpoint:
 
     def capabilities(self):
         from ._incremental_sync import capabilities
-        return capabilities(self.session.caps["identity"], typed_refs="ref_kinds" in self.session.caps)
+        return capabilities(self.session.caps["identity"], features=self.features)
 
     def recover_fetch(self, intent):
         from ._incremental_sync import recover_remote_fetch
@@ -293,6 +284,8 @@ class SubprocessRepoEndpoint:
         require("atomic_batch" in self.features, "adapter atomic batch", "unsupported_profile")
         require(not any(row["op"] == "force_put" for row in intent["updates"]) or "force_push" in self.features,
                 "adapter force push", "unsupported_profile")
+        require(all(row["op"] != "delete" or row["kind"] + "_delete" in self.features
+                    for row in intent["updates"]), "adapter typed deletion", "unsupported_profile")
 
     def _batch(self, operation, intent):
         from ._atomic_sync import result_for
@@ -341,8 +334,7 @@ class SubprocessRepoEndpoint:
 
     def has_batch(self, kind, items):
         require(0 < len(items) <= self.batch_max, "adapter batch bound", "invalid_bounds")
-        if "has_batch" not in self.session.caps["features"]:
-            return [self.has(kind, digest, size) for digest, size in items]
+        require("has_batch" in self.features, "adapter batching", "unsupported_profile")
         with self.session.guard():
             result = self.session.request("has_batch", kind=kind,
                                           items=[{"digest": checked_digest(digest), "size": size} for digest, size in items])
@@ -539,8 +531,7 @@ class SubprocessBlobStore:
 
     def head_batch(self, keys):
         require(0 < len(keys) <= self.batch_max, "adapter HEAD batch bound", "invalid_bounds")
-        if "head_batch" not in self.session.caps["features"]:
-            return [self.head(key) for key in keys]
+        require("head_batch" in self.session.caps["features"], "adapter HEAD batching", "unsupported_profile")
         with self.session.guard():
             result = self.session.request("head_batch", keys=keys)
             require(isinstance(result, list) and len(result) == len(keys), "adapter HEAD batch shape", "protocol_error")

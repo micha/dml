@@ -21,8 +21,9 @@ def main():
         cases += [("testnative", args.testnative_exe, separate, False, {}) for separate in (False, True)]
         cases += [("testrepo", args.testrepo_exe, True, True, {})]
         cases += [("testcas", args.testcas_exe, False, False, {"gc": False}),
-                  ("testcas", args.testcas_exe, False, False, {"batch": False}),
-                  ("testnative", args.testnative_exe, False, False, {"batch": False, "list_heads": False, "head_delete": False, "tag_delete": False})]
+                  ("testnative", args.testnative_exe, False, False,
+                   {"head_delete": False, "tag_delete": False, "force_push": False,
+                    "receipt_expiry": False, "reachable_recovery": False})]
         for index, (backend, executable, separate, opaque, options) in enumerate(cases):
             directory = work / str(index)
             directory.mkdir()
@@ -43,7 +44,7 @@ def main():
                 command += ["--runtime-option", key + "=" + json.dumps(value),
                             "--alt-runtime-option", key + "=" + json.dumps(value)]
             result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=240)
-            label = f"{backend}/{'two-target' if separate else 'single-target'}" + ("/scalar-fallback" if options else "")
+            label = f"{backend}/{'two-target' if separate else 'single-target'}" + ("/optional-permissions-denied" if options else "")
             print(f"{label}: exit {result.returncode}\n{result.stdout}", flush=True)
             if result.returncode:
                 raise RuntimeError(f"{label}: {result.stderr}")

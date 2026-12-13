@@ -54,6 +54,16 @@ class DiskStore:
         path = self.path(key)
         return {"size": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest()} if path.exists() else None
 
+    def head_batch(self, keys):
+        assert 0 < len(keys) <= self.batch_max
+        self.events.append("head_batch")
+        rows = []
+        for key in keys:
+            path = self.path(key)
+            rows.append({"size": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest()}
+                        if path.exists() else None)
+        return rows
+
     def get(self, key, stream, limit):
         data = self.path(key).read_bytes()
         assert len(data) <= limit

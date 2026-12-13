@@ -18,29 +18,43 @@ from process_watchdog import supervised_run
 
 
 def capability_feature_controls():
-    """Independent schemas accept optional tag deletion, not arbitrary features."""
+    """Independent schemas require current declarations, not optional privileges."""
+    mandatory = ["has_batch", "list_heads", "push_receipts", "atomic_batch"]
     repository = {"protocol": checker.PROTOCOL, "mode": "repository", "identity": "1" * 64,
                   "limits": {"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
                              "count_max": 16777216, "total_max": 1 << 40, "batch_max": 256},
-                  "features": ["head_delete", "tag_delete"], "ref_kinds": ["head", "tag"]}
+                  "features": mandatory, "ref_kinds": ["head", "tag"]}
     checker.capabilities(repository, "repository")
-    checker.capabilities({**repository, "features": []}, "repository")
-    # A tag-delete feature does not become valid in the low-level CAS IO mode.
+    checker.capabilities({**repository, "features": mandatory + ["head_delete", "tag_delete"]}, "repository")
     cas = {"protocol": checker.PROTOCOL, "mode": "cas-store", "identity": "1" * 64,
            "limits": {"object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256},
-           "features": [], "checksum": "sha256"}
+           "features": ["head_batch"], "checksum": "sha256"}
     checker.capabilities(cas, "cas-store")
-    for caps in ({**repository, "features": ["tag_delete", "tag_delete"]},
-                 {**repository, "features": ["blind_tag_delete"]},
-                 {**repository, "features": "tag_delete"},
-                 {**cas, "features": ["tag_delete"]}):
+    checker.capabilities({**cas, "features": ["head_batch", "list_page", "delete_object"]}, "cas-store")
+    invalid = [{**repository, "features": mandatory + ["tag_delete", "tag_delete"]},
+               {**repository, "features": mandatory + ["blind_tag_delete"]},
+               {**repository, "features": "tag_delete"},
+               {key: value for key, value in repository.items() if key != "ref_kinds"},
+               {**repository, "ref_kinds": ["tag", "head"]},
+               {**repository, "checksum": "sha256"},
+               {**cas, "features": ["head_batch", "tag_delete"]},
+               {**cas, "features": []},
+               {**cas, "features": ["head_batch", "list_page"]},
+               {**cas, "features": ["head_batch", "delete_object"]}]
+    invalid += [{**repository, "features": [item for item in mandatory if item != missing]}
+                for missing in mandatory]
+    invalid += [{**caps, "limits": {**caps["limits"], "batch_max": value}}
+                for caps in (repository, cas) for value in (0, 1, 255, 257, True)]
+    invalid += [{**repository, "limits": {**repository["limits"], key: value + 1}}
+                for key, value in repository["limits"].items() if key != "batch_max"]
+    for caps in invalid:
         try:
             checker.capabilities(caps, caps["mode"])
-        except AssertionError as error:
-            assert "capability features" in str(error), error
+        except AssertionError:
+            pass
         else:
-            raise AssertionError("accepted invalid feature capability")
-    print("independent tag-delete capability controls: passed")
+            raise AssertionError("accepted invalid current-v1 capability")
+    print("independent strict current-v1 capability controls: passed")
 
 
 def cleanup_order():

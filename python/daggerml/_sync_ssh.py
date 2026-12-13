@@ -71,8 +71,23 @@ class SSHEndpoint:
         status = "outcome_unknown" if self.publication_attempted else "transport_error"
         return SyncError(status, "SSH")
 
+    def _write_message(self, request, maximum=JSON_MAX):
+        data = encoded(request)
+        try:
+            core.endpoint_validate_request("ssh", data)
+        except core.Error as error:
+            raise SyncError("protocol_error", "SSH request") from error
+        self._request_bytes = data
+        self._request_operation = request["op"]
+        write_message(self.process.stdin, request, maximum)
+
     def _reply(self, maximum=JSON_MAX):
         reply = read_message(self.process.stdout, maximum)
+        if self._request_operation != "capabilities":
+            try:
+                core.endpoint_validate_reply("ssh", self._request_bytes, encoded(reply))
+            except core.Error as error:
+                raise SyncError("protocol_error", "SSH reply") from error
         if (reply.keys() == {"error", "terminal"} and isinstance(reply["error"], str)
                 and reply["error"] in _ERRORS and type(reply["terminal"]) is bool):
             if reply["terminal"]:
@@ -87,7 +102,7 @@ class SSHEndpoint:
         if operation == "publish":
             self.publication_attempted = True
         try:
-            write_message(self.process.stdin, {"op": operation, **fields})
+            self._write_message({"op": operation, **fields})
             return self._reply(reply_max)
         except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
             if isinstance(error, _RemoteError):
@@ -124,7 +139,7 @@ class SSHEndpoint:
 
     def put(self, kind, digest, size, stream):
         try:
-            write_message(self.process.stdin, {"op": "put", "kind": kind, "digest": digest, "size": size,
+            self._write_message({"op": "put", "kind": kind, "digest": digest, "size": size,
                                                "scope": self.scope if kind == "pieces" else None})
             copy_bytes(stream, self.process.stdin, size)
             self.process.stdin.flush()

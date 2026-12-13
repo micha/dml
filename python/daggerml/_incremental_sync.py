@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from daggerml import core
 from ._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX, MAP_SIZE,
                          Files, SyncError, checked_digest, checked_id,
-                         checked_name, checked_identity, file_hash, repository, require)
+                         checked_name, checked_identity, encoded, file_hash, repository, require)
 from ._incremental_files import PROFILE, Manifest, capture, materialize
 from . import _operation as operation
 
@@ -72,20 +72,25 @@ def native_capability():
             "native capability", "unsupported_profile")
 
 
-def capabilities(identity, *, typed_refs=False):
-    result = {"profile": PROFILE, "inventory_scope": "typed-sha256", "identity": identity, "piece_max": PIECE_MAX,
-              "manifest_max": MANIFEST_MAX, "count_max": COUNT_MAX, "total_max": TOTAL_MAX}
-    if typed_refs:
-        result["ref_kinds"] = ["head", "tag"]
-    return result
+BASE_FEATURES = ("has_batch", "list_heads", "push_receipts", "atomic_batch")
+LOCAL_FEATURES = (*BASE_FEATURES, "force_push", "receipt_expiry", "reachable_recovery",
+                  "head_delete", "tag_delete", "native_gc", "staging_admin")
+
+
+def capabilities(identity, *, typed_refs=True, features=None):
+    require(typed_refs is True, "current typed protocol", "unsupported_profile")
+    return {"profile": PROFILE, "inventory_scope": "typed-sha256", "identity": identity,
+            "piece_max": PIECE_MAX, "manifest_max": MANIFEST_MAX, "count_max": COUNT_MAX,
+            "total_max": TOTAL_MAX, "ref_kinds": ["head", "tag"], "batch_max": 256,
+            "features": list(LOCAL_FEATURES if features is None else features)}
 
 
 def check_capabilities(caps, ref_kind="head"):
-    require(isinstance(caps, dict) and isinstance(caps.get("identity"), str), "capabilities", "unsupported_profile")
-    checked_identity(caps["identity"])
-    typed = "ref_kinds" in caps
-    require(caps == capabilities(caps["identity"], typed_refs=typed)
-            and (ref_kind == "head" or ref_kind == "tag" and typed), "capabilities", "unsupported_profile")
+    require(ref_kind in ("head", "tag"), "ref kind", "invalid_argument")
+    try:
+        core.endpoint_validate_capabilities("ssh", encoded(caps))
+    except core.Error as error:
+        raise SyncError("unsupported_profile", "current capabilities") from error
     return caps
 
 
@@ -94,7 +99,7 @@ def receiver_identity(path):
 
 
 class LocalEndpoint:
-    features = ("force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin")
+    features = LOCAL_FEATURES
 
     def __init__(self, path, map_size=MAP_SIZE, *, repo_handle=None, receipt_ttl_seconds=0):
         self.path = Path(path).resolve(strict=True)
@@ -116,7 +121,7 @@ class LocalEndpoint:
         native_capability()
         with repository(self.path, self.map_size, repo_handle=self.repo_handle):
             pass
-        return capabilities(receiver_identity(self.path), typed_refs=True)
+        return capabilities(receiver_identity(self.path), features=self.features)
 
     batch_max = 256
 
@@ -481,7 +486,8 @@ def batches(rows, maximum=256):
 
 def has_batch(remote, kind, items):
     method = getattr(remote, "has_batch", None)
-    results = method(kind, items) if method is not None else [remote.has(kind, digest, size) for digest, size in items]
+    require(callable(method), "mandatory availability batch", "unsupported_profile")
+    results = method(kind, items)
     require(isinstance(results, list) and len(results) == len(items)
             and all(type(value) is bool for value in results), "availability batch shape", "protocol_error")
     return results

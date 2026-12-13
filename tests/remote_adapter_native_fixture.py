@@ -13,7 +13,7 @@ from daggerml._sync_files import (COUNT_MAX, TOTAL_MAX, PIECE_MAX, MANIFEST_MAX,
                                  Files, SyncError, checked_digest, checked_id,
                                  checked_name, repository)
 from remote_adapter_fixture import (PROTOCOL, BATCH_MAX, HEADS_JSON_MAX, encoded,
-                                    read_message, rejected, reply)
+                                    read_message, rejected, reply, capability_fault)
 
 
 def fields(request, *names):
@@ -73,6 +73,7 @@ def main():
             "features": features}
     if options.get("typed_refs", True):
         caps["ref_kinds"] = options.get("ref_kinds", ["head", "tag"])
+    capability_fault(caps, options.get("capability_fault"))
     trace = os.environ.get("DML_M4_ADAPTER_TRACE")
     def log(value):
         if trace:

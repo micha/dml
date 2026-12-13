@@ -4,7 +4,8 @@
 
 This document owns the installed `daggerml.remote_adapter` executable protocol,
 subprocess lifecycle, shared CAS publication/administration, and standalone `dml-remote-s3`
-IO adapter. [Native CAS](cas.md) owns metadata parsing, copied identity and bounded
+IO adapter. [Native endpoints](endpoint.md) own transport-neutral protocol validation
+and repository-server dispatch. [Native CAS](cas.md) owns metadata parsing, copied identity and bounded
 callback-driven closure planning. [Saved-operation identity](operation.md) owns intent/seal/binding/state
 codecs and receipt-intent identity. [Incremental sync](incremental-sync.md) owns manifests,
 selection and native publication. [Repository metadata](repository.md#named-remotes)
@@ -72,10 +73,12 @@ The first request MUST be:
 The capability reply MUST have precisely the fields below, the exact protocol,
 a stable `identity` (opaque lowercase 64-hex, or a native `posix:`/`windows:`
 prefix followed by lowercase 64-hex), unique known feature names and all required
-limits. Repository limits MUST support at least the incremental profile's native
-piece/manifest/count/total bounds; CAS limits MUST support at least a 2-GiB object
-and 1-MiB metadata. `batch_max` is an integer 1–256. No staging or publication is
-allowed before this validation.
+limits. Repository limits MUST exactly equal `piece_max:16777240`,
+`manifest_max:2147483648`, `count_max:16777216` and `total_max:1099511627776`;
+CAS limits MUST support at least a 2-GiB object and 1-MiB metadata.
+`batch_max` MUST be the integer 256 in either mode. No staging or publication is
+allowed before this validation. Omitted, unknown or mixed declarations and
+scalar-only peers reject with `unsupported_profile`; there is no downgrade.
 
 A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
@@ -93,18 +96,19 @@ Capabilities:
 ```text
 {protocol, mode: repository, identity,
  limits: {piece_max, manifest_max, count_max, total_max, batch_max},
- features: [has_batch?, list_heads?, push_receipts?, head_delete?, tag_delete?, force_push?, receipt_expiry?, atomic_batch?, reachable_recovery?, native_gc?, staging_admin?],
- ref_kinds?: [head, tag]}
+ features: [has_batch, list_heads, push_receipts, atomic_batch,
+            head_delete?, tag_delete?, force_push?, receipt_expiry?, reachable_recovery?, native_gc?, staging_admin?],
+ ref_kinds: [head, tag]}
 ```
 
-The optional `ref_kinds` field MUST be exactly `["head","tag"]`. Its presence
-explicitly authorizes typed tag publication/lookup and `tip_tag`, `select_tag`
-and `list_refs`; absence authorizes heads only. Unknown/mixed capabilities reject.
+The mandatory `ref_kinds` field MUST be exactly `["head","tag"]`.
+`has_batch`, `list_heads`, `push_receipts` and `atomic_batch` are mandatory features;
+all other listed features remain independently optional permissions. Missing
+mandatory support rejects negotiation, not only a later tag or batch operation.
 A tag intent MUST retain explicit `kind:"tag"` descriptors, typed pointers and
-absent-only put guards;
-head intents and RPCs remain head-only. Equal names never alias. The server MUST
-implement the native create-only tag and guarded tracking boundaries, not route
-tags through head publication. An adapter without this contract MUST omit the field.
+absent-only put guards. Head intents and RPCs remain head-only. Equal names never
+alias. The server MUST implement the native create-only tag and guarded tracking
+boundaries, not route tags through head publication.
 
 The repository/server owns native all-parent closure validation, head
 fast-forward/create-only tag publication, atomic guards and exact historical receipts. The adapter MUST
@@ -114,7 +118,7 @@ implement these requests (field names are normative; braces below omit `op`):
 | --- | --- | --- |
 | `tip` | `ref` | lowercase head commit ID |
 | `tip_tag` (typed refs) | `ref` | lowercase tag commit ID |
-| `list_heads` (optional) | none | object mapping head names to commit IDs |
+| `list_heads` | none | object mapping head names to commit IDs |
 | `list_refs` (typed refs) | none | exactly `{heads: HEADS, tags: TAGS}`, separate name-to-ID maps |
 | `delete_head` (optional) | `ref, expected` | `null` after guarded native commit |
 | `delete_tag` (typed refs, optional) | `ref, expected` | `null` after guarded native tag commit |
@@ -122,7 +126,7 @@ implement these requests (field names are normative; braces below omit `op`):
 | `select_tag` (typed refs) | `ref, root` | tag `{root, manifest_sha256, stream_sha256}` |
 | `inventory` | `manifest_sha256` | `null` after read snapshot closes |
 | `has` | `kind, digest, size` | boolean |
-| `has_batch` (optional) | `kind, items:[{digest,size}]` | ordered boolean list |
+| `has_batch` | `kind, items:[{digest,size}]` | ordered boolean list |
 | `put` | `kind, digest, size`, then bytes | `null` |
 | `get` | `kind, digest, size` | `{size}`, then bytes |
 | `publish` | `intent` | exact intent root |
@@ -135,23 +139,23 @@ implement these requests (field names are normative; braces below omit `op`):
 | `gc_collect` (`native_gc`) | none | `{removed}` after atomic native commit |
 | `staging_inspect` (`staging_admin`) | none | exact external staging report |
 | `staging_cleanup` (`staging_admin`) | `expected, quiescent` | `{path,removed_files,removed_directories,removed_bytes}` |
-| `list_receipts` (optional) | none | ordered receipt inspection array |
-| `inspect_receipt` (optional) | `operation_id` | receipt inspection record |
-| `prune_receipt` (optional) | `operation_id, token` | `null` after exact guarded commit |
+| `list_receipts` | none | ordered receipt inspection array |
+| `inspect_receipt` | `operation_id` | receipt inspection record |
+| `prune_receipt` | `operation_id, token` | `null` after exact guarded commit |
 | `prune_receipts_older_than` (optional) | `cutoff` (uint64 epoch seconds) | nonnegative removed count |
 
 `kind` is `pieces` or `manifests`; `size` MAY be null for unknown read/probe size.
 Digest/ID checks and complete downloaded SHA-256 verification remain independent
-in the driver. `has_batch` uses at most `min(batch_max,256)` items, with exact
-reply count/type/order. Missing optional batching falls back to scalar `has`;
-missing `list_heads` reports `unsupported_profile`, never inferred heads.
+in the driver. `has_batch` uses 1–256 items, with exact reply count/type/order.
+Clients MUST NOT emulate a missing batch operation with scalar `has` calls or
+infer a missing head enumeration.
 The complete encoded `list_heads` or `list_refs` reply envelope MUST fit the
 10-MiB reply bound.
 This is separate from CAS-store `metadata.json`'s unchanged 1-MiB bound.
 If it cannot, the adapter MUST reply `{"error":"invalid_bounds"}` and support
 clean close; only after clean close is this rejection authoritative.
 
-`atomic_batch` requires typed refs and authorizes the
+The mandatory `atomic_batch` feature authorizes the
 [atomic batch contract](incremental-sync.md#atomic-typed-batches), never emulation
 with sequential single-ref operations. `updates` is a bounded typed descriptor
 array; selection checks every requested kind/name against its exact target in
@@ -162,13 +166,15 @@ receipts. Ordinary single-ref wire verbs and profiles are unchanged.
 
 `force_push` advertises guarded heads-only non-fast-forward publication;
 clients MUST reject missing support before source capture or staging.
+Batch deletion likewise requires each selected kind's `head_delete` or
+`tag_delete` permission before source capture or staging.
 `receipt_expiry` advertises `prune_receipts_older_than`, with inclusive cutoff
 and one atomic native transaction. Both are also explicit restricted-SSH features.
 Native server TTL is administrator-configured and disabled by default; CAS
 policy and expiry semantics are owned by
 [incremental sync](incremental-sync.md#guarded-force-push-and-receipt-expiry).
-`push_receipts` advertises the original three receipt operations. The driver rejects
-missing support before sending a mutation. Records and opaque exact-value tokens
+The mandatory `push_receipts` feature includes inspection, listing and guarded
+pruning; it does not imply `receipt_expiry` permission. Records and opaque exact-value tokens
 follow the [receipt inspection contract](cli.md#push-receipt-inspection-and-guarded-pruning).
 Enumeration MUST be complete, sorted and unique and fit the 10-MiB envelope;
 otherwise return bounded `invalid_bounds` without partial results. Pruning MUST
@@ -263,16 +269,19 @@ Capabilities:
 ```text
 {protocol, mode: cas-store, identity, checksum: sha256,
  limits: {object_max, metadata_max, batch_max},
- features: [head_batch?, list_page?, delete_object?]}
+ features: [head_batch, list_page?, delete_object?]}
 ```
 
+`head_batch` and all immutable/metadata verbs below are mandatory.
+`list_page` and `delete_object` MUST be advertised together or both omitted;
+they remain optional CAS GC permission, not a repository-mode feature.
 Keys are relative to the selected target; metadata verbs always address
 `metadata.json`. The driver uses `pieces/DIGEST` and `manifests/DIGEST`.
 
 | Operation | Request fields | `ok` value |
 | --- | --- | --- |
 | `head` | `key` | `{exists:false}` or `{exists:true,size,sha256}` |
-| `head_batch` (optional) | `keys` | ordered list of `head` values |
+| `head_batch` | `keys` | ordered list of `head` values |
 | `get` | `key` | `{size,sha256}`, then bytes; absent is `not_found` |
 | `put_immutable` | `key,size,sha256`, then bytes | `{created:bool}` |
 | `get_metadata` | none | `{exists:false}` or `{exists:true,etag,size}`, then bytes |
@@ -283,8 +292,8 @@ Keys are relative to the selected target; metadata verbs always address
 Immutable puts MUST be create-only (`If-None-Match:*`), never replacement.
 `created:false` requires independent exact full GET readback, just like creation.
 All checksum claims MUST describe full-object SHA-256, not multipart/composite
-checksums or opaque ETags. Batch bounds/order and scalar fallback match repository
-mode. Metadata GET returns one consistent body/ETag pair. The ETag is opaque,
+checksums or opaque ETags. Batch bounds/order match repository mode; missing
+batch support rejects rather than falling back to scalar HEAD. Metadata GET returns one consistent body/ETag pair. The ETag is opaque,
 quoted printable ASCII, at most 256 bytes; null expectation means required
 absence. CAS MUST perform exactly one conditional write against the original
 ETag. `published:false` is a definite conditional conflict; `write_rejected` is a
@@ -292,9 +301,9 @@ definite unretried recognized 4xx. Ambiguous writes report `outcome_unknown`.
 
 ### Optional collection IO
 
-Both `list_page` and `delete_object` features are required for explicit CAS GC;
-older adapters return `unsupported_profile`, never an inferred inventory or
-unconditional fallback. Routine push/fetch/tip/head enumeration/lookup/receipt
+The paired `list_page` and `delete_object` features are required for explicit CAS
+GC. If both are absent, collection returns `unsupported_profile`, never an inferred
+inventory or unconditional fallback. Routine push/fetch/tip/head enumeration/lookup/receipt
 administration/head/tag deletion MUST NOT invoke either operation.
 
 `list_page` enumerates the **entire** selected namespace, including
@@ -342,15 +351,15 @@ and every retained historical receipt, using verified manifests, bounded private
 LMDB deduplication and complete typed scratch import. Transport callbacks run
 without an open repository or scratch transaction. The distinct typed root plan
 is bounded to 256; larger complete plans reject, never truncate.
-Distinct piece HEADs are issued in groups of at most `min(batch_max,256)`.
+Distinct piece HEADs are issued in groups of at most 256.
 The explicit manifest cache is rehashed locally and independently checked remotely.
 Every immutable PUT receives an independent full GET readback.
 
 Before metadata CAS the driver reconstructs complete old/candidate DMLL streams,
 then rechecks remote availability, exact size and full-object SHA-256 for every
 candidate and old-manifest piece, even for locally reused records. These final
-piece rechecks use `head_batch` in groups of at most `min(batch_max,256)`, with
-scalar HEAD fallback when batching is unavailable; manifest probes remain scalar.
+piece rechecks use mandatory `head_batch` in groups of at most 256;
+manifest probes remain scalar.
 Missing or invalid published pieces MUST NOT be repaired by staging or publication.
 Scratch native LMDB validates complete all-parent closure and byte agreement;
 heads additionally require all-parent fast-forward unless the exact intent has

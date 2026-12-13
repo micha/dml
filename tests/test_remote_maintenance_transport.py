@@ -76,6 +76,65 @@ class RemoteMaintenanceTransportTests(unittest.TestCase):
                 remote.capabilities()
                 yield remote
 
+    def test_old_or_mixed_adapter_declarations_reject_before_staging(self):
+        from daggerml.remote_adapter import open_adapter
+        trace = self.work / "capability-trace.jsonl"
+        options = [{"batch": False}, {"list_heads": False}, {"receipts": False},
+                   {"atomic_batch": False}, {"typed_refs": False}, {"ref_kinds": ["tag", "head"]}]
+        options += [{"capability_fault": fault} for fault in ("unknown-feature", "mixed-mode", "small-batch")]
+        for runtime_options in options:
+            trace.unlink(missing_ok=True)
+            with self.subTest(options=runtime_options), patch.dict(os.environ, {
+                    "DML_M4_ADAPTER_TRACE": str(trace)}), self.assertRaises(SyncError) as rejected:
+                with open_adapter("testnative", {"directory": str(self.remote)}, runtime_options, 30):
+                    self.fail("accepted noncurrent repository declarations")
+            self.assertEqual(rejected.exception.status, "unsupported_profile")
+            self.assertEqual([json.loads(line)["op"] for line in trace.read_bytes().splitlines()], ["capabilities"])
+            self.assertFalse((self.remote / ".dml-incremental-sync-v1").exists())
+
+    def test_scalar_delete_intents_reject_before_staging_or_ref_mutation(self):
+        from daggerml._sync_files import encoded
+        from test_operation_binding import intent, row
+        value = intent([row(op="delete", expected=self.root.hex(), target=None)])
+        self.assertEqual(core.operation_canonicalize("intent", encoded(value), True), encoded(value))
+        for operation in ("publish_batch", "lookup_batch"):
+            self.assertIsNone(core.endpoint_validate_request("ssh", encoded({"op": operation, "intent": value})))
+        before = (self.remote / "data.mdb").read_bytes()
+        handle = core.endpoint_open(str(self.remote), 64 << 20, 127, 0)
+        try:
+            core.endpoint_request(handle, encoded({"op": "capabilities", "profile": "dml-incremental-sync-v1"}))
+            core.endpoint_advance(handle, b"")
+            for operation in ("publish", "lookup"):
+                request = encoded({"op": operation, "intent": value})
+                with self.subTest(operation=operation):
+                    with self.assertRaises(core.Error) as rejected:
+                        core.endpoint_validate_request("ssh", request)
+                    self.assertEqual(rejected.exception.args[0], "protocol_error")
+                    with self.assertRaises(core.Error) as rejected:
+                        core.endpoint_request(handle, request)
+                    self.assertEqual(rejected.exception.args[0], "protocol_error")
+                    self.assertEqual((self.remote / "data.mdb").read_bytes(), before)
+                    self.assertFalse((self.remote / ".dml-incremental-sync-v1").exists())
+            _, reply, _ = core.endpoint_request(handle, encoded({"op": "list_refs"}))
+            self.assertEqual(json.loads(reply)["ok"]["heads"]["main"], self.root.hex())
+            core.endpoint_advance(handle, b"")
+        finally:
+            core.endpoint_close(handle)
+
+    def test_batch_delete_permission_rejects_before_state_and_capture(self):
+        with dml.open(self.work / "permission-local", create=True) as local:
+            local.remotes["origin"] = dml.PluginRemote("testnative", {"directory": str(self.remote)})
+            incoming = local.remotes["origin"]
+            incoming.refs.heads["main"].fetch()
+            local.refs.heads["outbound"] = local.refs.heads["main"]
+            state = self.work / "permission-state"
+            with patch("daggerml._atomic_sync.capture_batch", side_effect=AssertionError("capture before permission")):
+                with self.assertRaises(dml.DmlError) as rejected:
+                    incoming.update(push=[local.refs.heads["outbound"]], delete=[incoming.refs.heads["main"]],
+                                     state=state, runtime_options={"head_delete": False})
+            self.assertEqual(rejected.exception.status, "unsupported_profile")
+            self.assertFalse(state.exists())
+
     def test_default_privileges_reject_before_mutation(self):
         token = staging.inspect(self.remote)["token"]
         for backend in ("ssh", "testnative"):
@@ -224,6 +283,201 @@ class RemoteMaintenanceTransportTests(unittest.TestCase):
         self.assertIn("invalid_argument", cli("gc", "--remote", "origin", "--expected", "0" * 64,
                                                "--quiescent", code=2))
         self.assertIn("invalid_argument", cli("gc", "--remote", "origin", code=2))
+
+
+class NativeProtocolValidationTests(unittest.TestCase):
+    """Exercise the installed binding without using the independent wire oracle."""
+
+    @staticmethod
+    def repository():
+        return {"protocol": "dml-remote-adapter-v1", "mode": "repository", "identity": "1" * 64,
+                "ref_kinds": ["head", "tag"],
+                "features": ["has_batch", "list_heads", "push_receipts", "atomic_batch"],
+                "limits": {"piece_max": (16 << 20) + 24, "manifest_max": 2 << 30,
+                           "count_max": 16777216, "total_max": 1 << 40, "batch_max": 256}}
+
+    def test_native_capabilities_require_current_declarations(self):
+        from daggerml.remote_adapter import AdapterSession
+        from daggerml._sync_files import encoded
+        repository = self.repository()
+        cas = {"protocol": "dml-remote-adapter-v1", "mode": "cas-store", "identity": "2" * 64,
+               "checksum": "sha256", "features": ["head_batch"],
+               "limits": {"object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256}}
+        ssh = {"profile": sync.PROFILE, "inventory_scope": "typed-sha256", "identity": "3" * 64,
+               "ref_kinds": ["head", "tag"], "features": repository["features"], "batch_max": 256,
+               **{key: value for key, value in repository["limits"].items() if key != "batch_max"}}
+        for kind, valid in (("repository", repository), ("cas-store", cas), ("ssh", ssh)):
+            with self.subTest(kind=kind):
+                self.assertIsNone(core.endpoint_validate_capabilities(kind, encoded(valid)))
+            malformed = [{key: value for key, value in valid.items() if key != field} for field in valid]
+            malformed += [{**valid, "features": valid["features"] + [valid["features"][0]]},
+                          {**valid, "features": valid["features"] + ["unknown"]},
+                          {**valid, "features": []}, {**valid, "foreign": None}]
+            malformed += [{**valid, "features": [feature for feature in valid["features"] if feature != missing]}
+                          for missing in valid["features"]]
+            if kind == "cas-store":
+                malformed += [{**valid, "ref_kinds": ["head", "tag"]},
+                              {**valid, "features": ["head_batch", "list_page"]},
+                              {**valid, "features": ["head_batch", "delete_object"]},
+                              {**valid, "checksum": "md5"}]
+            else:
+                malformed += [{**valid, "ref_kinds": ["tag", "head"]},
+                              {**valid, "ref_kinds": ["head"]}]
+            for index, value in enumerate(malformed):
+                with self.subTest(kind=kind, malformed=index), self.assertRaises(core.Error):
+                    core.endpoint_validate_capabilities(kind, encoded(value))
+                if kind != "ssh":
+                    with self.assertRaises(SyncError) as rejected:
+                        AdapterSession._capabilities(value)
+                    self.assertEqual(rejected.exception.status, "unsupported_profile")
+        for kind, valid in (("repository", repository), ("cas-store", cas)):
+            for key, limit in valid["limits"].items():
+                for changed in (True, -1, limit - 1, limit + 1):
+                    # CAS object/metadata limits are minima; other limits are exact.
+                    if kind == "cas-store" and key != "batch_max" and changed == limit + 1:
+                        continue
+                    value = {**valid, "limits": {**valid["limits"], key: changed}}
+                    with self.subTest(kind=kind, key=key, changed=changed), self.assertRaises(SyncError):
+                        AdapterSession._capabilities(value)
+
+    def test_native_reply_envelopes_and_cas_shapes(self):
+        from daggerml._sync_files import encoded
+        fixtures = [
+            ("repository", {"op": "has_batch", "kind": "pieces", "items": [{"digest": "1" * 64, "size": 1}]},
+             [False], [[], [False, True], [0], {}]),
+            ("cas-store", {"op": "head", "key": "pieces/" + "1" * 64},
+             {"exists": False}, [{}, {"exists": 0}, {"exists": False, "size": 1}, {"exists": True}]),
+            ("cas-store", {"op": "head_batch", "keys": ["pieces/" + "1" * 64]},
+             [{"exists": False}], [[], {}, [{"exists": 0}], [{"exists": False}] * 2]),
+            ("cas-store", {"op": "get_metadata"},
+             {"exists": False}, [{}, {"exists": False, "etag": None}, {"exists": True}]),
+            ("cas-store", {"op": "cas_metadata", "expected_etag": None, "size": 2},
+             {"published": False}, [{}, {"published": 0}, {"published": False, "extra": None}]),
+            ("cas-store", {"op": "put_immutable", "key": "pieces/" + "1" * 64,
+                           "size": 1, "sha256": "1" * 64},
+             {"created": True}, [{}, {"created": 1}, {"created": True, "extra": None}]),
+            ("cas-store", {"op": "list_page", "continuation": None, "limit": 1},
+             {"objects": [], "continuation": None},
+             [{}, {"objects": [], "continuation": "next"}, {"objects": [], "continuation": None, "extra": None}]),
+        ]
+        for kind, request, valid, invalid in fixtures:
+            with self.subTest(kind=kind, operation=request["op"]):
+                request_bytes = encoded(request)
+                self.assertIsNone(core.endpoint_validate_reply(kind, request_bytes, encoded({"ok": valid})))
+                self.assertIsNone(core.endpoint_validate_reply(kind, request_bytes, encoded({"error": "not_found"})))
+                for value in invalid:
+                    with self.subTest(value=value), self.assertRaises(core.Error):
+                        core.endpoint_validate_reply(kind, request_bytes, encoded({"ok": value}))
+                for reply in ({"error": "unknown"}, {"error": "not_found", "terminal": False},
+                              {"ok": valid, "error": "not_found"}):
+                    with self.subTest(reply=reply), self.assertRaises(core.Error):
+                        core.endpoint_validate_reply(kind, request_bytes, encoded(reply))
+        request = encoded({"op": "tip", "ref": "main"})
+        self.assertIsNone(core.endpoint_validate_reply("ssh", request, encoded({"error": "not_found", "terminal": False})))
+        for reply in ({"error": "not_found"}, {"error": "not_found", "terminal": 0}):
+            with self.subTest(reply=reply), self.assertRaises(core.Error):
+                core.endpoint_validate_reply("ssh", request, encoded(reply))
+
+    def test_native_receipt_reply_matches_complete_token_identity(self):
+        from hashlib import sha256
+        from fixture_streams import receipt_descriptors, push_receipt
+        from daggerml._sync_files import encoded
+        updates = [{"kind": "head", "name": "main", "op": "put", "expected": None, "target": "1" * 32}]
+        stream_hash = "2" * 64
+        value = {"profile": "dml-push-receipt-v1", "operation_id": "operation", "created_at": 7,
+                 "updates": updates, "roots": ["1" * 32], "stream_sha256": stream_hash,
+                 "updates_sha256": sha256(receipt_descriptors(updates)).hexdigest(),
+                 "token": push_receipt(updates, stream_hash, 7).hex()}
+        inspect = encoded({"op": "inspect_receipt", "operation_id": "operation"})
+        listing = encoded({"op": "list_receipts"})
+        self.assertIsNone(core.endpoint_validate_reply("repository", inspect, encoded({"ok": value})))
+        self.assertIsNone(core.endpoint_validate_reply("repository", listing, encoded({"ok": [value]})))
+        malformed = [{**value, field: altered} for field, altered in (
+            ("profile", "unknown"), ("created_at", True), ("created_at", 8),
+            ("roots", []), ("roots", ["3" * 32]), ("roots", ["1" * 32, "1" * 32]),
+            ("roots", [0]), ("updates_sha256", "0" * 64), ("stream_sha256", "0" * 64),
+            ("token", ""), ("token", "0"), ("token", "00"),
+            ("updates", [{**updates[0], "target": "3" * 32}]))]
+        for index, row in enumerate(malformed):
+            for operation, payload in ((inspect, row), (listing, [row])):
+                with self.subTest(malformed=index, listing=operation == listing), self.assertRaises(core.Error):
+                    core.endpoint_validate_reply("repository", operation, encoded({"ok": payload}))
+
+    def test_two_native_processes_keep_pending_uploads_independent(self):
+        from hashlib import sha256
+        worker = '''
+import json, sys
+from daggerml import core
+from daggerml._sync_files import encoded
+handle = core.endpoint_open(sys.argv[1], 64 << 20, 0, 0)
+try:
+    core.endpoint_request(handle, encoded({"op":"capabilities","profile":"dml-incremental-sync-v1"}))
+    core.endpoint_advance(handle, b"")
+    print("ready", flush=True)
+    action = core.endpoint_request(handle, encoded(json.loads(sys.stdin.readline())))
+    print(json.dumps([action[0], action[2]]), flush=True)
+    action = core.endpoint_advance(handle, sys.stdin.readline().rstrip("\\n").encode("ascii"))
+    assert action[0] == "reply", action
+    assert core.endpoint_advance(handle, b"")[0] == "done"
+    print("stored", flush=True)
+finally:
+    core.endpoint_close(handle)
+'''
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "repository"
+            with dml.open(path, create=True):
+                pass
+            children = [subprocess.Popen([sys.executable, "-B", "-c", worker, str(path)],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        for _ in range(2)]
+            try:
+                for child in children:
+                    self.assertEqual(child.stdout.readline().strip(), "ready")
+                for child, body in zip(children, (b"a", b"b")):
+                    request = {"op": "put", "kind": "pieces", "digest": sha256(body).hexdigest(),
+                               "size": 1, "scope": None}
+                    child.stdin.write(json.dumps(request) + "\n")
+                    child.stdin.flush()
+                    self.assertEqual(json.loads(child.stdout.readline()), ["read", 1])
+                for child, body in zip(children, ("a", "b")):
+                    child.stdin.write(body + "\n")
+                    child.stdin.flush()
+                    self.assertEqual(child.stdout.readline().strip(), "stored")
+                    child.stdin.close()
+                    self.assertEqual(child.wait(timeout=10), 0, child.stderr.read())
+                for body in (b"a", b"b"):
+                    self.assertEqual((path / ".dml-incremental-sync-v1/pieces" / sha256(body).hexdigest()).read_bytes(), body)
+                self.assertEqual(len(list((path / ".dml-incremental-sync-v1/pieces").iterdir())), 2)
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=10)
+                    for stream in (child.stdin, child.stdout, child.stderr):
+                        stream.close()
+
+    def test_no_scalar_batch_emulation(self):
+        from daggerml.remote_adapter import SubprocessRepoEndpoint, SubprocessBlobStore
+        from daggerml._object_store import ObjectStoreEndpoint
+        from unittest.mock import Mock
+        session = SimpleNamespace(caps=self.repository())
+        session.caps["features"] = []
+        repository = SubprocessRepoEndpoint(session)
+        repository.has = Mock()
+        with self.assertRaises(SyncError):
+            repository.has_batch("pieces", [("1" * 64, 1)])
+        repository.has.assert_not_called()
+        session.caps["mode"] = "cas-store"
+        store = SubprocessBlobStore(session)
+        store.head = Mock()
+        with self.assertRaises(SyncError):
+            store.head_batch(["pieces/" + "1" * 64])
+        store.head.assert_not_called()
+        endpoint = ObjectStoreEndpoint.__new__(ObjectStoreEndpoint)
+        endpoint.store = SimpleNamespace(head=Mock(), batch_max=256)
+        with self.assertRaises(SyncError):
+            endpoint.has_batch("pieces", [("1" * 64, 1)])
+        endpoint.store.head.assert_not_called()
 
 
 if __name__ == "__main__":

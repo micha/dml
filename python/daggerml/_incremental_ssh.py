@@ -4,9 +4,9 @@ import os
 import sys
 
 from daggerml import core
-from ._sync_files import JSON_MAX, Files, SyncError, checked_digest, checked_name, checked_id, encoded, require
-from ._sync_ssh import SSHEndpoint as FullEndpoint, read_message, write_message, _fields
-from ._incremental_sync import COMMAND, PROFILE, LocalEndpoint, validate_intent, check_capabilities
+from ._sync_files import JSON_MAX, SyncError, checked_digest, checked_name, checked_id, encoded, require
+from ._sync_ssh import SSHEndpoint as FullEndpoint, read_message, write_message, _ERRORS
+from ._incremental_sync import COMMAND, PROFILE, validate_intent, check_capabilities
 
 BATCH_JSON_MAX = 64 << 10
 HEADS_JSON_MAX = 10 << 20
@@ -15,132 +15,46 @@ ADMIN_JSON_MAX = 1 << 20
 
 
 def serve(path, map_size, *, receipt_ttl_seconds=0, allow_gc=False, allow_staging_cleanup=False):
+    """Restricted framing/process/grants shell; C owns every endpoint operation."""
     require(os.environ.get("SSH_ORIGINAL_COMMAND") == COMMAND, "server restricted command", "invalid_argument")
-    remote = LocalEndpoint(path, map_size, receipt_ttl_seconds=receipt_ttl_seconds)
+    grants = 31 | (32 if allow_gc else 0) | (64 if allow_staging_cleanup else 0)
+    handle = core.endpoint_open(path, map_size, grants, receipt_ttl_seconds)
     source, output = sys.stdin.buffer, sys.stdout.buffer
-    features = ["has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete",
-                "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery"]
-    if allow_gc:
-        features.append("native_gc")
-    if allow_staging_cleanup:
-        features.append("staging_admin")
-    negotiated = False
-    while True:
-        try:
-            request = read_message(source, ADMIN_JSON_MAX,
-                                   limit_for=lambda value: ADMIN_JSON_MAX if value.get("op") == "prune_receipt" else
-                                   ATOMIC_JSON_MAX if value.get("op") in ("select_batch", "publish_batch", "lookup_batch", "recover_select", "publish", "lookup") else
-                                   BATCH_JSON_MAX if value.get("op") == "has_batch" else JSON_MAX)
-            operation = request.get("op")
-            if operation == "capabilities":
-                _fields(request, "profile")
-                require(request["profile"] == PROFILE, "SSH profile", "unsupported_profile")
-                result = {**remote.capabilities(), "features": features, "batch_max": 256}
-                negotiated = True
-            else:
-                require(negotiated, "SSH negotiation", "unsupported_profile")
-                if operation == "close":
-                    _fields(request)
-                    write_message(output, {"ok": None})
-                    return
-                if operation in ("has", "put", "get"):
-                    _fields(request, "kind", "digest", "size", "scope")
-                    require(request["scope"] is None, "SSH global inventory scope", "protocol_error")
-                    kind, digest, size = request["kind"], request["digest"], request["size"]
-                    remote.scoped_files(kind).path(kind, digest)
-                    require(size is None or (type(size) is int and 0 < size <= Files.limit(kind)),
-                            "SSH payload length", "invalid_bounds")
-                    if operation == "has":
-                        result = remote.has(kind, digest, size)
-                    elif operation == "put":
-                        require(size is not None, "SSH put length", "invalid_bounds")
-                        remote.put(kind, digest, size, source)
-                        result = None
+    try:
+        while True:
+            try:
+                request = read_message(source, ADMIN_JSON_MAX,
+                    limit_for=lambda value: ADMIN_JSON_MAX if value.get("op") == "prune_receipt" else
+                    ATOMIC_JSON_MAX if value.get("op") in ("select_batch", "publish_batch", "lookup_batch", "recover_select", "publish", "lookup") else
+                    BATCH_JSON_MAX if value.get("op") == "has_batch" else JSON_MAX)
+                action, data, size = core.endpoint_request(handle, encoded(request))
+                while action not in ("done", "close"):
+                    if action == "read":
+                        event = source.read(size)
                     else:
-                        require(remote.has(kind, digest, size), "SSH missing file")
-                        length = remote.scoped_files(kind).path(kind, digest).stat().st_size
-                        write_message(output, {"ok": {"size": length}})
-                        remote.get(kind, digest, output, size)
+                        output.write(data + b"\n" if action == "reply" else data)
                         output.flush()
-                        continue
-                elif operation == "has_batch":
-                    _fields(request, "kind", "items")
-                    items = request["items"]
-                    require(isinstance(items, list) and 0 < len(items) <= 256, "SSH batch", "protocol_error")
-                    for item in items:
-                        require(isinstance(item, dict) and item.keys() == {"digest", "size"},
-                                "SSH batch item", "protocol_error")
-                    result = remote.has_batch(request["kind"], [(item["digest"], item["size"]) for item in items])
-                elif operation in ("list_heads", "list_refs"):
-                    _fields(request)
-                    result = getattr(remote, operation)()
-                elif operation in ("delete_head", "delete_tag"):
-                    _fields(request, "ref", "expected")
-                    result = getattr(remote, operation)(request["ref"], request["expected"])
-                elif operation == "list_receipts":
-                    _fields(request)
-                    result = remote.list_receipts()
-                elif operation == "inspect_receipt":
-                    _fields(request, "operation_id")
-                    result = remote.inspect_receipt(request["operation_id"])
-                elif operation == "prune_receipt":
-                    _fields(request, "operation_id", "token")
-                    result = remote.prune_receipt(request["operation_id"], request["token"])
-                elif operation == "prune_receipts_older_than":
-                    _fields(request, "cutoff")
-                    result = remote.prune_receipts_older_than(request["cutoff"])
-                elif operation == "inventory":
-                    _fields(request, "manifest_sha256")
-                    remote.inventory(checked_digest(request["manifest_sha256"]))
-                    result = None
-                elif operation == "recover_select":
-                    _fields(request, "ref_kind", "ref", "root", "stream_sha256", "manifest_sha256", "updates")
-                    result = remote.recover_select(request["ref_kind"], request["ref"], request["root"],
-                        request["stream_sha256"], request["manifest_sha256"], updates=request["updates"])
-                elif operation in ("gc_inspect", "gc_collect"):
-                    _fields(request)
-                    require(allow_gc, "SSH native GC privilege", "unsupported_profile")
-                    result = getattr(remote, operation)()
-                elif operation == "staging_inspect":
-                    _fields(request)
-                    require(allow_staging_cleanup, "SSH staging privilege", "unsupported_profile")
-                    result = remote.staging_inspect()
-                elif operation == "staging_cleanup":
-                    _fields(request, "expected", "quiescent")
-                    require(allow_staging_cleanup, "SSH staging privilege", "unsupported_profile")
-                    require(type(request["quiescent"]) is bool, "SSH quiescence", "invalid_argument")
-                    result = remote.staging_cleanup(request["expected"], request["quiescent"])
-                elif operation == "select_batch":
-                    _fields(request, "updates")
-                    result = remote.select_batch(request["updates"])
-                elif operation in ("publish_batch", "lookup_batch"):
-                    _fields(request, "intent")
-                    result = getattr(remote, operation)(request["intent"])
-                elif operation in ("publish", "lookup"):
-                    _fields(request, "intent")
-                    validate_intent(request["intent"])
-                    result = getattr(remote, operation)(request["intent"])
-                elif operation in ("select", "select_tag"):
-                    _fields(request, "ref", "root")
-                    result = getattr(remote, operation)(request["ref"], request["root"])
-                elif operation in ("tip", "tip_tag"):
-                    _fields(request, "ref")
-                    result = getattr(remote, operation)(request["ref"])
-                else:
-                    raise SyncError("protocol_error", "SSH operation")
-            maximum = ADMIN_JSON_MAX if operation in ("inspect_receipt", "staging_inspect") else ATOMIC_JSON_MAX if operation in ("select_batch", "publish_batch", "lookup_batch", "recover_select") else BATCH_JSON_MAX if operation == "has_batch" else JSON_MAX
-            if operation in ("list_heads", "list_refs", "list_receipts"):
-                maximum = HEADS_JSON_MAX
-            require(len(encoded({"ok": result})) <= maximum, "SSH result bound", "invalid_bounds")
-            write_message(output, {"ok": result}, maximum)
-        except core.Error as error:
-            write_message(output, {"error": error.args[0], "terminal": False})
-        except SyncError as error:
-            write_message(output, {"error": error.status, "terminal": True})
-            return
-        except (OSError, ValueError, UnicodeError):
-            write_message(output, {"error": "storage_error", "terminal": True})
-            return
+                        event = b""
+                    action, data, size = core.endpoint_advance(handle, event)
+                if action == "close":
+                    return
+            except core.Error as error:
+                cause = getattr(error, "cause", "ok")
+                status = cause if cause != "ok" else {"conflict": "invalid_state", "permission_denied": "storage_error"}.get(error.args[0], error.args[0])
+                if status not in _ERRORS:
+                    status = "storage_error"
+                terminal = error.args[0] in ("invalid_argument", "invalid_bounds", "unsupported_profile", "protocol_error") or getattr(error, "stage", "") == "export.selection"
+                write_message(output, {"error": status, "terminal": terminal})
+                if terminal:
+                    return
+            except SyncError as error:
+                write_message(output, {"error": error.status, "terminal": True})
+                return
+            except (OSError, ValueError, UnicodeError):
+                write_message(output, {"error": "storage_error", "terminal": True})
+                return
+    finally:
+        core.endpoint_close(handle)
 
 
 class SSHEndpoint(FullEndpoint):
@@ -149,18 +63,10 @@ class SSHEndpoint(FullEndpoint):
 
     def capabilities(self):
         result = self.request("capabilities", profile=PROFILE)
-        self.features, self.batch_max = [], 256
-        if isinstance(result, dict) and "features" in result:
-            result = dict(result)
-            self.features = result.pop("features")
-            self.batch_max = result.pop("batch_max", None)
-            require(isinstance(self.features, list) and all(isinstance(item, str) for item in self.features)
-                    and len(set(self.features)) == len(self.features)
-                    and set(self.features) <= {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"}
-                    and type(self.batch_max) is int and 0 < self.batch_max <= 256,
-                    "SSH optional capabilities", "unsupported_profile")
-        self.typed_refs = isinstance(result, dict) and result.get("ref_kinds") == ["head", "tag"]
-        return check_capabilities(result)
+        check_capabilities(result)
+        self.features, self.batch_max = result["features"], result["batch_max"]
+        self.typed_refs = True
+        return result
 
     def recover_fetch(self, intent):
         from ._incremental_sync import recover_remote_fetch
@@ -172,7 +78,7 @@ class SSHEndpoint(FullEndpoint):
         checked_digest(stream_sha256)
         checked_digest(manifest_sha256)
         try:
-            write_message(self.process.stdin, {"op": "recover_select", "ref_kind": ref_kind,
+            self._write_message({"op": "recover_select", "ref_kind": ref_kind,
                 "ref": ref, "root": root, "stream_sha256": stream_sha256,
                 "manifest_sha256": manifest_sha256, "updates": updates}, ATOMIC_JSON_MAX)
             return self._reply(ATOMIC_JSON_MAX)
@@ -218,7 +124,7 @@ class SSHEndpoint(FullEndpoint):
         if operation == "publish_batch":
             self.publication_attempted = True
         try:
-            write_message(self.process.stdin, {"op": operation, **fields}, ATOMIC_JSON_MAX)
+            self._write_message({"op": operation, **fields}, ATOMIC_JSON_MAX)
             result = self._reply(ATOMIC_JSON_MAX)
             if operation != "select_batch":
                 from ._atomic_sync import result_for
@@ -240,6 +146,8 @@ class SSHEndpoint(FullEndpoint):
         require("atomic_batch" in getattr(self, "features", ()), "SSH atomic batch", "unsupported_profile")
         require(not any(row["op"] == "force_put" for row in intent["updates"]) or "force_push" in self.features,
                 "SSH force push", "unsupported_profile")
+        require(all(row["op"] != "delete" or row["kind"] + "_delete" in self.features for row in intent["updates"]),
+                "SSH deletion privilege", "unsupported_profile")
 
     def lookup_batch(self, intent):
         self.preflight_batch(intent)
@@ -286,10 +194,9 @@ class SSHEndpoint(FullEndpoint):
 
     def has_batch(self, kind, items):
         require(0 < len(items) <= getattr(self, "batch_max", 256), "SSH batch bound", "invalid_bounds")
-        if "has_batch" not in getattr(self, "features", []):
-            return [self.has(kind, digest, size) for digest, size in items]
+        require("has_batch" in getattr(self, "features", ()), "SSH mandatory batching", "unsupported_profile")
         try:
-            write_message(self.process.stdin, {"op": "has_batch", "kind": kind,
+            self._write_message({"op": "has_batch", "kind": kind,
                           "items": [{"digest": digest, "size": size} for digest, size in items]}, BATCH_JSON_MAX)
             result = self._reply(BATCH_JSON_MAX)
             require(isinstance(result, list) and len(result) == len(items)
@@ -324,7 +231,7 @@ class SSHEndpoint(FullEndpoint):
         # Sticky before the first write, including partial headers and close.
         self.publication_attempted = True
         try:
-            write_message(self.process.stdin, {"op": "delete_" + kind, "ref": ref, "expected": expected})
+            self._write_message({"op": "delete_" + kind, "ref": ref, "expected": expected})
             require(self._reply() is None, "SSH ref deletion", "protocol_error")
         except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
             from ._sync_ssh import _RemoteError
@@ -362,7 +269,7 @@ class SSHEndpoint(FullEndpoint):
         # after a possibly committed delete is outcome_unknown, never retried.
         self.publication_attempted = True
         try:
-            write_message(self.process.stdin, {"op": "prune_receipt", "operation_id": operation_id,
+            self._write_message({"op": "prune_receipt", "operation_id": operation_id,
                                               "token": token}, ADMIN_JSON_MAX)
             require(self._reply() is None, "SSH receipt prune", "protocol_error")
         except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
@@ -377,7 +284,7 @@ class SSHEndpoint(FullEndpoint):
         require("receipt_expiry" in getattr(self, "features", []), "SSH receipt expiry", "unsupported_profile")
         self.publication_attempted = True
         try:
-            write_message(self.process.stdin, {"op": "prune_receipts_older_than", "cutoff": cutoff})
+            self._write_message({"op": "prune_receipts_older_than", "cutoff": cutoff})
             removed = self._reply()
             require(type(removed) is int and removed >= 0, "SSH receipt prune count", "protocol_error")
             return removed
@@ -405,7 +312,7 @@ class SSHEndpoint(FullEndpoint):
         if verb == "publish":
             self.publication_attempted = True
         try:
-            write_message(self.process.stdin, {"op": verb, "intent": {**intent, "local": None}}, ATOMIC_JSON_MAX)
+            self._write_message({"op": verb, "intent": {**intent, "local": None}}, ATOMIC_JSON_MAX)
             result = self._reply()
             if result != intent["updates"][0]["target"]:
                 raise self._unknown(None)

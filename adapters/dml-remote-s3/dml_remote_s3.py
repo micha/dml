@@ -13,6 +13,9 @@ PROTOCOL = "dml-remote-adapter-v1"
 OBJECT_MAX = 2 << 30
 METADATA_MAX = 1 << 20
 BATCH_MAX = 256
+# Current v1 always supports batch probes; listing/deletion are a paired grant.
+MANDATORY_FEATURES = ("head_batch",)
+GC_FEATURES = ("list_page", "delete_object")
 JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
 LIST_MAX = 128
@@ -181,7 +184,7 @@ class S3Store:
         return {"protocol": PROTOCOL, "mode": "cas-store", "checksum": "sha256",
                 "identity": hashlib.sha256(encoded({"backend": "s3", **self.target})).hexdigest(),
                 "limits": {"object_max": OBJECT_MAX, "metadata_max": METADATA_MAX, "batch_max": BATCH_MAX},
-                "features": ["head_batch", "list_page", "delete_object"]}
+                "features": [*MANDATORY_FEATURES, *GC_FEATURES]}
 
     def key(self, key):
         # Keys are opaque relative paths, never URLs or filesystem traversal.

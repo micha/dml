@@ -132,6 +132,9 @@ def prepare(remote, *, push=(), force=(), delete=(), state=None, operation_id=No
             batch.check_endpoint(endpoint)
             if force and "force_push" not in endpoint.features:
                 raise sync.SyncError("unsupported_profile", "remote lacks guarded force support")
+            for row in rows:
+                if row["op"] == "delete" and row["kind"] + "_delete" not in endpoint.features:
+                    raise sync.SyncError("unsupported_profile", "remote lacks typed deletion support")
         path, owned = _allocate(state)
         try:
             selection = batch.capture_batch(remote._repo._path, rows, Files(path / "data"), args.map_size, repo_handle=remote._repo._handle)

@@ -29,6 +29,9 @@ CORE_OPERATION_METHODS = ("operation_canonicalize", "operation_digest", "operati
                           "operation_attempt", "operation_acknowledge", "operation_complete",
                           "operation_pause", "operation_pre_mutation_failed", "operation_unknown")
 CORE_ADMIN_METHODS = ("admin_inspect", "admin_cleanup")
+CORE_ENDPOINT_METHODS = ("endpoint_validate_capabilities", "endpoint_validate_request",
+                         "endpoint_validate_reply", "endpoint_validate_result", "endpoint_open",
+                         "endpoint_request", "endpoint_advance", "endpoint_close")
 CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_validate", "cas_snapshot_close")
 CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",
