@@ -8,10 +8,10 @@ from ._sync_files import StreamManifest, SyncError, checked_digest, repository, 
 PROFILE = "dml-incremental-sync-v1"
 
 
-def native_manifest(call, *args):
+def native_manifest(call, *args, **kwargs):
     """Keep the private sync error boundary; C owns all format decisions."""
     try:
-        return call(*args)
+        return call(*args, **kwargs)
     except core.Error as error:
         cause = getattr(error, "cause", "ok")
         status = (cause if cause != "ok" and (error.args[0] in

@@ -1089,8 +1089,22 @@ timeouts, cancellation and fault cleanup against separate Quint workflow rules.
 projections; scoped allocation and memory sweeps are separate tests. Packaging
 repeats the public binding/workflow and installed-C consumers. Native Valgrind
 remains separate; no process or fault-control state enters installed libdml.
+[`installed_sync_driver.c`](installed_sync_driver.c) exercises the installed
+[transport-neutral driver](../docs/spec/sync.md#transport-neutral-driver) with an
+actual shared multi-root capture, repository/CAS push ordering, 256-row probes,
+missing-piece fetch, pause/resume and native assembly. `native-sync-driver` adds
+test-only allocation and scratch failures. `sync-driver-core-replay` checks
+independent native/Python histories against Quint, one public C call per step.
+`test_sync_driver_binding` independently checks copied/repeatable actions, strict
+progress, exact source selection, receipt-only recovery, true first-write hooks,
+failed-close uncertainty and thread/handle lifetime; allocation and
+retained-memory sweeps are separate.
+Existing scalar, batch, filesystem, SSH and CAS workflow suites exercise the same
+native action interpreter. Packaging repeats the public binding and installed-C
+consumer. Native Valgrind remains separate; no transport or injected fault state
+enters installed libdml.
 The installed-C runner requires the exact 20-header/25-artifact manifest and
-31 checks on POSIX (30 on Windows, where the `nm` symbol audit does not run).
+32 checks on POSIX (31 on Windows, where the `nm` symbol audit does not run).
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit

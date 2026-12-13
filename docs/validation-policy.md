@@ -25,7 +25,8 @@ reachability checks, explicit transactional garbage collection, transaction-scop
 statistics and validated local compact copies. It also runs
 [independent interpreter conformance](../tests/README.md#interpreter-conformance),
 public Python boundary and lifetime replay, native integrity, collection and
-maintenance fault checks, native transfer boundary and fault checks, and separate Quint
+maintenance fault checks, native transfer boundary and fault checks, native repository/CAS sync-driver
+ordering and bounded missing-piece replay, and separate Quint
 workflow checks against the C handoff and Python examples. These cover
 local maintenance through the public binding and CLI (also the installed wheel),
 guarded local apply, disk-backed DMLL native API replay and boundaries,

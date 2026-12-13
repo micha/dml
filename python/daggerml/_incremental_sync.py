@@ -185,17 +185,9 @@ class LocalEndpoint:
         """
         intent = validate_intent(intent)
         require(intent["action"] == "fetch", "recovery action", "invalid_argument")
-        digest = intent["manifest_sha256"]
-        if not self.files.has("manifests", digest):
-            from ._atomic_sync import capture_batch
-            recovered = capture_batch(self.path, intent["updates"], self.files, self.map_size,
-                                      repo_handle=self.repo_handle)
-            require(all(recovered[key] == intent[key] for key in recovered), "batch recovery selection")
-        from ._atomic_sync import manifest as read_manifest
-        manifest = read_manifest(self.files.path("manifests", digest), digest)
-        manifest.check_intent(intent)
-        if any(not self.files.has("pieces", piece, size) for piece, size in manifest.rows()):
-            materialize(self.path, self.files, manifest, self.map_size, repo_handle=self.repo_handle)
+        from ._atomic_sync import capture_batch
+        return capture_batch(self.path, intent["updates"], self.files, self.map_size,
+                             repo_handle=self.repo_handle)
 
     def recover_select(self, ref_kind, ref, root, stream_sha256, manifest_sha256, updates=None):
         """Rebuild only roots authorized by live heads/tags in the export snapshot."""
@@ -381,42 +373,21 @@ class LocalEndpoint:
 
 
 def recover_remote_fetch(remote, intent):
-    """Reconstruct missing wire staging, never conceal corrupt completed files.
+    """Execute the native driver's exact reachable-only recovery action.
 
-    Bindings are checked by resume before this helper. Probe the complete saved
-    selection even when a receiving repository/cache already has every record.
+    The driver decides whether recovery is needed. M20 validates the wire reply
+    against this request; the driver then opens the exact saved manifest itself.
     """
-    validate_intent(intent)
+    intent = validate_intent(intent)
     require(intent["action"] == "fetch", "recovery action", "invalid_argument")
-    if "manifest_sha256" not in intent:
-        # CAS selections have independent remote-integrity rules, not native
-        # reachable-only staging recovery.
-        return
-    with TemporaryDirectory(prefix="dml-recovery-probe-") as temporary:
-        files = Files(temporary)
-        missing = not remote.has("manifests", intent["manifest_sha256"])
-        if not missing:
-            manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
-            manifest.check_intent(intent)
-            for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
-                if not all(has_batch(remote, "pieces", group)):
-                    missing = True
-        if not missing:
-            return
     require("reachable_recovery" in getattr(remote, "features", ()),
             "reachable recovery capability", "unsupported_profile")
     scalar = len(intent["updates"]) == 1
     row = intent["updates"][0]
-    result = remote.recover_select(row["kind"] if scalar else None,
-                                   row["name"] if scalar else None, row["target"] if scalar else None,
-                                   intent["stream_sha256"], intent["manifest_sha256"],
-                                   updates=None if scalar else intent["updates"])
-    if scalar and type(result) is dict:
-        result = {"roots": [result["root"]], "pointers": [{"ref_kind": row["kind"], **result}],
-                  **{key: result[key] for key in ("manifest_sha256", "stream_sha256")}}
-    keys = {"roots", "pointers", "manifest_sha256", "stream_sha256"}
-    require(type(result) is dict and result.keys() == keys and
-            all(result[key] == intent[key] for key in keys), "changed recovery selection", "invalid_state")
+    return remote.recover_select(row["kind"] if scalar else None,
+                                 row["name"] if scalar else None, row["target"] if scalar else None,
+                                 intent["stream_sha256"], intent["manifest_sha256"],
+                                 updates=None if scalar else intent["updates"])
 
 
 def save_state(state, intent):
@@ -494,45 +465,13 @@ def has_batch(remote, kind, items):
 
 
 def _copy_push(remote, files, manifest, budget=None):
-    remote.set_scope(manifest.stream_hash)
-    # Manifest negotiation is bounded/disk-backed. Native inventory copies
-    # durable verified frames and ends its read snapshot BEFORE this reply.
-    if not remote.has("manifests", manifest.digest, manifest.size):
-        with manifest.path.open("rb") as source:
-            remote.put("manifests", manifest.digest, manifest.size, source)
-    remote.inventory(manifest.digest)
-    sent = 0
-    for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
-        available = has_batch(remote, "pieces", group)
-        for (digest, size), exists in zip(group, available):
-            require(files.has("pieces", digest, size), "local capture")
-            if exists:
-                continue
-            if budget is not None and sent >= budget:
-                raise SyncError("paused", "piece budget (resume with the same state)")
-            with files.path("pieces", digest).open("rb") as source:
-                remote.put("pieces", digest, size, source)
-            sent += 1
-    if not remote.has("manifests", manifest.digest, manifest.size):
-        with manifest.path.open("rb") as source:
-            remote.put("manifests", manifest.digest, manifest.size, source)
+    from ._sync_driver import transfer
+    return transfer(remote, files, manifest, True, budget)
 
 
 def _copy_fetch(remote, files, manifest, budget=None):
-    remote.set_scope(manifest.stream_hash)
-    received = 0
-    for digest, size in manifest.rows():
-        if files.has("pieces", digest, size):
-            continue
-        if budget is not None and received >= budget:
-            raise SyncError("paused", "piece budget (resume with the same state)")
-        with TemporaryDirectory(prefix=".receive-", dir=files.directory) as tmp:
-            path = Path(tmp) / "piece"
-            with path.open("wb") as out:
-                remote.get("pieces", digest, out, size)
-            with path.open("rb") as source:
-                files.put("pieces", digest, size, source)
-        received += 1
+    from ._sync_driver import transfer
+    return transfer(remote, files, manifest, False, budget)
 
 
 def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False, saved=None):
@@ -546,7 +485,6 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
                          batch_result=batch_result, saved=saved)
         saved.info  # Recheck attachment after clean endpoint closure.
         return result
-    saved.mark("attempt")
     try:
         result = _resume(state, args, local_handle=local_handle, expected_remote=expected_remote,
                          batch_result=batch_result, saved=saved)
@@ -570,75 +508,9 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
 
 
 def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False, saved):
-    intent = saved.intent
-    if batch_result or len(intent["updates"]) != 1 or intent["updates"][0]["op"] == "delete":
-        from ._atomic_sync import resume as resume_batch
-        return resume_batch(state, args, lookup=lookup, local_handle=local_handle, expected_remote=expected_remote, saved=saved)
-    native_capability()
-    row = intent["updates"][0]
-    local_data = intent["local"]
-    files = Files(Path(state) / "data")
-    with endpoint(intent["target"], args, files) as remote:
-        caps = check_capabilities(remote.capabilities(), row["kind"])
-        require(row["op"] != "force_put" or "force_push" in getattr(remote, "features", ()),
-                "force push capability", "unsupported_profile")
-        dest_identity = None
-        if intent["action"] == "fetch":
-            require(not lookup, "lookup requires push", "invalid_argument")
-            local = LocalEndpoint(local_data["repository"], args.map_size, repo_handle=local_handle)
-            dest_identity = local.capabilities()["identity"]
-        bind_state(state, intent, caps, dest_identity, saved=saved, check=lookup)
-        if lookup:
-            return remote.lookup(intent)
-        if intent["action"] == "push":
-            # Explicit retry may acknowledge historical publication without any
-            # source capture, current head or graph read. No auto-resubmission
-            # follows an ambiguous final reply.
-            try:
-                return remote.lookup(intent)
-            except core.Error as error:
-                if error.args[0] != "not_found":
-                    raise
-            except SyncError as error:
-                if error.status != "not_found":
-                    raise
-            manifest = Manifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
-            manifest.check_intent(intent)
-            remote.preflight(intent)
-            _copy_push(remote, files, manifest, args.piece_budget)
-            saved.mark("outcome_unknown")
-            return remote.publish(intent)
-        # Filesystem recovery trusts the retained root; wire recovery separately
-        # requires live-head/tag reachability and exact saved stream identity.
-        recover = getattr(remote, "recover_fetch", None)
-        if recover is not None:
-            recover(intent)
-        manifest = _manifest_from_remote(remote, intent["manifest_sha256"], files)
-        manifest.check_intent(intent)
-        materialize(local_data["repository"], files, manifest, args.map_size, repo_handle=local_handle)
-        _copy_fetch(remote, files, manifest, args.piece_budget)
-        # Native/local reuse must not conceal missing or corrupt selected
-        # source staging. This is control/checksum I/O, never old body GETs.
-        require(remote.has("manifests", manifest.digest, manifest.size), "missing selected source manifest")
-        for group in batches(manifest.rows(), getattr(remote, "batch_max", 256)):
-            require(all(has_batch(remote, "pieces", group)), "missing selected source piece")
-    # No network activity while the native destination write transaction exists.
-    with TemporaryDirectory(prefix=".import-", dir=state) as tmp:
-        stream = Path(tmp) / "input.dmll"
-        manifest.assemble(files, stream)
-        with repository(local_data["repository"], args.map_size, repo_handle=local_handle) as repo:
-            tag = row["kind"] == "tag"
-            if expected_remote is None:
-                importer = core.repo_import_file_tracking_tag if tag else core.repo_import_file_tracking
-                extra = ()
-            else:
-                importer = (core.repo_import_file_tracking_tag_remote_expected if tag
-                            else core.repo_import_file_tracking_remote_expected)
-                extra = tuple(expected_remote)
-            saved.mark("outcome_unknown")
-            return importer(
-                repo, stream, Path(tmp) / "scratch", local_data["remote_name"].encode("ascii"),
-                row["name"].encode("ascii"), checked_id(row["expected"], absent=True), *extra).hex()
+    from ._sync_driver import resume as drive
+    return drive(state, args, lookup=lookup, local_handle=local_handle,
+                 expected_remote=expected_remote, batch_result=batch_result, saved=saved)
 
 
 def target_arguments(command):
@@ -774,8 +646,8 @@ def main(argv=None):
             with endpoint(target, args) as remote:
                 caps = remote.capabilities()
                 check_capabilities(caps, args.ref_kind)
-                selector = remote.select_tag if args.ref_kind == "tag" else remote.select
-                selection = selector(args.ref, args.source_id)
+                from ._sync_driver import select_scalar
+                selection = select_scalar(remote, args.ref_kind, args.ref, args.source_id, target)
                 require(selection["root"] == args.source_id, "source", "invalid_state")
             receiving = str(Path(args.local_repository).resolve(strict=True))
             guards = [{"kind": args.ref_kind, "name": args.ref, "expected": args.expected}]

@@ -30,7 +30,8 @@ CORE_OPERATION_METHODS = ("operation_canonicalize", "operation_digest", "operati
                           "operation_pause", "operation_pre_mutation_failed", "operation_unknown")
 CORE_ADMIN_METHODS = ("admin_inspect", "admin_cleanup")
 CORE_SYNC_METHODS = ("sync_outcome_open", "sync_outcome_event", "sync_outcome_request",
-                     "sync_outcome_reply", "sync_outcome_info", "sync_outcome_close")
+                     "sync_outcome_reply", "sync_outcome_info", "sync_outcome_close",
+                     "sync_driver_open", "sync_driver_next", "sync_driver_event", "sync_driver_close")
 CORE_ENDPOINT_METHODS = ("endpoint_validate_capabilities", "endpoint_validate_request",
                          "endpoint_validate_reply", "endpoint_validate_result", "endpoint_open",
                          "endpoint_request", "endpoint_advance", "endpoint_close")
@@ -50,7 +51,7 @@ CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "
 
 CORE_REQUIRED = {"daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/calls.py", "daggerml/_merge.py",
                  "daggerml/_state_admin.py", "daggerml/_staging_admin.py", "daggerml/_porcelain_maintenance.py",
-                 "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/_sync_outcome.py", "daggerml/remotes.py",
+                 "daggerml/_record_stream.py", "daggerml/_sync_files.py", "daggerml/_sync_outcome.py", "daggerml/_sync_driver.py", "daggerml/remotes.py",
                  "daggerml/_incremental_files.py", "daggerml/_atomic_sync.py", "daggerml/_operation.py",
                  "daggerml/_porcelain_builder.py", "daggerml/_porcelain_sync.py",
                  "daggerml/_porcelain_batch.py", "daggerml/_porcelain_tracking.py",

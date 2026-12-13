@@ -13,7 +13,8 @@ append/retention, profile construction and the canonical porcelain Error payload
 [Native administration](admin.md) owns offline classification, cleanup tokens,
 recognized file grammar and OS no-follow containment. [Native endpoints](endpoint.md)
 owns current protocol validators and repository endpoint dispatch.
-[Native session outcomes](sync.md) own shared first-write/reply/closure decisions.
+[Native synchronization](sync.md) owns action ordering, missing-piece planning and
+shared first-write/reply/closure decisions.
 The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
@@ -32,6 +33,57 @@ It has no implicit ref selections, transactions, retries or publication workflow
 The separate local porcelain owns the explicit workflows described next. See
 [internal built-ins](../internal-builtins.md) for a separate installed module
 that records fixed calls through this binding.
+
+## Native sync-driver binding
+
+`core.sync_driver_open(intent, directory, state_directory=None, protocol="ssh",
+lookup=False, piece_budget=None, destination_identity=None, manifest_path=None,
+push=False, batch_max=None, selection=None, target=None, verify_source=False)`
+returns an owning, creating-thread-bound capsule.
+`intent` is canonical operation bytes; `directory` is immutable staging.
+`state_directory` optionally loads the exact native saved operation.
+`protocol` is `"ssh"`, `"repository"` or `"cas-store"`, the actual underlying
+protocol rather than an adapter's repository-shaped facade. Identity is bytes or
+`None`. Flags must be actual Booleans; budgets and batch sizes must be exact
+nonnegative integers, not Booleans. Batch size defaults to the native maximum of
+256. Paths accept filesystem-path objects and reject embedded NULs.
+
+With `intent=None` and `selection=None`, `manifest_path` and `push` select
+transfer-only operation; it cannot publish or change saved state. Its optional
+`verify_source` flag additionally verifies the complete source after fetching
+locally missing pieces. With `selection` set to canonical `select_batch` request
+bytes, `target` supplies canonical explicit-target bytes and selects pre-seal
+native source selection. Full sessions use the sealed intent's direction, roots
+and guards. Runtime credentials/options never enter that intent.
+
+`core.sync_driver_next(handle)` returns a detached dictionary: action-name string
+`kind`, integer `sequence`, `object` (`"manifests"` or `"pieces"`), tuple `rows`,
+optional `path`, optional `intent` bytes, copied `selection`/`metadata`/`etag` bytes
+or `None`, Boolean `push`,
+`attempted` and `acknowledged`, plus `outcome` and `failure` strings. Each row is
+`(record_kind, object_id_bytes, sha256_bytes, size)`. Object and row fields are
+meaningful for the corresponding IO action. Repeating this call does not consume
+an action, including after a Python result-allocation failure.
+
+`core.sync_driver_event(handle, sequence, event, bytes=None, etag=None,
+available=None, failure="ok", close_ack=False, eof=False, exit_ok=False,
+reaped=False)` returns `None`. Native events are `complete`, `capabilities`,
+`found`, `not_found`, `metadata`, `available`, `attempt`, `closed`, `finish`,
+`failure`, `cancel`, `integrated` and `selected`. `selection` carries the copied
+request during `select` and the copied native result at `local_ready`/`done`.
+Availability is an exact tuple of at most
+256 actual Booleans; close flags must also be Booleans. Unsupported names raise
+`ValueError`, operand-type errors raise `TypeError`, and native shape/order or
+progress failures raise service `core.Error`. The native contract owns which
+fields are valid for each pending action; arbitrary extra fields are not ignored.
+
+`core.sync_driver_close(handle)` is idempotent on the creating thread and capsule
+finalization also frees owned resources. Other calls reject closed/foreign-thread
+handles with `RuntimeError`. The binding performs no network IO. The private
+`_sync_driver` module executes typed actions and preserves the first host error,
+reporting secondary cleanup failures separately. Local post-ACK integration errors
+do not rewrite the remote outcome. See [the native driver](sync.md#transport-neutral-driver)
+for ordering, closure, durability and resource contracts.
 
 ## Native session-outcome binding
 

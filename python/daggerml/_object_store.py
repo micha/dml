@@ -114,6 +114,54 @@ class ObjectStoreEndpoint:
                 self.manifest_cache.put("manifests", digest, manifest.size, source)
         return manifest
 
+    def _driver_capabilities(self):
+        session = getattr(self.store, "session", None)
+        if session is not None:
+            return session.caps
+        # In-process IO bridges declare their CAS interface explicitly. Remote
+        # executable declarations above are never inferred or downgraded.
+        from ._sync_files import MANIFEST_MAX
+        return {"protocol": "dml-remote-adapter-v1", "mode": "cas-store",
+                "identity": self.store.identity, "checksum": "sha256",
+                "limits": {"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX,
+                           "batch_max": 256}, "features": ["head_batch"]}
+
+    def _driver_snapshot(self):
+        self._publication = None
+        etag, data = self.store.get_metadata()
+        with self._native_snapshot(data, etag) as snapshot:
+            metadata = core.cas_snapshot_info(snapshot)["metadata"]
+        state = json.loads(metadata)
+        self._driver_expired = self._expire(state, int(time.time()))
+        return etag, None if data is None else encoded(state)
+
+    def _driver_preflight(self, intent, metadata, etag):
+        # The driver already validated every retained closure from these exact
+        # bytes. Preserve its original guard; never take a second snapshot here.
+        self._publication = None
+        intent = validate_intent(intent)
+        require(intent["target"] == self.target and intent["action"] == "push",
+                "CAS intent target", "invalid_argument")
+        state = json.loads(metadata)
+        if self._receipt(state, intent) is None:
+            self._guard(state, intent)
+        self._publication = (encoded(intent), None if etag is None else etag.decode("ascii"),
+                             state, self._driver_expired)
+
+    def _cas_metadata(self, etag, data):
+        callback = getattr(self, "_driver_attempt", None)
+        if callback is not None and getattr(self.store, "session", None) is None:
+            callback()
+        return self.store.cas_metadata(etag, data)
+
+    def _driver_publish(self, intent, metadata, etag, *, scalar=False):
+        expected = None if etag is None else etag.decode("ascii")
+        publication = self._publication
+        require(publication is not None and publication[0] == encoded(intent)
+                and publication[1] == expected and encoded(publication[2]) == metadata,
+                "CAS driver original preflight snapshot", "invalid_state")
+        return (self.publish if scalar else self.publish_batch)(intent)
+
     def preflight(self, intent):
         self._publication = None
         etag, state, expired = self._preflight(intent)
@@ -540,12 +588,8 @@ class ObjectStoreEndpoint:
         checked_id(root)
         from ._sync_files import checked_name
         checked_name(ref)
-        _, state = self._snapshot()
-        pointer = state[namespace].get(ref)
-        require(pointer is not None, "S3 source", "not_found")
-        require(pointer["root"] == root, "source", "invalid_state")
-        # Ref kind belongs to explicit operation descriptors and pointers.
-        return {key: pointer[key] for key in ("root", "manifest_sha256", "stream_sha256")}
+        from ._sync_driver import select_scalar
+        return select_scalar(self, "tag" if namespace == "tags" else "head", ref, root, self.target)
 
     @staticmethod
     def _guard(state, intent):

@@ -501,7 +501,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_sync_outcome_binding.py", "test_endpoint_binding.py", "test_admin_binding.py", "test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
+    for suite in ("test_sync_driver_binding.py", "test_sync_outcome_binding.py", "test_endpoint_binding.py", "test_admin_binding.py", "test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):
@@ -688,7 +688,7 @@ def run(args, work):
                args.quint, "--log-dir", checks.logs / "installed-c",
                *(["--quint-script", args.quint_script] if args.quint_script else [])], timeout=900)
     results = installed_checks(checks, args, wheels)
-    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=30 if os.name == "nt" else 31)
+    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=31 if os.name == "nt" else 32)
     (args.log_dir / "result.json").write_text(json.dumps({"ok": True, "platform": sys.platform, **results}, indent=2) + "\n",
                                              encoding="utf-8")
     print("Installed wheel packaging verification passed (no real AWS/IAM/TLS coverage).", flush=True)
@@ -713,7 +713,7 @@ def main():
     args.build_dir, args.log_dir = args.build_dir.absolute(), args.log_dir.absolute()
     args.log_dir.mkdir(parents=True, exist_ok=False)
     # Even if TMPDIR points into this checkout, never consume from that tree.
-    with TemporaryDirectory(prefix="m21-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="m22-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
         run(args, Path(temporary))
     return 0
 

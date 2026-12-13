@@ -180,7 +180,8 @@ def fetch_all(remote, *, state=None, operation_id=None, **options):
                     checked_id(identifier)
                     rows.append({"kind": kind, "name": name, "op": "put", "expected": previous.get((kind, name)), "target": identifier})
             batch.validate_updates(rows, tracking=True)
-            selection = endpoint.select_batch(rows) if rows else None
+            from ._sync_driver import select
+            selection = select(endpoint, rows, target) if rows else None
         if not rows:
             # No operation exists without a selected update. Still guard the
             # captured named definition; do not create a partial saved intent.

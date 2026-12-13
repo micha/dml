@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from daggerml import core
 from daggerml import _atomic_sync as batch, _incremental_sync as sync
-from daggerml._sync_files import Files, SyncError
+from daggerml._sync_files import Files, SyncError, encoded
+from daggerml._incremental_files import native_manifest
 from run_cli_workflow import seed, repo, transaction, DEFAULT_MAP_SIZE
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
@@ -96,6 +97,43 @@ class WireSource:
         return getattr(self.endpoint, name)
 
 
+def drive_recovery(remote, intent):
+    """Observe native recovery decisions, stopping before receiving work.
+
+    The in-process wire fixture has no child or saved receiving state. Each
+    action performs real endpoint IO; Quint still owns the recovery verdicts.
+    """
+    with TemporaryDirectory(prefix="native-recovery-caller-") as temporary:
+        files = Files(temporary)
+        handle = core.sync_driver_open(encoded(intent), files.directory,
+            destination_identity=intent["local"]["repository_identity"].encode("ascii"))
+        try:
+            for _ in range(100):
+                action = native_manifest(core.sync_driver_next, handle)
+                event, values = "complete", {}
+                if action["kind"] == "negotiate":
+                    caps = remote.capabilities()
+                    caps["features"] = list(dict.fromkeys((*sync.BASE_FEATURES, *remote.features)))
+                    event, values = "capabilities", {"bytes": encoded(caps)}
+                elif action["kind"] == "probe":
+                    rows = [(digest.hex(), size) for _, _, digest, size in action["rows"]]
+                    flags = ([remote.has("manifests", digest, size or None) for digest, size in rows]
+                             if action["object"] == "manifests" else remote.has_batch("pieces", rows))
+                    event, values = "available", {"available": tuple(flags)}
+                elif action["kind"] == "get_manifest":
+                    sync._manifest_from_remote(remote, action["rows"][0][2].hex(), files)
+                elif action["kind"] == "recover":
+                    sync.recover_remote_fetch(remote, intent)
+                elif action["kind"] == "materialize":
+                    return
+                else:
+                    raise RuntimeError("unexpected recovery action " + action["kind"])
+                native_manifest(core.sync_driver_event, handle, action["sequence"], event, **values)
+            raise RuntimeError("native recovery did not finish")
+        finally:
+            core.sync_driver_close(handle)
+
+
 def workflow(o, work):
     source = work / "source"
     ids, _ = seed(source)
@@ -149,7 +187,7 @@ def workflow(o, work):
     from operation_fixtures import scalar, batch as batch_operation
     batch_intent = batch_operation("fetch", {"backend": "ssh", "host": "fixture"}, updates, saved,
                                    repository=work / "local", label="origin")
-    o.observe("batch-helper-recovery", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), batch_intent))
+    o.observe("batch-helper-recovery", source, lambda: drive_recovery(WireSource(endpoint), batch_intent))
     clear(endpoint)
     o.observe("bad-stream", source, lambda: endpoint.recover_select("head", "review", base["root"], "0" * 64, base["manifest_sha256"]))
     clear(endpoint)
@@ -157,15 +195,15 @@ def workflow(o, work):
     clear(endpoint)
     intent = scalar("fetch", {"backend": "ssh", "host": "fixture"}, "head", "review", None, base,
                     repository=work / "local", label="origin")
-    o.observe("missing-recovery-capability", source, lambda: sync.recover_remote_fetch(WireSource(endpoint, ()), intent))
-    o.observe("helper-recovery", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), intent))
-    o.observe("helper-complete", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), intent))
+    o.observe("missing-recovery-capability", source, lambda: drive_recovery(WireSource(endpoint, ()), intent))
+    o.observe("helper-recovery", source, lambda: drive_recovery(WireSource(endpoint), intent))
+    o.observe("helper-complete", source, lambda: drive_recovery(WireSource(endpoint), intent))
     manifest = sync.Manifest(endpoint.files.path("manifests", base["manifest_sha256"]))
     piece, _ = next(manifest.rows())
     endpoint.files.path("pieces", piece).unlink()
-    o.observe("helper-missing-piece", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), intent))
+    o.observe("helper-missing-piece", source, lambda: drive_recovery(WireSource(endpoint), intent))
     endpoint.files.path("pieces", piece).write_bytes(b"corrupt completed staging")
-    o.observe("corrupt-not-repaired", source, lambda: sync.recover_remote_fetch(WireSource(endpoint), intent))
+    o.observe("corrupt-not-repaired", source, lambda: drive_recovery(WireSource(endpoint), intent))
     endpoint.files.path("pieces", piece).unlink()
     # A real writer moves the live head AFTER the caller opens its read snapshot,
     # but BEFORE native authorization/export. Both must use that original

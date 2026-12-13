@@ -53,6 +53,12 @@ targets and discovers non-filesystem/non-SSH backends through the
 owns binary framing, capability negotiation, deadline and child reaping, while
 `_object_store.py` owns repository validation, preflight, immutable readback,
 scratch native validation and exact metadata receipts for every CAS backend.
+The transport-neutral [native sync driver](spec/sync.md) owns captured-intent
+transfer order, bounded missing-piece planning, original-snapshot publication
+transitions and clean-close readiness. `_sync_driver.py` executes typed host IO;
+scalar/batch resume and the CAS loading bridge share the native planner. No
+repository or scratch transaction spans a driver action. Endpoint publication
+services retain atomic import and CAS metadata-editing authority.
 `_push_receipts.py` projects opaque native/CAS receipt values for list/inspection;
 CAS pruning performs one guarded metadata CAS and releases only the selected
 historical preflight pin, never a live-head check or immutable object.

@@ -390,7 +390,8 @@ def fetch(selector, commit=None, *, state=None, operation_id=None, **options):
             caps = sync.check_capabilities(endpoint.capabilities(), kind)
             selected = ((endpoint.tip_tag if kind == "tag" else endpoint.tip)(name) if commit is None else commit.hex())
             checked_id(selected)
-            selection = (endpoint.select_tag if kind == "tag" else endpoint.select)(name, selected)
+            from ._sync_driver import select_scalar
+            selection = select_scalar(endpoint, kind, name, selected, target)
             if (type(selection) is not dict or selection.keys() != {"root", "stream_sha256", "manifest_sha256"}
                     or selection["root"] != selected):
                 raise IntegrityError("remote selection differs from requested commit")

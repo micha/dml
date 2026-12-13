@@ -4,6 +4,9 @@
 #include <stdbool.h>
 #include "dml/service.h"
 #include "dml/record.h"
+#include "dml/endpoint.h"
+#include "dml/operation.h"
+#include "dml/cas.h"
 
 /* Independent remote mutation outcome, meaningful only after FINISH. */
 typedef enum {
@@ -84,5 +87,126 @@ dml_service_code dml_sync_outcome_reply(dml_sync_outcome *session,
                                         bool published,
                                         dml_service_error *error);
 void dml_sync_outcome_destroy(dml_sync_outcome *session);
+
+/* Transport-neutral driver. One pending action, at most 256 probe rows, and a
+ * private bounded LMDB inventory. No repository/scratch transaction crosses an
+ * action. The host executes typed IO only; it must not refresh guards, retry a
+ * publication, select another root or adopt another metadata ETag.
+ *
+ * Full sessions consume a canonical captured intent. state_directory optionally
+ * loads and retains the native saved-operation handle until destroy. Runtime
+ * options are copied, never persisted in the intent. select_only instead copies
+ * a current select_batch request and target, negotiates and captures the pinned
+ * source selection. Its canonical result is borrowed in LOCAL_READY.selection.
+ * transfer_only uses just a manifest_path and push flag for candidate IO; it
+ * cannot publish or modify saved state. directory contains pieces/ and manifests/.
+ * budget counts only missing pieces actually transferred, across all roots.
+ * protocol is the underlying current-v1 transport (CAS_STORE for CAS), not the
+ * repository-shaped facade capabilities exposed by a host adapter. */
+typedef struct dml_sync dml_sync;
+typedef struct {
+  dml_bytes intent;
+  const char *directory;
+  const char *state_directory;
+  const char *scratch_parent;
+  const char *manifest_path;
+  dml_bytes destination_identity;
+  dml_endpoint_protocol protocol;
+  bool lookup_only;
+  bool bounded_budget;
+  uint64_t piece_budget;
+  size_t probe_max; /* Runtime callback bound 1..256; zero selects 256. */
+  bool transfer_only;
+  bool verify_source; /* Transfer-only fetch: additionally probe entire source. */
+  bool select_only;
+  dml_bytes selection; /* Canonical current select_batch request; copied. */
+  dml_bytes target; /* Explicit canonical target including backend; copied. */
+  bool push;
+} dml_sync_options;
+typedef enum {
+  DML_SYNC_ACTION_DONE = 0,
+  DML_SYNC_ACTION_NEGOTIATE,
+  DML_SYNC_ACTION_LOOKUP,
+  DML_SYNC_ACTION_SNAPSHOT,
+  DML_SYNC_ACTION_VALIDATE_RETAINED,
+  DML_SYNC_ACTION_PREFLIGHT,
+  DML_SYNC_ACTION_RECOVER,
+  DML_SYNC_ACTION_GET_MANIFEST,
+  DML_SYNC_ACTION_MATERIALIZE,
+  DML_SYNC_ACTION_PROBE,
+  DML_SYNC_ACTION_STAGE,
+  DML_SYNC_ACTION_GET_PIECE,
+  DML_SYNC_ACTION_INVENTORY,
+  DML_SYNC_ACTION_PUBLISH,
+  DML_SYNC_ACTION_CLOSE,
+  DML_SYNC_ACTION_LOCAL_READY,
+  DML_SYNC_ACTION_PAUSED,
+  DML_SYNC_ACTION_SELECT
+} dml_sync_action_kind;
+typedef struct {
+  dml_sync_action_kind kind;
+  uint64_t sequence;
+  dml_cas_object object;
+  const dml_manifest_row *rows;
+  size_t count;
+  const char *path;
+  dml_bytes intent;
+  dml_bytes etag;
+  dml_bytes selection; /* SELECT request; result on LOCAL_READY/DONE. */
+  dml_cas_snapshot *snapshot; /* Borrowed; validate via M25, never close it. */
+  bool push;
+  bool attempted;
+  bool acknowledged;
+  dml_sync_outcome_kind outcome;
+  dml_service_code failure;
+} dml_sync_action;
+typedef enum {
+  DML_SYNC_EVENT_COMPLETE = 0,
+  DML_SYNC_EVENT_CAPABILITIES,
+  DML_SYNC_EVENT_FOUND,
+  DML_SYNC_EVENT_NOT_FOUND,
+  DML_SYNC_EVENT_METADATA,
+  DML_SYNC_EVENT_AVAILABLE,
+  DML_SYNC_EVENT_ATTEMPT,
+  DML_SYNC_EVENT_CLOSED,
+  DML_SYNC_EVENT_FINISH,
+  DML_SYNC_EVENT_FAILURE,
+  DML_SYNC_EVENT_CANCEL,
+  DML_SYNC_EVENT_INTEGRATED,
+  DML_SYNC_EVENT_SELECTED /* SELECT repository response, canonical JSON bytes. */
+} dml_sync_event_kind;
+typedef struct {
+  dml_sync_event_kind kind;
+  uint64_t sequence; /* Must equal the pending action's sequence. */
+  dml_bytes bytes; /* CAPABILITIES or original metadata. */
+  dml_bytes etag; /* METADATA only; copied once, never refreshed. */
+  const bool *available;
+  size_t count;
+  dml_service_code failure; /* FAILURE, or publication NOT_FOUND rejection.
+                              Zero publication rejection defaults to conflict. */
+  bool close_ack, eof, exit_ok, reaped;
+} dml_sync_event;
+/* All outputs start NULL/zero, stay unchanged on failure, and must be disjoint
+ * from inputs, handle and error storage. Options/identity/intent/path inputs are
+ * copied at create. Action payloads borrow the driver until the next accepted
+ * event, advance or destroy. next_action is repeatable while pending. Invalid
+ * events leave the pending action unchanged. ATTEMPT is mandatory immediately
+ * before the first possible PUBLISH write; it persists attempt+unknown first.
+ * CLOSE consumes CLOSED only after host cleanup/reaping, then FINISH separately;
+ * ACK is durable only after clean FINISH. LOCAL_READY is NOT local completion:
+ * Fetch LOCAL_READY accepts a separate ATTEMPT immediately before receiving
+ * local mutation, without changing the remote outcome; INTEGRATED alone records
+ * completion after that local transaction. Saved fetch completion requires this
+ * local attempt. Filesystem/persistence/validation failures are terminal work
+ * failures, not permission to repeat IO; invalid events alone preserve state.
+ * destroy accepts NULL and never cancels host IO or deletes caller staging. */
+dml_service_code dml_sync_create(const dml_sync_options *options,
+    dml_sync **out, dml_service_error *error);
+dml_service_code dml_sync_next_action(dml_sync *sync, dml_sync_action *out,
+    dml_service_error *error);
+dml_service_code dml_sync_accept_event(dml_sync *sync,
+    const dml_sync_event *event, dml_service_error *error);
+void dml_sync_destroy(dml_sync *sync);
+const char *dml_sync_action_name(dml_sync_action_kind kind);
 
 #endif

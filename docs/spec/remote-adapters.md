@@ -5,13 +5,25 @@
 This document owns the installed `daggerml.remote_adapter` executable protocol,
 subprocess lifecycle, shared CAS publication/administration, and standalone `dml-remote-s3`
 IO adapter. [Native endpoints](endpoint.md) own transport-neutral protocol validation
-and repository-server dispatch. [Native session outcomes](sync.md) own shared
-first-write/reply/closure aggregation. [Native CAS](cas.md) owns metadata parsing, copied identity and bounded
+and repository-server dispatch. [Native synchronization](sync.md) owns source
+selection and captured-intent action ordering, bounded missing-piece planning,
+original-snapshot publication transitions and shared first-write/reply/closure
+aggregation. [Native CAS](cas.md) owns metadata parsing, copied identity and bounded
 callback-driven closure planning. [Saved-operation identity](operation.md) owns intent/seal/binding/state
 codecs and receipt-intent identity. [Incremental sync](incremental-sync.md) owns manifests,
 selection and native publication. [Repository metadata](repository.md#named-remotes)
 owns saved named remotes; [native structured data](structured.md) owns canonical
 JSON and offline target schemas. The unified [`dml` CLI](cli.md) is the public sync entry point.
+
+The installed `_sync_driver` interpreter executes typed actions over repository
+or retained per-record CAS adapters. CAS preflight and publication receive the
+same native snapshot and original ETag; the IO bridge rejects a missing or changed
+preflight rather than falling back to a fresh guard. A transient first-write hook
+uses native operation classification and runs only at the actual publication
+request write, after local candidate validation. Adapter spawning, pipes,
+deadlines and reaping stay in the host; no repository or scratch transaction
+spans these actions. The [native driver contract](sync.md#transport-neutral-driver)
+is authoritative for their ordering and outcome rules.
 
 ## Discovery, targets and trust
 

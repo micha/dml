@@ -168,6 +168,8 @@ class SSHEndpoint:
             raise self._unknown(error) from error
 
     def __exit__(self, exc_type, exc, traceback):
+        if self.closed:
+            return False
         failure = cause = None
         prior_failure = self.outcome.info()["failure"] != "ok"
         try:
