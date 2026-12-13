@@ -634,7 +634,9 @@ if get_option('quint_tests')
            '--testcas-exe', adapter_testcas, '--ssh-exe', cli_ssh] + quint_args,
     env: binding_env,
     depends: public_python_core,
-    timeout: replay_timeout,
+    # The atomic oracle has twice the verdict budget; retain live-workflow
+    # headroom outside that subprocess bound as well.
+    timeout: 2 * replay_timeout,
   )
   test(
     'force-receipt-expiry-workflow', python,
@@ -951,7 +953,9 @@ if get_option('quint_tests')
   foreach variant : ['full', 'small-map', 'small-bytes', 'small-count', 'small-edges', 'small-pending', 'memory']
     history_bounds = []
     if variant == 'small-map'
-      history_bounds = ['-DDML_GRAPH_MAP_SIZE=65536']
+      # Sixteen pages even at LMDB's 32-KiB page-size ceiling: leave room for
+      # the small walks' copy-on-write/free-list pages before deep exhaustion.
+      history_bounds = ['-DDML_GRAPH_MAP_SIZE=524288']
     elif variant == 'small-bytes'
       history_bounds = ['-DDML_HISTORY_BYTE_LIMIT=200']
     elif variant == 'small-count'

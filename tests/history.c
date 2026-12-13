@@ -253,7 +253,11 @@ int main(int argc, char **argv) {
       (dml_bytes){corrupt_bytes.data, corrupt_bytes.len}, NULL));
   dml_buffer_free(&corrupt_bytes);
   dml_object_id corrupt_child = raw_commit(write, &corrupt, 1);
-  size_t depth = 1800;
+  /* The reduced map must fit the small walks even with 16/32-KiB LMDB pages.
+   * A deep all-parent chain retains a 30-byte visited entry and a 36-byte
+   * pending exit entry per ancestor, so 8192 commits exceed its 512-KiB map
+   * even before page headers, splits and copy-on-write overhead. */
+  size_t depth = small ? 8192 : 1800;
   dml_object_id *deep = malloc(depth * sizeof(*deep)); REQUIRE(deep != NULL);
   deep[0] = a;
   for (size_t i = 1; i < depth; i++) deep[i] = commit(write, &deep[i - 1], 1);
@@ -284,6 +288,7 @@ int main(int argc, char **argv) {
   dml_object_id first[] = {d, b, a}, all[] = {d, b, a, c};
   borrows = 0; walk(read, d, false, DML_HISTORY_NO_LIMIT, first, 3, DML_HISTORY_END); REQUIRE(borrows == 3);
   borrows = 0; walk(read, d, true, DML_HISTORY_NO_LIMIT, all, 4, DML_HISTORY_END); REQUIRE(borrows == 4);
+  if (small) puts("Native history reduced-map first-parent and all-parent walks passed.");
   borrows = 0; walk(read, missing, true, 0, NULL, 0, DML_HISTORY_LIMIT); REQUIRE(borrows == 0);
   borrows = 0; walk(read, damaged, true, 1, &damaged, 1, DML_HISTORY_LIMIT); REQUIRE(borrows == 1);
   walk(read, a, true, 1, &a, 1, DML_HISTORY_LIMIT);
