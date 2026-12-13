@@ -216,5 +216,6 @@ The M04 `dml-push-receipt-v1` inspection projection is unchanged. CAS tokens are
 lowercase hex of the complete canonical stored receipt JSON, not an invented
 DMLP wrapper or a digest. DMLP v1 remains the sole native repository receipt.
 The [native CAS service](cas.md) owns metadata validation and bounded closure
-planning while retaining this version-1 envelope and receipt shape. Publication
-and metadata administration remain host-owned.
+planning, publication and metadata administration while retaining this version-1
+envelope and receipt shape. Hosts supply bounded transport callbacks and convert
+results; they do not independently decide CAS policy.

@@ -38,7 +38,7 @@ scripts/check.sh
 This configures and compiles a debug build in `build/core-check/` without running
 tests. The CI matrix uses `--quint` to build and run the checks below, alongside
 a separate [installed-wheel Packaging job](tests/README.md#installed-wheel-packaging)
-on each of the same four runners.
+on each of the same three active runners (Linux x86-64, Linux ARM64 and macOS).
 
 ### Quint behavior checks
 
