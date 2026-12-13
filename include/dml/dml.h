@@ -3,6 +3,7 @@
 
 #define DML_VERSION "0.1.0"
 
+#include "dml/admin.h"
 #include "dml/author.h"
 #include "dml/builtin.h"
 #include "dml/calls.h"

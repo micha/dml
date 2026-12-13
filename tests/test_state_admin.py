@@ -13,6 +13,8 @@ from unittest.mock import patch
 import daggerml as dml
 from daggerml import _incremental_sync as sync, _state_admin as admin
 from daggerml._sync_files import SyncError
+from runpy import run_path
+partial_cleanup = run_path(str(Path(__file__).with_name("admin_fault_adapter.py")))["partial_cleanup"]
 
 
 class StateAdminTests(unittest.TestCase):
@@ -131,7 +133,7 @@ class StateAdminTests(unittest.TestCase):
         # Native focused tests inject write/fsync/rename faults at the actual owner.
         # This boundary check verifies the adapter does not substitute Python I/O.
         with patch.object(core, "operation_pre_mutation_failed", side_effect=core.Error("storage_error")), \
-             patch.object(admin.os, "replace", side_effect=AssertionError("host persistence")), \
+             patch.object(os, "replace", side_effect=AssertionError("host persistence")), \
              self.assertRaises(core.Error):
             admin.lifecycle(state, intent, "pre_mutation_failed")
         self.assertEqual(snapshot(), before)
@@ -282,16 +284,14 @@ class StateAdminTests(unittest.TestCase):
         operation = self.prepare()
         state = operation.state_path
         report = dml.inspect_state(state)
-        original = admin.staging._Directory.unlink
-        count = 0
-        def fail_second(directory, name):
-            nonlocal count
-            count += 1
-            if count == 2:
-                raise OSError("injected deletion failure")
-            return original(directory, name)
-        with patch.object(admin.staging._Directory, "unlink", fail_second), self.assertRaises(dml.StorageError):
+        before = {path.relative_to(state).as_posix() for path in state.rglob("*") if path.is_file()}
+        with partial_cleanup(), self.assertRaises(dml.StorageError) as failure:
             dml.cleanup_state(state, expected=report.token, include_unresolved=True)
+        self.assertEqual(failure.exception.cleanup_result["removed_files"], 1)
+        self.assertTrue(failure.exception.cleanup_result["reinspection_required"])
+        after = {path.relative_to(state).as_posix() for path in state.rglob("*") if path.is_file()}
+        self.assertEqual(set(failure.exception.cleanup_paths["files"]), before - after)
+        self.assertEqual(failure.exception.cleanup_paths["directories"], ())
         with self.assertRaises(dml.InvalidStateError):
             dml.cleanup_state(state, expected=report.token, include_unresolved=True)
         refreshed = dml.inspect_state(state)

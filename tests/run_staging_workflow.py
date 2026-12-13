@@ -266,7 +266,8 @@ def workflow(o):
     (o.work / "hardlink" / SIDECAR / "pieces" / piece_paths[0].name).unlink()
     missing = o.work / "missing"
     o.observe("missing-repository", missing, ["staging", "inspect"], state=state)
-    from daggerml import cli, _staging_admin as staging
+    from daggerml import cli
+    from admin_fault_adapter import partial_cleanup
     fake = o.work / "marker-only"
     fake.mkdir()
     (fake / "data.mdb").write_bytes(b"not an LMDB database; filesystem marker only")
@@ -277,22 +278,15 @@ def workflow(o):
             return cli.main(argv)
     empty = o.observe("no-native-inspect", fake, ["staging", "inspect"], call=no_native)
     o.observe("no-native-cleanup", fake, ["staging", "cleanup", "--expected", empty["token"], "--quiescent"], call=no_native)
-    for label, exception in (("delete-fault", OSError("injected deletion failure")),
-                             ("interrupt", KeyboardInterrupt())):
+    for label in ("delete-fault", "interrupt"):
         path = o.work / label
         with repo(path, True):
             pass
         o.watched.append(path)
         shutil.copytree(capture, path / SIDECAR)
         inspected = o.observe(label + "-inspect", path, ["staging", "inspect"])
-        original, calls = staging._Directory.unlink, []
         def invoke(argv):
-            def unlink(directory, name):
-                calls.append(name)
-                if len(calls) == 2:
-                    raise exception
-                return original(directory, name)
-            with patch.object(staging._Directory, "unlink", unlink):
+            with partial_cleanup(interrupt=label == "interrupt"):
                 return cli.main(argv)
         o.observe(label, path, ["staging", "cleanup", "--expected", inspected["token"], "--quiescent"], call=invoke)
         inspected = o.observe(label + "-reinspect", path, ["staging", "inspect"])

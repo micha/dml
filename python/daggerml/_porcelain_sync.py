@@ -32,7 +32,8 @@ def _errors(operation=None):
             cls = {"paused": PausedError, "outcome_unknown": OutcomeUnknownError,
                    "invalid_state": ConflictError, "conflict": ConflictError,
                    "not_found": None, "invalid_argument": InvalidArgumentError,
-                   "integrity_error": IntegrityError, "unsupported_profile": UnsupportedProfileError}.get(error.status, DmlError)
+                   "integrity_error": IntegrityError, "unsupported_profile": UnsupportedProfileError,
+                   "storage_error": StorageError}.get(error.status, DmlError)
             if cls is None:
                 from ._porcelain_errors import NotFoundError
                 cls = NotFoundError
@@ -40,8 +41,10 @@ def _errors(operation=None):
         else:
             result = StorageError("synchronization storage failure")
         result.operation = operation
-        if hasattr(error, "cleanup_error"):
-            result.cleanup_error = error.cleanup_error
+        for name in ("cleanup_error", "cleanup_result", "cleanup_plan", "cleanup_paths", "admin_native_error",
+                     "cause", "stage", "cleanup_native_code", "cleanup_detail"):
+            if hasattr(error, name):
+                setattr(result, name, getattr(error, name))
         raise result from None
     except DmlError as error:
         if operation is not None:

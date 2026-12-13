@@ -28,6 +28,7 @@ int dml_python_register_manifest(PyObject *module);
 int dml_python_register_author_wip(PyObject *module);
 int dml_python_register_structured(PyObject *module);
 int dml_python_register_operation(PyObject *module);
+int dml_python_register_admin(PyObject *module);
 int dml_python_register_cas(PyObject *module);
 const dml_author_plan *dml_python_get_author_plan(PyObject *owner);
 

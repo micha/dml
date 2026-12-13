@@ -17,12 +17,12 @@ from tempfile import TemporaryDirectory
 from packaging_audit import (
     CORE_AUTHOR_METHODS, CORE_BUILTIN_METHODS, CORE_CALLS_METHODS, CORE_HISTORY_METHODS, CORE_MANIFEST_METHODS,
     CORE_MERGE_METHODS, CORE_PROFILE_METHODS, CORE_RECORD_CONSTANTS, CORE_STRUCTURED_METHODS,
-    CORE_OPERATION_METHODS, CORE_CAS_METHODS, audit_wheel,
+    CORE_OPERATION_METHODS, CORE_ADMIN_METHODS, CORE_CAS_METHODS, audit_wheel,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ("lmdb_inventory", "dml-remote-testrepo", "dml-remote-testcas",
-           "dml-remote-testnative", "cli-ssh", "dml-test-process-tree")
+           "dml-remote-testnative", "cli-ssh", "dml-test-process-tree", "admin")
 
 
 def require(condition, message):
@@ -162,6 +162,9 @@ if sys.argv[3] == 'core':
     for name in __OPERATION_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native operation API missing: {name}')
+    for name in __ADMIN_METHODS__:
+        if not hasattr(core, name):
+            raise RuntimeError(f'current native admin API missing: {name}')
     for name in __CAS_METHODS__:
         if not hasattr(core, name):
             raise RuntimeError(f'current native CAS API missing: {name}')
@@ -393,7 +396,7 @@ elif sys.argv[3] == 'adapter':
                               ensure_ascii=True, allow_nan=False).encode('ascii')
         if adapter.encoded(value) != expected:
             raise RuntimeError('independent installed S3 canonical parity differs')
-'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MANIFEST_METHODS__', repr(CORE_MANIFEST_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__OPERATION_METHODS__', repr(CORE_OPERATION_METHODS)).replace('__CAS_METHODS__', repr(CORE_CAS_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
+'''.replace('__RECORD_CONSTANTS__', repr(CORE_RECORD_CONSTANTS)).replace('__HISTORY_METHODS__', repr(CORE_HISTORY_METHODS)).replace('__MANIFEST_METHODS__', repr(CORE_MANIFEST_METHODS)).replace('__MERGE_METHODS__', repr(CORE_MERGE_METHODS)).replace('__PROFILE_METHODS__', repr(CORE_PROFILE_METHODS)).replace('__AUTHOR_METHODS__', repr(CORE_AUTHOR_METHODS)).replace('__BUILTIN_METHODS__', repr(CORE_BUILTIN_METHODS)).replace('__STRUCTURED_METHODS__', repr(CORE_STRUCTURED_METHODS)).replace('__OPERATION_METHODS__', repr(CORE_OPERATION_METHODS)).replace('__ADMIN_METHODS__', repr(CORE_ADMIN_METHODS)).replace('__CAS_METHODS__', repr(CORE_CAS_METHODS)).replace('__CALLS_METHODS__', repr(CORE_CALLS_METHODS))
 
 
 def protocol(checks, executable):
@@ -469,7 +472,7 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_spike2_smoke.py"])
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
-    for suite in ("test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
+    for suite in ("test_admin_binding.py", "test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
                   "test_porcelain_authoring.py", "test_porcelain_datums.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):
@@ -647,12 +650,13 @@ def run(args, work):
     setup.append("-Dquint_script=" + (str(args.quint_script) if args.quint_script else ""))
     helper_env = {**checks.env, "PATH": str(args.quint.parent) + os.pathsep + checks.env.get("PATH", "")}
     checks.run("configure-helpers", setup, env=helper_env)
-    checks.run("compile-five-helpers", ["meson", "compile", "-C", args.build_dir, *HELPERS], env=helper_env)
+    checks.run("compile-test-helpers", ["meson", "compile", "-C", args.build_dir, *HELPERS], env=helper_env)
+    checks.env["DML_ADMIN_TEST_DRIVER"] = str(args.build_dir / ("admin.exe" if os.name == "nt" else "admin"))
     checks.run("installed-c-consumers", [sys.executable, "-B", ROOT / "tests/check_installed_c.py",
                args.quint, "--log-dir", checks.logs / "installed-c",
                *(["--quint-script", args.quint_script] if args.quint_script else [])], timeout=900)
     results = installed_checks(checks, args, wheels)
-    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=27 if os.name == "nt" else 28)
+    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=28 if os.name == "nt" else 29)
     (args.log_dir / "result.json").write_text(json.dumps({"ok": True, "platform": sys.platform, **results}, indent=2) + "\n",
                                              encoding="utf-8")
     print("Installed wheel packaging verification passed (no real AWS/IAM/TLS coverage).", flush=True)

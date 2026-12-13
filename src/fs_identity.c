@@ -16,11 +16,17 @@
 #include <process.h>
 #else
 #include <fcntl.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
-#ifdef DML_OPERATION_STATE_TEST
+#ifdef DML_ADMIN_TEST
+extern void *dml_admin_test_malloc(size_t);
+extern int dml_admin_test_fault(const char *);
+#define fs_malloc dml_admin_test_malloc
+#define fault(stage) dml_admin_test_fault(stage)
+#elif defined(DML_OPERATION_STATE_TEST)
 extern void *dml_operation_state_test_malloc(size_t);
 extern int dml_operation_state_test_fault(const char *);
 #define fs_malloc dml_operation_state_test_malloc
@@ -36,8 +42,8 @@ static dml_service_code failure(dml_service_error *e, dml_service_code code,
 #ifdef _WIN32
   memory = memory || native == ERROR_NOT_ENOUGH_MEMORY || native == ERROR_OUTOFMEMORY;
 #endif
-  return dml_service_fail(e, code, code == DML_SERVICE_RESOURCE_ERROR && memory ?
-      DML_OUT_OF_MEMORY : DML_OK, native, "operation-files", detail);
+  return dml_service_fail(e, code, code == DML_SERVICE_RESOURCE_ERROR ?
+      (memory ? DML_OUT_OF_MEMORY : DML_STORAGE_ERROR) : DML_OK, native, "operation-files", detail);
 }
 static void cleanup_error(dml_service_error *e, int native) {
   if (!e || e->cleanup_native_code) return;
@@ -47,12 +53,13 @@ static void cleanup_error(dml_service_error *e, int native) {
 static dml_service_code io_error(dml_service_error *e, const char *detail) {
 #ifdef _WIN32
   int n = (int)GetLastError();
-  dml_service_code code = n == ERROR_FILE_NOT_FOUND || n == ERROR_PATH_NOT_FOUND ? DML_SERVICE_NOT_FOUND :
+  dml_service_code code = n == ERROR_ARITHMETIC_OVERFLOW ? DML_SERVICE_INVALID_BOUNDS :
+      n == ERROR_FILE_NOT_FOUND || n == ERROR_PATH_NOT_FOUND ? DML_SERVICE_NOT_FOUND :
       n == ERROR_ALREADY_EXISTS || n == ERROR_FILE_EXISTS ? DML_SERVICE_CONFLICT :
       n == ERROR_ACCESS_DENIED ? DML_SERVICE_PERMISSION_DENIED : DML_SERVICE_RESOURCE_ERROR;
 #else
   int n = errno;
-  dml_service_code code = n == ENOENT ? DML_SERVICE_NOT_FOUND :
+  dml_service_code code = n == EOVERFLOW ? DML_SERVICE_INVALID_BOUNDS : n == ENOENT ? DML_SERVICE_NOT_FOUND :
       n == EEXIST ? DML_SERVICE_CONFLICT :
       n == ELOOP || n == ENOTDIR ? DML_SERVICE_INTEGRITY_ERROR :
       n == EACCES || n == EPERM ? DML_SERVICE_PERMISSION_DENIED : DML_SERVICE_RESOURCE_ERROR;
@@ -82,6 +89,24 @@ void dml_fs_close(dml_fs_handle *h) {
   if (h->native >= 0) close(h->native);
 #endif
   free(h->path); dml_fs_init(h);
+}
+static dml_service_code close_failure(dml_service_error *e, int native, const char *detail) {
+  dml_service_code c = failure(e, DML_SERVICE_RESOURCE_ERROR, native, detail);
+  if (e) { e->cleanup_native_code = native; snprintf(e->cleanup_detail, sizeof(e->cleanup_detail), "%s", detail); }
+  return c;
+}
+dml_service_code dml_fs_close_checked(dml_fs_handle *h, dml_service_error *e) {
+  int native = 0; bool opened;
+#ifdef _WIN32
+  opened = h->native != INVALID_HANDLE_VALUE;
+  if (opened && !CloseHandle(h->native)) native = (int)GetLastError();
+#else
+  opened = h->native >= 0;
+  if (opened && close(h->native)) native = errno;
+#endif
+  free(h->path); dml_fs_init(h);
+  if (opened && fault("directory-close") && !native) native = EIO;
+  return native ? close_failure(e, native, "administration directory close") : DML_SERVICE_OK;
 }
 /* Bounded escaped JSON input; the structured service supplies canonical ASCII. */
 static dml_service_code identity(dml_fs_handle *h, uint64_t first, uint64_t second,
@@ -127,6 +152,38 @@ static wchar_t *wide(const char *path) {
   if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, n)) { free(w); return NULL; }
   return w;
 }
+dml_service_code dml_fs_lexical_absolute(const char *path, dml_buffer *out, dml_service_error *e) {
+  wchar_t *input = wide(path);
+  if (!input) return io_error(e, "report path encoding");
+  DWORD required = GetFullPathNameW(input, 0, NULL, NULL);
+  if (!required) { free(input); return io_error(e, "report absolute path"); }
+  if (required > 32769) { free(input); return failure(e, DML_SERVICE_INVALID_BOUNDS, 0, "report wide path bounds"); }
+  wchar_t *full = fs_malloc((size_t)required * sizeof(*full));
+  if (!full) { free(input); return failure(e, DML_SERVICE_RESOURCE_ERROR, ENOMEM, "report path allocation"); }
+  DWORD n = GetFullPathNameW(input, required, full, NULL); free(input);
+  if (!n || n >= required) { free(full); return io_error(e, "report absolute path"); }
+  for (DWORD i = 0; i < n; i++) if (full[i] == '/') full[i] = '\\';
+  size_t root = n >= 3 && full[1] == ':' ? 3 : 1;
+  if (n >= 7 && !wcsncmp(full, L"\\\\?\\", 4) && full[5] == ':') root = 7;
+  else if (n >= 2 && full[0] == '\\' && full[1] == '\\') {
+    size_t p = !wcsncmp(full, L"\\\\?\\UNC\\", 8) ? 8 : 2;
+    for (unsigned components = 0; components < 2 && p < n; components++) {
+      while (p < n && full[p] != '\\') p++;
+      if (p < n) p++;
+    }
+    root = p;
+  }
+  while (n > root && full[n-1] == '\\') full[--n] = 0;
+  int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1, NULL, 0, NULL, NULL);
+  if (!bytes) { free(full); return io_error(e, "report path UTF-8"); }
+  if (bytes > 32769) { free(full); return failure(e, DML_SERVICE_INVALID_BOUNDS, 0, "report UTF-8 path bounds"); }
+  uint8_t *data = fs_malloc((size_t)bytes);
+  if (!data) { free(full); return failure(e, DML_SERVICE_RESOURCE_ERROR, ENOMEM, "report path allocation"); }
+  if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1, (char *)data, bytes, NULL, NULL)) {
+    free(full); free(data); return io_error(e, "report path UTF-8");
+  }
+  free(full); *out = (dml_buffer){data, (size_t)bytes-1}; return DML_SERVICE_OK;
+}
 static HANDLE open_wide_mode(const wchar_t *p, bool directory, DWORD access, DWORD creation, bool shared_delete) {
   HANDLE h = CreateFileW(p, access, FILE_SHARE_READ | FILE_SHARE_WRITE | (shared_delete ? FILE_SHARE_DELETE : 0), NULL,
       creation, FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0), NULL);
@@ -160,6 +217,7 @@ static HANDLE open_path(const wchar_t *full, bool directory, HANDLE **parents, s
   }
   HANDLE result = INVALID_HANDLE_VALUE;
   for (size_t i = start; i < n; i++) if (p[i] == '\\' || p[i] == '/') {
+    if (count == 256) { SetLastError(ERROR_ARITHMETIC_OVERFLOW); goto done; }
     wchar_t save = p[i]; p[i] = 0;
     HANDLE parent = open_wide_mode(p, true, FILE_READ_ATTRIBUTES, OPEN_EXISTING, false);
     p[i] = save;
@@ -210,8 +268,9 @@ static int open_path(const char *path, bool directory) {
   char *p = copy_string(path); if (!p) { errno = ENOMEM; return -1; }
   int current = open(path[0] == '/' ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (current < 0) { free(p); return -1; }
-  char *save = NULL, *part = strtok_r(p, "/", &save);
+  char *save = NULL, *part = strtok_r(p, "/", &save); size_t depth = 0;
   while (part) {
+    if (++depth > 256) { close(current); free(p); errno = EOVERFLOW; return -1; }
     char *next = strtok_r(NULL, "/", &save);
     if (!strcmp(part, "..")) { close(current); free(p); errno = ELOOP; return -1; }
     if (strcmp(part, ".")) {
@@ -232,12 +291,15 @@ dml_service_code dml_fs_open(const char *path, bool repository, dml_fs_handle *o
   if (strlen(path) > 32768) return failure(error, DML_SERVICE_INVALID_BOUNDS, 0, "identity path bounds");
   /* Reject traversal before Windows canonicalization can erase a component. */
   const char *component = path;
+  size_t components = 0;
   for (const char *p = path; ; p++) {
     if (!*p || *p == '/'
 #ifdef _WIN32
         || *p == '\\'
 #endif
         ) {
+      if (p != component && ++components > 256)
+        return failure(error, DML_SERVICE_INVALID_BOUNDS, 0, "no-follow path depth");
       if (p - component == 2 && component[0] == '.' && component[1] == '.')
         return failure(error, DML_SERVICE_INTEGRITY_ERROR, 0, "no-follow parent traversal");
       if (!*p) break;
@@ -288,9 +350,10 @@ dml_service_code dml_fs_open(const char *path, bool repository, dml_fs_handle *o
 #else
   int directory = open_path(path, true);
   if (directory < 0) return io_error(error, "no-follow directory");
-  h.path = fs_malloc(32769);
+  char canonical_path[32769];
+  if (!realpath(path, canonical_path)) { close(directory); return io_error(error, "canonical path"); }
+  h.path = copy_string(canonical_path);
   if (!h.path) { close(directory); return failure(error, DML_SERVICE_RESOURCE_ERROR, ENOMEM, "canonical path allocation"); }
-  if (!realpath(path, h.path)) { close(directory); dml_fs_close(&h); return io_error(error, "canonical path"); }
   h.native = repository ? openat(directory, "data.mdb", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : directory;
   if (repository) close(directory);
   if (h.native < 0) { dml_fs_close(&h); return io_error(error, "repository handle"); }
@@ -482,6 +545,300 @@ dml_service_code dml_fs_remove_summary(const dml_fs_handle *dir, dml_service_err
   if (fault("summary-directory-fsync")) return failure(error, DML_SERVICE_RESOURCE_ERROR, EIO, "injected summary directory fsync");
   if (fsync(dir->native) && errno != EINVAL && errno != ENOTSUP && errno != EROFS)
     return io_error(error, "summary directory fsync");
+#endif
+  return DML_SERVICE_OK;
+}
+
+static bool entry_name(const char *s) {
+  return s && *s && !strchr(s, '/') &&
+#ifdef _WIN32
+    !strchr(s, '\\') &&
+#endif
+    strcmp(s, "..") && strcmp(s, ".");
+}
+#ifdef _WIN32
+static dml_service_code transient_close(HANDLE fd, dml_service_error *e) {
+  int native = CloseHandle(fd) ? 0 : (int)GetLastError();
+  if (fault("transient-close") && !native) native = EIO;
+  return native ? close_failure(e, native, "administration transient handle close") : DML_SERVICE_OK;
+}
+static dml_service_code merge_transient_close(dml_service_code primary, dml_service_error *e,
+    dml_service_code secondary, const dml_service_error *close_error) {
+  if (!secondary) return primary;
+  if (!primary) { if (e) *e = *close_error; return secondary; }
+  if (e && !e->cleanup_native_code) {
+    e->cleanup_native_code = close_error->native_code;
+    snprintf(e->cleanup_detail, sizeof(e->cleanup_detail), "%s", close_error->detail);
+  }
+  return primary;
+}
+static bool metadata(HANDLE fd, dml_fs_metadata *out) {
+  BY_HANDLE_FILE_INFORMATION i;
+  if (!GetFileInformationByHandle(fd, &i)) return false;
+  uint64_t mtime = ((uint64_t)i.ftLastWriteTime.dwHighDateTime << 32) | i.ftLastWriteTime.dwLowDateTime;
+  uint64_t ctime = ((uint64_t)i.ftCreationTime.dwHighDateTime << 32) | i.ftCreationTime.dwLowDateTime;
+  if (mtime > UINT64_MAX / 100 || ctime > UINT64_MAX / 100) { SetLastError(ERROR_ARITHMETIC_OVERFLOW); return false; }
+  *out = (dml_fs_metadata){i.dwVolumeSerialNumber,
+    ((uint64_t)i.nFileIndexHigh << 32) | i.nFileIndexLow,
+    (i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 0040000u : 0100000u) |
+      (i.dwFileAttributes & FILE_ATTRIBUTE_READONLY ? 0444u : 0666u),
+    i.nNumberOfLinks, ((uint64_t)i.nFileSizeHigh << 32) | i.nFileSizeLow,
+    mtime * 100, ctime * 100,
+    i.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? DML_FS_REPARSE :
+      i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? DML_FS_DIRECTORY : DML_FS_FILE};
+  return true;
+}
+#else
+static bool timestamp(time_t sec, long ns, uint64_t *out) {
+  if (sec < INT64_MIN / INT64_C(1000000000) || sec > INT64_MAX / INT64_C(1000000000) ||
+      ns < 0 || ns >= 1000000000L) { errno = EOVERFLOW; return false; }
+  int64_t base = (int64_t)sec * INT64_C(1000000000);
+  if (base > INT64_MAX - ns) { errno = EOVERFLOW; return false; }
+  *out = (uint64_t)(base + ns); return true;
+}
+static bool metadata(const struct stat *i, dml_fs_metadata *out) {
+  uint64_t mtime, ctime;
+#ifdef __APPLE__
+  if (!timestamp(i->st_mtimespec.tv_sec, i->st_mtimespec.tv_nsec, &mtime) ||
+      !timestamp(i->st_ctimespec.tv_sec, i->st_ctimespec.tv_nsec, &ctime)) return false;
+#else
+  if (!timestamp(i->st_mtim.tv_sec, i->st_mtim.tv_nsec, &mtime) ||
+      !timestamp(i->st_ctim.tv_sec, i->st_ctim.tv_nsec, &ctime)) return false;
+#endif
+  *out = (dml_fs_metadata){(uint64_t)i->st_dev, (uint64_t)i->st_ino,
+    (uint64_t)i->st_mode, (uint64_t)i->st_nlink, (uint64_t)i->st_size, mtime, ctime,
+    S_ISLNK(i->st_mode) ? DML_FS_SYMLINK : S_ISDIR(i->st_mode) ? DML_FS_DIRECTORY :
+      S_ISREG(i->st_mode) ? DML_FS_FILE : DML_FS_OTHER};
+  return true;
+}
+#endif
+bool dml_fs_same(const dml_fs_metadata *a, const dml_fs_metadata *b) {
+  return a->device == b->device && a->inode == b->inode && a->mode == b->mode &&
+    a->links == b->links && a->size == b->size && a->mtime_ns == b->mtime_ns &&
+    a->ctime_ns == b->ctime_ns && a->type == b->type;
+}
+dml_service_code dml_fs_fstat(const dml_fs_handle *dir, dml_fs_metadata *out, dml_service_error *e) {
+#ifdef _WIN32
+  if (!metadata(dir->native, out)) return io_error(e, "directory metadata");
+#else
+  struct stat i;
+  if (fstat(dir->native, &i)) return io_error(e, "directory metadata");
+  if (!metadata(&i, out)) return io_error(e, "metadata timestamp bounds");
+#endif
+  return DML_SERVICE_OK;
+}
+dml_service_code dml_fs_stat(const dml_fs_handle *dir, const char *name, dml_fs_metadata *out, dml_service_error *e) {
+  if (!entry_name(name)) return failure(e, DML_SERVICE_INVALID_ARGUMENT, 0, "entry component");
+#ifdef _WIN32
+  directory_lock lock; dml_service_code code = lock_directory(dir, &lock, e);
+  if (code) return code;
+  wchar_t *p = child(dir, name);
+  HANDLE fd = p ? CreateFileW(p, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL) : INVALID_HANDLE_VALUE;
+  free(p);
+  if (fd == INVALID_HANDLE_VALUE) { unlock(&lock); return io_error(e, "entry metadata"); }
+  code = metadata(fd, out) ? DML_SERVICE_OK : io_error(e, "entry metadata");
+  dml_service_error close_error = {0}; dml_service_code closed = transient_close(fd, &close_error);
+  code = merge_transient_close(code, e, closed, &close_error); unlock(&lock);
+  if (code) return code;
+#else
+  struct stat i;
+  if (fstatat(dir->native, name, &i, AT_SYMLINK_NOFOLLOW)) return io_error(e, "entry metadata");
+  if (!metadata(&i, out)) return io_error(e, "metadata timestamp bounds");
+#endif
+  return DML_SERVICE_OK;
+}
+static int name_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+void dml_fs_names_free(char **names, size_t count) {
+  for (size_t i = 0; i < count; i++) free(names[i]);
+  free(names);
+}
+dml_service_code dml_fs_names(const dml_fs_handle *dir, size_t maximum,
+    char ***out, size_t *count, dml_service_error *e) {
+  char **names = NULL; size_t used = 0, capacity = 0; dml_service_code code = DML_SERVICE_OK;
+#ifdef _WIN32
+  directory_lock lock; code = lock_directory(dir, &lock, e);
+  if (code) return code;
+  wchar_t *pattern = child(dir, "*"); WIN32_FIND_DATAW found;
+  HANDLE search = pattern ? FindFirstFileW(pattern, &found) : INVALID_HANDLE_VALUE; free(pattern);
+  if (search == INVALID_HANDLE_VALUE) {
+    bool empty = GetLastError() == ERROR_FILE_NOT_FOUND;
+    unlock(&lock); if (empty) { *out = NULL; *count = 0; return DML_SERVICE_OK; }
+    return io_error(e, "directory enumeration");
+  }
+  do {
+    if (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L"..")) continue;
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, found.cFileName, -1, NULL, 0, NULL, NULL);
+    char *name = n ? fs_malloc((size_t)n) : NULL;
+    if (!name || !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, found.cFileName, -1, name, n, NULL, NULL)) {
+      free(name); code = failure(e, DML_SERVICE_RESOURCE_ERROR, ENOMEM, "entry name allocation"); break;
+    }
+#else
+  int fd = openat(dir->native, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  DIR *search = fd >= 0 ? fdopendir(fd) : NULL;
+  if (!search) { if (fd >= 0) close(fd); return io_error(e, "directory enumeration"); }
+  struct dirent *entry;
+  for (;;) {
+    errno = 0; entry = readdir(search);
+    if (!entry) { if (errno) code = io_error(e, "directory enumeration"); break; }
+    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+    char *name = copy_string(entry->d_name);
+    if (!name) { code = failure(e, DML_SERVICE_RESOURCE_ERROR, ENOMEM, "entry name allocation"); break; }
+#endif
+    if (used == maximum) { free(name); code = failure(e, DML_SERVICE_INVALID_BOUNDS, 0, "administration entry count"); break; }
+    if (used == capacity) {
+      size_t next = capacity ? capacity * 2 : 16;
+      if (next > maximum) next = maximum;
+      char **p = fs_malloc(next * sizeof(*p));
+      if (!p) { free(name); code = failure(e, DML_SERVICE_RESOURCE_ERROR, ENOMEM, "entry list allocation"); break; }
+      if (used) memcpy(p, names, used * sizeof(*p));
+      free(names); names = p; capacity = next;
+    }
+    names[used++] = name;
+#ifdef _WIN32
+  } while (FindNextFileW(search, &found));
+  if (!code && GetLastError() != ERROR_NO_MORE_FILES) code = io_error(e, "directory enumeration");
+  bool search_closed = FindClose(search) != 0;
+  if (!search_closed) {
+    dml_service_error close_error = {0};
+    dml_service_code closed = close_failure(&close_error, (int)GetLastError(), "administration enumeration handle close");
+    code = merge_transient_close(code, e, closed, &close_error);
+  }
+  unlock(&lock);
+#else
+  }
+  closedir(search);
+#endif
+  if (code) { dml_fs_names_free(names, used); return code; }
+  if (used > 1) qsort(names, used, sizeof(*names), name_order);
+  *out = names; *count = used; return DML_SERVICE_OK;
+}
+dml_service_code dml_fs_file_info(const dml_fs_file *file, dml_fs_metadata *out, dml_service_error *e) {
+#ifdef _WIN32
+  if (!metadata(file->native, out)) return io_error(e, "file metadata");
+#else
+  struct stat i;
+  if (fstat(file->native, &i)) return io_error(e, "file metadata");
+  if (!metadata(&i, out)) return io_error(e, "metadata timestamp bounds");
+#endif
+  return DML_SERVICE_OK;
+}
+void dml_fs_file_close(dml_fs_file *file) {
+#ifdef _WIN32
+  if (file->native != INVALID_HANDLE_VALUE) CloseHandle(file->native);
+  file->native = INVALID_HANDLE_VALUE;
+#else
+  if (file->native >= 0) close(file->native);
+  file->native = -1;
+#endif
+}
+dml_service_code dml_fs_file_close_checked(dml_fs_file *file, dml_service_error *e) {
+  int native = 0; bool opened;
+#ifdef _WIN32
+  opened = file->native != INVALID_HANDLE_VALUE;
+  if (opened && !CloseHandle(file->native)) native = (int)GetLastError();
+  file->native = INVALID_HANDLE_VALUE;
+#else
+  opened = file->native >= 0;
+  if (opened && close(file->native)) native = errno;
+  file->native = -1;
+#endif
+  if (opened && fault("file-close") && !native) native = EIO;
+  return native ? close_failure(e, native, "administration file close") : DML_SERVICE_OK;
+}
+dml_service_code dml_fs_file_open(const dml_fs_handle *dir, const char *name,
+    const dml_fs_metadata *expected, dml_fs_file *out, dml_service_error *e) {
+  if (!entry_name(name)) return failure(e, DML_SERVICE_INVALID_ARGUMENT, 0, "file component");
+  if (fault("handle")) return failure(e, DML_SERVICE_RESOURCE_ERROR, EIO, "injected file handle failure");
+#ifdef _WIN32
+  directory_lock lock; dml_service_code code = lock_directory(dir, &lock, e);
+  if (code) return code;
+  wchar_t *p = child(dir, name);
+  out->native = p ? open_wide(p, false, GENERIC_READ, OPEN_EXISTING) : INVALID_HANDLE_VALUE; free(p); unlock(&lock);
+  if (out->native == INVALID_HANDLE_VALUE) return io_error(e, "no-follow file handle");
+#else
+  out->native = openat(dir->native, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (out->native < 0) return io_error(e, "no-follow file handle");
+  dml_service_code code;
+#endif
+  dml_fs_metadata info; code = dml_fs_file_info(out, &info, e);
+  if (!code && (info.type != DML_FS_FILE || !dml_fs_same(&info, expected)))
+    code = failure(e, DML_SERVICE_CONFLICT, 0, "changed file handle identity");
+  if (code) {
+    dml_service_error secondary = {0};
+    if (dml_fs_file_close_checked(out, &secondary) && e) {
+      e->cleanup_native_code = secondary.native_code;
+      snprintf(e->cleanup_detail, sizeof(e->cleanup_detail), "%s", secondary.detail);
+    }
+  }
+  return code;
+}
+dml_service_code dml_fs_file_read(void *context, uint8_t *buffer, size_t capacity, size_t *count, dml_service_error *e) {
+  dml_fs_file *file = context;
+#ifdef _WIN32
+  DWORD n = 0;
+  if (!ReadFile(file->native, buffer, (DWORD)(capacity > UINT32_MAX ? UINT32_MAX : capacity), &n, NULL))
+    return io_error(e, "administration file read");
+#else
+  ssize_t n;
+  do { n = read(file->native, buffer, capacity); } while (n < 0 && errno == EINTR);
+  if (n < 0) return io_error(e, "administration file read");
+#endif
+  *count = (size_t)n; return DML_SERVICE_OK;
+}
+dml_service_code dml_fs_file_rewind(dml_fs_file *file, dml_service_error *e) {
+#ifdef _WIN32
+  LARGE_INTEGER zero; zero.QuadPart = 0;
+  if (!SetFilePointerEx(file->native, zero, NULL, FILE_BEGIN)) return io_error(e, "file rewind");
+#else
+  if (lseek(file->native, 0, SEEK_SET) < 0) return io_error(e, "file rewind");
+#endif
+  return DML_SERVICE_OK;
+}
+dml_service_code dml_fs_remove(const dml_fs_handle *dir, const char *name,
+    const dml_fs_metadata *expected, bool is_directory, dml_service_error *e) {
+  if (fault("mutation-recheck")) return failure(e, DML_SERVICE_CONFLICT, 0, "injected renamed mutation path");
+  dml_service_code code = dml_fs_attached(dir, e);
+  if (code) return code;
+  dml_fs_metadata current; code = dml_fs_stat(dir, name, &current, e);
+  if (code) return code;
+  /* Directory times/link count change as recognized children are removed. */
+  bool same = is_directory ? current.device == expected->device && current.inode == expected->inode &&
+    current.mode == expected->mode && current.type == DML_FS_DIRECTORY : dml_fs_same(&current, expected);
+  if (!same) return failure(e, DML_SERVICE_CONFLICT, 0, "changed deletion identity");
+  if (fault(is_directory ? "rmdir" : "unlink"))
+    return failure(e, DML_SERVICE_RESOURCE_ERROR, EIO, "injected administration deletion failure");
+#ifdef _WIN32
+  directory_lock lock; code = lock_directory(dir, &lock, e);
+  if (code) return code;
+  wchar_t *p = child(dir, name);
+  HANDLE fd = p ? open_wide(p, is_directory, DELETE | FILE_READ_ATTRIBUTES, OPEN_EXISTING) : INVALID_HANDLE_VALUE;
+  free(p);
+  if (fd == INVALID_HANDLE_VALUE) { unlock(&lock); return io_error(e, "deletion handle"); }
+  bool ok = metadata(fd, &current);
+  same = ok && (is_directory ? current.device == expected->device && current.inode == expected->inode &&
+    current.mode == expected->mode && current.type == DML_FS_DIRECTORY : dml_fs_same(&current, expected));
+  FILE_DISPOSITION_INFO disposition = {TRUE};
+  if (!ok) code = io_error(e, "deletion handle metadata");
+  else if (!same) code = failure(e, DML_SERVICE_CONFLICT, 0, "changed deletion handle");
+  else if (!SetFileInformationByHandle(fd, FileDispositionInfo, &disposition, sizeof(disposition)))
+    code = io_error(e, "administration deletion");
+  dml_service_error close_error = {0}; dml_service_code closed = transient_close(fd, &close_error);
+  code = merge_transient_close(code, e, closed, &close_error); unlock(&lock);
+  /* A disposition followed by failed close is not a confirmed deletion. */
+  if (code) return code;
+#else
+  if (unlinkat(dir->native, name, is_directory ? AT_REMOVEDIR : 0)) return io_error(e, "administration deletion");
+#endif
+  return DML_SERVICE_OK;
+}
+dml_service_code dml_fs_sync(const dml_fs_handle *dir, dml_service_error *e) {
+  if (fault("admin-directory-fsync")) return failure(e, DML_SERVICE_RESOURCE_ERROR, EIO, "injected administration directory fsync");
+#ifndef _WIN32
+  if (fsync(dir->native) && errno != EINVAL && errno != ENOTSUP && errno != EROFS)
+    return io_error(e, "administration directory fsync");
+#else
+  (void)dir; (void)e;
 #endif
   return DML_SERVICE_OK;
 }

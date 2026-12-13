@@ -1045,6 +1045,19 @@ with at most 4096 bytes of retained Python-managed growth. These complement
 native Valgrind, not an interpreter-wide leak claim. Packaging repeats the
 binding vectors against the isolated installed wheel.
 
+[`installed_admin.c`](installed_admin.c) exercises installed
+[`dml/admin.h`](../docs/spec/admin.md) staging and caller-state inspection and
+exact-token cleanup without Python, including completed, paused, unknown and
+pre-mutation-failed state. `native-admin` exercises no-follow identities,
+foreign/corrupt rejection, reduced resource bounds and test-only partial
+unlink/handle/allocation/close faults. `test_admin_binding` independently checks
+current-v1 token bytes, frozen Python report projection and guarded cleanup;
+`admin-binding-allocation` allocates host return storage before mutation, and
+`admin-binding-memory` checks scoped retained Python-managed growth. Workflow
+faults invoke the instrumented native test binary, not Python deletion policy.
+Fault controls are absent from installed libdml and wheels. Linux evidence does
+not establish Windows/macOS runtime behavior.
+
 [`installed_cas.c`](installed_cas.c) exercises the installed
 [native CAS metadata API](../docs/spec/cas.md), copied original-ETag identity,
 bounded typed roots and callback-driven complete scratch validation without
@@ -1054,8 +1067,8 @@ stdlib metadata/receipt and manifest vectors, callback failure/cleanup and busy
 handle checks. Separate `cas-binding-allocation` and `cas-binding-memory` modes
 check CPython allocation recovery and bounded retained Python growth; native
 Valgrind is separate. Packaging repeats the binding vectors. The installed-C
-runner requires the exact 17-header/22-artifact manifest and 28 checks on POSIX
-(27 on Windows, where the `nm` symbol audit does not run).
+runner requires the exact 18-header/23-artifact manifest and 29 checks on POSIX
+(28 on Windows, where the `nm` symbol audit does not run).
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit

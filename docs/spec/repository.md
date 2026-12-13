@@ -147,7 +147,9 @@ replacing an existing file. On error, the call MUST NOT publish a new repository
 at the destination root or alter source data. New empty directories may remain;
 cleanup removes only artifacts owned by this attempt, and operating-system
 cleanup failures may leave private artifacts. The call never copies, deletes or
-cleans incremental-sync sidecars. Reader-lock-table activity and independent
+cleans incremental-sync sidecars. Separate [native offline administration](admin.md)
+uses its own exact-token plans; adding that API does not relax compact-copy
+exclusion or couple compaction to cleanup. Reader-lock-table activity and independent
 concurrent commits are not source-data changes by this operation.
 
 Paths are trusted, quiescent local filesystem inputs. Hostile path replacement,

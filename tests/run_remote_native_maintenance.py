@@ -212,16 +212,9 @@ def workflow(o, work):
     o.observe("batch-staging-cleanup", receipt, lambda: maintenance.staging_cleanup(inspected["token"], True))
     maintenance.select_batch(updates)
     inspected = maintenance.staging_inspect()
-    from daggerml import _staging_admin as staging
-    unlink, calls = staging._Directory.unlink, 0
-    def fail_second(directory, name):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise OSError("injected partial staging cleanup")
-        return unlink(directory, name)
+    from admin_fault_adapter import partial_cleanup
     def partial():
-        with patch.object(staging._Directory, "unlink", fail_second):
+        with partial_cleanup():
             return maintenance.staging_cleanup(inspected["token"], True)
     o.observe("batch-partial-cleanup", receipt, partial)
     o.observe("batch-old-token-retry", receipt, lambda: maintenance.staging_cleanup(inspected["token"], True))
