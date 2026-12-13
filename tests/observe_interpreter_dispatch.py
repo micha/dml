@@ -126,7 +126,7 @@ def observe(request, directory):
 def main():
     requests = json.load(sys.stdin)
     with TemporaryDirectory(prefix="dml-interpreter-dispatch-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         evidence = [observe(request, directory / f"history-{index}") for index, request in enumerate(requests, 1)]
     json.dump(evidence, sys.stdout)
     print()

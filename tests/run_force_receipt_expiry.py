@@ -125,7 +125,7 @@ def main():
     args.scanner = args.scanner.absolute()
     args.dml = args.dml.absolute() if args.dml else None
     with TemporaryDirectory(prefix='dml-m2-workflow-') as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve(strict=True)
         binpath = work / 'bin'
         binpath.mkdir()
         for name in ('testnative', 'testcas', 'ssh'):

@@ -52,7 +52,8 @@ def exception_chain(error):
 class AuthoringTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.path = Path(self.directory.name) / "repo"
+        self.work = Path(self.directory.name).resolve(strict=True)
+        self.path = self.work / "repo"
         self.repo = dml.open(self.path, create=True)
         self.head = self.repo.refs.heads["main"]
 
@@ -569,7 +570,7 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         nested["active"] = active_node
         self.assertEqual(nested["inactive"].value, 1)
         self.assertEqual(nested["active"].value, 2)
-        with dml.open(Path(self.directory.name) / "foreign", create=True) as foreign:
+        with dml.open(self.work / "foreign", create=True) as foreign:
             other = foreign.refs.heads["main"]
             other.dag("x").commit(1)
             with self.assertRaises(dml.InvalidArgumentError):
@@ -594,7 +595,7 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         self.assertEqual(root.value, [1, "persisted"])
 
     def test_real_map_full_put_is_atomic_and_builder_remains_usable(self):
-        with dml.open(Path(self.directory.name) / "small", create=True, map_size=1 << 20) as repo:
+        with dml.open(self.work / "small", create=True, map_size=1 << 20) as repo:
             head = repo.refs.heads["main"]
             dag = head.dag("too-large")
             old = head.commit
@@ -607,7 +608,7 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
             self.assertEqual(head["too-large"].value, "small result")
 
     def test_real_map_full_exception_exit_seals_and_retains_wip(self):
-        with dml.open(Path(self.directory.name) / "small", create=True, map_size=1 << 20) as repo:
+        with dml.open(self.work / "small", create=True, map_size=1 << 20) as repo:
             head = repo.refs.heads["main"]
             dag = head.dag("error")
             original = RuntimeError("x" * (2 << 20))
@@ -661,7 +662,7 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         self.assertEqual(stats(self.repo), before)
 
     def test_index_refs_excluded_from_sync_and_remote_orphan_guards(self):
-        endpoint = Path(self.directory.name) / "endpoint"
+        endpoint = self.work / "endpoint"
         with dml.open(endpoint, create=True) as remote:
             remote_builder = remote.refs.heads["main"].dag("remote-wip")
             remote_builder["secret"] = "remote-only"

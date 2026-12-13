@@ -188,7 +188,7 @@ def main():
     build = Path(__file__).resolve().parents[1] / "build"
     build.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="m21-session-workflow-", dir=build) as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve(strict=True)
         rows = []
         for transport in ("ssh", "adapter"):
             for mode in MODES:

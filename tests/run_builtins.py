@@ -189,7 +189,7 @@ def main():
     example = import_module(args.example.stem)
     quint = quint_command(args)
     with TemporaryDirectory(prefix="dml-builtins-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         processes = Processes(example, args.scanner)
         evidence = [{**replay_history(processes, directory / f"history-{i}", story), "scenario": i}

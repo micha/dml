@@ -1,4 +1,8 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +106,22 @@ static dml_service_code temporary_directory(dml_commit_graph *g, const char *par
   snprintf(g->path, len + 96, "%s\\index", g->directory);
 #else
   snprintf(g->path, len + 96, "%s/index", g->directory);
+  if (parent == NULL) {
+    /* Only our newly created default scratch root may follow TMPDIR aliases.
+     * Caller-supplied parents retain their original spelling and no-follow
+     * checks. Size both paths from the physical spelling, not the alias. */
+    char physical[MAX_TEMP_PATH + 1];
+    if (realpath(g->directory, physical) == NULL) return scratch_error(e, errno);
+    size_t size = strlen(physical) + 1;
+    char *directory = malloc(size), *path = malloc(size + 6);
+    if (directory == NULL || path == NULL) {
+      free(directory); free(path); return scratch_error(e, ENOMEM);
+    }
+    memcpy(directory, physical, size);
+    snprintf(path, size + 6, "%s/index", directory);
+    free(g->directory); free(g->path);
+    g->directory = directory; g->path = path;
+  }
 #endif
   return DML_SERVICE_OK;
 }

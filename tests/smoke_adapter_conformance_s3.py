@@ -231,7 +231,7 @@ def main():
         run(args.work)
     else:
         with TemporaryDirectory(prefix="dml-s3-black-box-") as temporary:
-            run(Path(temporary))
+            run(Path(temporary).resolve(strict=True))
     return 0
 
 

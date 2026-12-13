@@ -13,7 +13,8 @@ from daggerml import core, remotes, builtin, calls, cli
 class PorcelainRemoteTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.path = Path(self.temp.name) / "repo"
+        self.directory = Path(self.temp.name).resolve(strict=True)
+        self.path = self.directory / "repo"
         self.repo = dml.open(self.path, create=True)
         self.root = self.repo.refs.heads["main"].commit
 
@@ -31,7 +32,7 @@ class PorcelainRemoteTests(unittest.TestCase):
             fn(tx, remote.encode(), name.encode(), self.root.id, None)
 
     def test_descriptor_kinds_canonical_validation_and_copies(self):
-        targets = [dml.FilesystemRemote(str(Path(self.temp.name) / "not-opened")),
+        targets = [dml.FilesystemRemote(str(self.directory / "not-opened")),
                    dml.SshRemote(host="dml-peer"),
                    dml.S3Remote(bucket="sample-bucket", prefix="dml/repo", region="us-east-1"),
                    dml.PluginRemote("custom", {"nested": [{"scope": "unit"}]})]
@@ -47,7 +48,7 @@ class PorcelainRemoteTests(unittest.TestCase):
             copied = descriptor.target
             copied["changed"] = True
             self.assertNotIn("changed", descriptor.target)
-        self.assertFalse((Path(self.temp.name) / "not-opened").exists())
+        self.assertFalse((self.directory / "not-opened").exists())
         value = {"nested": [{"scope": "unit"}]}
         descriptor = dml.PluginRemote("custom", value)
         value["nested"][0]["scope"] = "changed"
@@ -57,7 +58,7 @@ class PorcelainRemoteTests(unittest.TestCase):
 
     def test_descriptor_invalid_inputs_and_secrets_are_not_reported(self):
         marker = "SECRET-do-not-report"
-        invalid = [lambda: dml.FilesystemRemote("relative"), lambda: dml.FilesystemRemote(Path("/tmp")),
+        invalid = [lambda: dml.FilesystemRemote("relative"), lambda: dml.FilesystemRemote(self.directory),
                    lambda: dml.SshRemote(host="user@host"), lambda: dml.SshRemote(host="-option"),
                    lambda: dml.S3Remote(bucket="127.0.0.1", prefix="x", region="us-east-1"),
                    lambda: dml.S3Remote(bucket="valid-bucket", prefix="../x", region="us-east-1"),
@@ -270,7 +271,7 @@ class PorcelainRemoteTests(unittest.TestCase):
                        [("bad/name", self.root)], [("same", self.root), ("same", self.root)], ["x"]):
             with self.assertRaises(dml.InvalidArgumentError):
                 origin.delete(expected_tracking=values)
-        with dml.open(Path(self.temp.name) / "other", create=True) as other:
+        with dml.open(self.directory / "other", create=True) as other:
             with self.assertRaises(dml.InvalidArgumentError):
                 origin.delete(expected_tracking_tags=[("same", other.refs.heads["main"])])
         with self.assertRaises(dml.InvalidArgumentError):
@@ -281,7 +282,7 @@ class PorcelainRemoteTests(unittest.TestCase):
         origin = self.origin()
         marker = "SECRET-do-not-report"
         supplied = {"credentials": {"token": [marker]}}
-        configured = origin.with_options(timeout=4, ssh_config=Path(self.temp.name) / "config",
+        configured = origin.with_options(timeout=4, ssh_config=self.directory / "config",
                                          manifest_cache="cache", piece_budget=0, runtime_options=supplied)
         supplied["credentials"]["token"][0] = "changed"
         self.assertEqual(configured.options["runtime_options"]["credentials"]["token"], [marker])

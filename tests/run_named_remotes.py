@@ -197,7 +197,7 @@ def main():
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-named-remotes-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         rows = []
         for index, mode in enumerate(MODES):
             # Avoid Windows reserved device names (such as "nul") as directory names.

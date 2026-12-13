@@ -115,7 +115,7 @@ def main():
     parser.add_argument('--evidence', type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix='dml-guarded-refs-') as directory:
-        work = Path(directory)
+        work = Path(directory).resolve(strict=True)
         attempts = observe(work)
         observations = [dict(attempts=attempts)]
         if args.evidence:

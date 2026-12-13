@@ -107,13 +107,15 @@ def local_publish(endpoint, intent):
     union = CanonicalManifest(endpoint.files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
     union.check_intent(intent)
     with TemporaryDirectory(prefix="dml-batch-publish-") as tmp:
-        stream = Path(tmp) / "input.dmll"
+        # Only this newly created private root may cross platform temp aliases.
+        directory = Path(tmp).resolve(strict=True)
+        stream = directory / "input.dmll"
         union.assemble(endpoint.files, stream)
         with repository(endpoint.path, endpoint.map_size, repo_handle=endpoint.repo_handle) as repo:
             callback = getattr(endpoint, "_driver_attempt", None)
             if callback is not None:
                 callback()
-            core.repo_apply_batch_file_receipt(repo, stream, Path(tmp) / "scratch", intent["updates"],
+            core.repo_apply_batch_file_receipt(repo, stream, directory / "scratch", intent["updates"],
                 intent["operation_id"].encode("ascii"), int(time.time()), endpoint.receipt_ttl_seconds)
     return result_for(intent["updates"])
 

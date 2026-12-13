@@ -75,7 +75,7 @@ def main():
             observations.append(dict(name=name, implementation=implementation, attempts=rows))
             traces.append([dict(op=step, args=[]) for step in steps])
     with TemporaryDirectory(prefix="m21-outcome-core-", dir=Path.cwd()) as directory:
-        verdicts = evaluate(quint_command(args), args.rules.absolute(), Path(directory), observations)
+        verdicts = evaluate(quint_command(args), args.rules.absolute(), Path(directory).resolve(strict=True), observations)
         check_verdicts(traces, observations, verdicts)
     print(f"Session outcome core: {len(observations)} independent native/Python histories; {sum(map(len, traces))} single-call steps accepted by Quint")
 

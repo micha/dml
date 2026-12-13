@@ -375,7 +375,7 @@ def main():
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-incremental-s3-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         rows = []
         for mode in MODES:
             work = directory / mode

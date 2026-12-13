@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 with tempfile.TemporaryDirectory(prefix="dml-author-wip-") as directory:
-    root = pathlib.Path(directory)
+    root = pathlib.Path(directory).resolve(strict=True)
     for index, binary in enumerate(sys.argv[1:]):
         binary = pathlib.Path(binary).resolve()
         paths = [str(root / f"repo-{index}-{slot}") for slot in range(2)]

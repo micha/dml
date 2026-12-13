@@ -536,7 +536,7 @@ def main():
     quint = quint_command(args)
     sys.path.insert(0, str(args.script.parent))
     with TemporaryDirectory(prefix="dml-ordinary-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         observations = [replay_ordinary(directory / f"history-{i}", args.script, args.scanner, story)
                         for i, story in enumerate(histories)]

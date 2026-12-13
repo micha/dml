@@ -58,7 +58,8 @@ def _validate_retained(remote, action, files, args):
                                       action["etag"], encoded(remote.target))
     try:
         with TemporaryDirectory(prefix="dml-driver-retained-") as temporary:
-            native_manifest(core.cas_snapshot_validate, snapshot, fetch, probe, temporary, args.map_size)
+            native_manifest(core.cas_snapshot_validate, snapshot, fetch, probe,
+                            Path(temporary).resolve(strict=True), args.map_size)
     finally:
         core.cas_snapshot_close(snapshot)
 
@@ -271,7 +272,8 @@ def select(remote, updates, target, *, files=None):
         if session is not None:
             session.__exit__(None, None, None)
     with TemporaryDirectory(prefix="dml-driver-select-") as temporary:
-        files = Files(Path(temporary) / "data") if files is None else files
+        # Resolve only our new private scratch root, never caller-owned files.
+        files = Files(Path(temporary).resolve(strict=True) / "data") if files is None else files
         files.directory.mkdir(parents=True, exist_ok=True)
         handle = native_manifest(core.sync_driver_open, None, files.directory,
             protocol=protocol(remote), selection=encoded({"op": "select_batch", "updates": updates}),

@@ -878,7 +878,7 @@ def _sync_target(args):
 def _push_scale_request(args, ssh_command):
     request = _request_commit(args.repo, args.plan_pin, args.plan_commit)
     with TemporaryDirectory(prefix="dml-scale-push-") as directory:
-        state = Path(directory)
+        state = Path(directory).resolve(strict=True)
         manifest = sync.capture(args.repo, request, Files(state / "data"), MAP_SIZE)
         sync.save_state(state, operation.scalar("push", _sync_target(args), "head", args.staging_head.decode("ascii"),
             args.expected.hex() if args.expected is not None else None,
@@ -890,7 +890,7 @@ def _push_scale_request(args, ssh_command):
 def _fetch_scale_result(args, ssh_command):
     options, target = _sync_options(args, ssh_command), _sync_target(args)
     with TemporaryDirectory(prefix="dml-scale-fetch-") as directory:
-        state = Path(directory)
+        state = Path(directory).resolve(strict=True)
         with sync.endpoint(target, options) as remote:
             sync.check_capabilities(remote.capabilities())
             try:
@@ -944,7 +944,7 @@ def export_scale_attempt(path, pin, attempt_commit, bundle_path):
 def stage_input(path, pin, bundle_path):
     """Import a native record stream under a new local pin and return its root ID."""
     with TemporaryDirectory(prefix="dml-scale-stage-") as tmp, _repository(path, create=True) as repo:
-        return core.repo_import_file_staged(repo, bundle_path, Path(tmp) / "scratch", pin)
+        return core.repo_import_file_staged(repo, bundle_path, Path(tmp).resolve(strict=True) / "scratch", pin)
 
 
 def _check_reuse_selection(plan_pin, plan_commit, input_pin, input_commit, output, output_label,

@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-snapshot-replay-") as temporary:
-        work = Path(temporary)
+        work = Path(temporary).resolve(strict=True)
         attempts = observe(work)
         observations = [dict(attempts=attempts)]
         if args.evidence:

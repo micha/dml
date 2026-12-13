@@ -164,7 +164,7 @@ def main():
     parser.add_argument("rules", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-incremental-replay-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         observations = [run(directory, args.scanner.absolute())]
         verdict_dir = directory / "verdicts"
         verdict_dir.mkdir()

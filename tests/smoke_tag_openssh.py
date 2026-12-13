@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-m3-openssh-") as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve(strict=True)
         source, remote, local = (work / role for role in ("source", "remote", "local"))
         ids, base = seed(source)
         for path in (remote, local):

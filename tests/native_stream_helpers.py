@@ -9,23 +9,24 @@ from daggerml._record_stream import export_stream
 
 def export_commit(repo, root):
     with TemporaryDirectory(prefix="dml-test-stream-") as tmp:
-        path = Path(tmp) / "stream.dmll"
+        path = Path(tmp).resolve(strict=True) / "stream.dmll"
         export_stream(repo, root, path)
         return path.read_bytes()
 
 
 def export_ref(repo, name):
     with TemporaryDirectory(prefix="dml-test-stream-") as tmp:
-        path = Path(tmp) / "stream.dmll"
+        path = Path(tmp).resolve(strict=True) / "stream.dmll"
         export_stream(repo, None, path, name)
         return path.read_bytes()
 
 
 def _import(method, repo, data, *args):
     with TemporaryDirectory(prefix="dml-test-import-") as tmp:
-        path = Path(tmp) / "stream.dmll"
+        directory = Path(tmp).resolve(strict=True)
+        path = directory / "stream.dmll"
         path.write_bytes(data)
-        return method(repo, path, Path(tmp) / "scratch", *args)
+        return method(repo, path, directory / "scratch", *args)
 
 
 def import_staged(repo, data, name):

@@ -88,7 +88,7 @@ def main():
     parser.add_argument("fixture", type=Path); parser.add_argument("rules", type=Path)
     args = parser.parse_args(); observations = []; traces = []
     with TemporaryDirectory(prefix="m22-driver-core-", dir=Path.cwd()) as temporary:
-        work = Path(temporary)
+        work = Path(temporary).resolve(strict=True)
         for name, data in (("intent", INTENT), ("repo", CAPS[0]), ("cas", CAPS[1]), ("selected", SELECTION)):
             (work / name).write_bytes(encoded(data))
         for name, steps in histories().items():

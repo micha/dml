@@ -125,7 +125,7 @@ def main():
     suite = Suite(args.binding, args.scanner.absolute())
     requests = histories()
     with TemporaryDirectory(prefix='dml-atomic-core-') as directory:
-        work = Path(directory)
+        work = Path(directory).resolve(strict=True)
         with suite.history(work, [request for _, request in requests]) as replay:
             attempts = [dict(replay.operations[request['op']](*request['args']), label=label) for label, request in requests]
         observations = [dict(attempts=attempts)]

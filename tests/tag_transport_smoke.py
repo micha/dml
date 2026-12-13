@@ -16,7 +16,7 @@ def command(path, *args):
 
 
 with TemporaryDirectory(prefix="dml-m3-smoke-") as tmp:
-    work = Path(tmp)
+    work = Path(tmp).resolve(strict=True)
     source, remote, local = (work / name for name in ("source", "remote", "local"))
     with dml.open(source, create=True) as repo:
         head = repo.refs.heads["main"]

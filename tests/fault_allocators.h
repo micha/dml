@@ -1,3 +1,6 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #ifndef DML_TEST_FAULT_ALLOCATORS_H
 #define DML_TEST_FAULT_ALLOCATORS_H
 

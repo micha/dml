@@ -10,7 +10,7 @@ def main():
     if len(sys.argv) != 7:
         raise SystemExit('usage: run_history_native.py HISTORY SMALL_MAP SMALL_BYTES SMALL_COUNT SMALL_EDGES SMALL_PENDING')
     with TemporaryDirectory(prefix='dml-native-history-') as directory:
-        root = Path(directory)
+        root = Path(directory).resolve(strict=True)
         scratch = root / 'scratch'
         scratch.mkdir()
         sentinel = scratch / 'caller-owned'

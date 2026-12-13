@@ -820,7 +820,7 @@ def main():
     quint = quint_command(args)
     sys.path.insert(0, str(args.example.parent))
     with TemporaryDirectory(prefix="dml-recorded-calls-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         started = monotonic()
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         loaded = monotonic()

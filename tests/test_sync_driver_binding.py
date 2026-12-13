@@ -22,7 +22,7 @@ TREE, BASE, CHILD, PACKED = (_vectors[name] for name in ("TREE", "BASE", "CHILD"
 class SyncDriverTests(unittest.TestCase):
     def setUp(self):
         self.temporary = TemporaryDirectory(prefix="dml-sync-driver-")
-        self.directory = Path(self.temporary.name)
+        self.directory = Path(self.temporary.name).resolve(strict=True)
         self.files = Files(self.directory / "data")
         self.repo = core.repo_open(self.directory / "repo", True, 32 << 20)
         txn = core.txn_begin(self.repo, core.TXN_WRITE)
