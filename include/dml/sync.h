@@ -196,7 +196,13 @@ typedef struct {
  * ATTEMPT is mandatory immediately before the first possible metadata/ref write;
  * it persists publication attempt+unknown first, independently of earlier stages.
  * CLOSE consumes CLOSED only after host cleanup/reaping, then FINISH separately;
- * ACK is durable only after clean FINISH. LOCAL_READY is NOT local completion:
+ * ACK is durable only after clean FINISH. If ACK-marker persistence fails after
+ * finalized clean acknowledgment, the pending action becomes terminal DONE with
+ * acknowledged=true and the work failure. Saved evidence remains as actually
+ * persisted: without an ACK marker a prior unknown remains unresolved, while
+ * an ACK marker may survive a later persistence failure. No LOCAL_READY is
+ * authorized and FINISH must not be retried.
+ * LOCAL_READY is NOT local completion:
  * Fetch LOCAL_READY accepts a separate ATTEMPT immediately before receiving
  * local mutation, without changing the remote outcome; INTEGRATED alone records
  * completion after that local transaction. Saved fetch completion requires this

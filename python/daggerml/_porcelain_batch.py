@@ -7,13 +7,15 @@ import shutil
 from . import core, _atomic_sync as batch, _incremental_sync as sync, _operation as codec
 from ._porcelain import Commit, Head, _name, _same_commit
 from ._porcelain_remotes import RemoteRef, _options
-from ._porcelain_errors import ConflictError, IntegrityError, InvalidArgumentError, InvalidStateError
+from ._porcelain_errors import IntegrityError, InvalidArgumentError
 from ._porcelain_sync import (SyncOperation, _errors, _configuration, _target, _self_target,
-    _fresh_state, _allocate, _identifier, _envelope, _load_envelope, _tracking, _arguments, _definition)
+    _fresh_state, _allocate, _identifier, _envelope, _load_envelope, _tracking, _arguments)
 from ._sync_files import Files, checked_id
 
 
 class BatchSyncOperation(SyncOperation):
+    _batch_result = True
+
     @classmethod
     def load(cls, state, *, repository=None, **options):
         with _errors():
@@ -41,43 +43,6 @@ class BatchSyncOperation(SyncOperation):
             self._state.info
             self._remote_acknowledged = True
             return {kind: {name: bytes.fromhex(identifier) for name, identifier in values.items()} for kind, values in result.items()}
-
-    def resume(self, *, repository=None, **options):
-        started = False
-        intent = None
-        try:
-            with _errors(self):
-                intent = self._loaded()
-                repo, remote = self._bound(repository, intent)
-                args = _arguments(_options(self._options_data, options))
-                args.map_size = repo._map_size
-                self._attempted = True
-                self._mark(intent, "attempt")
-                started = True
-                result = sync.resume(self.state_path, args, local_handle=repo._handle,
-                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None, batch_result=True, saved=self._state)
-                if result != batch.result_for(intent["updates"]):
-                    raise IntegrityError("atomic synchronization selection changed")
-                if intent["action"] == "push":
-                    self._remote_acknowledged = True
-                    self._mark(intent, "acknowledged")
-                    try:
-                        with repo._transaction(write=True) as tx:
-                            rows = [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
-                                     _name(row["name"]), checked_id(guard["expected"], absent=True),
-                                     core.TRACKING_PUT, checked_id(row["target"]))
-                                    for row, guard in zip(intent["updates"], self._envelope["tracking_expected"])
-                                    if row["op"] != "delete"]
-                            core.txn_remote_apply_expected(tx, _name(remote.name), _definition(intent), core.REMOTE_KEEP, None, rows)
-                    except InvalidStateError as error:
-                        raise ConflictError(error.detail, status=error.status, native_code=error.native_code) from error
-                commits = {kind: {name: Commit(repo, bytes.fromhex(identifier)) for name, identifier in values.items()}
-                           for kind, values in result.items()}
-                self._cleanup()
-                return commits
-        except BaseException as error:
-            self._failed(error, intent, started)
-            raise
 
 
 def _rows(remote, push, force, delete):

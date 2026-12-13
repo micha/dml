@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import daggerml as dml
 from daggerml import core, _incremental_sync as wire
@@ -393,12 +393,13 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
 
     def test_confirmed_ack_then_retarget_is_reported_without_tracking_publication(self):
         operation = self.origin.prepare(self.head, state=self.base / "retarget-inflight")
-        resume = wire.resume
+        from daggerml import _sync_driver as driver
+        integrate = driver._integrate_push
         def racing(*args, **kwargs):
-            result = resume(*args, **kwargs)
+            self.assertTrue(operation._state.info["acknowledged"])
             self.origin.retarget(dml.FilesystemRemote(str(self.other)))
-            return result
-        with patch.object(wire, "resume", racing), self.assertRaises(dml.ConflictError):
+            return integrate(*args, **kwargs)
+        with patch.object(driver, "_integrate_push", racing), self.assertRaises(dml.ConflictError):
             operation.resume()
         self.assertTrue(operation.remote_acknowledged)
         self.assertEqual(self.remote_tip(), self.head.id)
@@ -427,7 +428,8 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
             with self.assertRaises(dml.ConflictError):
                 loaded.resume(repository=wrong)
         self.assertTrue(operation.state_path.exists())
-        self.assertTrue((operation.state_path / "attempt.json").exists())
+        self.assertFalse((operation.state_path / "attempt.json").exists())
+        self.assertEqual(loaded._state.info["classification"], "paused")
         self.assertEqual(loaded.resume(repository=self.repo).id, self.head.id)
         self.assertFalse(operation.state_path.exists())
 
@@ -442,11 +444,17 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         self.assertTrue(loaded.remote_acknowledged)
         self.assertEqual(self.repo.refs.remotes["origin"].heads["main"].id, self.head.id)
 
-    def test_ack_marker_storage_failure_preserves_known_ack_without_tracking(self):
+    def test_ack_event_result_failure_preserves_known_ack_without_tracking(self):
         operation = self.origin.prepare(self.head)
-        # Persistence faults are injected natively in the focused C suite; this
-        # boundary checks that known ACK survives failure of the native action.
-        with patch.object(core, "operation_acknowledge", side_effect=OSError("test-only native marker fault")), \
+        event = core.sync_driver_event
+        def failed_result(handle, sequence, kind, **values):
+            result = event(handle, sequence, kind, **values)
+            if kind == "finish":
+                raise OSError("test-only result failure after native clean ACK")
+            return result
+        # Native marker-allocation failure is exercised by installed_sync_driver;
+        # this boundary loses the event result after the real clean FINISH.
+        with patch.object(core, "sync_driver_event", failed_result), \
              self.assertRaises(dml.StorageError) as caught:
             operation.resume()
         self.assertIs(caught.exception.operation, operation)
@@ -459,12 +467,60 @@ print(dml.SyncOperation.load(sys.argv[2]).lookup().hex())
         self.assertEqual(loaded.resume(repository=self.repo).id, self.head.id)
         self.assertFalse(operation.state_path.exists())
 
+    def test_known_native_ack_survives_failed_state_reinspection(self):
+        operation = self.origin.prepare(self.head, state=self.base / "ack-inspect")
+        error = OSError("native finalized ACK marker failed")
+        error.remote_acknowledged = True
+        inspection = OSError("state reinspection failed")
+        with patch.object(type(operation._state), "info", new_callable=PropertyMock, side_effect=inspection):
+            operation._failed(error, operation._state.intent, True)
+        self.assertTrue(operation.remote_acknowledged)
+        self.assertIs(error.cleanup_error, inspection)
+        self.assertTrue(operation.state_path.exists())
+
+    def test_fetch_attempt_follows_clean_close_and_integrated_follows_receiving_commit(self):
+        self.author()
+        self.origin.push(self.head)
+        with dml.open(self.base / "ordered-receiver", create=True) as repo:
+            repo.remotes["origin"] = dml.FilesystemRemote(str(self.remote))
+            state = self.base / "ordered-fetch"
+            event, importer = core.sync_driver_event, core.repo_import_file_tracking_remote_expected
+            observed, closed = [], set()
+            def native_event(handle, sequence, kind, **values):
+                if kind == "attempt":
+                    self.assertEqual(core.sync_driver_next(handle)["kind"], "local_ready")
+                    self.assertIn(handle, closed)
+                    observed.append("local_attempt")
+                elif kind == "integrated":
+                    self.assertEqual(observed[-1], "committed")
+                result = event(handle, sequence, kind, **values)
+                if kind == "finish":
+                    closed.add(handle)
+                elif kind == "integrated":
+                    observed.append("integrated")
+                return result
+            def receive(*args):
+                self.assertEqual(observed, ["local_attempt"])
+                with dml.SyncOperation.load(state)._state as saved:
+                    self.assertTrue(saved.info["attempted"])
+                    self.assertFalse(saved.info["completed"])
+                result = importer(*args)
+                observed.append("committed")
+                return result
+            with patch.object(core, "sync_driver_event", native_event), \
+                 patch.object(core, "repo_import_file_tracking_remote_expected", receive), \
+                 patch.object(core, "operation_complete", side_effect=AssertionError("Python completion")), \
+                 patch.object(core, "operation_attempt", side_effect=AssertionError("Python attempt")):
+                repo.remotes["origin"].refs.heads["main"].fetch(state=state)
+            self.assertEqual(observed, ["local_attempt", "committed", "integrated"])
+            loaded = dml.SyncOperation.load(state)
+            self.assertTrue(loaded._state.info["completed"])
+
     def test_changed_lifecycle_marker_and_binding_reject_offline(self):
         operation = self.origin.prepare(self.head, state=self.base / "marker")
-        with patch.object(wire, "resume", side_effect=SyncError("paused")):
-            with self.assertRaises(dml.PausedError):
-                operation.resume()
-        marker = operation.state_path / "attempt.json"
+        with self.assertRaises(dml.PausedError):
+            operation.resume(piece_budget=0)
+        marker = operation.state_path / "lifecycle.json"
         value = json.loads(marker.read_text())
         value["intent_sha256"] = "0" * 64
         marker.write_text(json.dumps(value, sort_keys=True, separators=(",", ":"),

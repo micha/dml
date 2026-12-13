@@ -59,10 +59,9 @@ def worker(config):
         remote = local.remotes["origin"].with_options(**config["options"])
         operation = None
         if "race" in mode:
-            import daggerml._porcelain_sync as public
             import daggerml._sync_driver as driver
-            selected = driver if mode.startswith("fetch") else public
-            needle = "importer(repo, stream," if mode.startswith("fetch") else "with repo._transaction(write=True) as tx:"
+            selected = driver
+            needle = "importer(repo, stream," if mode.startswith("fetch") else "tx = core.txn_begin(repo, core.TXN_WRITE)"
             lines, start = inspect.getsourcelines(selected)
             line_number = next(index + max(start, 1) for index, line in enumerate(lines) if line.strip().startswith(needle))
             assert Path(selected.__file__).read_text().splitlines()[line_number - 1].strip().startswith(needle)

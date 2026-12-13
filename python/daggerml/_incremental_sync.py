@@ -497,14 +497,7 @@ def resume(state, args, lookup=False, *, local_handle=None, expected_remote=None
         except BaseException as cleanup_error:
             error.cleanup_error = cleanup_error
         raise
-    porcelain = intent["local"] is not None and intent["local"]["definition"] is not None
-    if intent["action"] == "push" and not porcelain:
-        saved.mark("acknowledged")
-    # Porcelain records known ACK and completion after the host receives this
-    # result; do not downgrade unknown evidence before its durable ACK action.
-    if not porcelain:
-        saved.mark("completed")
-    return result
+    return result  # Native FINISH/INTEGRATED own ACK and completion.
 
 
 def _resume(state, args, lookup=False, *, local_handle=None, expected_remote=None, batch_result=False, saved):

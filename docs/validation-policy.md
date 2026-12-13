@@ -70,9 +70,11 @@ runtime behavior. See [Quint behavior checks](../README.md#quint-behavior-checks
 for tooling. CI does not measure coverage. The Packaging job audits both wheel
 contracts, checks separate core-only and adapter-only installations, and runs the
 installed CLI's Quint workflow and native/CAS adapter conformance on every OS.
-Real SDK S3 conformance runs against a test-only SigV4 HTTP loopback on Unix;
-Windows explicitly skips that Unix-wrapper check, not the portable installed
-checks. Neither this nor the opt-in installed incremental and real OpenSSH
+Real SDK S3 conformance runs against a test-only SigV4 HTTP loopback on Unix.
+Packaging also runs installed public single/batch synchronization over repository
+and SDK CAS endpoints, plus installed CLI filesystem/S3 pause-resume, force,
+delete-only and pull workflows. Windows explicitly skips the Unix-wrapper
+checks, not the portable installed checks. Neither this nor the opt-in installed incremental and real OpenSSH
 checks described in [incremental-sync validation](incremental-sync-validation.md) establishes real
 AWS, IAM or TLS coverage. Packaging changes require both the final Quint gate
 and `tests/check_packaging.py`.

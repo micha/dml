@@ -514,6 +514,13 @@ def installed_checks(checks, args, wheels):
                ROOT / "tests/porcelain_remotes_smoke.py"])
     checks.run("installed-porcelain-spike2", [core_python, "-IB",
                ROOT / "tests/porcelain_spike2_smoke.py"])
+    public_evidence = checks.work / "public-sync-filesystem"
+    try:
+        checks.run("installed-public-sync-driver", [core_python, "-EB",
+                   ROOT / "tests/public_sync_driver_smoke.py", public_evidence])
+    finally:
+        if public_evidence.exists():
+            shutil.copytree(public_evidence, checks.logs / "public-sync-filesystem", dirs_exist_ok=True)
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
     for suite in ("test_sync_driver_binding.py", "test_sync_outcome_binding.py", "test_endpoint_binding.py", "test_admin_binding.py", "test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_porcelain_nodes.py",
@@ -666,7 +673,19 @@ def installed_checks(checks, args, wheels):
             shutil.copytree(evidence, checks.logs / "s3-evidence", dirs_exist_ok=True)
     counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=29)
               for label in ("two-target", "single-target")}
-    return {"s3_loopback": counts}
+    cli_evidence = checks.work / "cli-s3-evidence"
+    try:
+        checks.run("installed-cli-filesystem-loopback", [core_python, "-EB", ROOT / "tests/smoke_cli_loopback.py",
+                   checks.work / "cli-filesystem-evidence", "--dml", dml, "--backend", "filesystem"], timeout=300)
+        checks.run("installed-cli-s3-loopback", [core_python, "-EB", ROOT / "tests/smoke_cli_loopback.py",
+                   cli_evidence, "--dml", dml, "--s3-adapter", adapter, "--backend", "s3"], timeout=900)
+    finally:
+        if cli_evidence.exists():
+            shutil.copytree(cli_evidence, checks.logs / "cli-s3-evidence", dirs_exist_ok=True)
+        filesystem_evidence = checks.work / "cli-filesystem-evidence"
+        if filesystem_evidence.exists():
+            shutil.copytree(filesystem_evidence, checks.logs / "cli-filesystem-evidence", dirs_exist_ok=True)
+    return {"s3_loopback": counts, "public_sync_driver": "passed", "cli_s3_loopback": "passed"}
 
 
 def run(args, work):
@@ -728,7 +747,7 @@ def main():
     args.build_dir, args.log_dir = args.build_dir.absolute(), args.log_dir.absolute()
     args.log_dir.mkdir(parents=True, exist_ok=False)
     # Even if TMPDIR points into this checkout, never consume from that tree.
-    with TemporaryDirectory(prefix="m27-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="m23-rebased-installed-packaging-", dir="/tmp" if os.name != "nt" else None) as temporary:
         run(args, Path(temporary))
     return 0
 
