@@ -1,5 +1,6 @@
 """Test-only wheel contract audit; no installed package or build dependencies."""
 
+import ast
 import configparser
 from email import policy
 from email.parser import BytesParser
@@ -41,7 +42,9 @@ CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_vali
                     "cas_receipt_inspect_value", "cas_receipt_inspect", "cas_receipt_lookup",
                     "cas_receipt_lookup_validate", "cas_receipt_list",
                     "cas_admin_validate", "cas_admin_open", "cas_admin_info", "cas_admin_apply",
-                    "cas_admin_finish", "cas_admin_recheck", "cas_admin_close")
+                    "cas_admin_finish", "cas_admin_recheck", "cas_admin_close",
+                    "cas_gc_validate", "cas_gc_open", "cas_gc_inspect", "cas_gc_collect",
+                    "cas_gc_info", "cas_gc_report", "cas_gc_removed_key", "cas_gc_finish", "cas_gc_close")
 CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",
                       "calls_load", "calls_literal", "calls_source", "calls_arguments",
@@ -174,6 +177,13 @@ def audit_wheel(path, kind):
                 _require(len(extensions) == 1, "expected exactly one compiled daggerml/core.* native extension")
                 sources = {member for member in payload if CORE_SOURCE.fullmatch(member)}
                 _require(CORE_REQUIRED <= sources, f"missing core runtime sources: {sorted(CORE_REQUIRED - sources)}")
+                for member in sources:
+                    tree = ast.parse(wheel.read(member), filename=member)
+                    for node in ast.walk(tree):
+                        modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                                   else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                        _require(not any(name.split(".")[0] == "sqlite3" for name in modules),
+                                 f"production SQLite inventory must not be installed: {member}")
                 expected_payload = sources | extensions
             else:
                 expected_payload = {"dml_remote_s3.py"}

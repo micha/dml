@@ -222,4 +222,75 @@ dml_service_code dml_cas_admin_inspect(const dml_cas_admin *plan,
     dml_cas_admin_info *out, dml_service_error *error);
 void dml_cas_admin_close(dml_cas_admin *plan);
 
+#define DML_CAS_GC_LIST_MAX 128u
+#define DML_CAS_GC_KEY_MAX_SIZE 1024u
+#define DML_CAS_GC_CONTINUATION_MAX_SIZE 2048u
+#define DML_CAS_GC_PAGE_MAX_SIZE (1024u * 1024u)
+typedef struct dml_cas_gc dml_cas_gc;
+/* Host byte IO only. continuation is empty on the first page. list returns an
+ * owned JSON page {"objects":[{"key":...,"size":...}],"continuation":...};
+ * native validates its complete shape, global UTF-8 ordering and token cycles.
+ * read_metadata returns owned original bytes and quoted ETag (empty if absent).
+ * Native frees callback buffers even on failure. delete removes exactly one
+ * supplied key, never a prefix/batch/version purge. No callback may reenter or
+ * destroy the active plan. No LMDB transaction spans a callback. */
+typedef dml_service_code (*dml_cas_gc_list_fn)(void *context,
+    dml_bytes continuation, size_t limit, dml_buffer *page, dml_service_error *error);
+typedef dml_service_code (*dml_cas_gc_read_fn)(void *context,
+    dml_buffer *metadata, dml_buffer *etag, dml_service_error *error);
+typedef dml_service_code (*dml_cas_gc_delete_fn)(void *context,
+    dml_bytes key, dml_service_error *error);
+typedef struct {
+  uint64_t removed, removed_bytes;
+  bool attempted, unknown, terminal, closed;
+} dml_cas_gc_info;
+/* Local-only validation before capability negotiation or IO. Expected is exactly
+ * 64 lowercase hex bytes and quiescent must be true. */
+dml_service_code dml_cas_gc_request_validate(dml_bytes expected, bool quiescent,
+    dml_service_error *error);
+/* Copies the initialized snapshot, target and scratch options. Owns a bounded
+ * ephemeral LMDB inventory; fixed index limits match snapshot_validate. Namespace
+ * entries/pages/tokens are bounded to 16,777,216 and listed bytes to 1 TiB.
+ * Outputs start NULL/empty/zero and remain unchanged on failure. All input,
+ * output, handle and error storage must be disjoint. No callback at open. */
+dml_service_code dml_cas_gc_open(const dml_cas_snapshot *snapshot,
+    const char *scratch_parent, size_t import_map_size, dml_cas_gc **out,
+    dml_service_error *error);
+/* Full read-only inspection: every head/tag/receipt closure is independently
+ * fetched (never hidden by a cache), checked against the namespace and imported
+ * through the native validator. Foreign names are bounded report findings and
+ * block collection, not inspection. Token bytes exactly preserve dml-cas-gc-v1.
+ * Report is owned canonical JSON, released with dml_buffer_free. */
+dml_service_code dml_cas_gc_inspect(dml_cas_gc *plan, dml_cas_gc_list_fn list,
+    dml_cas_fetch_fn fetch, dml_cas_gc_read_fn read_metadata, void *context,
+    dml_buffer *report, dml_service_error *error);
+/* Repeats complete inspection, checks the exact expected token, optionally
+ * expires receipts with created_at < now-ttl in ONE original-ETag CAS, then
+ * independently reinspects the projected state before any sweep. Deletes only
+ * unreachable recognized keys, in namespace order, with original metadata
+ * rechecked before each key and after the sweep. Quiescence is an operator
+ * promise; guards do not close the check/delete race. attempt immediately
+ * precedes each write. One-shot, no retry/guard refresh after failure. */
+dml_service_code dml_cas_gc_collect(dml_cas_gc *plan, dml_bytes expected,
+    bool quiescent, uint64_t now_epoch_s, dml_cas_gc_list_fn list,
+    dml_cas_fetch_fn fetch, dml_cas_gc_read_fn read_metadata,
+    dml_cas_attempt_fn attempt, dml_cas_metadata_fn metadata_cas,
+    dml_cas_gc_delete_fn delete_object, void *context, dml_buffer *result,
+    dml_service_error *error);
+/* Detached last complete report; NOT_FOUND until a full inspection completes.
+ * Numeric partial observations remain available after failures. Acknowledged
+ * removed keys are indexed in deterministic sweep order, not inferred after
+ * an ambiguous delete. The disk-backed accessor avoids an unbounded array. */
+dml_service_code dml_cas_gc_report(const dml_cas_gc *plan, dml_buffer *report,
+    dml_service_error *error);
+dml_service_code dml_cas_gc_get_info(const dml_cas_gc *plan, dml_cas_gc_info *info,
+    dml_service_error *error);
+dml_service_code dml_cas_gc_removed_key(dml_cas_gc *plan, uint64_t index,
+    dml_buffer *key, dml_service_error *error);
+/* Once after host EOF/exit/close. Failed close after any attempted mutation
+ * makes uncertainty sticky, including a framed rejection. No rollback/retry. */
+dml_service_code dml_cas_gc_finish(dml_cas_gc *plan, bool clean_close,
+    dml_service_error *error);
+void dml_cas_gc_close(dml_cas_gc *plan);
+
 #endif

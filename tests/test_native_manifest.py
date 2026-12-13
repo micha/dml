@@ -12,7 +12,7 @@ from unittest.mock import patch
 from daggerml import core
 from daggerml import _atomic_sync as batch
 from daggerml._incremental_files import CanonicalManifest, capture, materialize
-from daggerml._sync_files import Files, SyncError
+from daggerml._sync_files import Files, SyncError, encoded
 from runpy import run_path
 _vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
 TREE, BASE, CHILD, PACKED, FRAMES, vector = (_vectors[name] for name in
@@ -198,11 +198,10 @@ class NativeManifestTests(unittest.TestCase):
         self.assertFalse(list(self.directory.glob(".dml-manifest-*")))
 
     def test_published_closure_damage_keeps_integrity_context(self):
-        from daggerml._object_store import _assemble_published
         for frame in FRAMES[:2]:
             self.files.put("pieces", sha256(frame).hexdigest(), len(frame), BytesIO(frame))
         # Honest stream/manifest hashes, but no listed CHILD commit in its frames.
-        _, raw = vector([CHILD], FRAMES[:2])
+        stream, raw = vector([CHILD], FRAMES[:2])
         source = self.directory / "published-damage"
         source.write_bytes(raw)
         manifest = CanonicalManifest(source)
@@ -211,10 +210,36 @@ class NativeManifestTests(unittest.TestCase):
             manifest.assemble(self.files, output)
         self.assertEqual(candidate.exception.status, "invalid_payload")
         self.assertFalse(output.exists())
-        with self.assertRaises(SyncError) as published:
-            _assemble_published(manifest, self.files, output)
-        self.assertEqual(published.exception.status, "integrity_error")
+        # Published closure context is now native GC authority, not a Python
+        # exception-rewriting helper. Keep this same independent damaged vector.
+        digest = sha256(raw).hexdigest()
+        metadata = encoded(dict(profile="dml-cas-typed-refs-v1", inventory_scope="typed-sha256",
+            version=1, heads={"live": dict(ref_kind="head", root=CHILD.hex(),
+                manifest_sha256=digest, stream_sha256=sha256(stream).hexdigest())},
+            tags={}, receipts={}))
+        objects = {"manifests/" + digest: raw}
+        objects.update({"pieces/" + sha256(frame).hexdigest(): frame for frame in FRAMES[:2]})
+        inventory = sorted([dict(key=key, size=len(data)) for key, data in objects.items()] +
+                           [dict(key="metadata.json", size=len(metadata))], key=lambda row: row["key"])
+        page = encoded(dict(objects=inventory, continuation=None))
+        snapshot = core.cas_snapshot_open(metadata, b'"published"',
+                                          encoded(dict(backend="plugin", label="manifest-damage")))
+        try:
+            plan = core.cas_gc_open(snapshot, self.directory, 32 << 20)
+        finally:
+            core.cas_snapshot_close(snapshot)
+        def fetch(kind, digest, size, destination):
+            Path(destination).write_bytes(objects[kind + "/" + digest])
+        try:
+            with self.assertRaises(core.Error) as published:
+                core.cas_gc_inspect(plan, lambda *args: page, fetch,
+                                    lambda: (metadata, b'"published"'))
+            self.assertEqual(published.exception.args[0], "integrity_error")
+            self.assertEqual(published.exception.cause, "integrity_error")
+        finally:
+            core.cas_gc_close(plan)
         self.assertFalse(output.exists())
+        self.assertFalse(list(self.directory.glob(".dml-cas-*")))
 
     def test_missing_manifest_and_piece_have_distinct_statuses(self):
         with self.assertRaises(core.Error) as absent:

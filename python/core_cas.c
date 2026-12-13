@@ -1,11 +1,12 @@
 #define PY_SSIZE_T_CLEAN
 #include "core_internal.h"
 #include "dml/cas.h"
+#include <stdlib.h>
 #include <string.h>
 
 #define CAS_CAPSULE DML_PYTHON_MODULE_NAME ".cas_snapshot"
 typedef struct { dml_cas_snapshot *value; int busy; } cas_owner;
-typedef struct { PyObject *fetch, *probe, *available, *attempt, *put, *metadata; } cas_callbacks;
+typedef struct { PyObject *fetch, *probe, *available, *attempt, *put, *metadata, *list, *read, *remove; } cas_callbacks;
 
 static cas_owner *owner_get(PyObject *value) {
   return PyCapsule_GetPointer(value, CAS_CAPSULE);
@@ -510,6 +511,184 @@ static PyObject *admin_close(PyObject *self, PyObject *value) {
   (void)self; admin_owner *owner = admin_get(value, 1); if (owner == NULL) return NULL;
   dml_cas_admin_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
 }
+#define GC_CAPSULE DML_PYTHON_MODULE_NAME ".cas_gc"
+typedef struct { dml_cas_gc *value; unsigned long thread; int busy; } gc_owner;
+static gc_owner *gc_get(PyObject *value, int closed) {
+  if (!PyCapsule_IsValid(value, GC_CAPSULE)) {
+    PyErr_SetString(PyExc_TypeError, "expected CAS GC handle"); return NULL;
+  }
+  gc_owner *owner = PyCapsule_GetPointer(value, GC_CAPSULE);
+  if (owner->thread != PyThread_get_thread_ident()) {
+    PyErr_SetString(PyExc_RuntimeError, "CAS GC used from another thread"); return NULL;
+  }
+  if (owner->busy || (!closed && owner->value == NULL)) {
+    PyErr_SetString(PyExc_RuntimeError, owner->busy ? "CAS GC is busy" : "CAS GC is closed"); return NULL;
+  }
+  return owner;
+}
+static void gc_destroy(PyObject *value) {
+  gc_owner *owner = PyCapsule_GetPointer(value, GC_CAPSULE);
+  if (owner != NULL) { dml_cas_gc_close(owner->value); PyMem_Free(owner); }
+  else PyErr_Clear();
+}
+static int gc_copy_bytes(PyObject *value, dml_buffer *out, size_t maximum) {
+  dml_bytes bytes = {0};
+  if (!dml_python_read_bytes(value, &bytes)) return 0;
+  if (bytes.len > maximum) {
+    PyErr_SetString(PyExc_ValueError, "CAS GC callback bytes exceed bound"); return 0;
+  }
+  if (bytes.len != 0) {
+    out->data = malloc(bytes.len);
+    if (out->data == NULL) { PyErr_NoMemory(); return 0; }
+    memcpy(out->data, bytes.data, bytes.len); out->len = bytes.len;
+  }
+  return 1;
+}
+static dml_service_code gc_list_callback(void *context, dml_bytes continuation,
+    size_t limit, dml_buffer *page, dml_service_error *error) {
+  cas_callbacks *callbacks = context;
+  PyObject *cursor = continuation.len ? PyUnicode_DecodeASCII((const char *)continuation.data,
+      (Py_ssize_t)continuation.len, "strict") : Py_NewRef(Py_None);
+  if (cursor == NULL) return callback_error(error);
+  PyObject *out = PyObject_CallFunction(callbacks->list, "On", cursor, (Py_ssize_t)limit);
+  Py_DECREF(cursor);
+  if (out == NULL) return callback_error(error);
+  int valid = gc_copy_bytes(out, page, DML_CAS_GC_PAGE_MAX_SIZE); Py_DECREF(out);
+  return valid ? DML_SERVICE_OK : callback_error(error);
+}
+static dml_service_code gc_read_callback(void *context, dml_buffer *metadata,
+    dml_buffer *etag, dml_service_error *error) {
+  cas_callbacks *callbacks = context;
+  PyObject *out = PyObject_CallNoArgs(callbacks->read);
+  if (out == NULL) return callback_error(error);
+  if (!PyTuple_CheckExact(out) || PyTuple_GET_SIZE(out) != 2) {
+    Py_DECREF(out); PyErr_SetString(PyExc_TypeError, "CAS GC metadata callback requires (metadata, etag)");
+    return callback_error(error);
+  }
+  PyObject *data = PyTuple_GET_ITEM(out, 0), *guard = PyTuple_GET_ITEM(out, 1);
+  int valid = (data == Py_None || gc_copy_bytes(data, metadata, DML_CAS_METADATA_MAX_SIZE)) &&
+      (guard == Py_None || gc_copy_bytes(guard, etag, DML_CAS_ETAG_MAX_SIZE));
+  Py_DECREF(out);
+  if (!valid) { dml_buffer_free(metadata); dml_buffer_free(etag); return callback_error(error); }
+  return DML_SERVICE_OK;
+}
+static dml_service_code gc_delete_callback(void *context, dml_bytes key,
+    dml_service_error *error) {
+  cas_callbacks *callbacks = context;
+  PyObject *text = PyUnicode_DecodeASCII((const char *)key.data, (Py_ssize_t)key.len, "strict");
+  if (text == NULL) return callback_error(error);
+  PyObject *out = PyObject_CallOneArg(callbacks->remove, text); Py_DECREF(text);
+  if (out == NULL) return callback_error(error);
+  int valid = out == Py_None; Py_DECREF(out);
+  if (!valid) { PyErr_SetString(PyExc_TypeError, "CAS GC delete callback must return None"); return callback_error(error); }
+  return DML_SERVICE_OK;
+}
+static PyObject *gc_validate(PyObject *self, PyObject *args) {
+  PyObject *expected, *quiescent; dml_bytes token = {0};
+  if (!PyArg_ParseTuple(args, "OO:cas_gc_validate", &expected, &quiescent) ||
+      !dml_python_read_bytes(expected, &token)) return NULL;
+  if (!PyBool_Check(quiescent)) { PyErr_SetString(PyExc_TypeError, "CAS GC quiescence must be bool"); return NULL; }
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_gc_request_validate(token, quiescent == Py_True, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *gc_open(PyObject *self, PyObject *args) {
+  PyObject *snapshot, *parent, *map, *path = NULL;
+  if (!PyArg_ParseTuple(args, "OOO:cas_gc_open", &snapshot, &parent, &map)) return NULL;
+  if (!PyLong_CheckExact(map)) { PyErr_SetString(PyExc_TypeError, "CAS GC map size must be integer"); return NULL; }
+  size_t map_size = PyLong_AsSize_t(map); if (PyErr_Occurred()) return NULL;
+  if (!publication_path(parent, &path)) return NULL;
+  cas_owner *source = owner_open(snapshot);
+  if (source == NULL) { Py_XDECREF(path); return NULL; }
+  gc_owner *owner = PyMem_Calloc(1, sizeof(*owner));
+  if (owner == NULL) { Py_XDECREF(path); return PyErr_NoMemory(); }
+  owner->thread = PyThread_get_thread_ident(); dml_service_error error = {0};
+  dml_service_code code = dml_cas_gc_open(source->value,
+      path == NULL ? NULL : PyBytes_AS_STRING(path), map_size, &owner->value, &error);
+  Py_XDECREF(path);
+  if (code != DML_SERVICE_OK) { PyMem_Free(owner); return dml_python_raise_service(self, code, &error); }
+  PyObject *out = PyCapsule_New(owner, GC_CAPSULE, gc_destroy);
+  if (out == NULL) { dml_cas_gc_close(owner->value); PyMem_Free(owner); }
+  return out;
+}
+static PyObject *gc_inspect(PyObject *self, PyObject *args) {
+  PyObject *value, *list, *fetch, *read;
+  if (!PyArg_ParseTuple(args, "OOOO:cas_gc_inspect", &value, &list, &fetch, &read)) return NULL;
+  if (!PyCallable_Check(list) || !PyCallable_Check(fetch) || !PyCallable_Check(read)) {
+    PyErr_SetString(PyExc_TypeError, "CAS GC requires list, fetch and metadata callbacks"); return NULL;
+  }
+  gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
+  cas_callbacks callbacks = {.fetch = fetch, .list = list, .read = read};
+  dml_buffer out = {0}; dml_service_error error = {0}; owner->busy = 1;
+  dml_service_code code = dml_cas_gc_inspect(owner->value, gc_list_callback,
+      fetch_callback, gc_read_callback, &callbacks, &out, &error);
+  owner->busy = 0;
+  if (PyErr_Occurred()) { dml_buffer_free(&out); return NULL; }
+  return admin_buffer(self, code, &out, &error);
+}
+static PyObject *gc_collect(PyObject *self, PyObject *args) {
+  PyObject *value, *expected, *quiescent, *now, *list, *fetch, *read, *attempt, *metadata, *remove;
+  if (!PyArg_ParseTuple(args, "OOOOOOOOOO:cas_gc_collect", &value, &expected, &quiescent,
+      &now, &list, &fetch, &read, &attempt, &metadata, &remove)) return NULL;
+  if (!PyBool_Check(quiescent) || !PyLong_CheckExact(now) || !PyCallable_Check(list) ||
+      !PyCallable_Check(fetch) || !PyCallable_Check(read) || !PyCallable_Check(attempt) ||
+      !PyCallable_Check(metadata) || !PyCallable_Check(remove)) {
+    PyErr_SetString(PyExc_TypeError, "CAS GC requires boolean quiescence, integer time and callable IO"); return NULL;
+  }
+  dml_bytes token = {0}; if (!dml_python_read_bytes(expected, &token)) return NULL;
+  uint64_t timestamp = PyLong_AsUnsignedLongLong(now); if (PyErr_Occurred()) return NULL;
+  gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
+  cas_callbacks callbacks = {.fetch = fetch, .list = list, .read = read,
+      .attempt = attempt, .metadata = metadata, .remove = remove};
+  dml_buffer out = {0}; dml_service_error error = {0}; owner->busy = 1;
+  dml_service_code code = dml_cas_gc_collect(owner->value, token, quiescent == Py_True,
+      timestamp, gc_list_callback, fetch_callback, gc_read_callback, attempt_callback,
+      metadata_callback, gc_delete_callback, &callbacks, &out, &error);
+  owner->busy = 0;
+  if (PyErr_Occurred()) { dml_buffer_free(&out); return NULL; }
+  return admin_buffer(self, code, &out, &error);
+}
+static PyObject *gc_info(PyObject *self, PyObject *value) {
+  gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
+  dml_cas_gc_info info = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_gc_get_info(owner->value, &info, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  return Py_BuildValue("{s:K,s:K,s:O,s:O,s:O,s:O}",
+      "removed", (unsigned long long)info.removed, "removed_bytes", (unsigned long long)info.removed_bytes,
+      "attempted", info.attempted ? Py_True : Py_False, "unknown", info.unknown ? Py_True : Py_False,
+      "terminal", info.terminal ? Py_True : Py_False, "closed", info.closed ? Py_True : Py_False);
+}
+static PyObject *gc_report(PyObject *self, PyObject *value) {
+  gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
+  dml_buffer out = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_gc_report(owner->value, &out, &error);
+  return admin_buffer(self, code, &out, &error);
+}
+static PyObject *gc_removed_key(PyObject *self, PyObject *args) {
+  PyObject *value, *index;
+  if (!PyArg_ParseTuple(args, "OO:cas_gc_removed_key", &value, &index)) return NULL;
+  if (!PyLong_CheckExact(index)) { PyErr_SetString(PyExc_TypeError, "CAS GC removed index must be integer"); return NULL; }
+  uint64_t position = PyLong_AsUnsignedLongLong(index); if (PyErr_Occurred()) return NULL;
+  gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
+  dml_buffer out = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_gc_removed_key(owner->value, position, &out, &error);
+  return admin_buffer(self, code, &out, &error);
+}
+static PyObject *gc_finish(PyObject *self, PyObject *args) {
+  PyObject *value, *clean;
+  if (!PyArg_ParseTuple(args, "OO:cas_gc_finish", &value, &clean)) return NULL;
+  if (!PyBool_Check(clean)) { PyErr_SetString(PyExc_TypeError, "CAS GC clean close must be bool"); return NULL; }
+  gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_gc_finish(owner->value, clean == Py_True, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *gc_close(PyObject *self, PyObject *value) {
+  (void)self; gc_owner *owner = gc_get(value, 1); if (owner == NULL) return NULL;
+  dml_cas_gc_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
+}
 int dml_python_register_cas(PyObject *module) {
   static PyMethodDef methods[] = {
     {"cas_snapshot_open", snapshot_open, METH_VARARGS, NULL},
@@ -534,6 +713,15 @@ int dml_python_register_cas(PyObject *module) {
     {"cas_admin_finish", admin_finish, METH_VARARGS, NULL},
     {"cas_admin_recheck", admin_recheck, METH_VARARGS, NULL},
     {"cas_admin_close", admin_close, METH_O, NULL},
+    {"cas_gc_validate", gc_validate, METH_VARARGS, NULL},
+    {"cas_gc_open", gc_open, METH_VARARGS, NULL},
+    {"cas_gc_inspect", gc_inspect, METH_VARARGS, NULL},
+    {"cas_gc_collect", gc_collect, METH_VARARGS, NULL},
+    {"cas_gc_info", gc_info, METH_O, NULL},
+    {"cas_gc_report", gc_report, METH_O, NULL},
+    {"cas_gc_removed_key", gc_removed_key, METH_VARARGS, NULL},
+    {"cas_gc_finish", gc_finish, METH_VARARGS, NULL},
+    {"cas_gc_close", gc_close, METH_O, NULL},
     {NULL, NULL, 0, NULL}
   };
   return PyModule_AddFunctions(module, methods) < 0 ||

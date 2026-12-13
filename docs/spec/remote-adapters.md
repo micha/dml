@@ -349,8 +349,8 @@ not an atomic sweep. Missing replies, malformed responses and failed close remai
 
 `_object_store.ObjectStoreEndpoint` delegates strict metadata/ETag parsing,
 target-bound receipt identity, bounded typed closure validation, push expiry,
-absent-only staging, original-ETag publication and metadata-only receipt/ref
-administration to the installed [native CAS service](cas.md). Python supplies
+absent-only staging, original-ETag publication, metadata-only receipt/ref
+administration and guarded GC to the installed [native CAS service](cas.md). Python supplies
 bounded cache/transport callbacks; it does not implement a second publication or
 administration policy. Receipt inspection, listing, exact pruning, inclusive age
 pruning, TTL configuration and exact-ID head/tag deletion require only metadata
@@ -424,10 +424,12 @@ only; pruning relinquishes it, not proof of original failure or permission to re
 Explicit collection is a separate shared-engine operation under the
 [CAS GC retention/quiescence contract](incremental-sync.md#explicit-cas-garbage-collection).
 It MUST refuse absent or invalid `metadata.json`, never treat absence as an empty
-initialized store. A disposable SQLite index (1-MiB page cache, file-backed
-temporary storage) indexes the complete ordered namespace, continuation tokens,
-distinct live manifests and typed pieces. **Every** head, tag and retained receipt
-is a full all-parent closure root, including receipt-only history after live ref
+initialized store. The [native GC service](cas.md#guarded-gc-planning-and-execution) owns a disposable,
+bounded LMDB inventory for the complete ordered namespace and continuation-token
+deduplication, reusing native manifest/piece indexing and scratch-import validation.
+It uses the fixed native index-map ceiling with no growth or SQLite fallback.
+**Every** head, tag and retained receipt is a full all-parent closure root,
+including receipt-only history after live ref
 removal. Pruning a receipt cannot release a surviving head/tag pin. Inspection
 reports separate `heads`, `tags` and `receipts` counts. Every live manifest is downloaded and
 hashed, matched to its pointer, and parsed completely; conflicting typed identities
@@ -447,7 +449,11 @@ This is not a cross-key transaction or a lock. Foreign names block all deletion;
 only unreachable exact immutable keys are candidates, never `metadata.json`.
 Counters on successful completion describe acknowledged calls and listed logical
 bytes, not physical space recovered. Any failure can leave a partial sweep; no
-success counts are emitted until clean adapter close. Reinspect explicitly.
+success counts are emitted until clean adapter close. Native plan inspection
+retains the exact acknowledged partial count/bytes and a disk-backed per-key
+accessor without counting an uncertain final deletion. Python attaches numeric
+partial evidence to the primary exception as `gc_report`; it does not replace
+that failure with a success report. Reinspect explicitly.
 
 ## Standalone AWS S3 adapter
 

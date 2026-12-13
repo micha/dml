@@ -402,6 +402,7 @@ static void administration_contract(void) {
   dml_buffer_free(&inspected); dml_buffer_free(&detached); dml_buffer_free(&listed); dml_buffer_free(&normalized);
   puts("Installed CAS administration: owned exact receipts, original-ETag prune/expiry/TTL/dangling typed deletion and sticky uncertainty passed.");
 }
+#include "cas_gc_cases.h"
 int main(int argc,char **argv) {
   CHECK(argc==2); CHECK(mkdir_private(argv[1])==0); metadata_contract(); administration_contract();
   char repository[4096],data[4096]; path(repository,sizeof(repository),argv[1],"repo"); path(data,sizeof(data),argv[1],"data");
@@ -448,6 +449,10 @@ int main(int argc,char **argv) {
   CHECK(dml_cas_snapshot_validate(s,fetch,NULL,&t,argv[1],1048575,&error)==DML_SERVICE_INVALID_BOUNDS);
   CHECK(dml_cas_snapshot_validate(s,fetch,NULL,&t,"/this/path/does/not/exist",32u<<20,&error)==DML_SERVICE_RESOURCE_ERROR);
   SERVICE(dml_cas_snapshot_validate(s,fetch,NULL,&t,argv[1],32u<<20,NULL));
+  gc_contract(s,data,argv[1],captured);
+#ifdef CAS_GC_FAULT_TESTS
+  CAS_GC_FAULT_TESTS(s,data,argv[1],captured);
+#endif
 #ifdef CAS_EXTRA_TESTS
   CAS_EXTRA_TESTS(s,data,argv[1]);
 #endif

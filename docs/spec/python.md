@@ -1198,7 +1198,7 @@ repeating validation policy. Already-published CAS closure damage remains an
 integrity failure even when native assembly rejects before import. No Python
 implementation of the production DMLM codec remains.
 
-### Native CAS snapshots, publication and administration
+### Native CAS snapshots, publication, administration and GC
 
 `cas_snapshot_open(metadata, etag, target)` accepts bytes, with `None` for both
 metadata and ETag only when metadata is absent. Target is JSON bytes with an
@@ -1246,7 +1246,7 @@ allocation or caller-shape failure does not authorize another write. Transport
 clean-close confirmation remains separate. These calls share the
 [native publication contract](cas.md#publication-lifetime-and-ordering), not a
 Python publication policy. Metadata-only administration uses the separate native
-service below; GC inventory and sweep remain separate.
+service below; explicit GC uses a separate native plan.
 
 `cas_receipt_inspect(snapshot, operation_id_bytes)`,
 `cas_receipt_list(snapshot)`, `cas_receipt_lookup(snapshot, intent_bytes)` and
@@ -1277,9 +1277,37 @@ verdict; failed close after an attempted write overrides success/rejection as
 sticky unknown. `cas_admin_recheck(plan, latest_snapshot)` permits one
 classification-only reread after a definite rejected CAS and clean close; it
 never retries or adopts a new guard. `cas_admin_close(plan)` is idempotent.
+
+`cas_gc_open(snapshot, scratch_parent, import_map_size)` copies an initialized
+snapshot into an owning, thread-affine GC plan. `cas_gc_inspect(plan, list_page,
+fetch, read_metadata)` returns canonical JSON report bytes. `list_page(cursor,
+limit)` receives a string or `None` and returns bounded JSON **bytes**;
+`read_metadata()` returns `(metadata_bytes_or_None, etag_bytes_or_None)`.
+`fetch` uses the snapshot validation callback shape but must read uncached remote
+bytes. Native code validates pagination, inventory, complete live closures and
+the exact token; see [native GC](cas.md#guarded-gc-planning-and-execution).
+
+`cas_gc_validate(token_bytes, quiescent_bool)` checks local execution operands.
+`cas_gc_collect(plan, token_bytes, quiescent_bool, now, list_page, fetch,
+read_metadata, attempt, metadata_cas, delete_object)` returns canonical success
+JSON bytes; `delete_object(key_string)` returns `None` after one acknowledged
+delete. Callback exceptions remain unchanged. `cas_gc_info(plan)` copies numeric
+`removed`, `removed_bytes` and bool `attempted`, `unknown`, `terminal`, `closed`.
+`cas_gc_report(plan)` copies the last complete inspection; on failure,
+`cas_gc_removed_key(plan, index)` copies one exact acknowledged key as bytes.
+`cas_gc_finish(plan, clean_close_bool)` records final closure, and
+`cas_gc_close(plan)` is idempotent. A failed collect cannot be retried through
+that plan. The thin object-store bridge attaches numeric partial evidence as
+`gc_report` on its primary exception and releases owned scratch. Public remote-GC
+report conversion preserves that evidence across error translation and final
+session-close failure, projecting the shared session's final unknown verdict.
+Evidence flags are copied plan observations, not proof of final process closure.
+Public frozen `GcReport` success schemas are unchanged.
+
 Plans are independently owning and thread-bound; callbacks cannot reenter or
-close a busy plan. In-process endpoint wrappers project an uncertain native plan
-as `outcome_unknown`, preserving the original callback failure as its cause.
+close a busy plan. For metadata administration, in-process endpoint wrappers
+project an uncertain native plan as `outcome_unknown`, preserving the original
+callback failure as its cause.
 Subprocess wrappers instead preserve framed rejection evidence for the session
 reducer, which finalizes rejection versus uncertainty after clean EOF/exit before
 the public operation returns. No routine administration call requires CAS list/delete-object

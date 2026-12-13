@@ -679,8 +679,9 @@ removed out of protocol. No real AWS/IAM/TLS result follows from loopback tests.
 ## Explicit CAS garbage collection
 
 This section owns CAS retention roots, operator quiescence and collection scope.
-The [shared validator and optional IO](remote-adapters.md#optional-collection-io)
-own the algorithm/wire bounds; the [CLI contract](cli.md#guarded-remote-cas-garbage-collection)
+The [native GC service](cas.md#guarded-gc-planning-and-execution) owns planning,
+tokens, bounds and execution; [optional adapter IO](remote-adapters.md#optional-collection-io)
+owns wire bounds. The [CLI contract](cli.md#guarded-remote-cas-garbage-collection)
 owns commands, guards, schemas and exit codes.
 
 CAS GC is explicit and supports only initialized CAS-store namespaces, including
@@ -725,7 +726,9 @@ Execution repeats complete inspection/validation against the original token and
 metadata ETag; it never adopts a changed guard or retries a delete. Full preflight
 must finish before any deletion. Interruption, service denial or transport/close
 ambiguity can leave an arbitrary swept subset, with the last deletion unknown.
-No rollback, cancellation, tombstone or inferred deletion count exists. Inspect
+No rollback, cancellation, tombstone or inferred deletion count exists. Native
+partial evidence counts only acknowledged keys/bytes and exposes each exact
+acknowledged key; an uncertain last request remains uncounted. Inspect
 again and use its **new** token while still quiescent; an unchanged old token is
 not permission for a blind retry. Success counts logical acknowledged key/bytes,
 not allocated or billed storage reclaimed. S3 versioned objects may retain old

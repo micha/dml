@@ -78,6 +78,14 @@ class WheelAuditTests(unittest.TestCase):
         contents["daggerml-0.1.0.dist-info/NOTICE"] = "Additional distribution metadata\n"
         self.audit(contents)
 
+    def test_production_sqlite_import_rejected(self):
+        for source in ("import sqlite3\n", "import sqlite3 as inventory\n", "from sqlite3 import connect\n"):
+            with self.subTest(source=source):
+                contents = members()
+                contents["daggerml/_object_store.py"] = source
+                with self.assertRaisesRegex(ValueError, "production SQLite inventory"):
+                    self.audit(contents)
+
     def test_missing_required_core_source_rejected(self):
         for missing in ("daggerml/__init__.py", "daggerml/cli.py", "daggerml/builtin.py", "daggerml/calls.py", "daggerml/_merge.py",
                         "daggerml/_state_admin.py", "daggerml/_staging_admin.py", "daggerml/_porcelain_maintenance.py",

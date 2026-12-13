@@ -1,15 +1,17 @@
-# Native CAS metadata, publication and administration
+# Native CAS metadata, publication, administration and GC
 
 ## Authority boundary
 
 This document owns the installed [`dml/cas.h`](../../include/dml/cas.h)
 metadata-v1 parser, copied snapshot/publication identity, bounded root plan,
 callback-driven closure validation, immutable staging, original-ETag
-publication and metadata-only receipt/ref administration. [Saved-operation identity](operation.md) owns receipt-intent codecs;
+publication, metadata-only receipt/ref administration and guarded GC planning,
+tokens and execution. [Saved-operation identity](operation.md) owns receipt-intent codecs;
 [native manifests](manifest.md) owns DMLM and typed piece validation.
 [Remote adapters](remote-adapters.md#shared-repository-authority)
 owns transport and permissions;
-[incremental sync](incremental-sync.md#explicit-cas-garbage-collection) owns GC.
+[incremental sync](incremental-sync.md#explicit-cas-garbage-collection) owns GC
+retention, operator quiescence and collection scope.
 
 ## Metadata and snapshot identity
 
@@ -177,6 +179,56 @@ uses no repository transaction, closure validation, staging, immutable repair,
 list/delete-object callback or GC permission. Pruning releases only the selected
 CAS receipt's retained put-root closures; native receipts retain no objects.
 
+## Guarded GC planning and execution
+
+`dml_cas_gc_open` copies an initialized snapshot, scratch parent and explicit
+import-map size. An absent original ETag is `not_found`, never an empty store
+eligible for collection. The original snapshot may close immediately afterward.
+`dml_cas_gc_inspect` performs complete namespace enumeration and validates every
+live head/tag/receipt-only all-parent closure through the same native scratch
+import used by snapshot validation. Its fetch callback must read the remote
+store; a durable cache cannot substitute. No repository or scratch transaction
+spans list, fetch, metadata-read, metadata-CAS or deletion callbacks.
+
+The private bounded LMDB inventory indexes immutable key/size/liveness and
+continuation-token identities. It uses the fixed scratch-map ceilings above,
+without automatic growth. Pages contain at most 128 entries, key strings at most
+1024 UTF-8 bytes and continuation strings at most 2048 printable ASCII bytes.
+The complete scan is bounded to 16,777,216 entries/pages and 1 TiB of listed
+logical bytes. Empty truncated pages, duplicate or out-of-order keys, cycles,
+invalid page fields and oversized entries reject. Only exact digest-named
+immutable keys and `metadata.json` are recognized. Foreign names are read-only
+findings: at most 128 copied names are reported, with a total and truncation flag;
+any foreign name makes the report noncollectible and its token null.
+
+The owned canonical `dml-cas-gc-v1` report retains the existing schema. Its exact
+SHA-256 token covers canonical target, original metadata ETag/content and every
+ordered inventory key/size row. Inspection rereads original metadata after live
+closure validation. `dml_cas_gc_report` copies the last completed inspection;
+report buffers remain detached after closing the plan.
+
+`dml_cas_gc_request_validate` checks the exact lowercase 64-hex token and explicit
+quiescence before I/O. `dml_cas_gc_collect` repeats complete inspection, compares
+the exact token and performs ordered one-key deletions only after all guards and
+closures pass. Optional TTL projection preserves publication's strict boundary
+(`created_at < now - ttl`), distinct from administration's inclusive age cutoff.
+If receipts expire, one original-ETag metadata CAS releases their
+pins, then a separate complete scan and validation plans the resulting state.
+The collector never adopts an unrelated metadata change. Original metadata is
+rechecked before each deletion and at completion; quiescence remains mandatory
+because those checks cannot close the check/delete race.
+
+A collect call is terminal, including failure. `dml_cas_gc_get_info` copies exact
+acknowledged deletion counts/bytes and attempted, unknown, terminal and closed
+flags. `dml_cas_gc_removed_key` copies one acknowledged key by index from the disk
+inventory, exposing the exact partial subset without a heap-sized key array.
+An uncertain last request is not counted. `dml_cas_gc_finish` records final clean
+transport closure through the shared outcome reducer; failed closure after any
+write makes uncertainty sticky. Failure outputs remain empty, and cleanup never
+replaces the primary operation failure. Close frees only owned scratch. Partial
+or unknown sweeps require a new inspection and explicit new execution; the old
+plan cannot retry. No routine synchronization path invokes this service.
+
 ## Host workflow boundary
 
 Python's `_object_store`, CAS paths in `_atomic_sync` and `_sync_driver` delegate
@@ -185,5 +237,7 @@ service. The transport-neutral sync driver still owns action order, deduplicatio
 probe bounds and transfer budgets. Python owns bounded transport/cache I/O, SDKs,
 credentials and process cleanup, not publication or receipt/ref administration
 decisions. `_push_receipts` delegates CAS stored-value projections to the native
-service; `_object_store` forwards metadata bytes and callbacks. The separate GC
-inventory, expiry projection, sweep and GC tokens remain host-owned.
+service; `_object_store` forwards metadata bytes and callbacks. Explicit GC also
+delegates its inventory, expiry projection, exact token/report and guarded sweep
+to native code. Python retains report conversion and operator confirmation, not
+a second GC policy or SQLite inventory.

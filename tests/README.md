@@ -875,6 +875,19 @@ For current operation safety and limitations, use the owning
 
 ## Explicit guarded CAS GC
 
+The [native GC service](../docs/spec/cas.md#guarded-gc-planning-and-execution)
+also has a C-only installed consumer in `installed_cas.c`/`cas_gc_cases.h`, native
+allocator/LMDB/cleanup fault sweeps in `native-cas-metadata`, and
+`cas-gc-core-replay` against independent
+[`cas_gc_core_rules.qnt`](../spec/cas_gc_core_rules.qnt). Each replay step makes
+one public C API call; the dispatcher reports observations and Quint decides
+whether they satisfy the contract. `test_cas_gc_binding` independently constructs
+canonical token inputs and receipt-only all-parent fixtures, exercises callback
+ownership, partial evidence, strict TTL boundaries and guards, and checks the
+thin Python endpoint. `cas-gc-binding-allocation` and `cas-gc-binding-memory`
+exercise Python allocation failures, retained memory and owned-scratch cleanup.
+The wheel audit rejects production SQLite imports.
+
 `cas-gc-workflow` runs [`run_cas_gc_workflow.py`](run_cas_gc_workflow.py) against
 real CLI subprocesses, executable CAS sessions and the native core. Separate
 [`cas_gc_workflow_rules.qnt`](../spec/cas_gc_workflow_rules.qnt) rules decide

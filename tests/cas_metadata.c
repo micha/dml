@@ -29,6 +29,7 @@ int dml_cas_remove(const char *path) {
   return remove(path);
 }
 uint64_t dml_cas_test_byte_limit = UINT64_C(1) << 40;
+uint64_t dml_cas_test_count_limit = UINT64_C(16777216);
 size_t dml_cas_test_list_limit = DML_CAS_RECEIPT_LIST_MAX_SIZE;
 void *dml_cas_test_malloc(size_t n) {
   if (++allocations == fail_allocation) return NULL;
@@ -63,7 +64,9 @@ int dml_cas_commit(MDB_txn *t) {
 int dml_cas_cursor_open(MDB_txn *t,MDB_dbi d,MDB_cursor **c) { return fault()?EIO:mdb_cursor_open(t,d,c); }
 int dml_cas_cursor_get(MDB_cursor *c,MDB_val *k,MDB_val *v,MDB_cursor_op op) { return fault()?EIO:mdb_cursor_get(c,k,v,op); }
 static void native_extra(dml_cas_snapshot *,const char *,const char *);
+static void gc_faults(dml_cas_snapshot *,const char *,const char *,const dml_capture_result *);
 #define CAS_EXTRA_TESTS native_extra
+#define CAS_GC_FAULT_TESTS gc_faults
 #define main installed_contract
 #include "installed_cas.c"
 #undef main
@@ -77,6 +80,109 @@ static void no_scratch(const char *parent) {
 #else
   char pattern[32768]; path(pattern,sizeof(pattern),parent,".dml-*");
   WIN32_FIND_DATAA entry; HANDLE h=FindFirstFileA(pattern,&entry); CHECK(h==INVALID_HANDLE_VALUE);
+#endif
+}
+static dml_service_code gc_once(dml_cas_snapshot *snapshot,gc_transport *g,const char *parent,
+    const char *token,dml_service_error *error) {
+  dml_cas_gc *plan=NULL; dml_buffer out={0};
+  dml_service_code code=dml_cas_gc_open(snapshot,parent,32u<<20,&plan,error);
+  if(!code)code=token?gc_run(plan,g,token,1,&out,error):dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,g,&out,error);
+  dml_buffer_free(&out); dml_cas_gc_close(plan); return code;
+}
+static void gc_arguments(dml_cas_snapshot *snapshot,const char *parent) {
+  dml_service_error error={0}; dml_cas_gc *plan=NULL,*dirty=(dml_cas_gc *)(uintptr_t)1;
+  CHECK(dml_cas_gc_open(NULL,parent,32u<<20,&plan,&error)==DML_SERVICE_INVALID_ARGUMENT&&!plan);
+  CHECK(dml_cas_gc_open(snapshot,parent,32u<<20,NULL,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_open(snapshot,parent,32u<<20,&dirty,&error)==DML_SERVICE_INVALID_ARGUMENT&&dirty==(dml_cas_gc *)(uintptr_t)1);
+  CHECK(dml_cas_gc_open(snapshot,parent,1048575,&plan,&error)==DML_SERVICE_INVALID_BOUNDS&&!plan);
+  CHECK(dml_cas_gc_open(snapshot,"",32u<<20,&plan,&error)==DML_SERVICE_INVALID_ARGUMENT&&!plan);
+  CHECK(dml_cas_gc_open(snapshot,parent,32u<<20,(dml_cas_gc **)snapshot,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_open(snapshot,parent,32u<<20,&plan,(dml_service_error *)snapshot)==DML_SERVICE_INVALID_ARGUMENT&&!plan);
+  union { dml_cas_gc *plan; dml_service_error error; } aliased={0};
+  CHECK(dml_cas_gc_open(snapshot,parent,32u<<20,&aliased.plan,&aliased.error)==DML_SERVICE_INVALID_ARGUMENT&&!aliased.plan);
+  SERVICE(dml_cas_gc_open(snapshot,parent,32u<<20,&plan,NULL));
+  dml_buffer out={0},bad={(uint8_t *)(uintptr_t)1,0}; dml_service_error unchanged={0}; unchanged.code=DML_SERVICE_CANCELLED;
+  error=unchanged;
+  CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,NULL,(dml_buffer *)&error,&error)==DML_SERVICE_INVALID_ARGUMENT&&!memcmp(&error,&unchanged,sizeof(error)));
+  CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,NULL,&out,(dml_service_error *)plan)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,NULL,(dml_buffer *)plan,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_inspect(NULL,gc_list,gc_fetch,gc_read,NULL,&out,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,NULL,NULL,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,NULL,&bad,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_inspect(plan,NULL,gc_fetch,gc_read,NULL,&out,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  error=unchanged;
+  CHECK(dml_cas_gc_collect(plan,bytes(HASH),true,1,gc_list,gc_fetch,gc_read,gc_attempt,gc_cas,gc_delete,NULL,(dml_buffer *)&error,&error)==DML_SERVICE_INVALID_ARGUMENT&&!memcmp(&error,&unchanged,sizeof(error)));
+  CHECK(dml_cas_gc_collect(plan,bytes(HASH),true,1,gc_list,gc_fetch,gc_read,gc_attempt,gc_cas,gc_delete,NULL,NULL,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_collect(plan,bytes(HASH),true,1,gc_list,gc_fetch,gc_read,gc_attempt,gc_cas,gc_delete,NULL,&bad,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_collect(NULL,bytes(HASH),true,1,gc_list,gc_fetch,gc_read,gc_attempt,gc_cas,gc_delete,NULL,&out,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  dml_cas_gc_info info={.removed=1};
+  CHECK(dml_cas_gc_get_info(plan,&info,&error)==DML_SERVICE_INVALID_ARGUMENT&&info.removed==1);
+  CHECK(dml_cas_gc_get_info(plan,NULL,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  info=(dml_cas_gc_info){0}; CHECK(dml_cas_gc_get_info(NULL,&info,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  memset(&info,0xa5,sizeof(info)); info.removed=info.removed_bytes=0;
+  info.attempted=info.unknown=info.terminal=info.closed=false;
+  SERVICE(dml_cas_gc_get_info(plan,&info,&error)); CHECK(!info.removed&&!info.attempted);
+  error=unchanged;
+  CHECK(dml_cas_gc_get_info(plan,(dml_cas_gc_info *)&error,&error)==DML_SERVICE_INVALID_ARGUMENT&&!memcmp(&error,&unchanged,sizeof(error)));
+  CHECK(dml_cas_gc_get_info(plan,&info,(dml_service_error *)plan)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_report(NULL,&out,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_report(plan,NULL,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_report(plan,&bad,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_report(plan,&out,&error)==DML_SERVICE_NOT_FOUND&&!out.data);
+  error=unchanged;
+  CHECK(dml_cas_gc_report(plan,(dml_buffer *)&error,&error)==DML_SERVICE_INVALID_ARGUMENT&&!memcmp(&error,&unchanged,sizeof(error)));
+  CHECK(dml_cas_gc_removed_key(NULL,0,&out,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_removed_key(plan,0,NULL,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_removed_key(plan,0,&bad,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  error=unchanged;
+  CHECK(dml_cas_gc_removed_key(plan,0,(dml_buffer *)&error,&error)==DML_SERVICE_INVALID_ARGUMENT&&!memcmp(&error,&unchanged,sizeof(error)));
+  CHECK(dml_cas_gc_request_validate((dml_bytes){(const uint8_t *)&error,64},true,&error)==DML_SERVICE_INVALID_ARGUMENT&&!memcmp(&error,&unchanged,sizeof(error)));
+  CHECK(dml_cas_gc_request_validate(bytes(HASH),false,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_request_validate(bytes("bad"),true,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_finish(plan,true,(dml_service_error *)plan)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_finish(NULL,true,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  dml_cas_gc_close(plan); dml_cas_gc_close(NULL);
+}
+static void gc_faults(dml_cas_snapshot *snapshot,const char *data,const char *parent,const dml_capture_result *capture) {
+  gc_arguments(snapshot,parent);
+  gc_transport g; gc_setup(&g,snapshot,data,capture); dml_cas_gc *plan=gc_open_plan(&g,snapshot,parent); dml_buffer report={0};
+  SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL)); char token[65]; gc_token(&report,token);
+  dml_buffer_free(&report); gc_done(&g,plan); no_scratch(parent);
+  dml_service_error error={0};
+  for(unsigned operation=0;operation<2;operation++) {
+    gc_setup(&g,snapshot,data,capture); allocations=0; events=0;
+    SERVICE(gc_once(snapshot,&g,parent,operation?token:NULL,&error));
+    size_t allocation_total=allocations,event_total=events; CHECK(allocation_total&&event_total&&!environments); dml_buffer_free(&g.metadata); no_scratch(parent);
+    for(size_t i=1;i<=allocation_total;i++) {
+      gc_setup(&g,snapshot,data,capture); allocations=0; fail_allocation=i;
+      CHECK(gc_once(snapshot,&g,parent,operation?token:NULL,&error)==DML_SERVICE_RESOURCE_ERROR);
+      fail_allocation=0; CHECK(!environments&&!error.cleanup_native_code); dml_buffer_free(&g.metadata); no_scratch(parent);
+    }
+    for(size_t i=1;i<=event_total;i++) {
+      gc_setup(&g,snapshot,data,capture); events=0; fail_event=i;
+      CHECK(gc_once(snapshot,&g,parent,operation?token:NULL,&error)==DML_SERVICE_RESOURCE_ERROR);
+      fail_event=0; CHECK(!environments&&!error.cleanup_native_code); dml_buffer_free(&g.metadata); no_scratch(parent);
+    }
+    printf("CAS GC %s fault sweep: %zu allocations, %zu LMDB operations.\n",operation?"collect":"inspect",allocation_total,event_total);
+  }
+  gc_setup(&g,snapshot,data,capture); small_map=true;
+  CHECK(gc_once(snapshot,&g,parent,NULL,&error)==DML_SERVICE_RESOURCE_ERROR&&error.cause==DML_MAP_FULL);
+  small_map=false; CHECK(!environments); dml_buffer_free(&g.metadata); no_scratch(parent);
+  gc_setup(&g,snapshot,data,capture); dml_cas_test_byte_limit=1;
+  CHECK(gc_once(snapshot,&g,parent,NULL,&error)==DML_SERVICE_INVALID_BOUNDS&&!g.attempts);
+  dml_cas_test_byte_limit=UINT64_C(1)<<40; CHECK(!environments); dml_buffer_free(&g.metadata); no_scratch(parent);
+  gc_setup(&g,snapshot,data,capture); dml_cas_test_count_limit=2;
+  CHECK(gc_once(snapshot,&g,parent,NULL,&error)==DML_SERVICE_INVALID_BOUNDS&&!g.attempts);
+  dml_cas_test_count_limit=UINT64_C(16777216); CHECK(!environments); dml_buffer_free(&g.metadata); no_scratch(parent);
+  gc_setup(&g,snapshot,data,capture);
+  CHECK(gc_once(snapshot,&g,"/this/path/does/not/exist",NULL,&error)==DML_SERVICE_RESOURCE_ERROR&&!g.attempts);
+  CHECK(!environments); dml_buffer_free(&g.metadata); no_scratch(parent);
+#ifndef _WIN32
+  gc_setup(&g,snapshot,data,capture); g.fail_list=true; remove_fault=true;
+  CHECK(gc_once(snapshot,&g,parent,NULL,&error)==DML_SERVICE_TRANSPORT_ERROR);
+  CHECK(!remove_fault&&error.cleanup_native_code==EACCES&&!strcmp(error.detail,"injected read failure"));
+  CHECK(remove(leftover)==0); char *slash=strrchr(leftover,'/'); CHECK(slash); *slash=0; CHECK(rmdir(leftover)==0);
+  dml_buffer_free(&g.metadata); no_scratch(parent);
 #endif
 }
 static dml_service_code publication_once(dml_cas_snapshot *snapshot,dml_bytes intent,
