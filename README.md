@@ -225,10 +225,10 @@ and the [maintenance contract](docs/spec/repository.md#repository-statistics)
 and [CLI contract](docs/spec/cli.md) for all commands,
 JSON schemas, exit codes, runtime options, map capacity and safety guards.
 `dml` is the sole public sync CLI; legacy transfer modules/formats are removed.
-The opt-in
-[installed CLI loopbacks](tests/README.md#installed-named-remote-cli-loopbacks-opt-in)
-exercise real OpenSSH and the separately installed S3 adapter, including split-venv
-setup; they do not establish real AWS/IAM/TLS coverage.
+The [installed CLI loopbacks](tests/README.md#installed-named-remote-cli-loopbacks-opt-in)
+exercise filesystem and separately installed S3-adapter workflows in Unix
+packaging; real OpenSSH remains opt-in. They use split-venv setup and do not
+establish real AWS/IAM/TLS coverage.
 
 ### Incremental repository sync
 

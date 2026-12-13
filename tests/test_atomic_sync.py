@@ -1,6 +1,6 @@
 """Atomic batch porcelain over real native repositories and public bindings."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import shutil
@@ -167,6 +167,114 @@ class AtomicSyncTests(unittest.TestCase):
         self.assertEqual(self.tracking()["heads"]["main"], old["heads"]["main"])
         self.assertEqual(self.tracking()["heads"]["side"], self.side.id.hex())
         self.assertEqual(self.tips()["heads"]["main"], self.main.id.hex())
+        self.assertTrue(operation._state.info["acknowledged"])
+        self.assertFalse(operation._state.info["completed"])
+        self.assertEqual(dml.inspect_state(operation.state_path).entries[0].classification, "paused")
+
+    def test_native_action_owns_ack_atomic_commit_and_completion(self):
+        operation = self.origin.prepare([self.main, self.side], state=self.base / "ordering")
+        event, apply, commit = core.sync_driver_event, core.txn_remote_apply_expected, core.txn_commit
+        observed = []
+        def native_event(handle, sequence, kind, **values):
+            if kind == "integrated":
+                self.assertEqual(observed[-1], "committed")
+                self.assertFalse(operation._state.info["completed"])
+            result = event(handle, sequence, kind, **values)
+            if kind == "finish":
+                self.assertTrue(operation._state.info["acknowledged"])
+                observed.append("clean_ack")
+            if kind == "integrated":
+                self.assertTrue(operation._state.info["completed"])
+                observed.append("integrated")
+            return result
+        def local_apply(*args):
+            self.assertEqual(observed, ["clean_ack"])
+            self.assertEqual(len(args[-1]), 2)
+            observed.append("apply_all")
+            return apply(*args)
+        def local_commit(tx):
+            result = commit(tx)
+            observed.append("committed")
+            return result
+        with patch.object(core, "sync_driver_event", native_event), \
+             patch.object(core, "txn_remote_apply_expected", local_apply), \
+             patch.object(core, "txn_commit", local_commit), \
+             patch.object(core, "operation_complete", side_effect=AssertionError("Python completion")), \
+             patch.object(core, "operation_acknowledge", side_effect=AssertionError("Python ACK")), \
+             patch.object(core, "operation_attempt", side_effect=AssertionError("Python attempt")):
+            operation.resume()
+        self.assertEqual(observed, ["clean_ack", "apply_all", "committed", "integrated"])
+
+    def test_post_ack_allocation_and_commit_faults_leave_whole_local_batch_unchanged(self):
+        for failure in ("allocation", "commit"):
+            with self.subTest(failure=failure):
+                state = self.base / failure
+                operation = self.origin.prepare([self.main, self.side], state=state, operation_id=failure)
+                before = self.tracking()
+                fault = (patch.object(core, "txn_remote_apply_expected", side_effect=MemoryError("test-only conversion allocation"))
+                         if failure == "allocation" else
+                         patch.object(core, "txn_commit", side_effect=core.Error("storage_error", 5, "test-only commit failure")))
+                with fault, self.assertRaises((MemoryError, dml.StorageError)):
+                    operation.resume()
+                self.assertTrue(operation.remote_acknowledged)
+                self.assertEqual(self.tracking(), before)
+                self.assertEqual(set(self.tips()["heads"]), {"main", "side"})
+                self.assertFalse(operation._state.info["completed"])
+                self.assertEqual(dml.inspect_state(operation.state_path).entries[0].classification, "paused")
+                self.assertEqual(set(operation.lookup()["heads"]), {"main", "side"})
+                operation.resume()
+                self.author(self.main, 100 if failure == "allocation" else 101)
+                self.author(self.side, 200 if failure == "allocation" else 201)
+
+    def test_post_ack_definition_replacement_rolls_back_whole_batch(self):
+        from daggerml import _sync_driver as driver
+        self.initial()
+        before = self.tracking()
+        self.author(self.main, 43)
+        self.author(self.side, 44)
+        operation = self.origin.prepare([self.main, self.side], state=self.base / "definition-ack")
+        other = self.base / "replacement"
+        with dml.open(other, create=True):
+            pass
+        integrate = driver._integrate_push
+        def replaced(*args):
+            self.assertTrue(operation._state.info["acknowledged"])
+            self.origin.retarget(dml.FilesystemRemote(str(other)))
+            return integrate(*args)
+        with patch.object(driver, "_integrate_push", replaced), self.assertRaises(dml.ConflictError):
+            operation.resume()
+        self.assertTrue(operation.remote_acknowledged)
+        self.assertEqual(self.tracking(), before)
+        self.assertEqual(self.tips()["heads"]["main"], self.main.id.hex())
+        self.assertFalse(operation._state.info["completed"])
+        self.assertEqual(dml.inspect_state(operation.state_path).entries[0].classification, "paused")
+
+    def test_delete_only_ack_uses_zero_row_definition_plan(self):
+        self.initial()
+        before = self.tracking()
+        with patch.object(core, "txn_remote_apply_expected", wraps=core.txn_remote_apply_expected) as apply:
+            self.origin.update(delete=[self.origin.refs.heads["main"], self.origin.refs.tags["main"]])
+        self.assertEqual(apply.call_count, 1)
+        self.assertEqual(apply.call_args.args[-1], [])
+        self.assertEqual(self.tracking(), before)
+
+    def test_failed_close_after_publication_never_integrates_or_records_ack(self):
+        operation = self.origin.prepare([self.main, self.side], state=self.base / "failed-close")
+        endpoint = sync.endpoint
+        @contextmanager
+        def failed_close(*args):
+            with endpoint(*args) as remote:
+                yield remote
+            raise SyncError("outcome_unknown", "test-only close failure")
+        with patch.object(sync, "endpoint", failed_close), \
+             patch.object(core, "txn_remote_apply_expected", side_effect=AssertionError("local writer before clean ACK")), \
+             self.assertRaises(dml.OutcomeUnknownError):
+            operation.resume()
+        self.assertEqual(self.tracking(), {"heads": {}, "tags": {}})
+        self.assertEqual(set(self.tips()["heads"]), {"main", "side"})
+        self.assertFalse(operation.remote_acknowledged)
+        self.assertFalse(operation._state.info["completed"])
+        self.assertEqual(operation._state.info["classification"], "outcome_unknown")
 
     def test_all_fetch_is_one_native_call_and_preserves_local_refs(self):
         self.initial()
@@ -255,13 +363,15 @@ class AtomicSyncTests(unittest.TestCase):
 
     def test_large_descriptor_set_and_explicit_bound(self):
         sources = []
-        for index in range(32):
+        for index in range(256):
             name = f"n{index:03}" + "x" * 120
             self.repo.refs.heads[name] = self.main
             sources.append(self.repo.refs.heads[name])
         operation = self.origin.prepare(sources, state=self.base / "large")
         self.assertGreater((operation.state_path / "intent.json").stat().st_size, 4096)
-        self.assertEqual(len(operation.resume()["heads"]), 32)
+        self.assertEqual(len(operation.resume()["heads"]), 256)
+        self.assertTrue(operation._state.info["completed"])
+        self.assertEqual(len(self.origin.fetch(state=self.base / "large-fetch")["heads"]), 256)
         with self.assertRaises(dml.InvalidArgumentError):
             self.origin.prepare([self.main] * 257)
 

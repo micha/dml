@@ -78,14 +78,22 @@ optional error storage must be disjoint.
   cannot establish an ACK.
 - `CLOSED` reports close acknowledgment, EOF, process exit and completed reaping;
   `FINISH` separately finalizes the session. A clean historical or publication ACK
-  is recorded durably only then. Paused transfer never records an ACK.
+  is recorded durably only then. Paused transfer never records an ACK. If local
+  ACK-marker persistence fails, the pending action becomes terminal `DONE` with
+  the original work failure and finalized `acknowledged` evidence; it cannot
+  authorize local integration or accept another `FINISH`. Saved evidence remains
+  as actually persisted: without an ACK marker a prior unknown remains unresolved
+  until explicit receipt recovery; an ACK marker may already have survived a later
+  lifecycle or directory-persistence failure.
 - `LOCAL_READY` authorizes separate local integration after clean source closure.
   It is not local completion. For saved fetch, an `ATTEMPT` on this action records
   local attempted/unknown evidence immediately before the receiving native call;
   it does not feed the remote session-outcome reducer. `INTEGRATED` requires that
   local attempt and records completion only after the host's local transaction
-  succeeds. Public porcelain performs its own guarded local
-  definition/tracking integration after this boundary.
+  succeeds. The shared installed Python action interpreter performs the native
+  guarded definition/tracking integration at this boundary for scalar and batch
+  porcelain, then sends `INTEGRATED`. Explicit low-level CLI push plans have no
+  local tracking publication; they still complete through `INTEGRATED`.
 
 A `NOT_FOUND` event on lookup means receipt absence. On publication it reports a
 definite native rollback or validated framed rejection; its optional nonzero

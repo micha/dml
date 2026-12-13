@@ -1,10 +1,12 @@
-"""Installed dml over real restricted OpenSSH and the installed S3 adapter.
+"""Installed dml over filesystem, real restricted OpenSSH and the S3 adapter.
 
-Opt-in Unix integration evidence, not a portable gate or an AWS emulator claim.
+Unix packaging exercises filesystem/S3; real OpenSSH remains opt-in. This is
+not a portable gate or an AWS emulator claim.
 Run outside the checkout with PYTHONPATH unset and daggerml installed. The S3
 adapter may be installed in a different venv, selected by --s3-adapter.
 """
 import argparse
+from collections import Counter
 from contextlib import contextmanager
 import json
 import os
@@ -170,6 +172,21 @@ def assert_id(row, root):
     assert row["result"] == {"id": root.hex()}, row
 
 
+def audit_cas_fetch(selection, continuation, manifest, transferred):
+    """Audit native SELECT validation separately from sealed FETCH transfer."""
+    boundaries = [index for index, row in enumerate(selection)
+                  if row["method"] == "GET" and row["key"].endswith("/manifests/" + manifest.digest)]
+    assert len(boundaries) == 2, boundaries
+    boundary = boundaries[1]
+    def pieces(wire):
+        return Counter((row["key"].rsplit("/", 1)[1], row["response_body_bytes"])
+                       for row in wire if row["method"] == "GET" and "/pieces/" in row["key"])
+    # Exact digest/size multiplicities reject missing, duplicate and retried IO;
+    # neither full closure validation nor actual missing-piece transfer is hidden.
+    assert pieces(selection[:boundary]) == Counter(manifest.rows())
+    assert pieces(selection[boundary:] + continuation) == Counter(transferred)
+
+
 def exercise(work, args, backend, *, endpoint_url=None):
     work.mkdir()
     source, peer, local = (work / name for name in ("source", "peer", "local"))
@@ -218,6 +235,11 @@ def exercise(work, args, backend, *, endpoint_url=None):
         assert prepared["wire"] == []
         _, first = saved_manifest(state)
         assert first.count == 45
+        # DMLL v1 has a 24-byte fixed header plus each 16-byte selected root;
+        # only record frames travel as immutable pieces. Keep the wire audit
+        # exact and cross-check the canonical manifest's aggregate separately.
+        piece_bytes = sum(size for _, size in first.rows())
+        assert first.total == 24 + 16 * len(first.roots) + piece_bytes
         paused = call("push-paused", source, "push", "--state", state, options=("--piece-budget", "3"), status="paused")
         assert full.head(peer, "review") is None
         if server:
@@ -228,8 +250,8 @@ def exercise(work, args, backend, *, endpoint_url=None):
         resumed = call("push-resumed", work / "missing", "resume", "--state", state)
         assert_id(resumed, selected)
         if not endpoint_url:
-            assert paused["piece_body_sent"] + resumed["piece_body_sent"] == first.total - 32
-            assert paused["piece_body_received"] + resumed["piece_body_received"] == (first.total - 32 if server else 0)
+            assert paused["piece_body_sent"] + resumed["piece_body_sent"] == piece_bytes
+            assert paused["piece_body_received"] + resumed["piece_body_received"] == (piece_bytes if server else 0)
         assert_id(call("tip", local, "tip", "upstream", "review"), selected)
         assert call("ls-remote", local, "ls-remote", "upstream")["result"] == [{"name": "review", "id": selected.hex()}]
         if backend == "ssh":
@@ -240,7 +262,11 @@ def exercise(work, args, backend, *, endpoint_url=None):
         fetch_resumed = call("fetch-resumed", local, "resume", "--state", fetched)
         assert_id(fetch_resumed, selected)
         if not endpoint_url:
-            assert fetch_paused["piece_body_received"] + fetch_resumed["piece_body_received"] == first.total - 32
+            if server:
+                audit_cas_fetch(fetch_paused["wire"], fetch_resumed["wire"], first, list(first.rows()))
+                assert fetch_paused["piece_body_received"] + fetch_resumed["piece_body_received"] == 2 * piece_bytes
+            else:
+                assert fetch_paused["piece_body_received"] + fetch_resumed["piece_body_received"] == piece_bytes
         verify(local, selected, expected)
         assert call("inspect-tracking", local, "inspect", "tracking", "upstream", "review")["result"]["id"] == selected.hex()
         # Endpoint is unavailable while apply runs. There must be no wire traffic.
@@ -276,7 +302,13 @@ def exercise(work, args, backend, *, endpoint_url=None):
         changed_fetch = call("changed-fetch", local, "fetch", "upstream", "review", "--source-id", next_root.hex(),
                              "--expected", selected.hex(), "--state", work / "changed-fetch")
         if not endpoint_url:
-            assert changed_fetch["piece_body_sent"] == 0 and changed_fetch["piece_body_received"] == 1452, changed_fetch
+            assert changed_fetch["piece_body_sent"] == 0, changed_fetch
+            if server:
+                missing = [(digest, size) for digest, size in second.rows() if digest not in old_hashes]
+                audit_cas_fetch(changed_fetch["wire"], [], second, missing)
+                assert changed_fetch["piece_body_received"] == sum(size for _, size in second.rows()) + 1452
+            else:
+                assert changed_fetch["piece_body_received"] == 1452, changed_fetch
         verify(local, next_root, expected_next)
         assert full.head(local) == local_head.hex() and full.head(local, "reviewed") == selected.hex()
         merge_pull_checks(call, local, work, selected, next_root, local_head)
@@ -290,6 +322,7 @@ def exercise(work, args, backend, *, endpoint_url=None):
         if server:
             assert all(row["method"] == "GET" and row["key"].endswith("metadata.json") for row in lookup["wire"])
             s3_checks(client, call, push, prepare, work, source, local, selected, next_root, old_hashes, cache)
+        batch_cli_checks(call, source, work, backend, target, next_root)
         if backend == "ssh" or server:
             lost = work / "lost-final"
             prepare("lost-final", next_root, lost, "lost-review")
@@ -308,6 +341,70 @@ def exercise(work, args, backend, *, endpoint_url=None):
         (work / "summary.json").write_text(json.dumps(client.rows, indent=2))
     return {"backend": backend, "external_endpoint": endpoint_url, "commands": len(client.rows),
             "initial_frames": 45, "changed_frames": 6, "changed_piece_bytes": 1452}
+
+
+def exercise_filesystem(work, args):
+    """Installed repository-mode CLI, including every batch execution operand."""
+    work.mkdir()
+    client = Client(work, args.dml)
+    source, peer, local = (work / name for name in ("source", "peer", "consumer"))
+    for name, repository in (("source", source), ("peer", peer), ("consumer", local)):
+        client.run("init-" + name, work / "missing", "init", repository)
+    root, _ = full.history(source, 1024)
+    target = {"repository": str(peer)}
+    call = client.run
+    for name, repository in (("source", source), ("consumer", local)):
+        call("remote-" + name, repository, "remote", "add", "upstream", "--backend", "filesystem",
+             "--target-json", json.dumps(target))
+    state = work / "scalar-push"
+    call("scalar-prepare", source, "prepare", "upstream", "review", "--source-id", root.hex(),
+         "--expected", "absent", "--operation-id", "scalar", "--state", state)
+    call("scalar-push-paused", source, "push", "--state", state, options=("--piece-budget", "1"), status="paused")
+    assert_id(call("scalar-push-new-process-resume", work / "missing", "resume", "--state", state), root)
+    fetch = work / "scalar-fetch"
+    call("scalar-fetch-paused", local, "fetch", "upstream", "review", "--source-id", root.hex(),
+         "--expected", "absent", "--state", fetch, options=("--piece-budget", "1"), status="paused")
+    assert_id(call("scalar-fetch-new-process-resume", local, "resume", "--state", fetch), root)
+    call("pull-destination", local, "ref", "create", "pulling", root.hex())
+    result = call("pull", local, "pull", "upstream", "review", "--into", "pulling",
+                  "--expected", root.hex(), "--state", work / "pull")["result"]
+    assert result["outcome"] == "noop" and result["new"] == root.hex(), result
+    batch_cli_checks(call, source, work, "filesystem", target, root)
+    (work / "summary.json").write_text(json.dumps(client.rows, indent=2))
+    return {"backend": "filesystem", "commands": len(client.rows)}
+
+
+def batch_cli_checks(call, source, work, backend, target, old):
+    root = full.seed(source, "batch-source", 15, 1024, old)
+    names = ("batch-a", "batch-b")
+    def update(kind, expected, selected):
+        return [json.dumps({"kind": "head", "name": name, "op": kind,
+                            "expected": expected, "target": selected}) for name in names]
+    def push(label, descriptors, *, options=(), status=None):
+        operands = [word for value in descriptors for word in ("--update", value)]
+        return call(label, source, "push-batch", "upstream", *operands,
+                    "--operation-id", label, "--state", work / label, options=options, status=status)
+    push("batch-push-paused", update("put", None, root.hex()), options=("--piece-budget", "1"), status="paused")
+    result = call("batch-push-new-process-resume", work / "missing", "resume", "--state", work / "batch-push-paused")["result"]
+    assert result == {"heads": dict.fromkeys(names, root.hex()), "tags": {}}, result
+    consumer = work / "batch-consumer"
+    call("batch-consumer-init", work / "missing", "init", consumer)
+    call("batch-consumer-remote", consumer, "remote", "add", "upstream", "--backend", backend,
+         "--target-json", json.dumps(target))
+    fetched = work / "batch-fetch-state"
+    call("batch-fetch-paused", consumer, "fetch", "upstream", "--all", "--state", fetched,
+         options=("--piece-budget", "1"), status="paused")
+    result = call("batch-fetch-new-process-resume", consumer, "resume", "--state", fetched)["result"]
+    assert all(result["heads"][name] == root.hex() for name in names), result
+    result = push("batch-force", update("force_put", root.hex(), old.hex()))["result"]
+    assert result == {"heads": dict.fromkeys(names, old.hex()), "tags": {}}, result
+    result = push("batch-delete-only", update("delete", old.hex(), None))["result"]
+    assert result == {"heads": {}, "tags": {}}, result
+    assert all(full.head(consumer, name, "upstream") == root.hex() for name in names)
+    state = work / "single-force-state"
+    call("single-force-prepare", source, "prepare", "upstream", "review", "--source-id", old.hex(),
+         "--expected", old.hex(), "--force", "--operation-id", "single-force", "--state", state)
+    assert_id(call("single-force-push", source, "push", "--state", state), old)
 
 
 def merge_pull_checks(call, local, work, old, root, unrelated):
@@ -429,7 +526,7 @@ def main():
     parser.add_argument("--dml", type=Path, default=shutil.which("dml"))
     parser.add_argument("--s3-adapter", type=Path)
     parser.add_argument("--sshd", default=shutil.which("sshd") or "/usr/sbin/sshd")
-    parser.add_argument("--backend", choices=("ssh", "s3", "all"), default="all")
+    parser.add_argument("--backend", choices=("filesystem", "ssh", "s3", "all"), default="all")
     parser.add_argument("--s3-endpoint-url", help="optional extra loopback endpoint; precreate dml-full-fixture bucket")
     args = parser.parse_args()
     if not args.dml or not args.dml.is_file():
@@ -437,7 +534,8 @@ def main():
     args.dml = args.dml.absolute()
     args.work = args.work.absolute()
     args.work.mkdir()
-    results = [exercise(args.work / backend, args, backend) for backend in ("ssh", "s3") if args.backend in (backend, "all")]
+    results = ([exercise_filesystem(args.work / "filesystem", args)] if args.backend in ("filesystem", "all") else [])
+    results += [exercise(args.work / backend, args, backend) for backend in ("ssh", "s3") if args.backend in (backend, "all")]
     if args.s3_endpoint_url and args.backend in ("s3", "all"):
         results.append(exercise(args.work / "s3-external", args, "s3", endpoint_url=args.s3_endpoint_url))
     (args.work / "summary.json").write_text(json.dumps(results, indent=2))

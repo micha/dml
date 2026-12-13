@@ -17,6 +17,13 @@
 #ifdef DML_DRIVER_TEST_ALLOCATOR
 static long fail_after = -1;
 static size_t allocation_count;
+static bool fail_acknowledge;
+dml_service_code dml_driver_test_acknowledge(dml_operation_handle *saved, dml_service_error *e) {
+  if (!fail_acknowledge) return dml_operation_acknowledge(saved, e);
+  memset(e, 0, sizeof(*e));
+  e->code = DML_SERVICE_RESOURCE_ERROR;
+  return DML_SERVICE_RESOURCE_ERROR;
+}
 void *dml_driver_test_malloc(size_t size) {
   size_t call = allocation_count++;
   return fail_after >= 0 && call == (size_t)fail_after ? NULL : malloc(size);
@@ -257,6 +264,48 @@ static void saved_unknown(const char *data,dml_buffer intent,const char *scratch
   CHECK(info.classification==DML_OPERATION_OUTCOME_UNKNOWN&&info.attempted&&!info.acknowledged);
   dml_sync_destroy(h);dml_operation_destroy(saved);
 }
+#ifdef DML_DRIVER_TEST_ALLOCATOR
+static void saved_ack_failure(const char *data,dml_buffer intent,const char *scratch,bool historical) {
+  char state[4096];path(state,scratch,historical?"ack-failed-saved":"publication-ack-failed-saved");CHECK(!make_dir(state));
+  dml_operation_handle *saved=NULL;SERVICE(dml_operation_create(state,(dml_bytes){intent.data,intent.len},&saved,&error));
+  if(historical){
+    SERVICE(dml_operation_bind(saved,bytes(HASH),(dml_bytes){0},&error));
+    SERVICE(dml_operation_attempt(saved,&error));SERVICE(dml_operation_unknown(saved,&error));
+  }
+  dml_sync_options options={.directory=data,.scratch_parent=scratch,.state_directory=state,.intent={intent.data,intent.len}};
+  dml_sync *h=NULL;SERVICE(dml_sync_create(&options,&h,&error));dml_sync_action a=next(h);
+  dml_sync_event e={.kind=DML_SYNC_EVENT_CAPABILITIES,.sequence=a.sequence,.bytes=bytes(caps_repo)};
+  SERVICE(dml_sync_accept_event(h,&e,&error));a=next(h);CHECK(a.kind==DML_SYNC_ACTION_LOOKUP);
+  event(h,a,historical?DML_SYNC_EVENT_FOUND:DML_SYNC_EVENT_NOT_FOUND);a=next(h);
+  if(!historical){
+    /* A fresh publication, rather than receipt-only historical recovery. */
+    for(size_t step=0;step<1000;step++){
+      a=next(h);
+      if(a.kind==DML_SYNC_ACTION_PUBLISH)break;
+      if(a.kind==DML_SYNC_ACTION_PROBE){
+        bool flags[256];for(size_t i=0;i<a.count;i++)flags[i]=true;
+        e=(dml_sync_event){.kind=DML_SYNC_EVENT_AVAILABLE,.sequence=a.sequence,.available=flags,.count=a.count};
+        SERVICE(dml_sync_accept_event(h,&e,&error));
+      }else event(h,a,DML_SYNC_EVENT_COMPLETE);
+    }
+    CHECK(a.kind==DML_SYNC_ACTION_PUBLISH);event(h,a,DML_SYNC_EVENT_ATTEMPT);event(h,a,DML_SYNC_EVENT_COMPLETE);
+    a=next(h);
+  }
+  CHECK(a.kind==DML_SYNC_ACTION_CLOSE);
+  e=(dml_sync_event){.kind=DML_SYNC_EVENT_CLOSED,.sequence=a.sequence,.close_ack=true,.eof=true,.exit_ok=true,.reaped=true};
+  SERVICE(dml_sync_accept_event(h,&e,&error));
+  fail_acknowledge=true;e=(dml_sync_event){.kind=DML_SYNC_EVENT_FINISH,.sequence=a.sequence};
+  CHECK(dml_sync_accept_event(h,&e,&error)==DML_SERVICE_RESOURCE_ERROR);
+  fail_acknowledge=false;a=next(h);
+  CHECK(a.kind==DML_SYNC_ACTION_DONE&&a.acknowledged&&a.failure==DML_SERVICE_RESOURCE_ERROR);
+  CHECK(historical||a.outcome==DML_SYNC_ACKNOWLEDGED);
+  CHECK(dml_sync_accept_event(h,&e,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  e.kind=DML_SYNC_EVENT_INTEGRATED;CHECK(dml_sync_accept_event(h,&e,&error)==DML_SERVICE_INVALID_ARGUMENT);
+  dml_operation_info info={0};SERVICE(dml_operation_inspect(saved,&info,&error));
+  CHECK(info.attempted&&!info.acknowledged&&!info.completed&&info.classification==DML_OPERATION_OUTCOME_UNKNOWN);
+  dml_sync_destroy(h);dml_operation_destroy(saved);
+}
+#endif
 static void boundaries(const char *data,dml_buffer intent,const char *scratch) {
 #ifdef DML_DRIVER_TEST_ALLOCATOR
   allocation_count=0;
@@ -309,6 +358,10 @@ int main(int argc,char **argv) {
   boundaries(data,intent,argv[1]);
   saved_identity(data,intent,argv[1]);
   saved_unknown(data,intent,argv[1]);
+#ifdef DML_DRIVER_TEST_ALLOCATOR
+  saved_ack_failure(data,intent,argv[1],true);
+  saved_ack_failure(data,intent,argv[1],false);
+#endif
   for(int cas=0;cas<2;cas++){
     full_push(data,argv[1],intent,cas,false,false,DML_SERVICE_OK);
     full_push(data,argv[1],intent,cas,true,false,DML_SERVICE_OK);

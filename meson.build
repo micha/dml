@@ -1506,6 +1506,13 @@ with tempfile.TemporaryDirectory() as tmp:
     timeout: replay_timeout,
   )
   test(
+    'public-sync-driver-workflow', python,
+    args: ['-B', files('tests/public_sync_driver_smoke.py')],
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'porcelain-sync-workflow', python,
     args: ['-B', files('tests/run_porcelain_sync.py'), quint.full_path(), lmdb_inventory,
            files('spec/porcelain_sync_workflow_rules.qnt'), '--ssh-exe', cli_ssh,

@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from . import core
-from ._sync_files import Files, SyncError, decoded, encoded, require, repository
+from ._sync_files import Files, SyncError, checked_id, decoded, encoded, require, repository
 from ._incremental_files import CanonicalManifest, materialize, native_manifest
 
 
@@ -97,18 +97,25 @@ def _close_events(handle, sequence, remote, clean):
         raise SyncError("transport_error", "sync child was not reaped")
     core.sync_driver_event(handle, sequence, "closed", close_ack=clean, eof=clean,
                            exit_ok=clean, reaped=True)
-    core.sync_driver_event(handle, sequence, "finish")
+    try:
+        core.sync_driver_event(handle, sequence, "finish")
+    except BaseException as error:
+        try:
+            error.remote_acknowledged = core.sync_driver_next(handle)["acknowledged"]
+        except BaseException as inspection_error:
+            error.cleanup_error = inspection_error
+        raise
 
 
 def _execute(handle, remote, files, args, *, intent=None, local_handle=None, close=None, batch_result=False):
     """Execute exactly the pending native action, without transfer decisions."""
     scalar = intent is not None and not batch_result and len(intent["updates"]) == 1 and intent["updates"][0]["op"] != "delete"
     def result_copy(value):
-        if not scalar:
-            return value
-        require(value == intent["updates"][0]["target"], "receipt returned a different selection")
         from ._atomic_sync import result_for
-        return result_for(intent["updates"])
+        expected = result_for(intent["updates"])
+        require(value == (intent["updates"][0]["target"] if scalar else expected),
+                "receipt returned a different selection")
+        return expected
     result = None
     while True:
         action = native_manifest(core.sync_driver_next, handle)
@@ -294,6 +301,30 @@ def select(remote, updates, target, *, files=None):
             core.sync_driver_close(handle)
 
 
+def _integrate_push(intent, args, local_handle):
+    """Execute the native definition+ALL non-delete tracking plan, once."""
+    local = intent["local"]
+    if local is None or local["definition"] is None:
+        return  # Explicit low-level CLI plans do not publish local tracking.
+    from .remotes import canonical_target
+    definition = local["definition"]
+    backend = definition["backend"].encode("ascii")
+    expected = backend, canonical_target(backend, definition["target"])
+    rows = [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
+             row["name"].encode("ascii"), checked_id(guard["expected"], absent=True),
+             core.TRACKING_PUT, checked_id(row["target"]))
+            for row, guard in zip(intent["updates"], local["tracking_expected"])
+            if row["op"] != "delete"]
+    with repository(local["repository"], args.map_size, repo_handle=local_handle) as repo:
+        tx = core.txn_begin(repo, core.TXN_WRITE)
+        try:
+            core.txn_remote_apply_expected(tx, local["remote_name"].encode("ascii"), expected,
+                                           core.REMOTE_KEEP, None, rows)
+            core.txn_commit(tx)
+        finally:
+            core.txn_abort(tx)
+
+
 def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None, batch_result=False, saved):
     from . import _incremental_sync as sync
     from ._atomic_sync import result_for
@@ -321,6 +352,10 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
             batch_max=getattr(remote, "batch_max", 256))
         result = _execute(handle, remote, files, args, intent=intent, local_handle=local_handle, close=close,
                           batch_result=batch_result)
+        if lookup:
+            return result if batch_result else operation.scalar_result(intent, result)
+        ready = core.sync_driver_next(handle)
+        require(ready["kind"] == "local_ready", "native local integration boundary", "invalid_state")
         if intent["action"] == "fetch":
             # The native local-ready action is reachable only after clean source
             # closure. The receiving writer below never spans an IO action.
@@ -351,6 +386,9 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
                         importer(repo, stream, Path(temporary) / "scratch", local["remote_name"].encode("ascii"),
                                  row["name"].encode("ascii"), None if row["expected"] is None else bytes.fromhex(row["expected"]), *extra)
             result = result_for(intent["updates"])
+        else:
+            _integrate_push(intent, args, local_handle)
+        native_manifest(core.sync_driver_event, handle, ready["sequence"], "integrated")
         return result if batch_result else operation.scalar_result(intent, result)
     except BaseException as error:
         primary = error

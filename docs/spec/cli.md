@@ -199,6 +199,12 @@ no success stdout or automatic retry. Historical batch lookup does not require
 source/payload access. Remote publication and local tracking remain separate
 atomic boundaries, not one distributed transaction.
 
+Installed single/batch `push`, `fetch`, `pull`'s fetch, and saved `resume` share
+one native synchronization action interpreter, including native CAS publication.
+Only native `LOCAL_READY` authorizes receiving mutation or guarded local
+integration; only post-commit `INTEGRATED` records local completion. Explicit
+low-level push plans retain their no-local-tracking behavior.
+
 ## Repository statistics and compact copies
 
 `stats` uses one read transaction and emits the 25 numeric

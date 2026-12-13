@@ -41,7 +41,7 @@ def _errors(operation=None):
         else:
             result = StorageError("synchronization storage failure")
         result.operation = operation
-        for name in ("cleanup_error", "cleanup_result", "cleanup_plan", "cleanup_paths", "admin_native_error",
+        for name in ("remote_acknowledged", "cleanup_error", "cleanup_result", "cleanup_plan", "cleanup_paths", "admin_native_error",
                      "cause", "stage", "cleanup_native_code", "cleanup_detail"):
             if hasattr(error, name):
                 setattr(result, name, getattr(error, name))
@@ -211,10 +211,6 @@ class SyncOperation:
         self._attempted = info["attempted"]
         self._remote_acknowledged = info["acknowledged"]
 
-    def _mark(self, intent, stage):
-        self._state.check_intent(intent)
-        self._state.mark(stage)
-
     def _bound(self, repository, intent):
         from ._porcelain import Repository
         repo = self._repo if repository is None else repository
@@ -240,9 +236,10 @@ class SyncOperation:
             self._state.close()
         return cleanup_state(self.state_path, expected=report.token, include_unresolved=allow_unresolved)
 
-    def _cleanup(self, classification="completed"):
+    def _cleanup(self, classification=None):
         from ._state_admin import cleanup_state, inspect_state
-        self._state.mark(classification)
+        if classification is not None:
+            self._state.mark(classification)
         ownership = self._envelope["owned_directory"]
         if ownership is not None and self.state_path.exists():
             if (str(self.state_path.resolve()) == ownership["path"]
@@ -252,8 +249,13 @@ class SyncOperation:
                 cleanup_state(self.state_path, expected=report.token)
 
     def _failed(self, error, intent, started):
+        self._remote_acknowledged |= getattr(error, "remote_acknowledged", False)
         try:
-            if intent is not None and not started and not self._attempted and not self.remote_acknowledged:
+            info = self._state.info
+            self._attempted = info["attempted"]
+            self._remote_acknowledged |= info["acknowledged"]
+            if (intent is not None and not started and not info["bound"]
+                    and not self._attempted and not self.remote_acknowledged):
                 self._cleanup("pre_mutation_failed")
             elif started and self.remote_acknowledged and self._state.info["acknowledged"]:
                 self._state.mark("paused")
@@ -288,30 +290,23 @@ class SyncOperation:
         try:
             with _errors(self):
                 intent = self._loaded()
-                row = intent["updates"][0]
-                repo, remote = self._bound(repository, intent)
+                repo, _ = self._bound(repository, intent)
                 args = _arguments(_options(self._options_data, options))
                 args.map_size = repo._map_size
-                self._attempted = True
-                self._mark(intent, "attempt")
                 started = True
+                batch_result = getattr(self, "_batch_result", False)
                 result = sync.resume(self.state_path, args, local_handle=repo._handle,
-                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None, saved=self._state)
-                checked_id(result)
-                if result != row["target"]:
-                    raise IntegrityError("synchronization returned a different selection")
-                if intent["action"] == "push":
-                    self._remote_acknowledged = True
-                    self._mark(intent, "acknowledged")
-                    try:
-                        with repo._transaction(write=True) as tx:
-                            core.txn_remote_apply_expected(tx, _name(remote.name), _definition(intent),
-                                core.REMOTE_KEEP, None, [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
-                                    _name(row["name"]), checked_id(self._envelope["tracking_expected"][0]["expected"], absent=True),
-                                    core.TRACKING_PUT, bytes.fromhex(result))])
-                    except InvalidStateError as error:
-                        raise ConflictError(error.detail, status=error.status, native_code=error.native_code) from error
-                commit = Commit(repo, bytes.fromhex(result))
+                    expected_remote=_definition(intent) if intent["action"] == "fetch" else None,
+                    batch_result=batch_result, saved=self._state)
+                self._restore(intent)
+                if batch_result:
+                    commit = {kind: {name: Commit(repo, bytes.fromhex(identifier)) for name, identifier in values.items()}
+                              for kind, values in result.items()}
+                else:
+                    checked_id(result)
+                    if result != intent["updates"][0]["target"]:
+                        raise IntegrityError("synchronization returned a different selection")
+                    commit = Commit(repo, bytes.fromhex(result))
                 self._cleanup()
                 return commit
         except BaseException as error:

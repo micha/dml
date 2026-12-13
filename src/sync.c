@@ -949,9 +949,24 @@ dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
           if (!h->failure && h->push && h->operation && !h->options.lookup_only &&
               (h->historical || (h->publication_ack && info.outcome == DML_SYNC_ACKNOWLEDGED))) {
             if (h->historical && !h->attempted) code = dml_operation_attempt(h->operation, e);
+            /* Finalized remote evidence survives local marker failure. Never
+             * authorize LOCAL_READY when persistence failed, or retry FINISH. */
+            h->action.outcome = info.outcome;
+            h->action.acknowledged = true;
+#ifdef DML_DRIVER_TEST_ALLOCATOR
+            extern dml_service_code dml_driver_test_acknowledge(
+                dml_operation_handle *, dml_service_error *);
+            if (!code) code = dml_driver_test_acknowledge(h->operation, e);
+#else
             if (!code) code = dml_operation_acknowledge(h->operation, e);
+#endif
           }
           if (!code && h->paused && h->operation) code = dml_operation_pause(h->operation, e);
+          if (code) {
+            h->failure = code;
+            h->action.kind = DML_SYNC_ACTION_DONE;
+            h->action.failure = code;
+          }
           h->phase = h->failure ? P_DONE : h->paused ? P_PAUSED : P_READY;
         }
       }

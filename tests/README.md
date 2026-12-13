@@ -571,6 +571,34 @@ local Markdown-link and whitespace checks. The owning
 defines privileges and retention. The next milestone adds the public maintenance
 and caller-state surfaces described below.
 
+## Public native-driver synchronization
+
+Scalar/batch porcelain and installed CLI execution share the native
+[`LOCAL_READY`/`INTEGRATED` boundary](../docs/spec/sync.md#ordering-and-publication).
+`test_atomic_sync.py` checks one guarded local call after clean ACK, completion
+only after commit, zero-row delete-only integration, stale-final-row and
+replaced-definition rollback, test-only allocation/commit/close failures, and 256-row push
+and fetch conversion. `test_porcelain_sync.py` checks scalar recovery and clean
+ACK event-result failure; `installed_sync_driver.c` injects native ACK-marker
+failure after historical and fresh publication acknowledgments. The fault hook
+exists only in the test copy, not installed libdml.
+
+`public_sync_driver_smoke.py` exercises real public single/batch push/fetch,
+force, delete-only, pause/resume in the same and a new process, pull, and local
+post-clean-ACK recovery. Meson runs its repository workflow; packaging repeats it
+against the installed wheel and real SDK/SigV4 CAS loopback. Packaging also runs
+`smoke_cli_loopback.py` for filesystem and S3, including installed single/batch
+push, all-fetch, force, delete-only and new-process resume. The independent installed
+C consumer and native binding allocation/memory suites remain required. These
+loopbacks do not establish real AWS, IAM, TLS, or unavailable-platform coverage.
+
+Before these integration changes, pinned Quint 0.33.1/TLC rechecked the existing
+finite ordering and batch designs: `sync_driver_design.qnt` explored 74 generated
+/ 56 distinct states (depth 10), and `atomic_multi_ref_design.qnt` explored 672
+/ 15 (depth 2), with empty queues and no safety violation. Native transport,
+closure validity and transaction atomicity remain model assumptions; these
+checks do not prove implementation behavior, crash durability or liveness.
+
 ## Caller-state cleanup and maintenance porcelain
 
 Before runtime edits, both teammates independently checked
@@ -1205,7 +1233,9 @@ Temporary venvs/workspaces are removed; wheels, command/stdout/stderr logs, CLI
 observations and Unix S3 reports are retained in the selected log directory. CI
 uploads these plus helper Meson logs even on failure. This provides neither
 coverage measurement nor real AWS, IAM, TLS or OpenSSH authentication evidence;
-large consumers and installed named-remote CLI loopbacks below remain opt-in.
+large consumers and real OpenSSH CLI loopbacks below remain opt-in. Packaging
+runs the filesystem and SDK S3 CLI workflows, plus public Python synchronization
+for both endpoint modes.
 
 ## Spike 2 M3 explicit native tag transport
 
@@ -1929,8 +1959,9 @@ against an extra externally managed local service, such as Floci. Precreate buck
 `dml-full-fixture`; a unique prefix avoids collisions. The wrapper still restricts
 SDK requests to that exact loopback HTTP endpoint. This supplementary run does not
 infer/check that service's wire bodies, concurrency, signature enforcement or
-fault behavior. It is not real AWS/IAM/TLS coverage. These installed loopbacks are
-opt-in, not part of the portable Quint gate. The separate reusable adapter checker
+fault behavior. It is not real AWS/IAM/TLS coverage. The full real-OpenSSH run is
+opt-in, not part of the portable Quint gate; Unix packaging runs the filesystem
+and in-process SDK S3 variants. The separate reusable adapter checker
 is described [below](#standalone-black-box-adapter-conformance).
 
 ### Executable remote adapters

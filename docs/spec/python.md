@@ -406,8 +406,9 @@ All expectations come solely from one local tracking snapshot; no guard override
 or remote-tip substitution exists. `atomic_batch` is negotiated before capture.
 
 One batch has one resumable operation/receipt. Only after clean confirmed ACK does
-one local writer invoke the native atomic definition/tracking plan to check the
-original definition and **all** non-delete tracking guards, advancing those refs
+the shared native-driver host interpreter invoke the native atomic
+definition/tracking plan in one local writer to check the original definition
+and **all** non-delete tracking guards, advancing those refs
 together or none. Delete descriptors preserve their
 local tracking observations, including delete-only batches; the definition is
 still checked. Return maps omit deleted refs. A stale final tracking guard leaves
@@ -479,8 +480,13 @@ local transaction and always use the original target. Metadata-only unbound look
 uses the sealed original target without accessing a local definition or source. This is not an IO reservation:
 in-flight original IO can finish after a retarget/delete. Confirmed push ACK is
 recorded separately from a later local failure. Only after clean acknowledged
-completion does one local writer compare both original definition and tracking
-expectation and call the native already-local advance to the exact pushed ID.
+completion does the native driver's `LOCAL_READY` action authorize one local
+writer comparing the original definition and every non-delete tracking
+expectation through `txn_remote_apply_expected`. The interpreter sends
+`INTEGRATED` only after successful commit; porcelain does not independently
+mark attempts, acknowledge publication, complete operations, or run a second
+local writer. Repository and CAS endpoints use the same driver; CAS staging and
+original-ETag publication remain native services, not a Python CAS planner.
 Unknown/paused/failed source or transport never advance tracking. A failed local
 CAS is not suppressed even if a rival selected the same pushed ID. No local
 transaction spans network, process IO or user Python. Value ABA remains invisible.
@@ -534,8 +540,12 @@ original guard; no idempotent guard widening or rollback of newer tracking occur
 
 Default state is an owned temporary directory. Definite complete success or proven
 never-attempted pre-external failure removes only that owned directory. A durable
-intent-bound attempt marker precedes execution; an independent ACK marker
-follows clean push acknowledgement and precedes local publication. Offline load
+intent-bound attempt/unknown marker precedes the first possible remote
+publication write, not capability checks, transfer or a budget pause. For fetch,
+the local attempt/unknown marker is written only after clean source close,
+immediately before the receiving native mutation. An independent ACK marker
+follows clean push acknowledgement and precedes local publication; only the
+native driver's post-commit `INTEGRATED` event records completion. Offline load
 validates/restores both markers. Later failed prechecks cannot discard an earlier
 attempt's unknown/paused state. Lookup itself remains state-read-only. Unknown/paused outcomes
 and any post-ACK local failure retain recovery state. Ownership survives load at

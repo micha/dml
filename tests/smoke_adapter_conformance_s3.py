@@ -167,6 +167,23 @@ def exercise(work, adapter, *, server=None, endpoint_url=None):
             if checks.get("client.guarded-cas-gc") != "passed" or checks.get("wire.cas.explicit-gc-io") != "passed":
                 failures.append(f"S3 {label}: guarded GC not exercised")
         if server is not None:
+            public = Path(__file__).with_name("public_sync_driver_smoke.py").resolve()
+            target = {"bucket": BUCKET, "region": REGION, "prefix": "m23-public/" + uuid4().hex}
+            start = len(wire_snapshot(server))
+            checked = subprocess.run([sys.executable, "-EB", str(public), str(work / "public-sync"),
+                                      "--backend", "s3", "--target-json", json.dumps(target)],
+                                     env=env, capture_output=True, text=True, timeout=300)
+            (work / "public-sync.stdout").write_text(checked.stdout)
+            (work / "public-sync.stderr").write_text(checked.stderr)
+            if checked.returncode:
+                raise RuntimeError("installed public SDK synchronization failed: " + checked.stderr)
+            report = json.loads((work / "public-sync/result.json").read_text())
+            assert report["ok"] and len(report["checks"]) == 10, report
+            wire = wire_snapshot(server, start)
+            assert wire and all(row["method"] in ("GET", "HEAD", "PUT") and row.get("sigv4_valid")
+                                and "list-type" not in row.get("query", {}) for row in wire), wire
+            (work / "public-sync-wire.json").write_text(json.dumps(wire, indent=2) + "\n")
+            print("Installed public Python SDK synchronization: 10 single/batch/recovery checks passed", flush=True)
             head_delete_faults(work, server, env, runner)
             gc_faults(work, server, env, runner)
             wire = wire_snapshot(server)
