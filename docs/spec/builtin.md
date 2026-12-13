@@ -33,8 +33,9 @@ container selection semantics do not replace these restrictions.
 
 These services are fixed builtins, not a general evaluator, scheduler, sandbox
 or ordinary-function dispatcher. No persisted node kind, role or error payload
-schema is added. Python retains recorder/profile authoring, handle ownership,
-context/exception behavior and closure integration.
+schema is added. [Native recording](calls.md) owns recorder/profile authoring
+and closure construction. Python retains value conversion, handle ownership and
+callback/thread/context/exception integration.
 
 ## Ownership and failures
 

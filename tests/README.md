@@ -950,8 +950,8 @@ quint verify /path/to/spec/cas_gc_design.qnt --backend=tlc --invariant=originalE
 Operational authority is the [CAS retention/quiescence contract](../docs/spec/incremental-sync.md#explicit-cas-garbage-collection),
 [bounded adapter IO/IAM contract](../docs/spec/remote-adapters.md#optional-collection-io)
 and [CLI schemas/exit codes](../docs/spec/cli.md#guarded-remote-cas-garbage-collection).
-The LMDB diagram was reviewed: external CAS objects, temporary SQLite indexes and
-scratch repositories add no native persisted entity or depicted boundary.
+The LMDB diagram distinguishes external CAS objects, temporary native LMDB indexes
+and scratch repositories from native persisted repository entities.
 
 ## Installed C consumers
 
@@ -1203,7 +1203,7 @@ The runner accepts `--quint /absolute/path/to/quint`, or `--quint /path/to/node
 --quint-script /path/to/cli.js`; `DML_QUINT_SCRIPT` supplies the latter by default.
 It configures `build/packaging-check/` with `quint_tests=true` but compiles only
 `lmdb_inventory`, `dml-remote-testrepo`, `dml-remote-testcas`,
-`dml-remote-testnative` and `cli-ssh`. Wheel builds use pip's isolated build
+`dml-remote-testnative`, `cli-ssh`, `dml-test-process-tree` and `admin`. Wheel builds use pip's isolated build
 backends by default. For MSYS2 UCRT64, install its toolchain, Python/pip,
 Meson/Ninja, meson-python, setuptools, wheel and Node packages as listed in
 [CI](../.github/workflows/ci.yml), then pass `--no-build-isolation` to use those
@@ -1466,7 +1466,8 @@ quint verify spec/remote_head_delete_design.qnt --backend=tlc --invariant=safety
 
 The independent black-box conformance runner covers guarded deletion for native
 repository and CAS modes, including absent/mismatch, empty heads, unchanged
-receipts/tracking, selected fetch continuation and old-peer capability fallback.
+receipts/tracking, selected fetch continuation and rejection of missing optional
+deletion permission without fallback.
 Two new negative controls catch receipt loss and lost mutation acknowledgement.
 Installed S3 SigV4 loopback adds success, original-ETag conflict, an unrelated
 writer and lost ACK; its wire audit allows only existing GET/HEAD/conditional PUT
@@ -2005,7 +2006,7 @@ and shared native CAS workflows against test-only stdlib fixtures, with portable
 C launchers for executable discovery. Quint owns the behavior verdicts; Python
 reports status, repository changes, wire operations and child reaping. Negotiated
 batching requires zero scalar piece probes across preflight, copy, publication
-and fetch; the unbatched fallback requires scalar piece probes and zero batches.
+and fetch. Scalar-only peers reject before staging; no unbatched fallback exists.
 Scalar manifest probes remain allowed. Repository head enumeration covers exact
 replies above 1 MiB within the 10-MiB limit, clean `invalid_bounds` overflow and
 raw-wire overflow with child reaping; the independent black-box checker's framing
@@ -2082,9 +2083,10 @@ adapter. Unsupported optional features are reported, not silently assumed.
 
 The portable gate runs `remote-adapter-black-box` against the native LocalEndpoint
 wire fixture, the shared CAS fixture (each with separate and shared targets),
-their scalar-fallback profiles (also absent optional native head enumeration),
-an old CAS profile without collection capabilities, and the explicitly opaque
-repository fixture. `remote-adapter-black-box-controls`
+current profiles with optional native maintenance permissions denied or CAS
+collection capabilities absent, and the explicitly opaque repository fixture.
+Separate protocol/workflow controls reject omitted mandatory declarations and
+scalar-only peers before staging. `remote-adapter-black-box-controls`
 requires broken framing/checksum/immutability/batching/close/identity/CAS adapters
 and malformed/denied optional-GC controls to fail (18 negative configurations); `remote-adapter-fixtures` independently checks fixture rejection,
 bad-upload preservation and truncated-upload temporary cleanup. Existing Quint
@@ -2134,20 +2136,20 @@ sticky access/query errors, cancellation and bounded teardown. These API stubs
 are not substitutes for the real Windows hosted checks. These helpers are not
 installed; the runtime adapter protocol and lifecycle assertions are unchanged.
 
-Windows C-core CI runs alternating Meson `--slice 1/2` and `--slice 2/2` jobs,
-each retaining the existing 20-minute budget. All other OS and installed Packaging
-jobs remain complete. [`check_ci_inventory.py`](check_ci_inventory.py) compares
-Meson's actual slice listings against the full configured inventory, proves a
-disjoint exact union and checks the selected job's completed JSON log for every
-expected name exactly once and `OK`. The required `C core (windows-2022)` aggregate
-keeps the existing protected-branch status context, requires all core matrix legs
-to succeed, and cross-checks both Windows artifacts for the same full inventory
-and exact verified union. Core/Packaging artifact names and aggregate selection
-include the workflow attempt number: a replication cannot reuse earlier-attempt
-artifacts, and the aggregate requires a complete same-attempt Windows pair.
-Empty/missing/extra/duplicate/skipped/failed results reject. Every slice must pass;
-no vendor/test filtering or timeout multiplier is applied. New suites automatically enter the partition. The default
-`scripts/check.sh --quint` still runs and audits the full unsliced inventory.
+[CI](../.github/workflows/ci.yml) currently runs complete C-core and Packaging
+jobs on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, each with a 30-minute
+job budget. Windows shards, the `windows-core` aggregate and Windows Packaging
+are disabled; retained Windows steps and sharding tooling are not runtime evidence.
+Core/Packaging artifact names include the workflow attempt number.
+[`check_ci_inventory.py`](check_ci_inventory.py) compares Meson's actual slice
+listings against the full configured inventory, proves a disjoint exact union
+and checks the selected job's completed JSON log for every expected name exactly
+once and `OK`. Its retained aggregate mode can cross-check a complete same-attempt
+Windows pair when those jobs are restored; no current aggregate job invokes it.
+Empty/missing/extra/duplicate/skipped/failed results reject. Every configured
+slice must pass; no vendor/test filtering or timeout multiplier is applied. New
+suites automatically enter the partition. The default `scripts/check.sh --quint`
+runs and audits the full unsliced inventory.
 
 Before implementation the finite
 [`ci_reliability_design.qnt`](../spec/ci_reliability_design.qnt) checks cleanup,

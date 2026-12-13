@@ -31,11 +31,11 @@ recorder. Copied identities do not pin stored objects: a host using separate
 snapshots must retain dependencies against GC. Handles require external
 synchronization.
 
-The Python compatibility wrapper `with builtin.Recorder(txn)` deliberately keeps
+The Python host wrapper `with builtin.Recorder(txn)` deliberately keeps
 its supplied caller-owned transaction for whole-batch rollback. Python owns that
 transaction/context/exception lifecycle; the native handle does not retain it.
 An escaping or caught authoring error aborts that supplied transaction on scope
-exit. This compatibility workflow is distinct from a C host using short writers
+exit. This supplied-transaction workflow is distinct from a C host using short writers
 around individual operations. Already committed short writers cannot be undone
 by a later recorder failure.
 
