@@ -2132,6 +2132,7 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       dml_python_register_operation(self) < 0 ||
       dml_python_register_admin(self) < 0 ||
       dml_python_register_endpoint(self) < 0 ||
+      dml_python_register_sync(self) < 0 ||
       dml_python_register_cas(self) < 0 ||
       dml_python_register_calls(self) < 0 ||
       dml_python_register_transfer(self) < 0 ||

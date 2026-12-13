@@ -3,6 +3,7 @@
 import subprocess
 from threading import Event, Timer
 
+from ._sync_outcome import SessionOutcome
 from daggerml import core
 from ._sync_files import (JSON_MAX, Files, SyncError, checked_digest, copy_bytes, decoded, encoded,
                          file_hash, require, checked_id)
@@ -49,27 +50,78 @@ class SSHEndpoint:
         if config is not None:
             ssh.extend(("-F", config))
         ssh.extend(("--", host, command))
+        require(isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+                and 0 < timeout < float("inf"), "SSH deadline", "invalid_argument")
+        self.outcome = SessionOutcome()
+        self.expired = Event()
+        self.deadline = Timer(timeout, self._expire)
+        self.deadline.daemon = True
+        self.terminal = False
+        self.closed = False
+        self.scope = None
         try:
             self.process = subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         except OSError as error:
-            raise SyncError("transport_error", "SSH") from error
-        self.expired = Event()
-        self.deadline = Timer(timeout, self._expire)
-        self.deadline.start()
-        self.publication_attempted = False
-        self.terminal = False
-        self.scope = None
+            raise self._unknown(error) from error
+        try:
+            self.deadline.start()
+        except BaseException as error:
+            failure = self._unknown(error)
+            cleanup_error = self._cleanup()
+            if cleanup_error is not None:
+                failure.cleanup_error = cleanup_error
+            raise failure from error
 
     def _expire(self):
         self.expired.set()
-        self.process.kill()
+        try:
+            self.process.kill()
+        except ProcessLookupError:
+            pass
 
     def __enter__(self):
         return self
 
     def _unknown(self, error):
-        status = "outcome_unknown" if self.publication_attempted else "transport_error"
-        return SyncError(status, "SSH")
+        return self.outcome.failure("SSH", error, expired=self.expired.is_set())
+
+    def _clean_exit(self):
+        if self.process.stdout.read(1):
+            self.outcome.event("noise")
+            raise SyncError("protocol_error", "SSH trailing output")
+        self.outcome.event("eof")
+        self.outcome.event("exit_ok" if self.process.wait() == 0 else "exit_failed")
+        if self.expired.is_set():
+            self.outcome.event("timeout")
+        require(self.outcome.info()["failure"] == "ok", "SSH clean exit", "transport_error")
+
+    def _cleanup(self):
+        if self.closed:
+            return
+        self.deadline.cancel()
+        if self.process.poll() is None:
+            try:
+                self.process.kill()
+            except ProcessLookupError:
+                pass
+        cleanup_error = None
+        try:
+            self.process.wait()
+        except (InterruptedError, KeyboardInterrupt) as error:
+            cleanup_error = error
+            self.outcome.event("cancel" if isinstance(error, KeyboardInterrupt) else "transport")
+            self.process.wait()
+        if self.deadline.ident is not None:
+            self.deadline.join()
+        self.closed = True
+        for stream in (self.process.stdout, self.process.stdin):
+            try:
+                stream.close()
+            except OSError as error:
+                cleanup_error = cleanup_error or error
+                self.outcome.event("close_failed")
+        self.outcome.finish()
+        return cleanup_error
 
     def _write_message(self, request, maximum=JSON_MAX):
         data = encoded(request)
@@ -77,9 +129,14 @@ class SSHEndpoint:
             core.endpoint_validate_request("ssh", data)
         except core.Error as error:
             raise SyncError("protocol_error", "SSH request") from error
+        require(len(data) <= maximum, "SSH frame", "protocol_error")
+        require(not self.closed and not self.expired.is_set(), "SSH session", "transport_error")
+        frame = data + b"\n"
         self._request_bytes = data
         self._request_operation = request["op"]
-        write_message(self.process.stdin, request, maximum)
+        self.outcome.request(self._request_operation)
+        self.process.stdin.write(frame)
+        self.process.stdin.flush()
 
     def _reply(self, maximum=JSON_MAX):
         reply = read_message(self.process.stdout, maximum)
@@ -90,42 +147,53 @@ class SSHEndpoint:
                 raise SyncError("protocol_error", "SSH reply") from error
         if (reply.keys() == {"error", "terminal"} and isinstance(reply["error"], str)
                 and reply["error"] in _ERRORS and type(reply["terminal"]) is bool):
+            uncertain = self.outcome.rejection(reply["error"], terminal=reply["terminal"])
             if reply["terminal"]:
-                require(not self.process.stdout.read(1) and self.process.wait() == 0 and not self.expired.is_set(),
-                        "SSH rejection exit", "transport_error")
                 self.terminal = True
+                self._clean_exit()
+            if uncertain:
+                raise self._unknown(None)
             raise _RemoteError(reply["error"], "remote")
         require(reply.keys() == {"ok"}, "SSH reply", "protocol_error")
+        self.outcome.reply(reply["ok"])
         return reply["ok"]
 
     def request(self, operation, *, reply_max=JSON_MAX, **fields):
-        if operation == "publish":
-            self.publication_attempted = True
         try:
             self._write_message({"op": operation, **fields})
             return self._reply(reply_max)
-        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+        except (OSError, ValueError, SyncError, MemoryError, KeyboardInterrupt) as error:
             if isinstance(error, _RemoteError):
                 raise
             raise self._unknown(error) from error
 
     def __exit__(self, exc_type, exc, traceback):
+        failure = cause = None
+        prior_failure = self.outcome.info()["failure"] != "ok"
         try:
-            if not self.terminal and (exc_type is None or isinstance(exc, _RemoteError)):
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, MemoryError)):
+                raise self._unknown(exc) from exc
+            info = self.outcome.info()
+            if (not self.terminal and info["failure"] == "ok"
+                    and (exc_type is None or isinstance(exc, _RemoteError) or info["attempted"])):
                 require(self.request("close") is None, "SSH close reply", "protocol_error")
                 self.process.stdin.close()
-                require(not self.process.stdout.read(1) and self.process.wait() == 0 and not self.expired.is_set(),
-                        "SSH clean exit", "transport_error")
-        except (OSError, SyncError, KeyboardInterrupt) as error:
-            raise self._unknown(error) from error
+                self._clean_exit()
+        except (OSError, ValueError, SyncError, MemoryError, KeyboardInterrupt) as error:
+            failure, cause = self._unknown(error), error
         finally:
-            self.deadline.cancel()
-            if self.process.poll() is None:
-                self.process.kill()
-            self.process.wait()
-            self.process.stdout.close()
-            if not self.process.stdin.closed:
-                self.process.stdin.close()
+            cleanup_error = self._cleanup()
+        if failure is not None:
+            if cleanup_error is not None:
+                failure.cleanup_error = cleanup_error
+            raise failure from cause
+        if cleanup_error is not None:
+            if exc is not None and (prior_failure or not self.outcome.info()["attempted"]):
+                exc.cleanup_error = cleanup_error
+            else:
+                failure = self._unknown(cleanup_error)
+                failure.cleanup_error = cleanup_error
+                raise failure from (exc if exc is not None else cleanup_error)
         return False
 
     def set_scope(self, stream_hash):
@@ -144,7 +212,7 @@ class SSHEndpoint:
             copy_bytes(stream, self.process.stdin, size)
             self.process.stdin.flush()
             require(self._reply() is None, "SSH put reply", "protocol_error")
-        except (OSError, ValueError, SyncError, KeyboardInterrupt) as error:
+        except (OSError, ValueError, SyncError, MemoryError, KeyboardInterrupt) as error:
             if isinstance(error, _RemoteError):
                 raise
             raise self._unknown(error) from error
@@ -161,7 +229,7 @@ class SSHEndpoint:
             actual = hashlib.sha256()
             copy_bytes(self.process.stdout, stream, reply["size"], actual)
             require(actual.hexdigest() == digest, "SSH file digest")
-        except (OSError, ValueError, SyncError) as error:
+        except (OSError, ValueError, SyncError, MemoryError) as error:
             raise self._unknown(error) from error
         return reply["size"]
 

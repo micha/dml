@@ -12,6 +12,7 @@ import subprocess
 from threading import Event, Timer
 
 from . import core
+from ._sync_outcome import SessionOutcome
 from ._sync_files import (MANIFEST_MAX, Files,
                          SyncError, checked_digest, checked_id, checked_name,
                          copy_bytes, decoded, encoded, require)
@@ -59,7 +60,7 @@ class AdapterSession:
                 and 0 < timeout < float("inf"), "adapter deadline", "invalid_argument")
         executable = shutil.which("dml-remote-" + backend)
         require(executable is not None, "adapter executable", "transport_error")
-        self.publication_sent = False
+        self.outcome = SessionOutcome()
         self.closed = False
         self.expired = Event()
         # Allocate the timer before spawning, so even timer construction failure
@@ -76,9 +77,11 @@ class AdapterSession:
                 self.caps = self.request("capabilities", protocol=PROTOCOL, backend=backend,
                                          target=target, runtime_options=runtime_options or {})
             self._capabilities(self.caps)
-        except BaseException:
+        except BaseException as error:
             if not self.closed:
-                self._cleanup()
+                cleanup_error = self._cleanup()
+                if cleanup_error is not None:
+                    error.cleanup_error = cleanup_error
             raise
 
     def _expire(self):
@@ -97,18 +100,27 @@ class AdapterSession:
                 self.process.kill()
             except ProcessLookupError:
                 pass
-        self.process.wait()
+        cleanup_error = None
+        try:
+            self.process.wait()
+        except (InterruptedError, KeyboardInterrupt) as error:
+            cleanup_error = error
+            self.outcome.event("cancel" if isinstance(error, KeyboardInterrupt) else "transport")
+            self.process.wait()
         if self.deadline.ident is not None:
             self.deadline.join()
         self.closed = True
         for stream in (self.process.stdout, self.process.stdin):
             try:
                 stream.close()
-            except OSError:
-                pass  # Cleanup must not mask the classified exchange failure.
+            except OSError as error:
+                cleanup_error = cleanup_error or error
+                self.outcome.event("close_failed")
+        self.outcome.finish()
+        return cleanup_error
 
-    def _failure(self):
-        return SyncError("outcome_unknown" if self.publication_sent else "transport_error", "adapter")
+    def _failure(self, error=None):
+        return self.outcome.failure("adapter", error, expired=self.expired.is_set())
 
     @contextmanager
     def guard(self):
@@ -117,9 +129,12 @@ class AdapterSession:
             yield
         except _RemoteError:
             raise
-        except (OSError, ValueError, TypeError, UnicodeError, RuntimeError, SyncError, KeyboardInterrupt) as error:
-            self._cleanup()
-            raise self._failure() from error
+        except (OSError, ValueError, TypeError, UnicodeError, RuntimeError, SyncError, MemoryError, KeyboardInterrupt) as error:
+            failure = self._failure(error)
+            cleanup_error = self._cleanup()
+            if cleanup_error is not None:
+                failure.cleanup_error = cleanup_error
+            raise failure from error
 
     @staticmethod
     def _capabilities(caps):
@@ -141,12 +156,10 @@ class AdapterSession:
             core.endpoint_validate_request(kind, data)
         except core.Error as error:
             raise SyncError("protocol_error", "adapter request") from error
+        frame = data + b"\n"
         self._request_bytes = data
-        # Conservative at the first write: a partial publication header is also
-        # ambiguous. The flag is sticky through close/EOF/exit validation.
-        if operation in ("publish", "publish_batch", "cas_metadata", "prune_receipt", "prune_receipts_older_than", "delete_head", "delete_tag", "delete_object", "gc_collect", "staging_cleanup"):
-            self.publication_sent = True
-        self.process.stdin.write(data + b"\n")
+        self.outcome.request(operation)
+        self.process.stdin.write(frame)
         self.process.stdin.flush()
 
     def _reply(self, operation):
@@ -167,10 +180,11 @@ class AdapterSession:
         if value.keys() == {"error"}:
             require(isinstance(value["error"], str) and value["error"] in _ERRORS,
                     "adapter error status", "protocol_error")
-            if self.publication_sent and value["error"] in {"protocol_error", "transport_error", "read_error"}:
+            if self.outcome.rejection(value["error"]):
                 raise self._failure()
             raise _RemoteError(value["error"], "remote adapter")
         _fields(value, {"ok"})
+        self.outcome.reply(value["ok"])
         return value["ok"]
 
     def request(self, operation, **fields):
@@ -206,10 +220,12 @@ class AdapterSession:
     def __exit__(self, exc_type, exc, traceback):
         if self.closed:
             return False
+        failure = cause = None
+        cleanup_error = None
+        prior_failure = self.outcome.info()["failure"] != "ok"
         try:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                if self.publication_sent:
-                    raise self._failure() from exc
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, MemoryError)):
+                raise self._failure(exc) from exc
             else:
                 # A local definite conflict/rejection is authoritative only if
                 # the still-live adapter also completes its clean exit. In
@@ -217,13 +233,30 @@ class AdapterSession:
                 with self.guard():
                     require(self.request("close") is None, "adapter close", "protocol_error")
                     self.process.stdin.close()
-                    require(not self.process.stdout.read(1) and self.process.wait() == 0
-                            and not self.expired.is_set(), "adapter clean exit", "transport_error")
-        except _RemoteError as error:
-            raise self._failure() from error
+                    if self.process.stdout.read(1):
+                        self.outcome.event("noise")
+                        raise SyncError("protocol_error", "adapter trailing output")
+                    self.outcome.event("eof")
+                    self.outcome.event("exit_ok" if self.process.wait() == 0 else "exit_failed")
+                    if self.expired.is_set():
+                        self.outcome.event("timeout")
+                    require(self.outcome.info()["failure"] == "ok", "adapter clean exit", "transport_error")
+        except (OSError, ValueError, SyncError, MemoryError, KeyboardInterrupt) as error:
+            failure, cause = self._failure(error), error
         finally:
             if not self.closed:
-                self._cleanup()
+                cleanup_error = self._cleanup()
+        if failure is not None:
+            if cleanup_error is not None:
+                failure.cleanup_error = cleanup_error
+            raise failure from cause
+        if cleanup_error is not None:
+            if exc is not None and (prior_failure or not self.outcome.info()["attempted"]):
+                exc.cleanup_error = cleanup_error
+            else:
+                failure = self._failure(cleanup_error)
+                failure.cleanup_error = cleanup_error
+                raise failure from (exc if exc is not None else cleanup_error)
         return False
 
 

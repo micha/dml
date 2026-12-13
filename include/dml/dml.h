@@ -15,6 +15,7 @@
 #include "dml/merge.h"
 #include "dml/profile.h"
 #include "dml/service.h"
+#include "dml/sync.h"
 #include "dml/structured.h"
 #include "dml/operation.h"
 #include "dml/object.h"

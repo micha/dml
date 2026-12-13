@@ -13,6 +13,7 @@ append/retention, profile construction and the canonical porcelain Error payload
 [Native administration](admin.md) owns offline classification, cleanup tokens,
 recognized file grammar and OS no-follow containment. [Native endpoints](endpoint.md)
 owns current protocol validators and repository endpoint dispatch.
+[Native session outcomes](sync.md) own shared first-write/reply/closure decisions.
 The [unified CLI](cli.md) owns the
 installed `dml` command and `python -m daggerml`; these compose the direct calls
 without changing this API. See [Build and validation](../../README.md#install-the-python-binding)
@@ -31,6 +32,37 @@ It has no implicit ref selections, transactions, retries or publication workflow
 The separate local porcelain owns the explicit workflows described next. See
 [internal built-ins](../internal-builtins.md) for a separate installed module
 that records fixed calls through this binding.
+
+## Native session-outcome binding
+
+`core.sync_outcome_open()` returns an opaque, creating-thread-bound capsule over
+[the native outcome reducer](sync.md). `core.sync_outcome_close(handle)` destroys
+it and is idempotent on the creating thread; capsule finalization also frees it.
+Other calls reject closed handles or foreign-thread use with `RuntimeError`.
+The capsule owns no process, pipe, timer or repository.
+
+`core.sync_outcome_request(handle, operation)` reports an already validated
+operation immediately before its first attempted request write.
+`core.sync_outcome_reply(handle, status=None, terminal=False, published=True)`
+reports its already validated reply; flags must be actual Booleans. `None` is
+success, `status` is a wire error string, `terminal` marks an SSH terminal
+rejection, and `published` projects a CAS-metadata result. Native code owns the
+operation/error/CAS classification. These arguments are positional.
+
+`core.sync_outcome_event(handle, event)` accepts the native event names:
+`read_request`, `mutation_attempt`, `close_request`, `reply_ack`, `reply_reject`,
+`reply_uncertain`, `terminal_reject`, `close_ack`, `eof`, `exit_ok`, `exit_failed`,
+`transport`, `framing`, `timeout`, `cancel`, `noise`, `close_failed` and `finish`.
+An unknown name raises `ValueError`; invalid native transitions raise
+`core.Error` without changing the handle.
+
+`core.sync_outcome_info(handle)` copies a dictionary with Boolean `attempted`,
+`finalized` and `uncertain`, service-code string `failure`, and `outcome` equal
+to `None` before finalization or `not_attempted`, `rejected`, `acknowledged` or
+`unknown` afterward. Reporting a transport-failure event itself does not raise:
+inspection separates the observed service failure from the mutation outcome.
+SSH and executable hosts use this same native state and finish after child
+cleanup/reaping; no process operation occurs inside the binding.
 
 ## Native endpoint binding
 

@@ -82,8 +82,9 @@ The restricted Python `serve()` is only a fixed-command/framing/process/grants
 shell over this API. No C server executable is installed. Local filesystem
 workflow composition continues to use existing native services, including an
 explicit borrowed repository handle; it does not reopen that handle through a
-wire endpoint. Client action driving and shared sticky session-outcome aggregation
-are separate boundaries, not implemented by this endpoint API.
+wire endpoint. [Shared sticky session outcomes](sync.md) are a separate native
+boundary, not implemented by this endpoint API. Client action driving remains
+workflow composition, not an endpoint service.
 
 One installed `libdml` and public-only `dml.pc` expose the same API to C callers
 without Python or an S3 SDK. The standalone S3 adapter retains its independent
