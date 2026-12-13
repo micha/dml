@@ -7,7 +7,9 @@
 #ifndef DML_DEPENDENCIES_FAULTS_H
 #define DML_DEPENDENCIES_FAULTS_H
 
-#include <stddef.h>
+#include <stdlib.h>
 void *dml_dependency_malloc(size_t size);
+
+#define malloc dml_dependency_malloc
 
 #endif

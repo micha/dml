@@ -6,7 +6,10 @@
 #endif
 #ifndef DML_AUTHOR_FAULTS_H
 #define DML_AUTHOR_FAULTS_H
-#include <stddef.h>
+#include <stdlib.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include "dml/author.h"
 void *dml_author_malloc(size_t size);
 void *dml_author_calloc(size_t count, size_t size);
@@ -18,4 +21,11 @@ dml_status dml_author_datum_encode(const dml_datum_input *, dml_buffer *, dml_er
 dml_status dml_author_object_encode(const dml_object_input *, dml_buffer *, dml_error *);
 dml_status dml_author_put_datum(dml_txn *, const uint8_t *, size_t, dml_object_id *, dml_error *);
 dml_status dml_author_put_object(dml_txn *, dml_record_type, const uint8_t *, size_t, dml_object_id *, dml_error *);
+
+#define malloc dml_author_malloc
+#define calloc dml_author_calloc
+#define realloc dml_author_realloc
+#ifndef _WIN32
+#define rmdir dml_author_rmdir
+#endif
 #endif

@@ -6,7 +6,13 @@
 #endif
 #ifndef DML_HISTORY_FAULTS_H
 #define DML_HISTORY_FAULTS_H
-#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <unistd.h>
+#endif
 #include <lmdb.h>
 #include "dml/repo.h"
 void *dml_history_malloc(size_t size);
@@ -26,4 +32,11 @@ int dml_history_del(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *value);
 int dml_history_commit(MDB_txn *txn);
 dml_status dml_history_borrow(dml_txn *txn, dml_record_type type, const dml_object_id *id,
     size_t max_size, dml_bytes *out, dml_error *error);
+
+#define malloc dml_history_malloc
+#define calloc dml_history_calloc
+#define free dml_history_free
+#define remove dml_history_remove
+#undef rmdir
+#define rmdir dml_history_rmdir
 #endif
