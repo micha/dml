@@ -5,7 +5,8 @@
 This document owns the installed `daggerml.remote_adapter` executable protocol,
 subprocess lifecycle, shared CAS publication/administration, and standalone `dml-remote-s3`
 IO adapter. [Native endpoints](endpoint.md) own transport-neutral protocol validation
-and repository-server dispatch. [Native CAS](cas.md) owns metadata parsing, copied identity and bounded
+and repository-server dispatch. [Native session outcomes](sync.md) own shared
+first-write/reply/closure aggregation. [Native CAS](cas.md) owns metadata parsing, copied identity and bounded
 callback-driven closure planning. [Saved-operation identity](operation.md) owns intent/seal/binding/state
 codecs and receipt-intent identity. [Incremental sync](incremental-sync.md) owns manifests,
 selection and native publication. [Repository metadata](repository.md#named-remotes)
@@ -80,6 +81,9 @@ CAS limits MUST support at least a 2-GiB object and 1-MiB metadata.
 allowed before this validation. Omitted, unknown or mixed declarations and
 scalar-only peers reject with `unsupported_profile`; there is no downgrade.
 
+The host reports validated request/reply and process-closure events to the
+[shared native outcome reducer](sync.md); it retains no separate publication
+attempt/outcome state. Python still owns pipes, deadlines, termination and reaping.
 A successful session ends with `{op:close}`, reply `{ok:null}`, stdin close,
 stdout EOF and child exit status zero. An operation acknowledgment is not final
 until this clean end. Before any publication request is sent, malformed framing,

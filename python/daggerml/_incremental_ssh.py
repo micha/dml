@@ -91,8 +91,6 @@ class SSHEndpoint(FullEndpoint):
     def _maintenance(self, operation, feature, **fields):
         from ._remote_admin import validate_result
         require(feature in getattr(self, "features", ()), "SSH maintenance privilege", "unsupported_profile")
-        if operation in ("gc_collect", "staging_cleanup"):
-            self.publication_attempted = True
         try:
             result = self.request(operation, reply_max=ADMIN_JSON_MAX if operation == "staging_inspect" else JSON_MAX,
                                   **fields)
@@ -121,8 +119,6 @@ class SSHEndpoint(FullEndpoint):
         require("atomic_batch" in getattr(self, "features", ()), "SSH atomic batch", "unsupported_profile")
         if "intent" in fields:
             fields = {**fields, "intent": {**validate_intent(fields["intent"]), "local": None}}
-        if operation == "publish_batch":
-            self.publication_attempted = True
         try:
             self._write_message({"op": operation, **fields}, ATOMIC_JSON_MAX)
             result = self._reply(ATOMIC_JSON_MAX)
@@ -228,8 +224,6 @@ class SSHEndpoint(FullEndpoint):
         checked_name(ref)
         checked_id(expected)
         require(kind + "_delete" in getattr(self, "features", []), "SSH ref deletion", "unsupported_profile")
-        # Sticky before the first write, including partial headers and close.
-        self.publication_attempted = True
         try:
             self._write_message({"op": "delete_" + kind, "ref": ref, "expected": expected})
             require(self._reply() is None, "SSH ref deletion", "protocol_error")
@@ -265,9 +259,6 @@ class SSHEndpoint(FullEndpoint):
         token_bytes(token)
         checked_name(operation_id)
         require("push_receipts" in getattr(self, "features", []), "SSH receipts", "unsupported_profile")
-        # Sticky before the first byte: EOF, malformed reply, or failed close
-        # after a possibly committed delete is outcome_unknown, never retried.
-        self.publication_attempted = True
         try:
             self._write_message({"op": "prune_receipt", "operation_id": operation_id,
                                               "token": token}, ADMIN_JSON_MAX)
@@ -282,7 +273,6 @@ class SSHEndpoint(FullEndpoint):
         from ._push_receipts import epoch
         cutoff = epoch(cutoff)
         require("receipt_expiry" in getattr(self, "features", []), "SSH receipt expiry", "unsupported_profile")
-        self.publication_attempted = True
         try:
             self._write_message({"op": "prune_receipts_older_than", "cutoff": cutoff})
             removed = self._reply()
@@ -309,8 +299,6 @@ class SSHEndpoint(FullEndpoint):
         intent = validate_intent(intent)
         self.preflight(intent)
         require(len(intent["updates"]) == 1, "scalar publication", "invalid_argument")
-        if verb == "publish":
-            self.publication_attempted = True
         try:
             self._write_message({"op": verb, "intent": {**intent, "local": None}}, ATOMIC_JSON_MAX)
             result = self._reply()

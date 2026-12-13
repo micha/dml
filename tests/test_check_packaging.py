@@ -33,7 +33,7 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
     if kind == "core":
         result.update({f"daggerml/{name}.py": "# test wheel\n" for name in
                        ("__init__", "__main__", "cli", "builtin", "calls", "_merge", "_state_admin", "_staging_admin", "_porcelain_maintenance",
-                        "_record_stream", "_sync_files", "_incremental_files", "_atomic_sync", "_operation",
+                        "_record_stream", "_sync_files", "_sync_outcome", "_incremental_files", "_atomic_sync", "_operation",
                         "remotes", "_porcelain_builder",
                         "_porcelain_sync", "_porcelain_batch", "_porcelain_tracking", "_push_receipts",
                         "_porcelain_profiles", "_porcelain_nodes", "_porcelain_datums")})

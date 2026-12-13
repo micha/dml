@@ -14,6 +14,7 @@ owns complete DMLL validation, bounded snapshot/record export and atomic publica
 codecs and CAS receipt-intent shape;
 [native administration](admin.md) owns offline classification, cleanup tokens,
 recognized scratch grammar and OS no-follow containment;
+[native session outcomes](sync.md) own first-write/reply/closure aggregation;
 [repositories](repository.md) owns native objects, retention and GC.
 DMLB, whole-stream M1 export APIs and their remote commands are not supported.
 There is no format or saved-state migration promise.
@@ -537,10 +538,12 @@ Requests/replies are canonical compact ASCII JSON objects plus newline; duplicat
 members, noise, unknown fields, truncation or oversized frames reject. Replies are
 exactly `{ok:VALUE}` or `{error:STATUS,terminal:BOOL}`. Payloads follow their
 declared byte length without delimiters, using 64-KiB copy blocks.
-An acknowledgment is authoritative only after clean close, stdout EOF and exit
-zero. After attempted publication, framing/timeout/exit failure is
-`outcome_unknown`; no automatic publication retry occurs. Before publication it
-is `transport_error`. One deadline covers the SSH session. Bounds are: ordinary requests and replies are at most 4096 bytes;
+The client reports validated request/reply and process-closure events to the
+[shared native outcome reducer](sync.md). An acknowledgment or framed rejection
+is authoritative only after clean close, stdout EOF and exit zero. Any later
+framing/timeout/exit failure is `outcome_unknown` after attempted mutation, or
+`transport_error` before mutation; there is no automatic publication retry.
+Python owns pipes, the single session deadline, termination and child reaping. Bounds are: ordinary requests and replies are at most 4096 bytes;
 `has_batch` requests/replies are at most 64 KiB;
 `select_batch`, `publish_batch` and `lookup_batch` requests/replies are at most
 256 KiB; `recover_select` requests/replies also use 256 KiB;

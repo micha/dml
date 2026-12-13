@@ -1079,8 +1079,18 @@ listing bounds; those controls are absent from installed libdml.
 Python growth. Maintenance transport tests independently check exact native
 receipt projection and two-process pending-upload ownership. Native Valgrind is
 separate. Packaging repeats the binding suite and public-only C consumer.
-The installed-C runner requires the exact 19-header/24-artifact manifest and
-30 checks on POSIX (29 on Windows, where the `nm` symbol audit does not run).
+[`installed_sync_outcome.c`](installed_sync_outcome.c) exercises the installed
+[session-outcome API](../docs/spec/sync.md) without Python. `native-sync-outcome`
+adds test-only native allocation failure; `sync-outcome-core-replay` reports one
+C call per step across independent native/Python histories for Quint verdicts.
+`session-outcome-workflow` checks real SSH/executable subprocess closure,
+timeouts, cancellation and fault cleanup against separate Quint workflow rules.
+`test_sync_outcome_binding` checks capsule/thread lifetime and native protocol
+projections; scoped allocation and memory sweeps are separate tests. Packaging
+repeats the public binding/workflow and installed-C consumers. Native Valgrind
+remains separate; no process or fault-control state enters installed libdml.
+The installed-C runner requires the exact 20-header/25-artifact manifest and
+31 checks on POSIX (30 on Windows, where the `nm` symbol audit does not run).
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit

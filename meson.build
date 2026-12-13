@@ -42,6 +42,7 @@ libdml = static_library(
     'src/encoding.c',
     'src/error.c',
     'src/service.c',
+    'src/sync_outcome.c',
     'src/structured.c',
     'src/operation.c',
     'src/cas_metadata.c',
@@ -85,6 +86,7 @@ install_headers(
   'include/dml/dml.h',
   'include/dml/error.h',
   'include/dml/service.h',
+  'include/dml/sync.h',
   'include/dml/structured.h',
   'include/dml/operation.h',
   'include/dml/admin.h',
@@ -166,6 +168,23 @@ if get_option('quint_tests')
   )
   trace_interpreter = files('tests/run_histories.py')
   # Fault controls belong only to this test copy, never installed libdml.
+  sync_outcome_subject = static_library(
+    'sync_outcome_subject', 'src/sync_outcome.c', include_directories: dml_inc,
+    c_args: ['-DDML_SYNC_TEST_ALLOCATOR=1'],
+  )
+  sync_outcome_test = executable(
+    'sync_outcome', 'tests/installed_sync_outcome.c',
+    objects: sync_outcome_subject.extract_all_objects(recursive: false),
+    c_args: ['-DDML_SYNC_TEST_DRIVER=1'], dependencies: dml_dep,
+  )
+  test('native-sync-outcome', sync_outcome_test, timeout: 30)
+  sync_outcome_replay = executable('sync_outcome_replay',
+    'tests/sync_outcome_replay.c', dependencies: dml_dep)
+  test('sync-outcome-core-replay', python,
+    args: ['-B', files('tests/run_sync_outcome_core.py'), quint.full_path(),
+           sync_outcome_replay.full_path(), files('spec/sync_outcome_core_rules.qnt')] + quint_args,
+    env: ['PYTHONPATH=' + meson.current_build_dir() / 'python'],
+    depends: [public_python_core, sync_outcome_replay], timeout: 180)
   endpoint_subject = static_library(
     'endpoint_subject', 'src/endpoint.c', 'src/endpoint_repository.c',
     include_directories: dml_inc,
@@ -204,7 +223,7 @@ if get_option('quint_tests')
   )
   test('native-admin-bounds', admin_bounds_test, timeout: 120)
   private_python_core = python.extension_module(
-    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_operation.c', 'python/core_admin.c', 'python/core_endpoint.c', 'python/core_cas.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
+    '_dml_core', 'python/dml_core.c', 'python/core_services.c', 'python/core_author_wip.c', 'python/core_builtin.c', 'python/core_structured.c', 'python/core_operation.c', 'python/core_admin.c', 'python/core_endpoint.c', 'python/core_sync.c', 'python/core_cas.c', 'python/core_calls.c', 'python/core_transfer.c', 'python/core_manifest.c',
     c_args: ['-DDML_PRIVATE_REPLAY'],
     dependencies: [python_dep, dml_dep],
     install: false,
@@ -212,6 +231,12 @@ if get_option('quint_tests')
   binding_env = environment()
   binding_env.prepend('PYTHONPATH', meson.current_build_dir() / 'python')
   binding_env.set('DML_ADMIN_TEST_DRIVER', admin_test.full_path())
+  test('sync-outcome-binding-allocation', python,
+    args: ['-B', files('tests/test_sync_outcome_binding.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 120)
+  test('sync-outcome-binding-memory', python,
+    args: ['-B', files('tests/test_sync_outcome_binding.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 120)
   test('endpoint-binding-allocation', python,
     args: ['-B', files('tests/test_endpoint_binding.py'), '--allocation-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
@@ -242,7 +267,7 @@ if get_option('quint_tests')
   test('cas-binding-memory', python,
     args: ['-B', files('tests/test_cas_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
-  foreach suite : ['test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_sync_outcome_binding', 'test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -444,6 +469,11 @@ if get_option('quint_tests')
   )
 
   adapter_testrepo = executable('dml-remote-testrepo', 'tests/remote_adapter_launcher.c', install: false)
+  test('session-outcome-workflow', python,
+    args: ['-B', files('tests/run_session_outcome.py'), quint.full_path(),
+           files('spec/session_outcome_workflow_rules.qnt'),
+           '--adapter-exe', adapter_testrepo.full_path()] + quint_args,
+    env: binding_env, depends: [public_python_core, adapter_testrepo], timeout: 180)
   adapter_testcas = executable('dml-remote-testcas', 'tests/remote_adapter_launcher.c', install: false)
   adapter_testnative = executable('dml-remote-testnative', 'tests/remote_adapter_launcher.c', install: false)
   process_launcher = executable('dml-test-process-tree', 'tests/process_tree_launcher.c', install: false)

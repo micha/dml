@@ -226,7 +226,11 @@ class SupportTests(unittest.TestCase):
                        "botocore.httpsession": SimpleNamespace(URLLib3Session=Session), "dml_remote_s3": adapter}
             with self.assertRaises(AssertionError):
                 with fixture.s3_adapter_environment(work, adapter=script, endpoint_url="http://127.0.0.1:1") as env:
-                    with patch.dict(os.environ, env), patch.dict(sys.modules, modules), \
+                    # Model a separate checkout explicitly: TMPDIR may be inside
+                    # the real checkout, but this fake module represents an
+                    # installed wheel, not a source import.
+                    isolated = {**env, "DML_S3_LOOPBACK_SOURCE": str(work / "source-checkout")}
+                    with patch.dict(os.environ, isolated), patch.dict(sys.modules, modules), \
                          patch("importlib.metadata.distribution", return_value=installed):
                         self.assertEqual(fixture.adapter_main(), 0)
             rows = [json.loads(line) for line in (work / "s3-adapter-wrapper/audit.jsonl").read_text().splitlines()]
