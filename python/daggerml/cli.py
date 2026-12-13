@@ -395,7 +395,8 @@ def _sync(args):
         raise SyncError('invalid_state', 'fresh state directory')
     with sync.endpoint(target, args) as remote:
         caps = sync.check_capabilities(remote.capabilities(), kind)
-        selection = (remote.select_tag if kind == 'tag' else remote.select)(args.ref, args.source_id)
+        from ._sync_driver import select_scalar
+        selection = select_scalar(remote, kind, args.ref, args.source_id, target)
         if selection['root'] != args.source_id:
             _failure('invalid_state', 'source selection changed')
     receiving = str(Path(args.repo).resolve(strict=True))

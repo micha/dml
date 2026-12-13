@@ -1,15 +1,14 @@
 """Bounded atomic typed batches; native transactions and CAS own publication."""
 
-import os
 from pathlib import Path
 import time
 from tempfile import TemporaryDirectory
 
 from . import core
-from ._sync_files import (Files, SyncError, checked_name, checked_id, checked_digest,
+from ._sync_files import (Files, SyncError, checked_name, checked_id,
                          encoded, repository, require)
-from ._incremental_files import (Manifest, CanonicalManifest, capture_native, materialize,
-                                 native_manifest, split_stream as split_canonical_stream)
+from ._incremental_files import (CanonicalManifest, capture_native,
+                                 split_stream as split_canonical_stream)
 
 from . import _operation as operation
 
@@ -133,137 +132,28 @@ def local_publish(endpoint, intent):
         stream = Path(tmp) / "input.dmll"
         union.assemble(endpoint.files, stream)
         with repository(endpoint.path, endpoint.map_size, repo_handle=endpoint.repo_handle) as repo:
+            callback = getattr(endpoint, "_driver_attempt", None)
+            if callback is not None:
+                callback()
             core.repo_apply_batch_file_receipt(repo, stream, Path(tmp) / "scratch", intent["updates"],
                 intent["operation_id"].encode("ascii"), int(time.time()), endpoint.receipt_ttl_seconds)
     return result_for(intent["updates"])
 
 
-def _copy_pointers(remote, files, pointers, args, local_path=None, local_handle=None):
-    from . import _incremental_sync as sync
-    budget = args.piece_budget
-    for pointer in pointers:
-        one = sync._manifest_from_remote(remote, pointer["manifest_sha256"], files)
-        one.check_intent(pointer)
-        if local_path is not None:
-            materialize(local_path, files, one, args.map_size, repo_handle=local_handle)
-        # One budget spans all roots; deduplicated files do not consume it twice.
-        missing = sum(not files.has("pieces", digest, size) for digest, size in one.rows())
-        sync._copy_fetch(remote, files, one, budget)
-        if budget is not None:
-            budget -= missing
-        require(remote.has("manifests", one.digest, one.size), "missing selected manifest")
-        for group in sync.batches(one.rows(), getattr(remote, "batch_max", 256)):
-            require(all(sync.has_batch(remote, "pieces", group)), "missing selected piece")
-
-
-def _union_from_pointers(files, pointers, updates, map_size, directory):
-    paths = []
-    for pointer in pointers:
-        one = Manifest(files.path("manifests", pointer["manifest_sha256"]), pointer["manifest_sha256"])
-        one.check_intent(pointer)
-        if one.path not in paths:
-            paths.append(one.path)
-    with TemporaryDirectory(prefix="dml-batch-union-", dir=directory) as tmp:
-        info = native_manifest(core.manifest_union, tuple(paths), files.directory,
-                               Path(tmp) / "manifest", None)
-    require([root.hex() for root in info["roots"]] == roots_for(updates), "selected union roots")
-    digest = info["manifest_sha256"].hex()
-    return BatchManifest(files.path("manifests", digest), digest)
-
-
 def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None, saved=None):
-    from . import _incremental_sync as sync
     if saved is None:
         from ._operation import State
         with State(state) as opened:
             return resume(state, args, lookup=lookup, local_handle=local_handle,
                           expected_remote=expected_remote, saved=opened)
-    intent = saved.intent
-    validate_intent(intent)
-    require(not lookup or intent["action"] == "push", "batch lookup requires push", "invalid_argument")
-    files = Files(Path(state) / "data")
-    local = intent["local"]
-    with sync.endpoint(intent["target"], args, files) as remote:
-        caps = check_endpoint(remote)
-        identity = None
-        if intent["action"] == "fetch":
-            identity = sync.receiver_identity(local["repository"])
-        sync.bind_state(state, intent, caps, identity, saved=saved, check=lookup)
-        if intent["action"] == "push":
-            if lookup:
-                return remote.lookup_batch(intent)
-            try:
-                return remote.lookup_batch(intent)
-            except (core.Error, SyncError) as error:
-                if (error.args[0] if isinstance(error, core.Error) else error.status) != "not_found":
-                    raise
-            union = BatchManifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
-            union.check_intent(intent)
-            remote.preflight_batch(intent)
-            # CAS needs each ordinary root manifest as well as the union.
-            for pointer in intent["pointers"]:
-                digest = pointer["manifest_sha256"]
-                path = files.path("manifests", digest)
-                if not remote.has("manifests", digest, path.stat().st_size):
-                    with path.open("rb") as incoming:
-                        remote.put("manifests", digest, path.stat().st_size, incoming)
-            sync._copy_push(remote, files, union, args.piece_budget)
-            saved.mark("outcome_unknown")
-            return remote.publish_batch(intent)
-        recover = getattr(remote, "recover_fetch", None)
-        if recover is not None:
-            recover(intent)
-        if not getattr(remote, "per_root_fetch", False):
-            union = sync._manifest_from_remote(remote, intent["manifest_sha256"], files)
-            union.check_intent(intent)
-            materialize(local["repository"], files, union, args.map_size, repo_handle=local_handle)
-            sync._copy_fetch(remote, files, union, args.piece_budget)
-            require(remote.has("manifests", union.digest, union.size), "missing selected batch manifest")
-            for group in sync.batches(union.rows(), getattr(remote, "batch_max", 256)):
-                require(all(sync.has_batch(remote, "pieces", group)), "missing selected batch piece")
-        else:
-            _copy_pointers(remote, files, intent["pointers"], args, local["repository"], local_handle)
-            union = _union_from_pointers(files, intent["pointers"], intent["updates"], args.map_size, state)
-            union.check_intent(intent)
-    # Clean source close precedes every receiving write.
-    with TemporaryDirectory(prefix="dml-batch-import-", dir=state) as tmp:
-        stream = Path(tmp) / "input.dmll"
-        union.assemble(files, stream)
-        if expected_remote is None:
-            from .remotes import canonical_target
-            backend = intent["target"]["backend"].encode("ascii")
-            target = canonical_target(backend, {key: value for key, value in intent["target"].items() if key != "backend"})
-            expected_remote = backend, target
-        with repository(local["repository"], args.map_size, repo_handle=local_handle) as repo:
-            saved.mark("outcome_unknown")
-            core.repo_import_file_tracking_batch_remote_expected(repo, stream, Path(tmp) / "scratch",
-                local["remote_name"].encode("ascii"), intent["updates"], *expected_remote)
-    return result_for(intent["updates"])
+    from ._sync_driver import resume as drive
+    return drive(state, args, lookup=lookup, local_handle=local_handle,
+                 expected_remote=expected_remote, batch_result=True, saved=saved)
 
 
 def cas_select(endpoint, updates):
-    validate_updates(updates, tracking=True)
-    _, state = endpoint._snapshot()
-    pointers = {}
-    for row in updates:
-        namespace = "tags" if row["kind"] == "tag" else "heads"
-        pointer = state[namespace].get(row["name"])
-        require(pointer is not None, "batch source missing", "not_found")
-        require(pointer["root"] == row["target"], "batch source changed", "invalid_state")
-        pointers[row["kind"], row["target"]] = pointer
-    values = [pointers[key] for key in sorted(pointers)]
-    # Capture the complete union before installing a saved intent. CAS retains
-    # per-root manifests; resume reconstructs and verifies this exact union.
-    from . import _incremental_sync as sync
-    with TemporaryDirectory(prefix="dml-cas-selection-") as temporary:
-        files = Files(Path(temporary) / "data")
-        for pointer in values:
-            one = sync._manifest_from_remote(endpoint, pointer["manifest_sha256"], files)
-            one.check_intent(pointer)
-            sync._copy_fetch(endpoint, files, one)
-        union = _union_from_pointers(files, values, updates, endpoint.map_size, temporary)
-        return {"roots": roots_for(updates), "pointers": values,
-                "manifest_sha256": union.digest, "stream_sha256": union.stream_hash}
+    from ._sync_driver import select
+    return select(endpoint, updates, endpoint.target)
 
 
 def cas_guard(state, intent):
@@ -303,7 +193,7 @@ def cas_publish(endpoint, intent):
         existing = cas_receipt(state, intent)
         if existing is not None:
             if expired:
-                require(endpoint.store.cas_metadata(etag, encoded(state)), "batch expiry conflict", "conflict")
+                require(endpoint._cas_metadata(etag, encoded(state)), "batch expiry conflict", "conflict")
             return existing
         endpoint.preflight(intent)
     _, etag, state, expired = endpoint._publication
@@ -312,7 +202,7 @@ def cas_publish(endpoint, intent):
     existing = cas_receipt(state, intent)
     if existing is not None:
         if expired:
-            require(endpoint.store.cas_metadata(etag, encoded(state)), "batch expiry conflict", "conflict")
+            require(endpoint._cas_metadata(etag, encoded(state)), "batch expiry conflict", "conflict")
         return existing
     cas_guard(state, intent)
     from . import _incremental_sync as sync
@@ -377,7 +267,7 @@ def cas_publish(endpoint, intent):
     data = encoded(state)
     from ._object_store import METADATA_MAX
     require(len(data) <= METADATA_MAX, "batch metadata capacity", "invalid_bounds")
-    if endpoint.store.cas_metadata(etag, data):
+    if endpoint._cas_metadata(etag, data):
         return result_for(intent["updates"])
     latest_etag, latest = endpoint._snapshot()
     require(etag is None or latest_etag is not None, "batch metadata disappeared")

@@ -14,7 +14,8 @@ owns complete DMLL validation, bounded snapshot/record export and atomic publica
 codecs and CAS receipt-intent shape;
 [native administration](admin.md) owns offline classification, cleanup tokens,
 recognized scratch grammar and OS no-follow containment;
-[native session outcomes](sync.md) own first-write/reply/closure aggregation;
+[native synchronization](sync.md) owns captured-intent transfer actions,
+missing-piece planning and first-write/reply/closure aggregation;
 [repositories](repository.md) owns native objects, retention and GC.
 DMLB, whole-stream M1 export APIs and their remote commands are not supported.
 There is no format or saved-state migration promise.

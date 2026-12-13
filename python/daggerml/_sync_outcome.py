@@ -6,6 +6,7 @@ from ._sync_files import SyncError
 class SessionOutcome:
     def __init__(self):
         self.handle = core.sync_outcome_open()
+        self.on_attempt = None
 
     def info(self):
         return core.sync_outcome_info(self.handle)
@@ -14,6 +15,18 @@ class SessionOutcome:
         core.sync_outcome_event(self.handle, event)
 
     def request(self, operation):
+        if self.on_attempt is not None:
+            # Ask the same native classifier before the persistent first-write
+            # hook. A failed hook must not manufacture an attempted wire write.
+            probe = core.sync_outcome_open()
+            try:
+                core.sync_outcome_request(probe, operation)
+                mutation = core.sync_outcome_info(probe)["attempted"]
+            finally:
+                core.sync_outcome_close(probe)
+            if mutation:
+                callback, self.on_attempt = self.on_attempt, None
+                callback()
         core.sync_outcome_request(self.handle, operation)
 
     def reply(self, result):

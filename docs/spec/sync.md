@@ -1,16 +1,116 @@
-# Native session outcomes
+# Native synchronization and session outcomes
 
 ## Authority boundary
 
-This document owns the installed `dml/sync.h` session-outcome reducer: mutation
-attempts, provisional replies, sticky uncertainty and final closure decisions.
+This document owns the installed `dml/sync.h` transport-neutral synchronization
+driver and session-outcome reducer: transfer ordering, bounded missing-piece
+planning, mutation attempts, provisional replies, sticky uncertainty and final
+closure decisions.
 [Native endpoints](endpoint.md) own protocol validation and repository dispatch;
 [incremental sync](incremental-sync.md#ssh-framing) and
 [remote adapters](remote-adapters.md#framing-and-lifecycle-normative) own framing,
 process IO, deadlines and their workflows. [Saved operations](operation.md) own
-durable recovery markers. This API is not a sync driver.
+durable recovery markers. [Native CAS](cas.md) owns metadata parsing and retained
+closure validation; endpoint publication services own guarded repository or CAS
+publication and receipt editing.
 
-## Lifetime and event boundary
+## Transport-neutral driver
+
+`dml_sync_create`, `dml_sync_next_action`, `dml_sync_accept_event` and
+`dml_sync_destroy` expose one synchronous, transport-neutral action/event machine.
+A full session copies a canonical captured operation intent, staging paths,
+transport protocol, destination identity and runtime transfer budget. An optional
+state-directory path loads an independently owned native saved-operation handle;
+the saved intent must match exactly. Destroying the driver closes its own handles
+and private scratch, never the host transport or caller staging.
+
+The host executes the pending typed action and returns a typed event carrying its
+sequence number. Repeated `next_action` calls return the same pending action;
+wrong sequences, operand shapes and completion kinds reject without consuming it.
+Action rows, paths, intent bytes and snapshots borrow the driver until its next
+accepted event or destruction. Hosts that retain them must copy them. Outputs
+start NULL/zero and remain unchanged on failure; inputs, outputs, handle and
+optional error storage must be disjoint.
+
+### Ordering and publication
+
+- Both repository and retained per-record CAS sessions negotiate the exact current
+  protocol before staging and bind the original receiver/destination identities.
+  A force operation requires its declared permission before staging.
+- `select_only` validates and copies a current `select_batch` request and explicit
+  target before negotiation. Repository `SELECT` results must satisfy the native
+  exact-response/coverage validator. CAS selection resolves the original requested
+  typed refs from one native metadata snapshot, rejects changed targets and
+  conflicting pointer identities, obtains the selected closures and constructs
+  their exact native union. The copied result is available only after clean close;
+  selection creates no saved state or publication.
+- Push first looks up the complete historical receipt. A match reaches clean
+  close without opening source manifests or objects. After a receipt miss, the
+  original local captured manifests are checked before remote preflight or guard
+  policy. Lookup-only misses and misses after an unresolved saved publication do
+  not resubmit publication.
+- CAS push captures one metadata snapshot and its original ETag, checks the
+  original publication guards, validates every retained closure through the native
+  CAS service, and passes that same snapshot to publication. The endpoint bridge may project receipt expiry before
+  snapshot acceptance, but must preserve the original ETag. No later action
+  adopts a newer guard or retries a lost conditional write.
+- Push stages missing pointer/union manifests, requests native receiver inventory,
+  probes bounded piece batches and stages only missing pieces. Shared roots use
+  one union piece traversal. The transfer budget counts completed missing-piece
+  transfers, not already-present data or manifest IO.
+- Fetch recovers only the sealed selection, obtains its exact manifests,
+  materializes local native reuse and requests missing pieces. It subsequently
+  probes every selected source manifest and piece, including locally reused
+  objects. CAS per-root fetch reconstructs and verifies the exact captured union.
+- The host reports `ATTEMPT` immediately before the first possible publication
+  request write. This durably records attempted/unknown state before IO;
+  publication completion remains provisional until clean close and `FINISH`.
+  Host IO hooks report this at the actual request write or native atomic apply,
+  not before composed candidate validation. An exact receipt discovered during
+  publication can instead report `FOUND` without a manufactured mutation attempt.
+  Transport failure, cancellation or failed close cannot establish an ACK.
+- `CLOSED` reports close acknowledgment, EOF, process exit and completed reaping;
+  `FINISH` separately finalizes the session. A clean historical or publication ACK
+  is recorded durably only then. Paused transfer never records an ACK.
+- `LOCAL_READY` authorizes separate local integration after clean source closure.
+  It is not local completion. For saved fetch, an `ATTEMPT` on this action records
+  local attempted/unknown evidence immediately before the receiving native call;
+  it does not feed the remote session-outcome reducer. `INTEGRATED` requires that
+  local attempt and records completion only after the host's local transaction
+  succeeds. Public porcelain performs its own guarded local
+  definition/tracking integration after this boundary.
+
+A `NOT_FOUND` event on lookup means receipt absence. On publication it reports a
+definite native rollback or validated framed rejection; its optional nonzero
+`failure` preserves the service diagnostic, with `conflict` as the default.
+Lookup does not accept that diagnostic field. A later failed close still makes
+an attempted mutation's outcome unknown while preserving the first failure.
+
+No repository or scratch transaction spans an action. Host callbacks execute
+bounded IO, not retry, root selection, guard-refresh or parallel-transfer policy.
+The driver exposes publication transitions; endpoint services still perform the
+actual atomic import or original-ETag metadata publication.
+
+### Resource bounds and transfer-only use
+
+There is one pending action and at most 256 probe rows. `probe_max` can lower the
+runtime probe batch size without weakening the negotiated current-v1 declaration.
+Manifest traversal is streamed and typed-identity deduplication uses private
+bounded LMDB scratch with the [shared scratch ceilings](manifest.md). No complete
+closure is retained as a heap array. Cancellation/destruction closes owned cursors
+and scratch; valid caller staging remains available for explicit resume.
+
+`transfer_only` uses a manifest path, direction and staging directory without a
+saved intent. It shares the native missing-piece planner and budget, but cannot
+negotiate, publish or mutate saved lifecycle state. Fetch copies locally missing
+pieces; `verify_source=true` additionally probes the complete selected source.
+Full synchronization and CAS selection always verify the complete selected source.
+Transfer-only mode supports bounded candidate IO without a second host-language
+transfer planner. The
+installed Python host interpreter is `daggerml._sync_driver`; scalar and atomic
+batch resume and the CAS loading bridge all use this native planner.
+
+## Session outcome lifetime and event boundary
 
 `dml_sync_outcome_create` allocates an opaque, constant-size session handle.
 It owns no process, pipe, OS handle, repository transaction, timer or receipt.

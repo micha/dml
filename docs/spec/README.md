@@ -28,7 +28,7 @@ or current validation gates.
 | Native CAS metadata v1, copied original-ETag snapshots, bounded root plans and callback scratch-import closure validation | [Native CAS](cas.md) |
 | Offline staging/caller-state classification, exact-token cleanup plans, OS no-follow containment and partial-deletion diagnostics | [Native administration](admin.md) |
 | Strict current protocol validators, native transport-neutral repository endpoint dispatch, copied options/identity and borrowed IO actions | [Native endpoints](endpoint.md) |
-| Native shared session outcomes, first attempted mutation, provisional replies, sticky uncertainty and final close/EOF/exit aggregation | [Native session outcomes](sync.md) |
+| Native transport-neutral sync actions/events, bounded missing-piece planning, original-snapshot publication ordering, shared session outcomes, first attempted mutation and final close/EOF/exit aggregation | [Native synchronization and session outcomes](sync.md) |
 | Incremental publication, staging/recovery, local/remote sidecar administration workflows, guarded remote ref deletion, native remote maintenance, CAS GC retention/quiescence, native reuse, restricted SSH, CAS preflight/cache | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS publication/administration and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
 | Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |

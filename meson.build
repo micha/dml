@@ -43,6 +43,7 @@ libdml = static_library(
     'src/error.c',
     'src/service.c',
     'src/sync_outcome.c',
+    'src/sync.c',
     'src/structured.c',
     'src/operation.c',
     'src/cas_metadata.c',
@@ -178,6 +179,25 @@ if get_option('quint_tests')
     c_args: ['-DDML_SYNC_TEST_DRIVER=1'], dependencies: dml_dep,
   )
   test('native-sync-outcome', sync_outcome_test, timeout: 30)
+  sync_driver_subject = static_library(
+    'sync_driver_subject', 'src/sync.c', include_directories: dml_inc,
+    dependencies: vendor_headers, c_args: ['-DDML_DRIVER_TEST_ALLOCATOR=1'],
+  )
+  sync_driver_test = executable(
+    'sync_driver', 'tests/installed_sync_driver.c',
+    objects: sync_driver_subject.extract_all_objects(recursive: false),
+    c_args: ['-DDML_DRIVER_TEST_ALLOCATOR=1'], dependencies: dml_dep,
+  )
+  test('native-sync-driver', python,
+    args: ['-B', files('tests/run_sync_driver_native.py'), sync_driver_test.full_path()],
+    timeout: 180)
+  sync_driver_replay = executable('sync_driver_replay',
+    'tests/sync_driver_replay.c', dependencies: dml_dep)
+  test('sync-driver-core-replay', python,
+    args: ['-B', files('tests/run_sync_driver_core.py'), quint.full_path(),
+           sync_driver_replay.full_path(), files('spec/sync_driver_core_rules.qnt')] + quint_args,
+    env: ['PYTHONPATH=' + meson.current_build_dir() / 'python'],
+    depends: [public_python_core, sync_driver_replay], timeout: 180)
   sync_outcome_replay = executable('sync_outcome_replay',
     'tests/sync_outcome_replay.c', dependencies: dml_dep)
   test('sync-outcome-core-replay', python,
@@ -267,7 +287,13 @@ if get_option('quint_tests')
   test('cas-binding-memory', python,
     args: ['-B', files('tests/test_cas_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
-  foreach suite : ['test_sync_outcome_binding', 'test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  test('sync-driver-binding-allocation', python,
+    args: ['-B', files('tests/test_sync_driver_binding.py'), '--allocation-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  test('sync-driver-binding-memory', python,
+    args: ['-B', files('tests/test_sync_driver_binding.py'), '--memory-sweep'],
+    env: binding_env, depends: public_python_core, timeout: 180)
+  foreach suite : ['test_sync_driver_binding', 'test_sync_outcome_binding', 'test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],

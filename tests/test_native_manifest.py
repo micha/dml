@@ -89,8 +89,10 @@ class NativeManifestTests(unittest.TestCase):
              patch.object(core, "repo_open", side_effect=AssertionError("disposable repo")):
             selected = batch.capture_batch(None, updates, self.files, 32 << 20,
                                            repo_handle=self.repo, selections=True)
-            united = batch._union_from_pointers(self.files, selected["pointers"], updates,
-                                                32 << 20, self.directory)
+            info = core.manifest_union(tuple(self.files.path("manifests", pointer["manifest_sha256"])
+                                            for pointer in selected["pointers"]),
+                                       self.files.directory, self.directory / "selected-union", None)
+            united = CanonicalManifest(self.files.path("manifests", info["manifest_sha256"].hex()))
         self.assertEqual(united.digest, selected["manifest_sha256"])
         reversed_paths = tuple(self.files.path("manifests", pointer["manifest_sha256"])
                                for pointer in reversed(selected["pointers"]))

@@ -123,15 +123,18 @@ def observe(mode, directory):
                             manifest_cache=directory / "manifest-cache")
         # Deliberately use multiple full groups and a short old-manifest tail.
         remote.store.batch_max = 3
-        original_preflight, original_publish = remote.preflight, remote.publish
+        from daggerml import _sync_driver as driver
+        original_validate, original_publish = driver._validate_retained, remote.publish
         original_has, original_head, original_batch = remote.has, remote.store.head, remote.store.head_batch
         publishing, manifest_probes, batch_depth = None, 0, 0
 
-        def preflight(intent):
+        def validate_retained(selected_remote, *values):
+            if selected_remote is not remote:
+                return original_validate(selected_remote, *values)
             store.preflight_sequence += 1
             before, store.phase = store.phase, f"preflight-{store.preflight_sequence}"
             try:
-                return original_preflight(intent)
+                return original_validate(remote, *values)
             finally:
                 store.phase = before
 
@@ -194,11 +197,12 @@ def observe(mode, directory):
             finally:
                 batch_depth -= 1
 
-        remote.preflight, remote.publish, remote.has = preflight, publish, has
+        remote.publish, remote.has = publish, has
         remote.store.head, remote.store.head_batch = head, head_batch
         before_endpoint, store.phase = store.phase, "transfer"
         try:
-            yield remote
+            with patch.object(driver, "_validate_retained", validate_retained):
+                yield remote
         finally:
             store.phase = before_endpoint
 

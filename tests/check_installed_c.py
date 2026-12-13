@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ("sync.h", "endpoint.h", "admin.h", "author.h", "builtin.h", "calls.h", "cas.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "operation.h", "transfer.h")
-SOURCES = ("tests/installed_sync_outcome.c", "tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
+SOURCES = ("tests/installed_sync_driver.c", "tests/installed_sync_outcome.c", "tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
            "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/installed_cas.c", "tests/installed_calls.c", "tests/installed_manifest.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
@@ -36,6 +36,7 @@ endforeach
 executable('installed_discovery', 'tests/installed_discovery.c', dependencies: dml)
 executable('installed_endpoint', 'tests/installed_endpoint.c', dependencies: dml)
 executable('installed_sync_outcome', 'tests/installed_sync_outcome.c', dependencies: dml)
+executable('installed_sync_driver', 'tests/installed_sync_driver.c', dependencies: dml)
 executable('installed_maintenance', 'tests/installed_maintenance.c', dependencies: dml)
 executable('installed_dependencies', 'tests/dependencies.c', dependencies: dml)
 executable('installed_guarded_refs', 'tests/installed_guarded_refs.c', dependencies: dml)
@@ -206,6 +207,7 @@ def run(args, work):
     commands.run("installed-manifest", [executable("installed_manifest"), work / "manifest"], env=env)
     commands.run("installed-endpoint", [executable("installed_endpoint"), work / "endpoint"], env=env)
     commands.run("installed-sync-outcome", [executable("installed_sync_outcome")], env=env)
+    commands.run("installed-sync-driver", [executable("installed_sync_driver"), work / "sync-driver"], env=env)
     maintenance = work / "maintenance"
     maintenance.mkdir()
     commands.run("installed-maintenance", [executable("installed_maintenance"), maintenance], env=env)
@@ -223,7 +225,7 @@ def run(args, work):
         "installed-header-library-version", "installed-dependencies", "installed-receipts",
         "installed-history", "installed-merge", "installed-profile", "installed-author",
         "installed-builtin", "installed-structured", "installed-operation", "installed-admin", "installed-cas",
-        "installed-calls", "installed-manifest", "installed-endpoint", "installed-sync-outcome", "installed-maintenance",
+        "installed-calls", "installed-manifest", "installed-endpoint", "installed-sync-outcome", "installed-sync-driver", "installed-maintenance",
         "installed-guarded-refs", "installed-process-handoff",
     ]
     require([row["label"] for row in commands.rows] == expected_checks,
@@ -231,7 +233,7 @@ def run(args, work):
     report = {"ok": True, "platform": sys.platform, "version": os.fsdecode(version),
               "installed": sorted(installed), "checks": commands.rows}
     (args.log_dir / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, operation, administration, CAS, calls, manifest, strict endpoints, shared session outcomes, maintenance and Quint process handoff passed.", flush=True)
+    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, operation, administration, CAS, calls, manifest, strict endpoints, shared session outcomes, transport-neutral repository/CAS driver, maintenance and Quint process handoff passed.", flush=True)
 
 
 def main():
@@ -242,7 +244,7 @@ def main():
     parser.add_argument("--log-dir", type=Path, default=ROOT / "build/installed-c-logs")
     args = parser.parse_args()
     args.log_dir = args.log_dir.absolute()
-    with TemporaryDirectory(prefix="m21-installed-c-", dir="/tmp" if os.name != "nt" else None) as temporary:
+    with TemporaryDirectory(prefix="m22-installed-c-", dir="/tmp" if os.name != "nt" else None) as temporary:
         run(args, Path(temporary))
     return 0
 
