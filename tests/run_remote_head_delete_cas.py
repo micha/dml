@@ -137,7 +137,7 @@ def main():
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-head-delete-cas-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         snapshot_controls(directory)
         executables = directory / "bin"
         executables.mkdir()

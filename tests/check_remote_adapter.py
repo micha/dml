@@ -1096,7 +1096,7 @@ def main(argv=None):
     try:
         check(math.isfinite(args.timeout) and args.timeout > 0, "timeout must be positive and finite")
         with TemporaryDirectory(prefix="dml-adapter-check-") as temporary:
-            work = Path(temporary)
+            work = Path(temporary).resolve(strict=True)
             with staged(args, work) as (env, executable, cleanup_audit):
                 runner = Runner(args, work, env, executable)
                 report = runner.report

@@ -575,7 +575,10 @@ unknown-outcome resubmission, ID regeneration, new selection or guard refresh oc
 A repeat after an earlier successful local publication may conflict with its
 original guard; no idempotent guard widening or rollback of newer tracking occurs.
 
-Default state is an owned temporary directory. Definite complete success or proven
+Default state is an owned temporary directory. Private host adapters resolve only
+newly created system-temporary roots before passing their descendants to native
+no-follow services; they do not resolve caller-owned state, staging or input paths.
+Definite complete success or proven
 never-attempted pre-external failure removes only that owned directory. A durable
 intent-bound attempt/unknown marker precedes the first possible remote
 publication write, not capability checks, transfer or a budget pause. For fetch,

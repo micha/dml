@@ -38,7 +38,7 @@ def vector(roots, frames):
 class StreamGrammarTests(unittest.TestCase):
     def setUp(self):
         self.temporary = TemporaryDirectory(prefix="dml-m14-grammar-")
-        self.directory = Path(self.temporary.name)
+        self.directory = Path(self.temporary.name).resolve(strict=True)
         self.files = Files(self.directory / "data")
         self.index = 0
 

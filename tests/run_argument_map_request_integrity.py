@@ -125,7 +125,7 @@ def main():
     args = parser.parse_args()
     quint = quint_command(args)
     with TemporaryDirectory(prefix="dml-argument-map-request-integrity-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         processes = RequestIntegrityProcesses(args.example, args.scanner)
         evidence = [replay_history(processes, directory / f"history-{i}", history)

@@ -71,7 +71,7 @@ def main():
         observations.append(observe(args.fixture, name, steps))
         traces.append([dict(op=step, args=[]) for step in steps])
     with TemporaryDirectory(prefix="m28-gc-core-") as directory:
-        verdicts = evaluate(quint_command(args), args.rules.absolute(), Path(directory), observations)
+        verdicts = evaluate(quint_command(args), args.rules.absolute(), Path(directory).resolve(strict=True), observations)
         check_verdicts(traces, observations, verdicts)
     print(f"CAS GC core: {len(observations)} native histories; {sum(map(len, traces))} one-C-call steps accepted by Quint")
 

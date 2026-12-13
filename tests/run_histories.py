@@ -328,7 +328,7 @@ def main():
     args = parser.parse_args()
     quint = quint_command(args)
     with TemporaryDirectory(prefix="dml-histories-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", args.init or ["init"])
         if args.python_boundary:
             from replay_python_binding import BindingSuite

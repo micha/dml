@@ -39,7 +39,8 @@ def exchange(handle, request):
 
 class EndpointBindingTests(unittest.TestCase):
     def test_lifetime_grants_and_no_staging_before_validation(self):
-        with TemporaryDirectory(dir=Path.cwd(), prefix="m20-binding-") as directory:
+        with TemporaryDirectory(prefix="m20-binding-") as directory:
+            directory = Path(directory).resolve(strict=True)
             path = Path(directory) / "repo"
             handle = core.endpoint_open(fixture(path), 64 << 20, 0, 0)
             try:
@@ -86,7 +87,8 @@ class EndpointBindingTests(unittest.TestCase):
                  (16, "tag_delete", dict(op="delete_tag", ref="main", expected=root)),
                  (32, "native_gc", dict(op="gc_collect")),
                  (64, "staging_admin", dict(op="staging_cleanup", expected=digest, quiescent=True)))
-        with TemporaryDirectory(dir=Path.cwd(), prefix="m20-grants-") as directory:
+        with TemporaryDirectory(prefix="m20-grants-") as directory:
+            directory = Path(directory).resolve(strict=True)
             path = fixture(Path(directory) / "repo")
             denied = core.endpoint_open(path, 64 << 20, 0, 0)
             try:
@@ -117,7 +119,8 @@ class EndpointBindingTests(unittest.TestCase):
                 options[index] = value
                 with self.subTest(index=index, value=value), self.assertRaises((OverflowError, TypeError)):
                     core.endpoint_open("nonexistent-options-must-reject-first", *options)
-        with TemporaryDirectory(dir=Path.cwd(), prefix="m20-options-") as directory:
+        with TemporaryDirectory(prefix="m20-options-") as directory:
+            directory = Path(directory).resolve(strict=True)
             path = fixture(Path(directory) / "repo")
             handle = core.endpoint_open(path, 64 << 20, 2, (1 << 64) - 1)
             try:
@@ -126,7 +129,8 @@ class EndpointBindingTests(unittest.TestCase):
                 core.endpoint_close(handle)
 
     def test_payload_truncation_digest_failure_and_destroy_cleanup(self):
-        with TemporaryDirectory(dir=Path.cwd(), prefix="m20-payload-") as directory:
+        with TemporaryDirectory(prefix="m20-payload-") as directory:
+            directory = Path(directory).resolve(strict=True)
             path = Path(directory) / "repo"
             handle = core.endpoint_open(fixture(path), 64 << 20, 0, 0)
             exchange(handle, HANDSHAKE)
@@ -142,7 +146,8 @@ class EndpointBindingTests(unittest.TestCase):
             self.assertEqual(list((path / ".dml-incremental-sync-v1" / "pieces").iterdir()), [])
 
     def test_staged_reads_delegate_native_no_follow_checks(self):
-        with TemporaryDirectory(dir=Path.cwd(), prefix="m20-no-follow-") as directory:
+        with TemporaryDirectory(prefix="m20-no-follow-") as directory:
+            directory = Path(directory).resolve(strict=True)
             path = Path(directory) / "repo"
             handle = core.endpoint_open(fixture(path), 64 << 20, 0, 0)
             exchange(handle, HANDSHAKE)
@@ -166,7 +171,8 @@ class EndpointBindingTests(unittest.TestCase):
                 core.endpoint_close(handle)
 
     def test_payload_blocks_and_envelope_bounds(self):
-        with TemporaryDirectory(dir=Path.cwd(), prefix="m20-blocks-") as directory:
+        with TemporaryDirectory(prefix="m20-blocks-") as directory:
+            directory = Path(directory).resolve(strict=True)
             path = Path(directory) / "repo"
             handle = core.endpoint_open(fixture(path), 64 << 20, 0, 0)
             exchange(handle, HANDSHAKE)
@@ -233,7 +239,8 @@ class EndpointBindingTests(unittest.TestCase):
 
 def allocation_sweep():
     import _testcapi
-    with TemporaryDirectory(dir=Path.cwd(), prefix="m20-allocation-") as directory:
+    with TemporaryDirectory(prefix="m20-allocation-") as directory:
+        directory = Path(directory).resolve(strict=True)
         path = fixture(Path(directory) / "repo")
         failures = 0
         for position in range(100):
@@ -274,7 +281,8 @@ def allocation_sweep():
 
 def memory_sweep():
     import tracemalloc
-    with TemporaryDirectory(dir=Path.cwd(), prefix="m20-memory-") as directory:
+    with TemporaryDirectory(prefix="m20-memory-") as directory:
+        directory = Path(directory).resolve(strict=True)
         path = fixture(Path(directory) / "repo")
         def exercise():
             for _ in range(200):

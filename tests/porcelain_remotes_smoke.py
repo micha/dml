@@ -8,8 +8,9 @@ from daggerml import core, builtin, calls, remotes, cli
 
 
 with tempfile.TemporaryDirectory(prefix="dml-remotes-smoke-") as temp:
-    path = Path(temp) / "local"
-    missing = Path(temp) / "must-not-be-opened"
+    directory = Path(temp).resolve(strict=True)
+    path = directory / "local"
+    missing = directory / "must-not-be-opened"
     with dml.open(path, create=True) as repo:
         for name, descriptor in (
             ("filesystem", dml.FilesystemRemote(str(missing))),

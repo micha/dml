@@ -239,7 +239,7 @@ class OperationBindingTests(unittest.TestCase):
 class OperationLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.temporary = TemporaryDirectory(prefix="m19-operation-")
-        self.directory = Path(self.temporary.name)
+        self.directory = Path(self.temporary.name).resolve(strict=True)
         self.path = self.directory / "state"
         self.path.mkdir()
         self.handles = []
@@ -403,7 +403,8 @@ def allocation_sweep():
             assert query(*args) == expected
         print(f"{query.__name__} ({'invalid' if invalid else 'valid'}): {failures} allocation failures; recovery passed")
     with TemporaryDirectory(prefix="m19-operation-allocation-") as directory:
-        path = Path(directory) / "saved"
+        directory = Path(directory).resolve(strict=True)
+        path = directory / "saved"
         path.mkdir()
         handle = core.operation_create(path, encoded(intent()))
         lifecycle_calls = [(core.operation_load, (str(path),)), (core.operation_intent, (handle,)),
@@ -452,7 +453,7 @@ def memory_sweep():
     expected = core.operation_canonicalize("intent", raw)
     digest = hashlib.sha256(expected).digest()
     temporary = TemporaryDirectory(prefix="m19-operation-memory-")
-    path = Path(temporary.name)
+    path = Path(temporary.name).resolve(strict=True)
     initial = core.operation_create(path, encoded(intent()))
     core.operation_close(initial)
     def exercise():

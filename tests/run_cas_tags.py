@@ -311,7 +311,7 @@ def main():
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-cas-tags-") as temporary:
-        work = Path(temporary)
+        work = Path(temporary).resolve(strict=True)
         observations = [{"attempts": workflow(work)}]
         if args.evidence:
             args.evidence.write_text(json.dumps(observations, indent=2) + "\n")

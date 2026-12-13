@@ -104,7 +104,7 @@ def drive_recovery(remote, intent):
     action performs real endpoint IO; Quint still owns the recovery verdicts.
     """
     with TemporaryDirectory(prefix="native-recovery-caller-") as temporary:
-        files = Files(temporary)
+        files = Files(Path(temporary).resolve(strict=True))
         handle = core.sync_driver_open(encoded(intent), files.directory,
             destination_identity=intent["local"]["repository_identity"].encode("ascii"))
         try:

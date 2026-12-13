@@ -116,7 +116,7 @@ def main():
     args = parser.parse_args()
     quint = quint_command(args)
     with TemporaryDirectory(prefix="dml-handoff-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         suite = Processes(args.example, args.fixture)
         observations = [

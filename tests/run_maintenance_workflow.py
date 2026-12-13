@@ -251,7 +251,7 @@ def main():
     args.scanner, args.rules = args.scanner.absolute(), args.rules.absolute()
     args.dml = args.dml.absolute() if args.dml else None
     with TemporaryDirectory(prefix="dml-maintenance-workflow-") as temporary:
-        work = Path(temporary)
+        work = Path(temporary).resolve(strict=True)
         observer = Observer(work, args)
         try:
             workflow(observer)

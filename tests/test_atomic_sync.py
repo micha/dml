@@ -3,6 +3,7 @@
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import os
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
@@ -67,6 +68,21 @@ class AtomicSyncTests(unittest.TestCase):
         push_receipt = run_path(str(Path(__file__).with_name('fixture_streams.py')))['push_receipt']
         self.assertEqual(bytes.fromhex(info.token),
                          push_receipt(intent["updates"], intent["stream_sha256"], info.created_at))
+
+    @unittest.skipIf(os.name == "nt", "POSIX temporary-directory aliases")
+    def test_private_publication_scratch_accepts_aliased_temp_parent(self):
+        physical = self.base / ("private-" + "f" * 48)
+        physical.mkdir()
+        alias = self.base / "temp-alias"
+        alias.symlink_to(physical, target_is_directory=True)
+        def temporary_directory(**options):
+            return TemporaryDirectory(dir=alias, **options)
+        with patch.object(batch, "TemporaryDirectory", side_effect=temporary_directory):
+            result = self.initial()
+        self.assertEqual(set(result["heads"]), {"main", "side"})
+        self.assertEqual(set(result["tags"]), {"main"})
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(list(physical.iterdir()), [])
 
     def test_cli_batch_usage_rejections_precede_repository_and_state(self):
         from daggerml.cli import main

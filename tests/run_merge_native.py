@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 for binary in sys.argv[1:]:
     with TemporaryDirectory(prefix="dml-merge-test-") as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve(strict=True)
         scratch = root / "scratch"
         scratch.mkdir()
         sentinel = scratch / "caller-owned"

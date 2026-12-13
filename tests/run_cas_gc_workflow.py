@@ -31,7 +31,7 @@ def selected_manifest(state):
 def manifest_selection_controls(work):
     """Observer regression using two real, native-captured valid manifests."""
     with TemporaryDirectory(prefix="manifest-selection-", dir=work) as temporary:
-        directory = Path(temporary)
+        directory = Path(temporary).resolve(strict=True)
         producer, state = directory / "producer", directory / "state"
         ids, _ = seed(producer)
         files = Files(state / "data")
@@ -290,7 +290,7 @@ def main():
     args = parser.parse_args()
     args.dml = args.dml.absolute() if args.dml else None
     with TemporaryDirectory(prefix="dml-cas-gc-workflow-") as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve(strict=True)
         executables = work / "bin"
         executables.mkdir()
         for name in ("testcas", "testrepo"):

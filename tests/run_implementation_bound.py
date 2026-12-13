@@ -151,7 +151,7 @@ def main():
     quint = quint_command(args)
     sys.path.insert(0, str(args.script.parent))
     with TemporaryDirectory(prefix="dml-implementation-bound-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         evidence = []
         for index, history in enumerate(histories):

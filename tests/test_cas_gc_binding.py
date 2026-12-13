@@ -114,6 +114,7 @@ class Fixture:
 class CasGcBindingTests(unittest.TestCase):
     def test_exact_independent_token_receipt_only_all_parent_closure_and_sweep(self):
         with TemporaryDirectory(prefix="m28-binding-") as parent:
+            parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent)
             plan = fixture.open()
             try:
@@ -139,6 +140,7 @@ class CasGcBindingTests(unittest.TestCase):
 
     def test_foreign_findings_and_invalid_page_shapes_order_duplicate_cycles(self):
         with TemporaryDirectory(prefix="m28-pages-") as parent:
+            parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent, live=False)
             fixture.objects["../foreign"] = b"foreign"
             fixture.refresh()
@@ -173,6 +175,7 @@ class CasGcBindingTests(unittest.TestCase):
 
     def test_stale_metadata_token_quiescence_and_damaged_live_data(self):
         with TemporaryDirectory(prefix="m28-guards-") as parent:
+            parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent)
             for mode in ("token", "quiescence", "etag", "damaged", "missing"):
                 plan = fixture.open()
@@ -196,6 +199,7 @@ class CasGcBindingTests(unittest.TestCase):
 
     def test_partial_unknown_exact_ack_subset_spent_token_and_close_loss(self):
         with TemporaryDirectory(prefix="m28-partial-") as parent:
+            parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent, live=False)
             plan = fixture.open()
             token = fixture.token()
@@ -225,6 +229,7 @@ class CasGcBindingTests(unittest.TestCase):
     def test_strict_ttl_boundary_and_native_expiry_projection(self):
         for now, expires in ((10, False), (11, True)):
             with self.subTest(now=now), TemporaryDirectory(prefix="m28-expiry-") as parent:
+                parent = Path(parent).resolve(strict=True)
                 fixture = Fixture(parent)
                 fixture.state["receipt_ttl_seconds"] = 10; fixture.refresh()
                 plan = fixture.open()
@@ -239,6 +244,7 @@ class CasGcBindingTests(unittest.TestCase):
     def test_thin_endpoint_preserves_primary_failure_and_numeric_partial_evidence(self):
         from daggerml._object_store import ObjectStoreEndpoint
         with TemporaryDirectory(prefix="m28-endpoint-") as parent:
+            parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent, live=False)
             class Failure(Exception): pass
             class Store:
@@ -284,6 +290,7 @@ class CasGcBindingTests(unittest.TestCase):
         from daggerml._sync_files import SyncError
         from types import SimpleNamespace
         with TemporaryDirectory(prefix="m28-public-close-") as parent:
+            parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent, live=False)
             class Store:
                 gc_supported = True
@@ -309,6 +316,7 @@ class CasGcBindingTests(unittest.TestCase):
 
     def test_binding_types_callback_returns_thread_affinity_and_reentrancy(self):
         with TemporaryDirectory(prefix="m28-shapes-") as parent:
+            parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent, live=False)
             plan = fixture.open()
             try:
@@ -356,6 +364,7 @@ def cycle(fixture):
 def allocation_sweep():
     import _testcapi
     with TemporaryDirectory(prefix="m28-allocation-") as parent:
+        parent = Path(parent).resolve(strict=True)
         fixture = Fixture(parent)
         fixture.token_bytes = fixture.token().encode()
         fixture.noop = lambda *args: None
@@ -377,6 +386,7 @@ def allocation_sweep():
 
 def memory_sweep():
     with TemporaryDirectory(prefix="m28-memory-") as parent:
+        parent = Path(parent).resolve(strict=True)
         fixture = Fixture(parent)
         fixture.token_bytes = fixture.token().encode()
         fixture.noop = lambda *args: None

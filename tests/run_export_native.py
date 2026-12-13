@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 def run(binary, variant):
     with TemporaryDirectory(prefix="dml-export-test-") as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve(strict=True)
         repo = root / "repo"
         repo.mkdir()
         sentinel = root / "unrelated"

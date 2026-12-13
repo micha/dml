@@ -424,7 +424,7 @@ finally:
     core.endpoint_close(handle)
 '''
         with TemporaryDirectory() as temporary:
-            path = Path(temporary) / "repository"
+            path = Path(temporary).resolve(strict=True) / "repository"
             with dml.open(path, create=True):
                 pass
             children = [subprocess.Popen([sys.executable, "-B", "-c", worker, str(path)],

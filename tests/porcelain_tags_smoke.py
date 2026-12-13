@@ -8,8 +8,9 @@ from daggerml import core
 
 
 with tempfile.TemporaryDirectory() as directory:
-    source = Path(directory) / "source"
-    compact = Path(directory) / "compact"
+    directory = Path(directory).resolve(strict=True)
+    source = directory / "source"
+    compact = directory / "compact"
     with dml.open(source, create=True) as repo:
         main = repo.refs.heads["main"]
         with main.dag("greeting") as dag:

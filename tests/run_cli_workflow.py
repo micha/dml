@@ -499,7 +499,7 @@ def main():
     args.scanner = args.scanner.absolute()
     args.dml = args.dml.absolute() if args.dml else None
     with TemporaryDirectory(prefix="dml-cli-workflow-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         executables = directory / "bin"
         executables.mkdir()
         for name, path in (("dml-remote-testrepo", args.testrepo_exe), ("dml-remote-testcas", args.testcas_exe), ("ssh", args.ssh_exe)):

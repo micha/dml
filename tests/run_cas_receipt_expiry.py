@@ -126,7 +126,7 @@ def main():
     labels = ('default-off', 'boundary', 'expired-publish', 'failed-guard', 'failed-cas', 'retry-stamp',
               'cached-force-collision', 'cached-retry-stamp', 'cached-expiry-crossing', 'cached-sametip-crossing', 'cached-damaged-published', 'explicit-inclusive', 'gc-expired', 'gc-live-head', 'gc-conflict')
     with TemporaryDirectory(prefix='dml-cas-expiry-') as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve(strict=True)
         rows = [scenario(work / label, label) for label in labels]
         observations = [{'attempts': rows}]
         if args.evidence:

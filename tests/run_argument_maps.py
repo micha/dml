@@ -208,7 +208,7 @@ def main():
     args = parser.parse_args()
     quint = quint_command(args)
     with TemporaryDirectory(prefix="dml-argument-maps-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         processes = Processes(args.example, args.scanner, args.native)
         evidence = [{**replay_history(processes, directory / f"history-{i}", history), "scenario": i}

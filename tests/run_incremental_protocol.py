@@ -286,7 +286,7 @@ def main():
     parser.add_argument("rules", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-incremental-protocol-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         rows = []
         for mode in MODES:
             work = directory / mode

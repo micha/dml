@@ -5,4 +5,4 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 with TemporaryDirectory(prefix="m22-native-driver-", dir=Path.cwd()) as temporary:
-    subprocess.run([sys.argv[1], str(Path(temporary) / "fixture")], check=True)
+    subprocess.run([sys.argv[1], str(Path(temporary).resolve(strict=True) / "fixture")], check=True)

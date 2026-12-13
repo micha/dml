@@ -26,7 +26,7 @@ def main():
         rows.append({"label": label, "value": value if label == "stream" else json.dumps(value, sort_keys=True, separators=(",", ":")).replace('"', "'")})
 
     with TemporaryDirectory(prefix="dml-native-index-error-") as temporary:
-        work = Path(temporary)
+        work = Path(temporary).resolve(strict=True)
         source, dest = work / "source", work / "dest"
         incoming = work / "input.dmll"
         incoming.write_bytes(stream)

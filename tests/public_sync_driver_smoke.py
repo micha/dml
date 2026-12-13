@@ -191,7 +191,7 @@ def main():
             print(json.dumps(ids(result)))
     elif args.work is None:
         with TemporaryDirectory(prefix="m23-public-sync-") as temporary:
-            print(json.dumps(exercise(Path(temporary) / "workflow", args.backend, args.target_json)))
+            print(json.dumps(exercise(Path(temporary).resolve(strict=True) / "workflow", args.backend, args.target_json)))
     else:
         print(json.dumps(exercise(args.work.absolute(), args.backend, args.target_json)))
 

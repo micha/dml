@@ -356,7 +356,7 @@ class NativeManifestTests(unittest.TestCase):
 def allocation_sweep():
     import _testcapi
     with TemporaryDirectory(prefix="dml-m16-alloc-") as temporary:
-        directory = Path(temporary)
+        directory = Path(temporary).resolve(strict=True)
         repo = core.repo_open(directory / "repo", True, 32 << 20)
         tx = core.txn_begin(repo, core.TXN_WRITE)
         for kind, packed in zip((5, 6, 6), PACKED): core.txn_put_object(tx, kind, packed)
@@ -422,7 +422,7 @@ def allocation_sweep():
 def memory_sweep():
     import tracemalloc
     with TemporaryDirectory(prefix="dml-m16-memory-") as temporary:
-        directory = Path(temporary)
+        directory = Path(temporary).resolve(strict=True)
         repo = core.repo_open(directory / "repo", True, 32 << 20)
         tx = core.txn_begin(repo, core.TXN_WRITE)
         core.txn_put_object(tx, core.REC_TREE, PACKED[0])

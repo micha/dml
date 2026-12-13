@@ -201,7 +201,7 @@ def main():
             return nullcontext(RecordedScaleHistory(directory, args.example, args.scanner))
 
     with TemporaryDirectory(prefix="dml-recorded-scale-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         evidence = [{**replay_history(Processes(), directory / f"history-{i}", history), "scenario": i}
                     for i, history in enumerate(histories)]

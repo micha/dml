@@ -1,3 +1,6 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 /* Installed C-only operation consumer: no Python or private/vendor headers. */
 #include <dml/operation.h>
 #include <dml/dml.h>

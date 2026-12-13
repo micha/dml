@@ -332,7 +332,7 @@ def main():
     args = parser.parse_args()
     quint = quint_command(args)
     with TemporaryDirectory(prefix="dml-builtin-primitives-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         suite = Suite(args.scanner)
         observations = [{**replay_history(suite, directory / f"history-{i}", story), "scenario": i}

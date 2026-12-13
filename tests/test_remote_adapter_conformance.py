@@ -16,7 +16,7 @@ def main():
     args = parser.parse_args()
     runner = Path(__file__).with_name("check_remote_adapter.py").resolve()
     with TemporaryDirectory(prefix="dml-black-box-fixtures-") as temporary:
-        work = Path(temporary)
+        work = Path(temporary).resolve(strict=True)
         cases = [("testcas", args.testcas_exe, separate, False, {}) for separate in (False, True)]
         cases += [("testnative", args.testnative_exe, separate, False, {}) for separate in (False, True)]
         cases += [("testrepo", args.testrepo_exe, True, True, {})]

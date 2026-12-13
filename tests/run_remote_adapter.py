@@ -315,7 +315,7 @@ def main():
     parser.add_argument("--testcas-exe", type=Path, required=True)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="dml-adapter-conformance-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve(strict=True)
         histories = read_histories(quint_command(args), args.histories.resolve(), directory / "histories.json", ["init"])
         observations = []
         with executables(directory / "bin", args.testrepo_exe, args.testcas_exe):

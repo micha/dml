@@ -11,6 +11,7 @@ import struct
 from tempfile import TemporaryDirectory
 import tracemalloc
 import unittest
+from unittest.mock import patch
 
 from daggerml import core
 
@@ -99,12 +100,57 @@ class CasBindingTests(unittest.TestCase):
             self.assertEqual(len(before["pointers"]), 2)
             def forbidden(*args): raise AssertionError("conflicting plan performed callback IO")
             with TemporaryDirectory(prefix="dml-m25-conflict-") as directory:
+                directory = Path(directory).resolve(strict=True)
                 with self.assertRaises(core.Error) as caught:
                     core.cas_snapshot_validate(handle, forbidden, forbidden, directory, 8 << 20)
                 self.assertEqual(caught.exception.args[0], "integrity_error")
                 self.assertEqual(list(Path(directory).iterdir()), [])
             self.assertEqual(core.cas_snapshot_info(handle), before)
         finally: core.cas_snapshot_close(handle)
+
+    @unittest.skipIf(os.name == "nt", "POSIX temporary-directory aliases")
+    def test_default_private_scratch_resolves_temp_alias_but_preserves_caller_parent(self):
+        vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
+        root, frames = vectors["BASE"], vectors["FRAMES"][:2]
+        stream, manifest = vectors["vector"]([root], frames)
+        digest = hashlib.sha256(manifest).hexdigest()
+        objects = {("manifests", digest): manifest}
+        objects.update({("pieces", hashlib.sha256(frame).hexdigest()): frame for frame in frames})
+        value = metadata()
+        value["heads"]["main"] = pointer(root=root.hex(), manifest=digest,
+                                          stream=hashlib.sha256(stream).hexdigest())
+        destinations = []
+        def fetch(kind, digest, size, destination):
+            destinations.append(Path(destination))
+            Path(destination).write_bytes(objects[kind, digest])
+        def probe(kind, rows):
+            for digest, size in rows:
+                self.assertEqual(size, len(objects[kind, digest]))
+        with TemporaryDirectory(prefix="dml-temp-alias-") as temporary:
+            directory = Path(temporary).resolve(strict=True)
+            physical = directory / ("private-" + "f" * 48)
+            physical.mkdir()
+            alias = directory / "alias"
+            alias.symlink_to(physical, target_is_directory=True)
+            handle = self.open(value)
+            try:
+                with patch.dict(os.environ, {"TMPDIR": str(alias)}):
+                    core.cas_snapshot_validate(handle, fetch, probe, None, 8 << 20)
+                self.assertTrue(destinations)
+                self.assertTrue(all(path.is_relative_to(physical) for path in destinations))
+                self.assertEqual(list(physical.iterdir()), [])
+                # Trusted scratch parents keep their spelling; actual no-follow
+                # subjects still reject the very same caller-supplied alias.
+                destinations.clear()
+                core.cas_snapshot_validate(handle, fetch, probe, alias, 8 << 20)
+                self.assertTrue(destinations)
+                self.assertTrue(all(path.is_relative_to(alias) for path in destinations))
+                with self.assertRaises(core.Error):
+                    core.operation_path_identity(alias)
+                self.assertTrue(alias.is_symlink())
+                self.assertEqual(list(physical.iterdir()), [])
+            finally:
+                core.cas_snapshot_close(handle)
 
     def test_unicode_target_receipt_canonical_ascii_roundtrip(self):
         target = dict(backend="plugin", label="é🚀")
@@ -152,6 +198,7 @@ class CasBindingTests(unittest.TestCase):
         value = metadata(); value["receipts"]["op"] = receipt(root.hex(), manifest_digest, stream_digest)
         handle = self.open(value)
         with TemporaryDirectory(prefix="dml-m25-python-") as directory:
+            directory = Path(directory).resolve(strict=True)
             parent = Path(directory)
             probes, fetches = [], []
             active = [handle]
@@ -454,6 +501,7 @@ class PublicationFixture:
 class CasPublicationBindingTests(unittest.TestCase):
     def test_native_publication_copies_snapshot_stages_absent_only_and_retries_exact_receipt(self):
         with TemporaryDirectory(prefix="m26-binding-") as directory:
+            directory = Path(directory).resolve(strict=True)
             fixture = PublicationFixture(directory)
             handle = fixture.open()
             try:
@@ -482,6 +530,7 @@ class CasPublicationBindingTests(unittest.TestCase):
 
     def test_prepared_native_plan_rejects_wrong_typed_piece_and_callback_failure_is_terminal_unknown(self):
         with TemporaryDirectory(prefix="m26-binding-fault-") as directory:
+            directory = Path(directory).resolve(strict=True)
             fixture = PublicationFixture(directory)
             for operation in ("wrong_type", "put", "cas", "stale"):
                 with self.subTest(operation=operation):
@@ -519,6 +568,7 @@ class CasPublicationBindingTests(unittest.TestCase):
 
     def test_binding_shape_callback_contract_and_reentrancy(self):
         with TemporaryDirectory(prefix="m26-binding-shape-") as directory:
+            directory = Path(directory).resolve(strict=True)
             fixture = PublicationFixture(directory)
             handle = fixture.open()
             try:
@@ -591,6 +641,7 @@ def allocation_sweep():
             if failures == 0: raise AssertionError("allocation sweep did not inject failures")
     finally: core.cas_snapshot_close(handle)
     with TemporaryDirectory(prefix="m26-binding-allocation-") as directory:
+        directory = Path(directory).resolve(strict=True)
         fixture = PublicationFixture(directory)
         fixture.decode_metadata = False
         fixture.rows = [(kind, row, os.fsencode(path)) for kind, row, path in fixture.rows]
@@ -646,6 +697,7 @@ def memory_sweep():
     if retained - baseline > 64 << 10: raise AssertionError((baseline, retained, peak))
     print("CAS snapshot binding memory sweep passed", retained - baseline, "retained bytes")
     with TemporaryDirectory(prefix="m26-binding-memory-") as directory:
+        directory = Path(directory).resolve(strict=True)
         fixture = PublicationFixture(directory)
         for _ in range(16): publication_cycle(fixture)
         gc.collect(); tracemalloc.start(); baseline = tracemalloc.get_traced_memory()[0]

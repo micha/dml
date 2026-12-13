@@ -108,6 +108,10 @@ Scratch map capacity is 256 MiB on Windows or 32-bit platforms and 8 GiB on
 64-bit POSIX. This is a virtual-address ceiling, not a resident-memory promise or
 a guaranteed reachable row count. Scratch never auto-grows or falls back to an
 unbounded in-memory walk. The exclusive temporary directory is created outside
-the repository using the system temporary location, with owner-only permissions;
-cleanup removes only the owned index and directory. Test-only allocation, LMDB
+the repository using the system temporary location, with owner-only permissions.
+On POSIX, the helper resolves only this newly created default private directory
+before passing its descendants to no-follow services, so system temporary aliases
+such as macOS `/var` and `/tmp` work. Explicit caller-supplied scratch parents are
+not resolved and retain the receiving service's no-follow checks.
+Cleanup removes only the owned index and directory. Test-only allocation, LMDB
 and reduced-bound hooks are compiled into separate test objects, never `libdml`.
