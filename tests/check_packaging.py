@@ -199,9 +199,9 @@ if sys.argv[3] == 'core':
     cas = core.cas_snapshot_open(None, None, cas_target)
     try:
         cas_info = core.cas_snapshot_info(cas)
-        if cas_info['etag'] is not None or cas_info['target'] != cas_target or cas_info['pointers'] != ():
+        if cas_info['etag'] is not None or cas_info['target'] != cas_target or cas_info['packs'] != ():
             raise RuntimeError('installed native CAS identity differs')
-        core.cas_snapshot_validate(cas, lambda *args: None, None, None, 8 << 20)
+        core.cas_snapshot_validate(cas, False, lambda *args: None, None, 8 << 20)
         if core.cas_receipt_list(cas) != b'[]':
             raise RuntimeError('installed native CAS receipt list differs')
         core.cas_admin_validate(cas_target, 2, None, None, 0, None, (1 << 64) - 1, True)
@@ -222,17 +222,18 @@ if sys.argv[3] == 'core':
         raw = cas_info['metadata']
         initialized = core.cas_snapshot_open(raw, b'"gc"', cas_target)
         try:
-            gc_plan = core.cas_gc_open(initialized, None, 8 << 20)
+            gc_plan = core.cas_gc_open(initialized, False, None, 8 << 20)
         finally:
             core.cas_snapshot_close(initialized)
         try:
             page = json.dumps({'objects': [{'key': 'metadata.json', 'size': len(raw)}],
                                'continuation': None}, sort_keys=True, separators=(',', ':')).encode()
             report = json.loads(core.cas_gc_inspect(gc_plan, lambda *args: page,
-                                                   lambda *args: None, lambda: (raw, b'"gc"')))
+                lambda *args: None, lambda packs: tuple(True for _ in packs), lambda: (raw, b'"gc"')))
             core.cas_gc_validate(report['token'].encode(), True)
             result = json.loads(core.cas_gc_collect(gc_plan, report['token'].encode(), True, 0,
-                                lambda *args: page, lambda *args: None, lambda: (raw, b'"gc"'),
+                                lambda *args: page, lambda *args: None,
+                                lambda packs: tuple(True for _ in packs), lambda: (raw, b'"gc"'),
                                 lambda: None, lambda *args: True, lambda *args: None))
             core.cas_gc_finish(gc_plan, True)
             if result != {'metadata_etag': '"gc"', 'removed': 0, 'removed_bytes': 0}:
@@ -319,6 +320,14 @@ if sys.argv[3] == 'core':
              (core.REF_TAG, b'main', None, core.TRACKING_PUT, root)])
         core.txn_commit(tx)
         tx = core.txn_begin(repo, core.TXN_READ)
+        core.cas_source_validate(tx, (root,), scratch_parent=Path(directory))
+        core.cas_source_validate(tx, ())
+        try:
+            core.cas_source_validate(tx, (root, root))
+        except core.Error:
+            pass
+        else:
+            raise RuntimeError('installed CAS source validator accepted duplicate roots')
         stream = Path(directory) / 'native-export.dmll'
         exported = core.txn_export_file(tx, stream, Path(directory), (root,), (), False)
         import hashlib
@@ -725,7 +734,7 @@ def installed_checks(checks, args, wheels):
     finally:
         if evidence.exists():
             shutil.copytree(evidence, checks.logs / "s3-evidence", dirs_exist_ok=True)
-    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=30)
+    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=32)
               for label in ("two-target", "single-target")}
     cli_evidence = checks.work / "cli-s3-evidence"
     try:

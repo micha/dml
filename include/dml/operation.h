@@ -82,7 +82,11 @@ dml_service_code dml_operation_classify(dml_bytes intent,
  * Windows has no directory-fsync/power-loss durability guarantee.
  * load never repairs missing/altered/copied state. Handles own copied intent,
  * original guards and opened directory identity until destroy. Every action
- * rechecks attachment, saved bytes, evidence and captured local identities. */
+ * rechecks attachment, saved bytes, evidence and captured local identities.
+ * Packed-push load/inspection never probes its source repository: receipt-first
+ * lookup is source-independent. Resume checks source attachment only after
+ * receipt absence, and again before any post-ACK local tracking writer. Owned
+ * state-directory identity remains mandatory; repository/fetch rules are unchanged. */
 dml_service_code dml_operation_create(const char *directory, dml_bytes intent,
     dml_operation_handle **out, dml_service_error *error);
 dml_service_code dml_operation_load(const char *directory,

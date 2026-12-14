@@ -32,7 +32,7 @@ def scalar(action, target, kind, name, expected, selected, *, operation_id=None,
     return {"profile": "dml-sync-operation-v1", "version": 1, "action": action,
             "target": target, "operation_id": uuid4().hex if operation_id is None else operation_id,
             "updates": updates, "roots": [selected["root"]],
-            "pointers": [{"ref_kind": kind, **selected}],
+            "pointers": [] if selected["stream_sha256"] is None else [{"ref_kind": kind, **selected}],
             "stream_sha256": selected["stream_sha256"], "manifest_sha256": selected["manifest_sha256"],
             "local": context}
 
@@ -62,11 +62,13 @@ def alter_scalar(value, **changes):
             row[field] = ("force_put" if changes[key] else "put") if key == "force" else changes[key]
     if "root" in changes:
         result["roots"] = [changes["root"]]
-        result["pointers"][0]["root"] = changes["root"]
+        if result["pointers"]:
+            result["pointers"][0]["root"] = changes["root"]
     for key in ("manifest_sha256", "stream_sha256"):
         if key in changes:
             result[key] = changes[key]
-            result["pointers"][0][key] = changes[key]
+            if result["pointers"]:
+                result["pointers"][0][key] = changes[key]
     for key, item in changes.items():
         if key not in ("ref", "expected", "root", "force", "manifest_sha256", "stream_sha256"):
             result[key] = item

@@ -1,49 +1,38 @@
-"""Shared typed-inventory validation and publication for immutable CAS stores."""
+"""Transport-only host callbacks for native packed CAS services."""
 
 from contextlib import contextmanager
 import hashlib
 import json
-import shutil
-from pathlib import Path
 import time
 
 from daggerml import core
-from ._sync_files import (Files, SyncError, checked_digest, checked_id,
-                         encoded, require)
+from ._sync_files import SyncError, checked_digest, checked_id, encoded, require
 from ._incremental_files import native_manifest
 from . import _operation as operation
 from ._incremental_sync import capabilities, validate_target
 
 METADATA_MAX = 1 << 20
+PACK_MAX = 1 << 31
+
 
 class ObjectStoreEndpoint:
-    # Shared metadata publication provides ref administration. CAS GC remains
-    # independently gated by the low-level listing/deletion pair, never these.
     features = ("has_batch", "list_heads", "push_receipts", "atomic_batch",
                 "force_push", "receipt_expiry", "head_delete", "tag_delete")
     per_root_fetch = True
 
-    def __init__(self, store, target, map_size, cache=None, manifest_cache=None):
+    def __init__(self, store, target, map_size, cache=None, pack_cache=None):
         self.store = store
         self.target = validate_target(target)
         self.map_size = map_size
-        self.cache = cache
-        self.manifest_cache = (manifest_cache if isinstance(manifest_cache, Files) else
-                               Files(manifest_cache) if manifest_cache is not None else None)
-        self.scope = None
-        self._publication = None
+        self.pack_cache = pack_cache
         self._gc_report = None
 
-    def set_scope(self, stream_hash):
-        self.scope = checked_digest(stream_hash)
-
-    def _key(self, kind, digest):
-        require(kind in ("pieces", "manifests"), "S3 kind", "invalid_argument")
-        return f"{kind}/{checked_digest(digest)}"
+    @staticmethod
+    def _key(digest):
+        return "packs/" + checked_digest(digest)
 
     @contextmanager
     def _native_snapshot(self, data, etag):
-        # Host conversion only: C owns schema, target/receipt identity and bounds.
         require(data is None or isinstance(data, bytes), "metadata bytes", "invalid_bounds")
         require(etag is None or isinstance(etag, str), "metadata ETag")
         try:
@@ -66,175 +55,120 @@ class ObjectStoreEndpoint:
         etag, data = self.store.get_metadata()
         with self._native_snapshot(data, etag) as snapshot:
             info = core.cas_snapshot_info(snapshot)
-        # Native already checked canonical JSON; this only materializes host values.
         return (None if info["etag"] is None else info["etag"].decode("ascii"),
                 json.loads(info["metadata"]))
 
     def capabilities(self):
-        self._snapshot()  # Unsupported profiles fail before staging.
+        # Capability negotiation is local/handshake-only. Metadata belongs to
+        # execution actions, never prepare (including zero-HTTP S3 prepare).
         return capabilities(self.store.identity, features=self.features)
 
     def _driver_capabilities(self):
         session = getattr(self.store, "session", None)
         if session is not None:
             return session.caps
-        # In-process IO bridges declare their CAS interface explicitly. Remote
-        # executable declarations above are never inferred or downgraded.
-        from ._sync_files import MANIFEST_MAX
         return {"protocol": "dml-remote-adapter-v1", "mode": "cas-store",
                 "identity": self.store.identity, "checksum": "sha256",
-                "limits": {"object_max": MANIFEST_MAX, "metadata_max": METADATA_MAX,
-                           "batch_max": 256}, "features": ["head_batch"]}
-
-    def _close_publication(self):
-        publication, self._publication = self._publication, None
-        if publication is not None:
-            core.cas_publication_close(publication[3])
+                "limits": {"object_max": PACK_MAX, "metadata_max": METADATA_MAX,
+                           "batch_max": 256}, "features": ["head_batch", "get_range"]}
 
     def _driver_snapshot(self):
-        self._close_publication()
-        # Snapshot bytes and guard remain untouched. Native publication owns TTL.
         return self.store.get_metadata()
 
-    def _publication_io(self):
-        """Byte/cache IO only; native code owns closure and publication policy."""
-        def fetch(kind, digest, size, destination):
-            other = self.manifest_cache if kind == "manifests" else None
-            cache = next((cache for cache in (self.cache, other)
-                          if cache is not None and cache.has(kind, digest, size or None)), None)
-            if cache is not None:
-                with cache.path(kind, digest).open("rb") as source, open(destination, "wb") as output:
-                    shutil.copyfileobj(source, output, 64 << 10)
-            else:
-                with open(destination, "wb") as output:
-                    self.get(kind, digest, output, size or None)
-            actual = Path(destination).stat().st_size
-            for cache in (self.cache, other):
-                if cache is not None and not cache.has(kind, digest, actual):
-                    with open(destination, "rb") as source:
-                        cache.put(kind, digest, actual, source)
+    @property
+    def batch_max(self):
+        return min(getattr(self.store, "batch_max", 256), 256)
 
-        def available(kind, rows):
-            if kind == "manifests":
-                return [self.has(kind, digest, size) for digest, size in rows]
-            from ._incremental_sync import batches
-            return [flag for group in batches(rows, self.batch_max) for flag in self.has_batch(kind, group)]
+    @staticmethod
+    def _head(value, digest, size):
+        if value is None:
+            return False
+        require(isinstance(value, dict) and value.keys() == {"size", "sha256"}
+                and type(value["size"]) is int and 0 < value["size"] <= PACK_MAX
+                and value["size"] == size and value["sha256"] == digest,
+                "immutable pack checksum", "integrity_error")
+        return True
 
-        def probe(kind, rows):
-            require(all(available(kind, rows)), "missing published object", "integrity_error")
+    def available(self, packs):
+        require(0 < len(packs) <= self.batch_max, "HEAD batch bound", "invalid_bounds")
+        method = getattr(self.store, "head_batch", None)
+        require(callable(method), "CAS HEAD batching", "unsupported_profile")
+        results = method([self._key(pack["sha256"]) for pack in packs])
+        require(type(results) is list and len(results) == len(packs), "HEAD batch shape", "protocol_error")
+        return tuple(self._head(value, pack["sha256"], pack["size"]) for value, pack in zip(results, packs))
 
-        return fetch, probe, available
+    def fetch(self, digest, size, ranged, start, end, destination):
+        require(type(size) is int and 0 < size <= PACK_MAX, "GET pack size", "invalid_bounds")
+        require(type(ranged) is bool, "GET range flag", "invalid_argument")
+        # Native code verifies the descriptor-bound whole or index digest and
+        # DMLK structure. This bridge checks only the transport's own checksum.
+        actual = hashlib.sha256()
+        with open(destination, "xb") as output:
+            class Sink:
+                def write(self, data):
+                    actual.update(data)
+                    return output.write(data)
+            try:
+                result = self.store.get(self._key(digest), Sink(), end-start+1 if ranged else size,
+                                        **({"range": (start, end)} if ranged else {}))
+            except SyncError as error:
+                # Project definite transport absence, not an application verdict.
+                # Native catalog/body validation owns stored-damage classification.
+                if error.status == "not_found": return False
+                raise
+        require(type(result) is dict and result.keys() == {"size", "sha256"}
+                and result["size"] == (end-start+1 if ranged else size)
+                and result["sha256"] == actual.hexdigest(), "GET transport checksum", "integrity_error")
 
-    def _driver_preflight(self, intent, metadata, etag):
-        self._close_publication()
-        raw = encoded(operation.intent(intent))
-        with self._native_snapshot(None if etag is None else metadata,
-                                   None if etag is None else etag.decode("ascii")) as snapshot:
-            original = core.cas_snapshot_info(snapshot)["metadata"]
-            handle = native_manifest(core.cas_publication_open, snapshot, raw, int(time.time()), None, self.map_size)
-        try:
-            fetch, probe, _ = self._publication_io()
-            native_manifest(core.cas_publication_prepare, handle, fetch, probe)
-        except BaseException:
-            core.cas_publication_close(handle)
-            raise
-        self._publication = raw, etag, original, handle
+    def put(self, pack, path):
+        with open(path, "rb") as source:
+            created = self.store.put_immutable(self._key(pack["sha256"]), pack["size"], pack["sha256"], source)
+        require(type(created) is bool, "PUT created flag", "protocol_error")
+        # created=true is the transport's checksum assertion. Native code asks
+        # for exactly one HEAD on created=false, never a mandatory GET readback.
+        return created
 
-    def _driver_validate_retained(self):
-        require(self._publication is not None and core.cas_publication_info(self._publication[3])["prepared"],
-                "native CAS preflight missing", "invalid_state")
-
-    def _driver_stage(self, action, files, attempt):
-        require(self._publication is not None, "native CAS preflight missing", "invalid_state")
-        _, _, available = self._publication_io()
-        def put(kind, digest, size, path):
-            with open(path, "rb") as source:
-                self.put(kind, digest, size, source)
-        manifest = files.path("manifests", json.loads(self._publication[0])["manifest_sha256"])
-        native_manifest(core.cas_publication_stage, self._publication[3], action["object"], action["rows"][0],
-                        action["path"], manifest, available, attempt, put)
-
-    def _driver_publish(self, intent, metadata, etag, *, scalar=False):
-        publication = self._publication
-        require(publication is not None and publication[:3] == (encoded(intent), etag, metadata),
-                "CAS driver original preflight snapshot", "invalid_state")
-        return (self.publish if scalar else self.publish_batch)(intent)
-
-    def preflight(self, intent):
-        etag, metadata = self._driver_snapshot()
-        self._driver_preflight(intent, metadata, None if etag is None else etag.encode("ascii"))
-
-    def _publish_native(self, intent):
-        intent = operation.intent(intent)
-        raw = encoded(intent)
-        if self._publication is None or self._publication[0] != raw:
-            self.preflight(intent)
-        handle = self._publication[3]
-        fetch, probe, _ = self._publication_io()
-        def attempt():
-            callback = getattr(self, "_driver_attempt", None)
-            if callback is not None:
-                callback()
-        def metadata_cas(etag, metadata):
-            return self.store.cas_metadata(None if etag is None else etag.decode("ascii"), metadata)
-        try:
-            native_manifest(core.cas_publication_publish, handle, fetch, probe, attempt, metadata_cas, int(time.time()))
-        finally:
-            self._close_publication()
-        from ._atomic_sync import result_for
-        return result_for(intent["updates"])
+    def _driver_publish(self, metadata, etag):
+        return self.store.cas_metadata(None if etag is None else etag.decode("ascii"), metadata)
 
     @contextmanager
-    def _gc_plan(self):
-        # Optional administration is never negotiated or invoked by routine sync.
+    def _gc_plan(self, deep):
+        require(type(deep) is bool, "GC depth", "invalid_argument")
         require(getattr(self.store, "gc_supported", False), "CAS GC capability", "unsupported_profile")
         etag, data = self.store.get_metadata()
         with self._native_snapshot(data, etag) as snapshot:
-            plan = native_manifest(core.cas_gc_open, snapshot, None, self.map_size)
+            plan = native_manifest(core.cas_gc_open, snapshot, deep, None, self.map_size)
         try:
             yield plan
         finally:
             core.cas_gc_close(plan)
 
     def _gc_io(self):
-        # No cache: every retained immutable object must come from this store.
-        def fetch(kind, digest, size, destination):
-            with open(destination, "wb") as output:
-                self.get(kind, digest, output, size or None)
-
         def listing(continuation, limit):
             return encoded(self.store.list_page(continuation, limit), 1 << 20)
-
         def metadata():
             etag, data = self.store.get_metadata()
             return data, None if etag is None else etag.encode("ascii")
+        return listing, self.fetch, self.available, metadata
 
-        return listing, fetch, metadata
-
-    def gc_inspect(self):
-        with self._gc_plan() as plan:
+    def gc_inspect(self, *, deep=False):
+        with self._gc_plan(deep) as plan:
             return json.loads(native_manifest(core.cas_gc_inspect, plan, *self._gc_io()))
 
-    def gc_collect(self, expected, quiescent):
+    def gc_collect(self, expected, quiescent, *, deep=False):
         self._gc_report = None
         checked_digest(expected)
         native_manifest(core.cas_gc_validate, expected.encode("ascii"), quiescent)
-        with self._gc_plan() as plan:
+        with self._gc_plan(deep) as plan:
             def attempt():
                 callback = getattr(self, "_driver_attempt", None)
                 if callback is not None:
                     callback()
-
-            def metadata_cas(etag, metadata):
-                return self.store.cas_metadata(None if etag is None else etag.decode("ascii"), metadata)
-
             try:
                 result = native_manifest(core.cas_gc_collect, plan, expected.encode("ascii"),
-                                         quiescent, int(time.time()), *self._gc_io(), attempt,
-                                         metadata_cas, self.store.delete_object)
+                    quiescent, int(time.time()), *self._gc_io(), attempt,
+                    lambda etag, metadata: self._driver_publish(metadata, etag), self.store.delete_object)
             except BaseException as error:
-                # Preserve the primary exception. Native counters describe only
-                # acknowledged deletes, never the uncertain last request.
                 try:
                     self._gc_report = core.cas_gc_info(plan)
                     error.gc_report = self._gc_report
@@ -246,57 +180,8 @@ class ObjectStoreEndpoint:
             self._gc_report = core.cas_gc_info(plan)
             return json.loads(result)
 
-    def inventory(self, digest):
-        # S3 has no native receiver process. Its global immutable objects are
-        # queried with service-validated full-object checksum/length HEAD below.
-        checked_digest(digest)
-
-    @property
-    def batch_max(self):
-        return min(getattr(self.store, "batch_max", 256), 256)
-
-    @staticmethod
-    def _head(value, kind, digest, size):
-        if value is None:
-            return False
-        require(isinstance(value, dict) and value.keys() == {"size", "sha256"}
-                and type(value["size"]) is int and 0 < value["size"] <= Files.limit(kind)
-                and (size is None or value["size"] == size) and value["sha256"] == digest,
-                "immutable object checksum")
-        return True
-
-    def has(self, kind, digest, size=None):
-        return self._head(self.store.head(self._key(kind, digest)), kind, digest, size)
-
-    def has_batch(self, kind, items):
-        require(0 < len(items) <= self.batch_max, "HEAD batch bound", "invalid_bounds")
-        keys = [self._key(kind, digest) for digest, _ in items]
-        method = getattr(self.store, "head_batch", None)
-        require(callable(method), "CAS HEAD batching", "unsupported_profile")
-        results = method(keys)
-        require(isinstance(results, list) and len(results) == len(items), "HEAD batch shape", "protocol_error")
-        return [self._head(value, kind, digest, size) for value, (digest, size) in zip(results, items)]
-
-    def get(self, kind, digest, stream, size=None):
-        actual = hashlib.sha256()
-        class Sink:
-            def write(self, data):
-                actual.update(data)
-                if stream is not None:
-                    stream.write(data)
-        result = self.store.get(self._key(kind, digest), Sink(), Files.limit(kind))
-        self._head(result, kind, digest, size)
-        require(actual.hexdigest() == digest, "immutable object digest")
-        return result["size"]
-
-    def put(self, kind, digest, size, stream):
-        require(type(size) is int and 0 < size <= Files.limit(kind), "PUT size", "invalid_bounds")
-        self.store.put_immutable(self._key(kind, digest), size, digest, stream)
-        self.get(kind, digest, None, size)  # Independent full readback, even after create conflict.
-
     def _admin(self, kind, *, name=None, token=None, ref_kind=0, expected=None,
                value=0, enabled=False):
-        """Transport-only bridge for one original-ETag native administration plan."""
         native_manifest(core.cas_admin_validate, encoded(self.target), kind, name,
                         token, ref_kind, expected, value, enabled)
         etag, data = self.store.get_metadata()
@@ -308,24 +193,17 @@ class ObjectStoreEndpoint:
             if callback is not None:
                 callback()
         def metadata_cas(guard, metadata):
-            return self.store.cas_metadata(None if guard is None else guard.decode("ascii"), metadata)
+            return self._driver_publish(metadata, guard)
         try:
             try:
                 native_manifest(core.cas_admin_apply, plan, attempt, metadata_cas)
             except BaseException as error:
                 info = core.cas_admin_info(plan)
-                # The native one-shot clean rejection may be classified with a
-                # second metadata read, never another CAS or a refreshed guard.
                 try:
-                    # Callback-scope completion cannot erase native uncertainty;
-                    # actual subprocess closure is finalized by its M21 reducer.
                     native_manifest(core.cas_admin_finish, plan, True)
                 except BaseException as cleanup_error:
                     error.cleanup_error = cleanup_error
                 if info["unknown"]:
-                    # The callback ABI has no framed-reply evidence. A subprocess
-                    # session has that richer M21 evidence and must finalize its
-                    # provisional rejection after clean close/EOF/exit itself.
                     if getattr(self.store, "session", None) is not None:
                         raise
                     raise SyncError("outcome_unknown", "CAS administration write") from error
@@ -384,18 +262,16 @@ class ObjectStoreEndpoint:
         from ._sync_files import checked_name
         checked_name(ref)
         _, state = self._snapshot()
-        pointer = state[namespace].get(ref)
-        require(pointer is not None, "S3 source", "not_found")
-        return pointer["root"]
+        identifier = state[namespace].get(ref)
+        require(identifier is not None, "CAS source", "not_found")
+        return identifier
 
     def list_heads(self):
-        _, state = self._snapshot()
-        return {name: pointer["root"] for name, pointer in sorted(state["heads"].items())}
+        return self.list_refs()["heads"]
 
     def list_refs(self):
         _, state = self._snapshot()
-        return {kind: {name: pointer["root"] for name, pointer in sorted(state[kind].items())}
-                for kind in ("heads", "tags")}
+        return {kind: dict(sorted(state[kind].items())) for kind in ("heads", "tags")}
 
     def delete_head(self, ref, expected):
         return self._delete_ref(ref, expected, "heads")
@@ -406,36 +282,25 @@ class ObjectStoreEndpoint:
     def _delete_ref(self, ref, expected, namespace):
         from ._sync_files import checked_name
         self._admin(3, name=checked_name(ref).encode("ascii"),
-                    ref_kind=0 if namespace == "heads" else 1,
-                    expected=checked_id(expected))
+                    ref_kind=0 if namespace == "heads" else 1, expected=checked_id(expected))
 
     def select_batch(self, updates):
         from ._atomic_sync import cas_select
         return cas_select(self, updates)
 
-    def preflight_batch(self, intent):
-        return self.preflight(intent)
-
     def lookup_batch(self, intent):
         from ._atomic_sync import cas_lookup
         return cas_lookup(self, intent)
 
-    def publish_batch(self, intent):
-        from ._atomic_sync import cas_publish
-        return cas_publish(self, intent)
-
     def select(self, ref, root):
-        return self._select(ref, root, "heads")
+        return self._select(ref, root, "head")
 
     def select_tag(self, ref, root):
-        return self._select(ref, root, "tags")
+        return self._select(ref, root, "tag")
 
-    def _select(self, ref, root, namespace):
+    def _select(self, ref, root, kind):
         checked_id(root)
         from ._sync_files import checked_name
         checked_name(ref)
         from ._sync_driver import select_scalar
-        return select_scalar(self, "tag" if namespace == "tags" else "head", ref, root, self.target)
-
-    def publish(self, intent):
-        return operation.scalar_result(intent, self.publish_batch(intent))
+        return select_scalar(self, kind, ref, root, self.target)

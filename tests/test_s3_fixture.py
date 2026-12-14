@@ -51,12 +51,13 @@ class StoreTests(unittest.TestCase):
     def test_single_delete_refuses_metadata_foreign_and_preserves_denied_or_unknown_outcomes(self):
         with TemporaryDirectory() as temporary:
             store = FlatStore(Path(temporary) / "objects")
-            key = PREFIX + "/pieces/" + "a" * 64
+            key = PREFIX + "/packs/" + "a" * 64
             store.replace(key, b"orphan")
             store.replace(METADATA, b"{}")
             before = list(store.requests)
-            for invalid in (METADATA, PREFIX + "/foreign", PREFIX + "/pieces/" + "A" * 64,
-                            PREFIX + "-neighbor/pieces/" + "a" * 64):
+            for invalid in (METADATA, PREFIX + "/foreign", PREFIX + "/packs/" + "A" * 64,
+                            PREFIX + "-neighbor/packs/" + "a" * 64,
+                            PREFIX+"/pieces/"+"a"*64, PREFIX+"/manifests/"+"a"*64):
                 with self.assertRaises(ValueError):
                     store.delete_object(Bucket=BUCKET, Key=invalid)
             self.assertEqual(store.requests, before)
@@ -72,6 +73,21 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(store.delete_object(Bucket=BUCKET, Key=key)["ResponseMetadata"]["HTTPStatusCode"], 204)
             self.assertEqual(store.path(METADATA).read_bytes(), b"{}")
             self.assertEqual(store.requests, ["delete"] * 3)
+
+    def test_explicit_inclusive_range_has_exact_206_extent(self):
+        with TemporaryDirectory() as temporary:
+            store = FlatStore(Path(temporary) / "objects")
+            key = PREFIX+"/packs/"+"a"*64
+            store.replace(key, b"abcdef")
+            result = store.get_object(Bucket=BUCKET, Key=key, Range="bytes=1-3")
+            self.assertEqual(result["Body"].read(), b"bcd")
+            self.assertEqual(result["ContentLength"], 3)
+            self.assertEqual(result["ContentRange"], "bytes 1-3/6")
+            self.assertEqual(result["ResponseMetadata"]["HTTPStatusCode"], 206)
+            with self.assertRaises(ServiceError):
+                store.get_object(Bucket=BUCKET, Key=key, Range="bytes=0-6")
+            with self.assertRaises(ValueError):
+                store.get_object(Bucket=BUCKET, Key=key, Range="bytes=1-")
 
     def test_routine_metadata_read_does_not_list_or_delete(self):
         with TemporaryDirectory() as temporary:

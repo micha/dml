@@ -73,7 +73,7 @@ class Store:
 
     def delete_object(self, *, Bucket, Key, **kwargs):
         if (Bucket != BUCKET or kwargs or not isinstance(Key, str)
-                or re.fullmatch(re.escape(PREFIX) + r"/(?:pieces|manifests)/[0-9a-f]{64}", Key) is None):
+                or re.fullmatch(re.escape(PREFIX) + r"/packs/[0-9a-f]{64}", Key) is None):
             raise ValueError("unexpected DELETE operands")
         self.requests.append("delete")
         if self.delete_fault == "denied":
@@ -84,7 +84,7 @@ class Store:
             raise ConnectionResetError("fixture dropped the reply after deletion")
         return {"ResponseMetadata": {"HTTPStatusCode": 204, "RetryAttempts": 0}}
 
-    def get_object(self, *, Bucket, Key, **kwargs):
+    def get_object(self, *, Bucket, Key, Range=None, **kwargs):
         if Bucket != BUCKET or kwargs:
             raise ValueError(f"unexpected GET: {Bucket!r}, {kwargs!r}")
         self.requests.append("meta_get" if Key == METADATA else "blob_get")
@@ -99,11 +99,18 @@ class Store:
         if not path.is_file():
             raise ServiceError("NoSuchKey", 404)
         body = path.read_bytes()
-        count = len(body)
+        count, extra, status = len(body), {}, 200
+        if Range is not None:
+            match = re.fullmatch(r"bytes=(\d+)-(\d+)", Range)
+            if match is None: raise ValueError("unexpected ranged GET syntax")
+            start, end = map(int, match.groups())
+            if not 0 <= start <= end < count: raise ServiceError("InvalidRange", 416)
+            extra = {"ContentRange": f"bytes {start}-{end}/{count}"}
+            body, count, status = body[start:end+1], end-start+1, 206
         if fault == "short":
             body = body[:-1]
-        return {"Body": BytesIO(body), "ContentLength": count, "ETag": self.etags[Key],
-                "ResponseMetadata": {"HTTPStatusCode": 200}}
+        return {"Body": BytesIO(body), "ContentLength": count, "ETag": self.etags[Key], **extra,
+                "ResponseMetadata": {"HTTPStatusCode": status}}
 
     def put_object(self, *, Bucket, Key, Body, ChecksumSHA256, IfMatch=None, IfNoneMatch=None, **kwargs):
         if Bucket != BUCKET or kwargs.keys() - {"ContentType"} or ChecksumSHA256 != checksum(Body):

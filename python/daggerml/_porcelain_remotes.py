@@ -147,7 +147,7 @@ def _options(previous, changes):
     result = json.loads(previous)
     try:
         for key, value in changes.items():
-            if key not in ("timeout", "ssh_config", "manifest_cache", "piece_budget", "runtime_options"):
+            if key not in ("timeout", "ssh_config", "pack_cache", "piece_budget", "runtime_options"):
                 raise ValueError()
             if value is None:
                 result.pop(key, None)
@@ -158,7 +158,7 @@ def _options(previous, changes):
             elif key == "piece_budget":
                 if type(value) is not int or value < 0:
                     raise ValueError()
-            elif key in ("ssh_config", "manifest_cache"):
+            elif key in ("ssh_config", "pack_cache"):
                 value = os.fspath(value)
                 if type(value) is not str or not value:
                     raise ValueError()
@@ -304,13 +304,13 @@ class Remote:
         self._repo._ensure_open()
         return Staging(self._repo, self)
 
-    def gc_inspect(self):
+    def gc_inspect(self, *, deep=False):
         from ._porcelain_maintenance import remote_gc_inspect
-        return remote_gc_inspect(self)
+        return remote_gc_inspect(self, deep=deep)
 
-    def gc(self, *, expected=None, quiescent=False):
+    def gc(self, *, expected=None, quiescent=False, deep=False):
         from ._porcelain_maintenance import remote_gc
-        return remote_gc(self, expected=expected, quiescent=quiescent)
+        return remote_gc(self, expected=expected, quiescent=quiescent, deep=deep)
 
     def prepare(self, source, *, state=None, operation_id=None, force=False, **options):
         from ._porcelain_sync import prepare

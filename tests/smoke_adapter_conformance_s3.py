@@ -51,7 +51,7 @@ def range_worker(request):
 def range_io(work, server, environment):
     """Signed 206 slices, bounded large transfer, overlapping sessions and faults."""
     target = {"bucket": BUCKET, "region": REGION, "prefix": "ranges/" + uuid4().hex}
-    key = "pieces/" + sha256(b"range fixture key").hexdigest()
+    key = "packs/" + sha256(b"range fixture key").hexdigest()
     path = server.objects / target["prefix"] / key
     path.parent.mkdir(parents=True)
     block = bytes(range(256)) * (BLOCK // 256)
@@ -129,10 +129,10 @@ def head_delete_faults(work, server, environment, runner):
     for fault in (None, "conflict", "unrelated", "lost_ack"):
         target = {"bucket": BUCKET, "region": REGION, "prefix": "head-delete/" + uuid4().hex}
         root = "1" * 32
-        pointer = {"root": root, "manifest_sha256": "a" * 64, "stream_sha256": "b" * 64}
+        pointer = {"root": root, "manifest_sha256": None, "stream_sha256": None}
         intent = scalar("push", {"backend": "s3", **target}, "head", "review", None, pointer, operation_id="retained")
-        state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 1,
-                 "heads": {"review": {"ref_kind": "head", **pointer}, "other": {"ref_kind": "head", **pointer}},
+        state = {"profile": "dml-cas-packed-v1", "version": 1, "packs": {},
+                 "heads": {"review": root, "other": root},
                  "tags": {}, "receipts": {"retained": receipt(intent, 100)}}
         path = server.objects / target["prefix"] / "metadata.json"
         path.parent.mkdir(parents=True)
@@ -178,14 +178,14 @@ def gc_faults(work, server, environment, runner):
         target = {"bucket": BUCKET, "region": REGION, "prefix": "gc-faults/" + uuid4().hex}
         directory = server.objects / target["prefix"]
         directory.mkdir(parents=True)
-        metadata = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 1,
+        metadata = {"profile": "dml-cas-packed-v1", "version": 1, "packs": {},
                     "heads": {}, "tags": {}, "receipts": {}}
         original = encoded(metadata)
         (directory / "metadata.json").write_bytes(original)
-        orphan = "pieces/" + sha256(b"orphan").hexdigest()
-        (directory / "pieces").mkdir()
+        orphan = "packs/" + sha256(b"orphan").hexdigest()
+        (directory / "packs").mkdir()
         (directory / orphan).write_bytes(b"orphan")
-        foreign = ["pieces%2F" + "a" * 64, "foreign%252Fname"]
+        foreign = ["packs%2F" + "a" * 64, "foreign%252Fname"]
         if fault == "foreign-percent":
             for key in foreign:
                 (directory / key).write_bytes(b"foreign")
@@ -288,7 +288,7 @@ def exercise(work, adapter, *, server=None, endpoint_url=None):
                 raise RuntimeError("loopback did not observe only authenticated SDK requests")
             if not all(row["method"] in ("GET", "HEAD", "PUT", "DELETE") for row in wire):
                 raise RuntimeError("unexpected S3 operation")
-            if not all(re.search(r"/(?:pieces|manifests)/[0-9a-f]{64}$", row["key"])
+            if not all(re.search(r"/packs/[0-9a-f]{64}$", row["key"])
                        for row in wire if row["method"] == "DELETE"):
                 raise RuntimeError("GC deleted metadata/foreign object")
             if not all(row["if_none"] == "*" and row["if_match"] is None

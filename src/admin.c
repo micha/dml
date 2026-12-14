@@ -3,7 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dml/admin.h"
+#include "admin_internal.h"
 #include "dml/manifest.h"
+#include "encoding.h"
 #include "fs_identity.h"
 #include "service_internal.h"
 #include "sha256.h"
@@ -37,13 +39,14 @@ extern void *dml_admin_test_malloc(size_t);
 #define ARTIFACT_MAX (UINT64_C(1) << 40)
 #define MANIFEST_MAX (UINT64_C(2) << 30)
 #define PIECE_MAX ((UINT64_C(16) << 20) + 24)
+#define PACKED_PLAN_MAX (1u << 20)
 #define SIDECAR ".dml-incremental-sync-v1"
 #define STAGING_PROFILE "dml-external-staging-admin-v1"
 #define STATE_PROFILE "dml-caller-state-admin-v1"
 
 typedef enum { ROOT, PIECES, MANIFESTS, CAPTURE, INVENTORY, PUBLISH, RECEIVE,
   MANIFEST, SPLIT, EXPORT } context;
-typedef enum { DIRECTORY_RECORD, PIECE_RECORD, MANIFEST_RECORD, TEMP_RECORD, METADATA_RECORD } record_kind;
+typedef enum { DIRECTORY_RECORD, PIECE_RECORD, MANIFEST_RECORD, TEMP_RECORD, METADATA_RECORD, PLAN_RECORD, PACK_RECORD } record_kind;
 typedef struct {
   dml_fs_handle fs;
   dml_fs_metadata info;
@@ -279,7 +282,8 @@ static dml_service_code scan_file(dml_admin_handle *h, size_t parent, const char
     dml_buffer *metadata_bytes, dml_service_error *e) {
   if (info->links != 1) return add_issue(h, path, "hardlink", e);
   uint64_t limit = kind == PIECE_RECORD ? PIECE_MAX : kind == MANIFEST_RECORD ? MANIFEST_MAX :
-    kind == METADATA_RECORD ? (!strcmp(name, "intent.json") ? DML_OPERATION_MAX_SIZE : DML_OPERATION_MARKER_MAX_SIZE) : ARTIFACT_MAX;
+    kind == METADATA_RECORD ? (!strcmp(name, "intent.json") ? DML_OPERATION_MAX_SIZE : DML_OPERATION_MARKER_MAX_SIZE) :
+    kind == PLAN_RECORD ? PACKED_PLAN_MAX : ARTIFACT_MAX;
   if (info->size > limit) return add_issue(h, path, "malformed", e);
   if (info->size > ARTIFACT_MAX - h->artifact_bytes) return fail(e, DML_SERVICE_INVALID_BOUNDS, "administration artifact bytes");
   h->artifact_bytes += info->size;
@@ -464,6 +468,169 @@ static dml_service_code validate_state(dml_admin_handle *h, size_t index, dml_bu
   }
   yyjson_doc_free(doc); return c;
 }
+static bool packed_fields(yyjson_val *v, const char *const *keys, size_t count) {
+  if (!yyjson_is_obj(v) || yyjson_obj_size(v) != count) return false;
+  for (size_t i = 0; i < count; ++i) if (!yyjson_obj_get(v, keys[i])) return false;
+  return true;
+}
+static bool packed_digest(yyjson_val *v) {
+  return yyjson_is_str(v) && yyjson_get_len(v) == 64 && hex_name(yyjson_get_str(v));
+}
+static bool packed_row(yyjson_val *v) {
+  static const char *const keys[] = {"sha256", "size", "index_offset", "index_sha256", "records"};
+  if (!packed_fields(v, keys, 5) || !packed_digest(yyjson_obj_get(v, "sha256")) ||
+      !packed_digest(yyjson_obj_get(v, "index_sha256"))) return false;
+  yyjson_val *size = yyjson_obj_get(v, "size"), *offset = yyjson_obj_get(v, "index_offset"), *records = yyjson_obj_get(v, "records");
+  if (!yyjson_is_uint(size) || !yyjson_is_uint(offset) || !yyjson_is_uint(records)) return false;
+  uint64_t n = yyjson_get_uint(size), start = yyjson_get_uint(offset), count = yyjson_get_uint(records);
+  return n > 56 && n <= MANIFEST_MAX && start >= 12 && start <= n-44 && n-start <= (UINT64_C(64)<<20) &&
+      count > 0 && count <= (UINT64_C(64)<<20)/36;
+}
+static bool packed_plan(yyjson_val *root, const char *action, const char *intent_digest) {
+  static const char *const keys[] = {"profile", "version", "action", "intent_sha256", "metadata_sha256", "packs"};
+  yyjson_val *version = yyjson_obj_get(root, "version"), *packs = yyjson_obj_get(root, "packs");
+  if (!packed_fields(root, keys, 6) || !equal(yyjson_obj_get(root, "profile"), "dml-packed-plan-v1") ||
+      !yyjson_is_uint(version) || yyjson_get_uint(version) != 1 || !equal(yyjson_obj_get(root, "action"), action) ||
+      !equal(yyjson_obj_get(root, "intent_sha256"), intent_digest) ||
+      !packed_digest(yyjson_obj_get(root, "metadata_sha256")) || !yyjson_is_arr(packs)) return false;
+  const char *previous = NULL; size_t i, n; yyjson_val *row;
+  yyjson_arr_foreach(packs, i, n, row) {
+    if (!packed_row(row)) return false;
+    const char *sha = yyjson_get_str(yyjson_obj_get(row, "sha256"));
+    if (previous && strcmp(previous, sha) >= 0) return false;
+    previous = sha;
+  }
+  return true;
+}
+/* Verify only the offline envelope: whole bytes, descriptor-bound tail, file /
+ * index header and footer. Never inflate, open LMDB, or certify a closure. */
+static dml_service_code scan_packed_file(dml_admin_handle *h, size_t parent, const char *name,
+    const char *path, const dml_fs_metadata *info, yyjson_val *row, dml_service_error *e) {
+  if (info->links != 1) return add_issue(h, path, "hardlink", e);
+  uint64_t size = yyjson_get_uint(yyjson_obj_get(row, "size"));
+  uint64_t start = yyjson_get_uint(yyjson_obj_get(row, "index_offset"));
+  uint64_t records = yyjson_get_uint(yyjson_obj_get(row, "records"));
+  if (info->size != size) return add_issue(h, path, "malformed", e);
+  if (size > ARTIFACT_MAX-h->artifact_bytes) return fail(e, DML_SERVICE_INVALID_BOUNDS, "administration artifact bytes");
+  h->artifact_bytes += size;
+  dml_fs_file file;
+#ifdef _WIN32
+  file.native = INVALID_HANDLE_VALUE;
+#else
+  file.native = -1;
+#endif
+  dml_service_code c = dml_fs_file_open(&h->directories[parent].fs, name, info, &file, e);
+  if (c) {
+    if (c == DML_SERVICE_CONFLICT || c == DML_SERVICE_RESOURCE_ERROR || c == DML_SERVICE_INVALID_BOUNDS) return c;
+    return add_issue(h, path, "unreadable", e);
+  }
+  dml_sha256_context whole, tail; dml_sha256_init(&whole); dml_sha256_init(&tail);
+  uint8_t block[65536], header[12] = {0}, index[12] = {0}, footer[32] = {0}; uint64_t total = 0;
+  while (!c) {
+    size_t got = 0; c = dml_fs_file_read(&file, block, sizeof(block), &got, e);
+    if (c || !got) break;
+    if (got > size-total) { c = fail(e, DML_SERVICE_CONFLICT, "changed packed artifact size"); break; }
+    dml_sha256_update(&whole, block, got);
+    if (total < 12) { size_t n = (size_t)(12-total); if (n > got) n = got; memcpy(header+(size_t)total, block, n); }
+    if (total+got > start) {
+      size_t skip = total < start ? (size_t)(start-total) : 0;
+      dml_sha256_update(&tail, block+skip, got-skip);
+    }
+    if (total < start+12 && total+got > start) {
+      uint64_t first = total > start ? total : start, last = total+got < start+12 ? total+got : start+12;
+      memcpy(index+(size_t)(first-start), block+(size_t)(first-total), (size_t)(last-first));
+    }
+    if (got >= 32) memcpy(footer, block+got-32, 32);
+    else { memmove(footer, footer+got, 32-got); memcpy(footer+32-got, block, got); }
+    total += got;
+  }
+  if (!c && total != size) c = fail(e, DML_SERVICE_CONFLICT, "changed packed artifact size");
+  uint8_t sha[32], tail_sha[32]; char digest[65], tail_digest[65];
+  dml_sha256_final(&whole, sha); dml_sha256_final(&tail, tail_sha); digest_text(sha, digest); digest_text(tail_sha, tail_digest);
+  uint32_t codec = dml_read_u32_le(index), stored = dml_read_u32_le(index+4), chunks = dml_read_u32_le(footer+28);
+  bool malformed = strcmp(digest, name) || strcmp(tail_digest, yyjson_get_str(yyjson_obj_get(row, "index_sha256"))) ||
+      memcmp(header, "DMLK", 4) || dml_read_u32_le(header+4) != 1 || dml_read_u32_le(header+8) ||
+      memcmp(footer, "DMLK", 4) || dml_read_u32_le(footer+4) != 1 || dml_read_u64_le(footer+8) != start ||
+      dml_read_u64_le(footer+16) != size-start || dml_read_u32_le(footer+24) != records || !chunks || chunks > records ||
+      codec > 1 || !stored || (uint64_t)stored != size-start-44 || dml_read_u32_le(index+8) != records ||
+      (codec == 0 ? stored != records*36 : stored >= records*36);
+  dml_fs_metadata after;
+  if (!c) c = dml_fs_file_info(&file, &after, e);
+  if (!c && !dml_fs_same(&after, info)) c = fail(e, DML_SERVICE_CONFLICT, "changed open packed artifact");
+  dml_service_error close_error = {0}; dml_service_code closed = dml_fs_file_close_checked(&file, &close_error);
+  c = merge_close(c, e, closed, &close_error);
+  if (!c) c = dml_fs_stat(&h->directories[parent].fs, name, &after, e);
+  if (!c && !dml_fs_same(&after, info)) c = fail(e, DML_SERVICE_CONFLICT, "changed packed artifact entry");
+  if (c) return c;
+  return malformed ? add_issue(h, path, "malformed", e) : add_record(h, parent, name, path, info, PACK_RECORD, digest, e);
+}
+static dml_service_code visit_packed_payloads(dml_admin_handle *h, size_t index, yyjson_val *plan,
+    bool correct_family, dml_service_error *e) {
+  dml_service_code c = add_record(h, NO_INDEX, NULL, h->directories[index].relative,
+      &h->directories[index].info, DIRECTORY_RECORD, NULL, e);
+  char **list = NULL; size_t count = 0;
+  if (!c) c = names(h, index, &list, &count, e);
+  for (size_t i = 0; !c && i < count; ++i) {
+    dml_fs_metadata info; c = dml_fs_stat(&h->directories[index].fs, list[i], &info, e);
+    char *path = c ? NULL : joined(h, h->directories[index].relative, list[i], e);
+    if (!c && !path) c = e ? e->code : DML_SERVICE_RESOURCE_ERROR;
+    if (c) break;
+    yyjson_val *selected = NULL, *rows = yyjson_obj_get(plan, "packs"), *row; size_t j, n;
+    if (correct_family && hex_name(list[i])) yyjson_arr_foreach(rows, j, n, row) {
+      if (equal(yyjson_obj_get(row, "sha256"), list[i])) { selected = row; break; }
+    }
+    const char *reason = link_reason(&info);
+    if (reason) c = add_issue(h, path, reason, e);
+    else if (!selected) c = add_issue(h, path, "unexpected", e); /* never read out-of-plan bytes */
+    else if (info.type != DML_FS_FILE) c = add_issue(h, path, "malformed", e);
+    else c = scan_packed_file(h, index, list[i], path, &info, selected, e);
+    free(path);
+  }
+  dml_fs_names_free(list, count);
+  if (!c) c = directory_unchanged(h, index, e);
+  return c;
+}
+static dml_service_code visit_packed_data(dml_admin_handle *h, size_t index,
+    dml_bytes intent, const char *action, dml_service_error *e) {
+  dml_service_code c = add_record(h, NO_INDEX, NULL, h->directories[index].relative,
+      &h->directories[index].info, DIRECTORY_RECORD, NULL, e);
+  char **list = NULL; size_t count = 0; dml_buffer raw = {0}; size_t issue_start = h->issue_count;
+  if (!c) c = names(h, index, &list, &count, e);
+  for (size_t i = 0; !c && i < count; ++i) {
+    dml_fs_metadata info; c = dml_fs_stat(&h->directories[index].fs, list[i], &info, e);
+    char *path = c ? NULL : joined(h, h->directories[index].relative, list[i], e);
+    if (!c && !path) c = e ? e->code : DML_SERVICE_RESOURCE_ERROR;
+    if (c) break;
+    const char *reason = link_reason(&info); bool plan = !strcmp(list[i], "plan.json");
+    bool payloads = !strcmp(list[i], "packs") || !strcmp(list[i], "downloads");
+    if (reason) c = add_issue(h, path, reason, e);
+    else if (plan && info.type == DML_FS_FILE) c = scan_file(h, index, list[i], path, &info, PLAN_RECORD, &raw, e);
+    else if (plan || (payloads && info.type != DML_FS_DIRECTORY)) c = add_issue(h, path, "malformed", e);
+    else if (!payloads) c = add_issue(h, path, "unexpected", e);
+    free(path);
+  }
+  yyjson_doc *doc = !c && raw.data ? parse((dml_bytes){raw.data, raw.len}) : NULL;
+  if (!c && raw.data && !doc) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "packed plan parse allocation");
+  char digest[65]; hash(intent.data, intent.len, digest);
+  if (!c && doc && !packed_plan(yyjson_doc_get_root(doc), action, digest)) c = add_issue(h, h->directories[index].relative, "malformed_packed_plan", e);
+  for (size_t i = 0; !c && h->issue_count == issue_start && i < count; ++i) {
+    if (strcmp(list[i], "packs") && strcmp(list[i], "downloads")) continue;
+    dml_fs_metadata info; c = dml_fs_stat(&h->directories[index].fs, list[i], &info, e);
+    char *path = c ? NULL : joined(h, h->directories[index].relative, list[i], e);
+    char *full = c ? NULL : full_path(h, h->directories[index].fs.path, list[i], e); size_t child;
+    if (!c && (!path || !full)) c = e ? e->code : DML_SERVICE_RESOURCE_ERROR;
+    if (!c) c = open_directory(h, full, index, list[i], path, &info, &child, e);
+    if (!c) {
+      h->directories[child].remove = true;
+      bool correct = !strcmp(list[i], !strcmp(action, "push") ? "packs" : "downloads");
+      c = visit_packed_payloads(h, child, doc ? yyjson_doc_get_root(doc) : NULL, correct && doc, e);
+    }
+    free(path); free(full);
+  }
+  yyjson_doc_free(doc); dml_buffer_free(&raw); dml_fs_names_free(list, count);
+  if (!c) c = directory_unchanged(h, index, e);
+  return c;
+}
 static dml_service_code visit_state(dml_admin_handle *h, size_t index, dml_service_error *e) {
   state_entry entry = {0}; entry.classification = "corrupt_or_foreign";
   entry.path = copy(h, h->directories[index].relative, e);
@@ -481,24 +648,35 @@ static dml_service_code visit_state(dml_admin_handle *h, size_t index, dml_servi
     if (reason) c = add_issue(h, path, reason, e);
     else if (meta >= 0 && info.type == DML_FS_FILE) c = scan_file(h, index, name, path, &info, METADATA_RECORD, &docs[meta], e);
     else if (!strcmp(name, "data") && info.type == DML_FS_DIRECTORY) {
-      char *full = full_path(h, h->directories[index].fs.path, name, e); size_t child;
-      if (!full) c = e ? e->code : DML_SERVICE_RESOURCE_ERROR;
-      else c = open_directory(h, full, index, name, path, &info, &child, e);
-      free(full);
-      if (!c) {
-        size_t first = child; c = visit(h, child, ROOT, 0, e);
-        for (size_t j = first; j < h->directory_count; j++) h->directories[j].remove = true;
-      }
+      /* Defer data until the complete canonical intent selects its grammar. */
     } else c = add_issue(h, path, "unexpected", e);
     free(path);
   }
-  dml_fs_names_free(list, count);
   if (!c && h->issue_count == entry.issue_start) {
     c = validate_state(h, index, docs, &entry, e);
     if (c && c != DML_SERVICE_RESOURCE_ERROR && c != DML_SERVICE_INVALID_BOUNDS) {
       c = add_issue(h, entry.path, "invalid_state_envelope", e);
     }
   }
+  for (size_t i = 0; !c && h->issue_count == entry.issue_start && i < count; ++i) if (!strcmp(list[i], "data")) {
+    dml_fs_metadata info; c = dml_fs_stat(&h->directories[index].fs, "data", &info, e);
+    char *path = c ? NULL : joined(h, h->directories[index].relative, "data", e);
+    char *full = c ? NULL : full_path(h, h->directories[index].fs.path, "data", e); size_t child;
+    if (!c && (!path || !full)) c = e ? e->code : DML_SERVICE_RESOURCE_ERROR;
+    if (!c) c = open_directory(h, full, index, "data", path, &info, &child, e);
+    if (!c) {
+      yyjson_doc *intent = parse((dml_bytes){docs[1].data, docs[1].len});
+      if (!intent) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "saved intent parse allocation");
+      else {
+        bool packed = yyjson_is_null(yyjson_obj_get(yyjson_doc_get_root(intent), "stream_sha256"));
+        c = packed ? visit_packed_data(h, child, (dml_bytes){docs[1].data, docs[1].len}, entry.action, e) : visit(h, child, ROOT, 0, e);
+      }
+      yyjson_doc_free(intent);
+      for (size_t j = child; j < h->directory_count; ++j) h->directories[j].remove = true;
+    }
+    free(path); free(full);
+  }
+  dml_fs_names_free(list, count);
   for (size_t i = 0; i < 8; i++) dml_buffer_free(&docs[i]);
   if (!c) c = directory_unchanged(h, index, e);
   entry.issue_count = h->issue_count - entry.issue_start;
@@ -642,7 +820,7 @@ static dml_service_code token(dml_admin_handle *h, dml_service_error *e) {
     ok = ok && node && yyjson_mut_obj_add_val(doc, root, "repository", node) &&
       yyjson_mut_obj_add_bool(doc, root, "present", h->present);
   }
-  static const char *kinds[] = {"directory", "pieces", "manifests", "temporary", "metadata"};
+  static const char *kinds[] = {"directory", "pieces", "manifests", "temporary", "metadata", "packed_plan", "packs"};
   for (size_t i = 0; ok && i < h->record_count; i++) {
     record *r = &h->records[i]; yyjson_mut_val *row = yyjson_mut_obj(doc), *id = identity_json(doc, &r->info, false);
     ok = row && id && str(doc, row, "path", r->path) && str(doc, row, "kind", kinds[r->kind]) &&
@@ -765,6 +943,33 @@ dml_service_code dml_admin_inspect(const char *path, dml_admin_kind kind,
   if (!c) c = make_report(h, e);
   if (c) return destroy(h, c, e);
   *out = h; dml_service_error_clear(e); return DML_SERVICE_OK;
+}
+dml_service_code dml_admin_packed_data_validate(const char *path, dml_bytes intent,
+    dml_service_error *e) {
+  if ((path && overlap(path, strlen(path)+1, e, sizeof(*e))) || overlap(intent.data, intent.len, e, sizeof(*e)))
+    return DML_SERVICE_INVALID_ARGUMENT;
+  if (!path || !*path) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "packed data directory required");
+  dml_buffer canonical = {0};
+  dml_service_code c = dml_operation_canonicalize(DML_OPERATION_INTENT, intent, true, &canonical, e);
+  yyjson_doc *doc = !c ? parse((dml_bytes){canonical.data, canonical.len}) : NULL;
+  if (!c && !doc) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "packed intent parse allocation");
+  yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
+  if (!c && !yyjson_is_null(yyjson_obj_get(root, "stream_sha256")))
+    c = fail(e, DML_SERVICE_UNSUPPORTED_PROFILE, "packed saved-data payload mode required");
+  dml_admin_handle *h = !c ? admin_malloc(sizeof(*h)) : NULL;
+  if (!c && !h) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "packed data validation allocation");
+  if (h) {
+    memset(h, 0, sizeof(*h)); h->kind = DML_ADMIN_CALLER_STATE; h->root = h->repository = NO_INDEX;
+    c = open_directory(h, path, NO_INDEX, NULL, ".", NULL, &h->root, e);
+    if (!c) c = visit_packed_data(h, h->root, (dml_bytes){canonical.data, canonical.len},
+        yyjson_get_str(yyjson_obj_get(root, "action")), e);
+    if (!c && h->issue_count) c = dml_service_fail(e, DML_SERVICE_INTEGRITY_ERROR, DML_INTEGRITY_ERROR,
+        0, "administration.packed_data", "unknown or damaged packed saved artifacts");
+    c = destroy(h, c, e);
+  }
+  yyjson_doc_free(doc); dml_buffer_free(&canonical);
+  if (!c) dml_service_error_clear(e);
+  return c;
 }
 static bool alias(const dml_admin_handle *h, const void *p, size_t n) {
   return h && (overlap(h, sizeof(*h), p, n) || overlap(h->report.data, h->report.len, p, n) || overlap(h->path, strlen(h->path)+1, p, n));

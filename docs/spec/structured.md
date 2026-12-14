@@ -75,7 +75,7 @@ object nesting level, including objects inside arrays, these fields reject
 case-insensitively:
 
 `backend`, `runtime_options`, `credentials`, `credential`, `ssh_config`, `timeout`,
-`manifest_cache`, `piece_budget`, `cache_directory`, `cache_dir`, `profile`,
+`pack_cache`, `piece_budget`, `cache_directory`, `cache_dir`, `profile`,
 `aws_profile`, `access_key`, `access_key_id`, `secret_key`, `secret_access_key`,
 `session_token`, `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`,
 `password`, `private_key`, `tls`, `tls_verify`, `tls_ca`, `endpoint_url`.

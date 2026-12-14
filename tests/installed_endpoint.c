@@ -297,6 +297,15 @@ int main(int argc, char **argv) {
   CHECK(!strcmp(reply, "{\"ok\":[true]}"));
   free(reply);
   char intent[4096];
+  snprintf(intent,sizeof(intent),
+      "{\"action\":\"push\",\"local\":null,\"manifest_sha256\":null,\"operation_id\":\"packed-reject\",\"pointers\":[],\"profile\":\"dml-sync-operation-v1\",\"roots\":[\"%s\"],\"stream_sha256\":null,\"target\":{\"backend\":\"plugin\",\"label\":\"x\"},\"updates\":[{\"expected\":null,\"kind\":\"head\",\"name\":\"packed-forbidden\",\"op\":\"put\",\"target\":\"%s\"}],\"version\":1}",root_hex,root_hex);
+  const char *packed_ops[]={"publish","lookup","publish_batch","lookup_batch"};
+  for(size_t i=0;i<4;i++) {
+    snprintf(json,sizeof(json),"{\"intent\":%s,\"op\":\"%s\"}",intent,packed_ops[i]);
+    CHECK(dml_endpoint_validate_request(DML_ENDPOINT_SSH,BYTES(json),NULL)==DML_SERVICE_PROTOCOL_ERROR);
+    CHECK(dml_endpoint_validate_request(DML_ENDPOINT_REPOSITORY,BYTES(json),NULL)==DML_SERVICE_PROTOCOL_ERROR);
+    rejected_request(endpoint,json,DML_SERVICE_PROTOCOL_ERROR);
+  }
   snprintf(
       intent, sizeof(intent),
       "{\"action\":\"push\",\"local\":null,\"manifest_sha256\":\"%s\","

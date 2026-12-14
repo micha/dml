@@ -286,14 +286,15 @@ class AdapterTests(unittest.TestCase):
         self.assert_status("transport_error", lambda: self.remote.list_page())
 
     def test_gc_delete_exact_keys_single_call_and_outcomes(self):
-        key = "pieces/" + "a" * 64
+        key = "packs/" + "a" * 64
         self.client.objects[TARGET["prefix"] + "/" + key] = b"orphan"
         self.assertIsNone(self.remote.delete_object(key))
         self.assertEqual(self.client.calls[-1], ("delete", {"Bucket": TARGET["bucket"],
                          "Key": TARGET["prefix"] + "/" + key}))
         before = len(self.client.calls)
-        for invalid in ("metadata.json", "other/" + "a" * 64, "pieces/" + "A" * 64,
-                        "pieces/" + "a" * 63, "../pieces/" + "a" * 64, "/" + key):
+        for invalid in ("metadata.json", "other/" + "a" * 64, "packs/" + "A" * 64,
+                        "packs/" + "a" * 63, "../packs/" + "a" * 64, "/" + key,
+                        "pieces/"+"a"*64, "manifests/"+"a"*64):
             self.assert_status("invalid_argument", lambda: self.remote.delete_object(invalid))
         self.assertEqual(len(self.client.calls), before)
         for error, status in ((ServiceError(403), "write_rejected"),
@@ -310,7 +311,7 @@ class AdapterTests(unittest.TestCase):
             self.assert_status("outcome_unknown", lambda: self.remote.delete_object(key))
 
     def test_gc_framing_listing_and_delete(self):
-        key = "manifests/" + "b" * 64
+        key = "packs/" + "b" * 64
         self.client.objects[TARGET["prefix"] + "/" + key] = b"orphan"
         commands = [{"op": "capabilities", "protocol": app.PROTOCOL, "backend": "s3",
                      "target": TARGET, "runtime_options": {}},

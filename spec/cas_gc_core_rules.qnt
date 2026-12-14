@@ -5,11 +5,11 @@ module cas_gc_core_rules {
     live: int, unreachable: int, collectible: bool, token: str,
     result_removed: int, result_bytes: int }
   type Observation = { name: str, token: str, attempts: List[Attempt] }
-  pure val names = Set("sweep", "partial", "bad_close", "stale_token", "foreign", "badpage", "stale")
+  pure val names = Set("sweep", "deep_sweep", "partial", "bad_close", "stale_token", "foreign", "badpage", "stale")
   pure val zero = "0000000000000000000000000000000000000000000000000000000000000000"
   pure def previous(o: Observation, i: int, op: str): int =
     o.attempts.indices().filter(j => j < i and o.attempts[j].op == op).size()
-  pure def successful(o: Observation): bool = Set("sweep", "bad_close").contains(o.name)
+  pure def successful(o: Observation): bool = Set("sweep", "deep_sweep", "bad_close").contains(o.name)
   pure def status(o: Observation, i: int): str = {
     val a = o.attempts[i]
     if (a.op == "no_quiescence") "invalid_argument"
@@ -48,8 +48,8 @@ module cas_gc_core_rules {
       if (a.op == "collect" and a.status == "ok") all {
         a.result_removed == 2, a.result_bytes == 36
       } else all { a.result_removed == -1, a.result_bytes == -1 },
-      a.key == (if (a.op == "key0" and a.status == "ok") "manifests/0000000000000000000000000000000000000000000000000000000000000000"
-        else if (a.op == "key1" and a.status == "ok") "pieces/0000000000000000000000000000000000000000000000000000000000000000" else "")
+      a.key == (if (a.op == "key0" and a.status == "ok") "packs/0000000000000000000000000000000000000000000000000000000000000000"
+        else if (a.op == "key1" and a.status == "ok") "packs/1111111111111111111111111111111111111111111111111111111111111111" else "")
     }
   }
   pure def historyVerdicts(o: Observation): List[str] = o.attempts.foldl(List(), (out, a) =>
@@ -61,7 +61,8 @@ module cas_gc_core_rules {
     e.indices().forall(i => {
       val o = e[i]
       all { o.attempts.length() >= 7, o.attempts[0].op == "snapshot",
-        o.attempts[1].op == "open", o.attempts[2].op == "snapshot_close",
+        o.attempts[1].op == (if (o.name == "deep_sweep") "open_deep" else "open"),
+        o.attempts[2].op == "snapshot_close",
         o.attempts[o.attempts.length()-1].op == "close" }
     })
   }

@@ -1,4 +1,4 @@
-"""Independent CAS metadata-v1 vectors and the bounded callback binding."""
+"""Independent packed metadata/wire vectors and native callback/lifetime checks."""
 import copy
 import gc
 import hashlib
@@ -6,14 +6,15 @@ import json
 import os
 from pathlib import Path
 from runpy import run_path
-import sys
 import struct
-from tempfile import TemporaryDirectory
+import sys
 import tracemalloc
+from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
-from unittest.mock import patch
 
 from daggerml import core
+encode = run_path(str(Path(__file__).with_name("pack_vectors.py")))["encode"]
 
 TARGET = {"backend": "plugin", "label": "x"}
 HASH = "01" * 32
@@ -25,694 +26,379 @@ def encoded(value):
                       allow_nan=False).encode("ascii")
 
 
-def pointer(kind="head", root=ID, manifest=HASH, stream=HASH):
-    return dict(ref_kind=kind, root=root, manifest_sha256=manifest, stream_sha256=stream)
-
-
 def metadata():
-    return dict(profile="dml-cas-typed-refs-v1", inventory_scope="typed-sha256", version=1,
-                heads={}, tags={}, receipts={})
+    return dict(profile="dml-cas-packed-v1", version=1, heads={}, tags={}, receipts={}, packs={})
 
 
-def receipt(root=ID, manifest=HASH, stream=HASH):
-    return dict(created_at=(1 << 64) - 1, intent=dict(
-        profile="dml-sync-operation-v1", version=1, action="push", target=TARGET,
-        operation_id="op", updates=[dict(kind="head", name="main", op="put", expected=None, target=root)],
-        roots=[root], pointers=[pointer(root=root, manifest=manifest, stream=stream)],
-        manifest_sha256=manifest, stream_sha256=stream, local=None))
+def intent(root=ID, *, operation_id="op", local=None):
+    return dict(profile="dml-sync-operation-v1", version=1, action="push", target=copy.deepcopy(TARGET),
+        operation_id=operation_id, updates=[dict(kind="head", name="main", op="put", expected=None, target=root)],
+        roots=[root], pointers=[], manifest_sha256=None, stream_sha256=None, local=local)
+
+
+def receipt(root=ID):
+    return dict(created_at=(1 << 64)-1, intent=intent(root))
+
+
+def graph(directory):
+    repo = core.repo_open(directory / "repo", True, 32 << 20)
+    tx = core.txn_begin(repo, core.TXN_WRITE)
+    tree = core.object_encode(core.REC_TREE)
+    tree_id = core.txn_put_object(tx, core.REC_TREE, tree)
+    commit = core.object_encode(core.REC_COMMIT, tree_id)
+    root = core.txn_put_object(tx, core.REC_COMMIT, commit)
+    core.txn_commit(tx)
+    rows = [(kind, identity, struct.pack("<HHI16s", kind, 0, len(raw), identity)+raw)
+            for kind, identity, raw in ((core.REC_TREE, tree_id, tree), (core.REC_COMMIT, root, commit))]
+    body = encode(rows, compressed=True, chunk_rows=2)
+    _, _, index_offset, _, records, chunks = struct.unpack_from("<4sIQQII", body, len(body)-32)
+    pack = dict(sha256=hashlib.sha256(body).hexdigest(), index_sha256=hashlib.sha256(body[index_offset:]).hexdigest(),
+                size=len(body), index_offset=index_offset, records=records, chunks=chunks)
+    state = metadata()
+    state["packs"][pack["sha256"]] = {key: pack[key] for key in ("index_sha256", "size", "index_offset", "records")}
+    state["heads"]["main"] = root.hex()
+    return repo, root, pack, body, state
 
 
 class CasBindingTests(unittest.TestCase):
-    def open(self, value=None):
+    def open(self, value=None, target=TARGET):
         return core.cas_snapshot_open(None if value is None else encoded(value),
-                                      None if value is None else b'"original"', encoded(TARGET))
+                                      None if value is None else b'"original"', encoded(target))
 
-    def test_empty_and_copied_metadata_etag_target_and_typed_receipt_roots(self):
+    def test_empty_snapshot_copies_pack_rows_and_raw_refs(self):
         handle = self.open()
-        info = core.cas_snapshot_info(handle)
-        core.cas_snapshot_close(handle)
-        core.cas_snapshot_close(handle)
-        self.assertEqual(info, dict(metadata=encoded(metadata()), etag=None,
-                                   target=encoded(TARGET), pointers=()))
+        self.assertEqual(core.cas_snapshot_info(handle), dict(metadata=encoded(metadata()), etag=None,
+            target=encoded(TARGET), packs=()))
+        core.cas_snapshot_close(handle); core.cas_snapshot_close(handle)
         with self.assertRaises(RuntimeError): core.cas_snapshot_info(handle)
-        value = metadata()
-        value["heads"]["main"] = pointer()
-        value["tags"]["release"] = pointer("tag")
-        value["receipts"]["op"] = receipt()
-        value["receipt_ttl_seconds"] = (1 << 64) - 1
-        handle = self.open(value)
-        info = core.cas_snapshot_info(handle)
-        core.cas_snapshot_close(handle)
-        self.assertEqual(info["metadata"], encoded(value))
-        self.assertEqual(info["etag"], b'"original"')
-        self.assertEqual(info["pointers"], (pointer(), pointer("tag")))
-        value["heads"].clear(); value["tags"].clear()
-        handle = self.open(value)
-        try: self.assertEqual(core.cas_snapshot_info(handle)["pointers"], (pointer(),))
-        finally: core.cas_snapshot_close(handle)
+        with TemporaryDirectory() as tmp:
+            repo, root, pack, body, state = graph(Path(tmp))
+            try:
+                handle = self.open(state)
+                info = core.cas_snapshot_info(handle)
+                core.cas_snapshot_close(handle)
+                self.assertEqual(info["packs"], ({**pack, "chunks": 0},))
+                self.assertEqual(info["metadata"], encoded(state))
+                state["heads"]["main"] = ID
+                self.assertNotEqual(info["metadata"], encoded(state))
+            finally: core.repo_close(repo)
 
-    def test_version_unknown_damaged_pointer_foreign_bad_receipt_and_local_reject(self):
+    def test_metadata_strict_profile_fields_refs_descriptor_and_receipts(self):
         cases = []
-        value = metadata(); value["version"] = 2; cases.append(value)
-        value = metadata(); value["unknown"] = None; cases.append(value)
-        for change in (lambda p: p.pop("ref_kind"), lambda p: p.update(ref_kind="tag"),
-                       lambda p: p.update(root="0" * 31), lambda p: p.update(manifest_sha256="x" * 64),
-                       lambda p: p.update(extra=None)):
-            value = metadata(); value["heads"]["main"] = pointer(); change(value["heads"]["main"]); cases.append(value)
-        for change in (lambda r: r["intent"]["target"].update(label="foreign"),
+        for profile in ("dml-cas-typed-refs-v1", "dml-cas-packed-v2"):
+            value = metadata(); value["profile"] = profile; cases.append(value)
+        for field, value in (("version", True), ("version", 2), ("inventory_scope", "typed-sha256"),
+                             ("receipt_ttl_seconds", 0), ("receipt_ttl_seconds", True)):
+            state = metadata(); state[field] = value; cases.append(state)
+        for value in ("AB"*16, "0"*31, {"root": ID}, None, True):
+            state = metadata(); state["heads"]["main"] = value; cases.append(state)
+        descriptor = dict(index_offset=32, size=200, index_sha256=HASH, records=1)
+        for field, value in (("index_offset", 11), ("index_offset", 199), ("size", (1 << 31)+1),
+                             ("records", 0), ("records", True), ("index_sha256", "z"*64), ("chunks", 1)):
+            state = metadata(); state["packs"][HASH] = {**descriptor, field: value}; cases.append(state)
+        for mutate in (lambda r: r["intent"]["target"].update(label="foreign"),
                        lambda r: r["intent"].update(operation_id="other"),
-                       lambda r: r.update(created_at=-1), lambda r: r.update(created_at=True),
+                       lambda r: r.update(created_at=True), lambda r: r.update(created_at=-1),
                        lambda r: r["intent"].update(local={}),
-                       lambda r: r["intent"]["pointers"].clear()):
-            value = metadata(); value["receipts"]["op"] = copy.deepcopy(receipt()); change(value["receipts"]["op"]); cases.append(value)
+                       lambda r: r["intent"].update(stream_sha256=HASH),
+                       lambda r: r["intent"].update(stream_sha256=HASH, manifest_sha256=HASH)):
+            state = metadata(); state["receipts"]["op"] = receipt(); mutate(state["receipts"]["op"]); cases.append(state)
         for value in cases:
             with self.subTest(value=value), self.assertRaises(core.Error): self.open(value)
-        for raw in (b"{}", b" " + encoded(metadata()), b'{"version":1,"version":1}', b"null"):
+        for raw in (b"{}", b" "+encoded(metadata()), b'{"version":1,"version":1}', b"null"):
             with self.assertRaises(core.Error): core.cas_snapshot_open(raw, b'"x"', encoded(TARGET))
+        for ttl in (None, 1, (1 << 64)-1):
+            state = metadata(); state["receipt_ttl_seconds"] = ttl; state["receipts"]["op"] = receipt()
+            handle = self.open(state); core.cas_snapshot_close(handle)
 
-    def test_cross_pointer_conflict_is_readable_but_rejected_before_plan_io(self):
-        value = metadata()
-        value["heads"]["main"] = pointer()
-        value["heads"]["other"] = pointer(root="02" * 16)
-        handle = self.open(value)
+    def test_receipt_projection_nonretaining_exact_identity_and_null_stream(self):
+        state = metadata(); state["receipts"]["op"] = receipt()
+        handle = self.open(state)
         try:
-            before = core.cas_snapshot_info(handle)
-            self.assertEqual(len(before["pointers"]), 2)
-            def forbidden(*args): raise AssertionError("conflicting plan performed callback IO")
-            with TemporaryDirectory(prefix="dml-m25-conflict-") as directory:
-                directory = Path(directory).resolve(strict=True)
-                with self.assertRaises(core.Error) as caught:
-                    core.cas_snapshot_validate(handle, forbidden, forbidden, directory, 8 << 20)
-                self.assertEqual(caught.exception.args[0], "integrity_error")
-                self.assertEqual(list(Path(directory).iterdir()), [])
-            self.assertEqual(core.cas_snapshot_info(handle), before)
+            info = json.loads(core.cas_receipt_inspect(handle, b"op"))
+            self.assertIsNone(info["stream_sha256"])
+            self.assertEqual(info["roots"], [ID])
+            self.assertEqual(info["token"], encoded(receipt()).hex())
+            self.assertEqual(json.loads(core.cas_receipt_list(handle)), [info])
+            core.cas_receipt_lookup(handle, encoded(intent()))
+            changed = intent(); changed["updates"][0]["name"] = "other"
+            with self.assertRaises(core.Error): core.cas_receipt_lookup(handle, encoded(changed))
+            # Receipt-only roots never require indexes, bodies or a repository.
+            core.cas_snapshot_validate(handle, True, lambda *a: self.fail("receipt retained payload"), None, 8 << 20)
         finally: core.cas_snapshot_close(handle)
 
-    @unittest.skipIf(os.name == "nt", "POSIX temporary-directory aliases")
-    def test_default_private_scratch_resolves_temp_alias_but_preserves_caller_parent(self):
-        vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
-        root, frames = vectors["BASE"], vectors["FRAMES"][:2]
-        stream, manifest = vectors["vector"]([root], frames)
-        digest = hashlib.sha256(manifest).hexdigest()
-        objects = {("manifests", digest): manifest}
-        objects.update({("pieces", hashlib.sha256(frame).hexdigest()): frame for frame in frames})
-        value = metadata()
-        value["heads"]["main"] = pointer(root=root.hex(), manifest=digest,
-                                          stream=hashlib.sha256(stream).hexdigest())
-        destinations = []
-        def fetch(kind, digest, size, destination):
-            destinations.append(Path(destination))
-            Path(destination).write_bytes(objects[kind, digest])
-        def probe(kind, rows):
-            for digest, size in rows:
-                self.assertEqual(size, len(objects[kind, digest]))
-        with TemporaryDirectory(prefix="dml-temp-alias-") as temporary:
-            directory = Path(temporary).resolve(strict=True)
-            physical = directory / ("private-" + "f" * 48)
-            physical.mkdir()
-            alias = directory / "alias"
-            alias.symlink_to(physical, target_is_directory=True)
-            handle = self.open(value)
+    def test_index_ranges_full_body_deep_and_callback_exceptions(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp).resolve()
+            repo, root, pack, body, state = graph(directory)
+            handle = self.open(state); calls = []
+            def fetch(digest, size, ranged, start, end, destination):
+                self.assertEqual((digest, size), (pack["sha256"], pack["size"]))
+                self.assertIs(type(ranged), bool)
+                calls.append((ranged, start, end))
+                Path(destination).write_bytes(body[start:end+1] if ranged else body)
             try:
-                with patch.dict(os.environ, {"TMPDIR": str(alias)}):
-                    core.cas_snapshot_validate(handle, fetch, probe, None, 8 << 20)
-                self.assertTrue(destinations)
-                self.assertTrue(all(path.is_relative_to(physical) for path in destinations))
-                self.assertEqual(list(physical.iterdir()), [])
-                # Trusted scratch parents keep their spelling; actual no-follow
-                # subjects still reject the very same caller-supplied alias.
-                destinations.clear()
-                core.cas_snapshot_validate(handle, fetch, probe, alias, 8 << 20)
-                self.assertTrue(destinations)
-                self.assertTrue(all(path.is_relative_to(alias) for path in destinations))
-                with self.assertRaises(core.Error):
-                    core.operation_path_identity(alias)
-                self.assertTrue(alias.is_symlink())
-                self.assertEqual(list(physical.iterdir()), [])
-            finally:
-                core.cas_snapshot_close(handle)
+                core.cas_snapshot_validate(handle, False, fetch, directory, 8 << 20)
+                self.assertEqual(calls, [(True, pack["index_offset"], pack["size"]-1)])
+                calls.clear(); core.cas_snapshot_validate(handle, True, fetch, directory, 8 << 20)
+                self.assertEqual(calls, [(True, pack["index_offset"], pack["size"]-1), (False, 0, 0)])
+                def damaged(*args): Path(args[-1]).write_bytes(b"broken")
+                with self.assertRaises(core.Error): core.cas_snapshot_validate(handle, False, damaged, directory, 8 << 20)
+                marker = ValueError("native callback marker")
+                def broken(*args): raise marker
+                with self.assertRaises(ValueError) as caught: core.cas_snapshot_validate(handle, False, broken, directory, 8 << 20)
+                self.assertIs(caught.exception, marker)
+                with self.assertRaises(TypeError): core.cas_snapshot_validate(handle, 1, fetch, directory, 8 << 20)
+                with self.assertRaises(ValueError): core.cas_snapshot_validate(handle, False, fetch, "bad\0path", 8 << 20)
+            finally: core.cas_snapshot_close(handle); core.repo_close(repo)
+            self.assertEqual(sorted(path.name for path in directory.iterdir()), ["repo"])
 
-    def test_unicode_target_receipt_canonical_ascii_roundtrip(self):
-        target = dict(backend="plugin", label="é🚀")
-        value = metadata(); value["receipts"]["op"] = copy.deepcopy(receipt())
-        value["receipts"]["op"]["intent"]["target"] = target
-        handle = core.cas_snapshot_open(encoded(value), b'"x"', encoded(target))
-        try:
-            info = core.cas_snapshot_info(handle)
-            self.assertEqual(info["metadata"], encoded(value))
-            self.assertEqual(info["target"], encoded(target))
-        finally: core.cas_snapshot_close(handle)
-
-    def test_limits_etag_and_binding_arguments(self):
-        self.assertEqual(core.CAS_METADATA_MAX_SIZE, 1 << 20)
-        with self.assertRaises(core.Error) as caught:
-            core.cas_snapshot_open(b" " * ((1 << 20) + 1), b'"x"', encoded(TARGET))
-        self.assertEqual(caught.exception.args[0], "invalid_bounds")
-        value = metadata()
-        for i in range(257):
-            value["heads"][f"n{i}"] = pointer(root=i.to_bytes(16, "big").hex(), manifest=i.to_bytes(32, "big").hex())
-        with self.assertRaises(core.Error) as caught: self.open(value)
-        self.assertEqual(caught.exception.args[0], "invalid_bounds")
-        value["heads"].pop("n256")
-        handle = self.open(value)
-        try: self.assertEqual(len(core.cas_snapshot_info(handle)["pointers"]), 256)
-        finally: core.cas_snapshot_close(handle)
-        for etag in (None, b"x", b'"a b"', b'"a\\b"\n', b'"' + b"x"*255 + b'"'):
-            with self.assertRaises(core.Error): core.cas_snapshot_open(encoded(metadata()), etag, encoded(TARGET))
-        with self.assertRaises(core.Error): core.cas_snapshot_open(None, b'"x"', encoded(TARGET))
-        with self.assertRaises(TypeError): core.cas_snapshot_open("{}", None, encoded(TARGET))
-        handle = self.open()
-        try:
-            with self.assertRaises(TypeError): core.cas_snapshot_validate(handle, None, None, None, 8 << 20)
-            with self.assertRaises(TypeError): core.cas_snapshot_validate(handle, lambda *a: None, None, None, True)
-            with self.assertRaises(ValueError): core.cas_snapshot_validate(handle, lambda *a: None, None, "bad\0path", 8 << 20)
-        finally: core.cas_snapshot_close(handle)
-
-    def test_callback_all_parent_closure_failure_cleanup_reentrancy_and_cache_probe(self):
-        vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
-        root, frames, vector = vectors["CHILD"], vectors["FRAMES"], vectors["vector"]
-        stream, manifest = vector([root], frames)
-        manifest_digest, stream_digest = hashlib.sha256(manifest).hexdigest(), hashlib.sha256(stream).hexdigest()
-        objects = {("manifests", manifest_digest): manifest}
-        objects.update({("pieces", hashlib.sha256(frame).hexdigest()): frame for frame in frames})
-        value = metadata(); value["receipts"]["op"] = receipt(root.hex(), manifest_digest, stream_digest)
-        handle = self.open(value)
-        with TemporaryDirectory(prefix="dml-m25-python-") as directory:
-            directory = Path(directory).resolve(strict=True)
-            parent = Path(directory)
-            probes, fetches = [], []
-            active = [handle]
-            def fetch(kind, digest, size, destination):
-                with self.assertRaises(RuntimeError): core.cas_snapshot_close(active[0])
-                with self.assertRaises(RuntimeError): core.cas_snapshot_info(active[0])
-                self.assertEqual(size == 0, kind == "manifests")
-                Path(destination).write_bytes(objects[kind, digest])
-                fetches.append((kind, digest))
-            def probe(kind, rows):
-                self.assertLessEqual(len(rows), 256)
-                for digest, size in rows:
-                    self.assertEqual(size, len(objects[kind, digest]))
-                    probes.append((kind, digest))
+    def test_fetch_exact_false_projects_absence_and_other_falsy_values_reject(self):
+        with TemporaryDirectory(prefix="packed-absence-") as tmp:
+            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            handle = self.open(state)
             try:
-                core.cas_snapshot_validate(handle, fetch, probe, parent, 8 << 20)
-                self.assertEqual(set(fetches), set(objects)); self.assertEqual(len(fetches), len(objects))
-                self.assertEqual(set(probes), set(objects)); self.assertEqual(len(probes), len(objects))
-                self.assertEqual(list(parent.iterdir()), [])
-                class TransportFailure(Exception): pass
-                def failed(*args):
-                    if len(args) == 4: Path(args[-1]).write_bytes(b"partial")
-                    raise TransportFailure("native callback")
-                for callback, availability in ((failed, probe), (fetch, failed)):
-                    with self.assertRaises(TransportFailure): core.cas_snapshot_validate(handle, callback, availability, parent, 8 << 20)
-                    self.assertEqual(list(parent.iterdir()), [])
-                def invalid_return(*args): return False
-                with self.assertRaises(TypeError): core.cas_snapshot_validate(handle, invalid_return, None, parent, 8 << 20)
-                self.assertEqual(list(parent.iterdir()), [])
-                # Honest hashes but an incomplete all-parent closure cannot pass.
-                bad_stream, bad_manifest = vector([root], frames[::2])
-                bad_digest = hashlib.sha256(bad_manifest).hexdigest()
-                objects["manifests", bad_digest] = bad_manifest
-                damaged = metadata(); damaged["heads"]["bad"] = pointer(root=root.hex(), manifest=bad_digest,
-                    stream=hashlib.sha256(bad_stream).hexdigest())
-                bad = self.open(damaged)
-                active[0] = bad
-                try:
-                    with self.assertRaises(core.Error) as caught: core.cas_snapshot_validate(bad, fetch, probe, parent, 8 << 20)
+                for deep in (False, True):
+                    calls = []
+                    def missing(digest, size, ranged, start, end, destination):
+                        calls.append(ranged)
+                        with self.assertRaises(RuntimeError): core.cas_snapshot_close(handle)
+                        if deep and ranged:
+                            Path(destination).write_bytes(body[start:end+1])
+                            return None
+                        return False
+                    with self.assertRaises(core.Error) as caught:
+                        core.cas_snapshot_validate(handle, deep, missing, directory, 8 << 20)
                     self.assertEqual(caught.exception.args[0], "integrity_error")
-                    self.assertEqual(list(parent.iterdir()), [])
-                finally: core.cas_snapshot_close(bad)
-            finally: core.cas_snapshot_close(handle)
+                    self.assertEqual(calls, [True, False] if deep else [True])
+                class Falsy:
+                    def __bool__(self): raise AssertionError("fetch return truthiness was evaluated")
+                for value in (0, True, [], b"", 0.0, Falsy()):
+                    with self.subTest(value=type(value)), self.assertRaises(TypeError):
+                        core.cas_snapshot_validate(handle, False, lambda *args: value, directory, 8 << 20)
+            finally: core.cas_snapshot_close(handle); core.repo_close(repo)
+            self.assertEqual(sorted(path.name for path in directory.iterdir()), ["repo"])
 
-
-class CasAdminBindingTests(unittest.TestCase):
-    def open(self, value=None):
-        return core.cas_snapshot_open(None if value is None else encoded(value),
-                                      None if value is None else b'"original"', encoded(TARGET))
-
-    def plan(self, snapshot, kind, *, name=None, token=None, ref_kind=0,
-             expected=None, value=0, enabled=False):
-        return core.cas_admin_open(snapshot, kind, name, token, ref_kind, expected, value, enabled)
-
-    def test_copied_exact_projection_list_lookup_collision_and_token(self):
-        value = metadata(); stored = receipt(); value["receipts"]["op"] = stored
-        snapshot = self.open(value)
-        try:
-            row = json.loads(core.cas_receipt_inspect(snapshot, b"op"))
-            self.assertEqual(row["token"], encoded(stored).hex())
-            self.assertEqual(row["created_at"], (1 << 64) - 1)
-            self.assertEqual(row["roots"], [ID])
-            self.assertEqual(json.loads(core.cas_receipt_list(snapshot)), [row])
-            self.assertEqual(json.loads(core.cas_receipt_inspect_value(b"op", encoded(stored))), row)
-            self.assertEqual(json.loads(core.cas_receipt_lookup(snapshot, encoded(stored["intent"]))), row)
-            other = copy.deepcopy(stored["intent"]); other["updates"][0]["name"] = "other"
-            with self.assertRaises(core.Error) as caught: core.cas_receipt_lookup(snapshot, encoded(other))
-            self.assertEqual(caught.exception.cause, "invalid_state")
-            with self.assertRaises(core.Error) as caught: core.cas_receipt_inspect(snapshot, b"absent")
-            self.assertEqual(caught.exception.args[0], "not_found")
-            plan = self.plan(snapshot, 0, name=b"op", token=row["token"].encode("ascii"))
-        finally: core.cas_snapshot_close(snapshot)
-        calls = []
-        try:
-            core.cas_admin_apply(plan, lambda: None, lambda etag, data: calls.append((etag, data)) or True)
-            core.cas_admin_finish(plan, True)
-            self.assertEqual(calls[0][0], b'"original"')
-            self.assertEqual(json.loads(calls[0][1])["receipts"], {})
-            self.assertEqual(core.cas_admin_info(plan)["removed"], 1)
-            with self.assertRaises(core.Error): core.cas_admin_apply(plan, lambda: None, lambda *a: True)
-        finally:
-            core.cas_admin_close(plan); core.cas_admin_close(plan)
-        self.assertEqual(row["token"], encoded(stored).hex())
-
-    def test_inclusive_expiry_uint64_ttl_and_dangling_head_tag_deletion(self):
-        value = metadata(); value["receipts"]["op"] = receipt()
-        value["heads"]["main"] = pointer(); value["tags"]["release"] = pointer("tag", root="02" * 16)
-        for kind, kwargs in ((1, {"value": (1 << 64) - 1}),
-                             (2, {"value": (1 << 64) - 1, "enabled": True}),
-                             (2, {}),
-                             (3, {"name": b"main", "expected": bytes.fromhex(ID)}),
-                             (3, {"name": b"release", "ref_kind": 1, "expected": bytes.fromhex("02" * 16)})):
-            with self.subTest(kind=kind, kwargs=kwargs):
-                snapshot = self.open(value)
-                try: plan = self.plan(snapshot, kind, **kwargs)
-                finally: core.cas_snapshot_close(snapshot)
-                writes = []
-                try:
-                    core.cas_admin_apply(plan, lambda: None, lambda etag, data: writes.append(json.loads(data)) or True)
-                    core.cas_admin_finish(plan, True)
-                    self.assertTrue(core.cas_admin_info(plan)["closed"])
-                    if kind == 1: self.assertEqual(writes[0]["receipts"], {})
-                    if kind == 2 and kwargs: self.assertEqual(writes[0]["receipt_ttl_seconds"], (1 << 64) - 1)
-                    if kind == 3:
-                        namespace = "tags" if kwargs.get("ref_kind") else "heads"
-                        self.assertEqual(writes[0][namespace], {})
-                        self.assertEqual(writes[0]["receipts"], value["receipts"])
-                finally: core.cas_admin_close(plan)
-
-    def test_one_shot_rejection_unknown_bad_close_and_callback_contract(self):
-        for mode in ("reject", "timeout", "bad_close", "invalid_return"):
-            snapshot = self.open()
-            try: plan = self.plan(snapshot, 2, value=1, enabled=True)
-            finally: core.cas_snapshot_close(snapshot)
-            writes = []
-            def cas(etag, data):
-                writes.append(etag)
-                with self.assertRaises(RuntimeError): core.cas_admin_close(plan)
-                with self.assertRaises(RuntimeError): core.cas_admin_info(plan)
-                if mode == "timeout": raise TimeoutError("attempted write")
-                return None if mode == "invalid_return" else mode != "reject"
-            try:
-                if mode == "bad_close": core.cas_admin_apply(plan, lambda: None, cas)
-                else:
-                    with self.assertRaises({"reject": core.Error, "timeout": TimeoutError,
-                                            "invalid_return": TypeError}[mode]):
-                        core.cas_admin_apply(plan, lambda: None, cas)
-                if mode == "bad_close":
-                    with self.assertRaises(core.Error): core.cas_admin_finish(plan, False)
-                else: core.cas_admin_finish(plan, True)
-                self.assertEqual(core.cas_admin_info(plan)["unknown"], mode != "reject")
-                with self.assertRaises(core.Error): core.cas_admin_apply(plan, lambda: None, cas)
-                self.assertEqual(writes, [None])
-            finally: core.cas_admin_close(plan)
-
-    def test_invalid_operands_and_stale_token_root(self):
-        value = metadata(); value["receipts"]["op"] = receipt(); value["heads"]["main"] = pointer()
-        snapshot = self.open(value)
-        try:
-            for ttl in (True, 1.0, -1, 1 << 64):
-                with self.assertRaises((TypeError, OverflowError)): self.plan(snapshot, 2, value=ttl, enabled=True)
-            with self.assertRaises(core.Error): self.plan(snapshot, 2, value=0, enabled=True)
-            with self.assertRaises(TypeError): self.plan(snapshot, 3, name=b"main")
-            for token in (b"", b"f", b"GG", b"00", encoded(receipt()).hex().upper().encode()):
-                with self.assertRaises(core.Error): self.plan(snapshot, 0, name=b"op", token=token)
-            changed = receipt(); changed["created_at"] = 1
-            with self.assertRaises(core.Error) as caught:
-                self.plan(snapshot, 0, name=b"op", token=encoded(changed).hex().encode())
-            self.assertEqual(caught.exception.cause, "invalid_state")
-            with self.assertRaises(core.Error) as caught:
-                self.plan(snapshot, 3, name=b"main", expected=bytes(16))
-            self.assertEqual(caught.exception.cause, "invalid_state")
-        finally: core.cas_snapshot_close(snapshot)
-        with self.assertRaises(RuntimeError): core.cas_receipt_list(snapshot)
-
-
-    def test_host_admin_is_metadata_only_and_local_validation_precedes_get(self):
+    def test_transport_absence_projection_preserves_untyped_exceptions_and_capabilities_are_zero_io(self):
+        from types import SimpleNamespace
         from daggerml._object_store import ObjectStoreEndpoint
         from daggerml._sync_files import SyncError
-        from daggerml._push_receipts import inspection
-        class Store:
-            def __init__(self):
-                self.value = metadata(); self.value["receipts"]["op"] = receipt()
-                self.value["heads"]["main"] = pointer()
-                self.value["tags"]["release"] = pointer("tag")
-                self.gets, self.writes = 0, []
-            def get_metadata(self):
-                self.gets += 1
-                return '"original"', encoded(self.value)
-            def cas_metadata(self, etag, data):
-                self.writes.append((etag, data)); self.value = json.loads(data)
-                return True
-        store = Store(); endpoint = ObjectStoreEndpoint(store, TARGET, 8 << 20)
-        for call in (lambda: endpoint.prune_receipt("op", "z"),
-                     lambda: endpoint.set_receipt_ttl(True),
-                     lambda: endpoint.set_receipt_ttl(0),
-                     lambda: endpoint.prune_receipts_older_than(1.0)):
-            with self.assertRaises(SyncError): call()
-        self.assertEqual((store.gets, store.writes), (0, []))
-        row = endpoint.inspect_receipt("op")
-        self.assertEqual(row, inspection("op", encoded(store.value["receipts"]["op"])))
-        self.assertEqual(endpoint.list_receipts(), [row])
-        self.assertEqual(endpoint.lookup_batch(store.value["receipts"]["op"]["intent"]),
-                         {"heads": {"main": ID}, "tags": {}})
-        endpoint.delete_head("main", ID); endpoint.delete_tag("release", ID)
-        endpoint.set_receipt_ttl((1 << 64) - 1)
-        endpoint.prune_receipt("op", row["token"])
-        self.assertEqual(store.value["heads"], {}); self.assertEqual(store.value["tags"], {})
-        self.assertEqual(store.value["receipts"], {})
-        self.assertTrue(all(etag == '"original"' for etag, _ in store.writes))
-        before = len(store.writes)
-        self.assertEqual(endpoint.prune_receipts_older_than((1 << 64) - 1), 0)
-        self.assertEqual(len(store.writes), before)
-        store = Store(); endpoint = ObjectStoreEndpoint(store, TARGET, 8 << 20)
-        other = copy.deepcopy(receipt()["intent"]); other["target"]["label"] = "foreign"
-        with self.assertRaises(SyncError): endpoint.lookup_batch(other)
-        self.assertEqual(store.gets, 0)
-        def ambiguous(etag, data):
-            store.writes.append((etag, data))
-            raise SyncError("conflict", "callback failed after attempted CAS")
-        store.cas_metadata = ambiguous
-        with self.assertRaises(SyncError) as caught: endpoint.delete_head("main", ID)
-        self.assertEqual(caught.exception.status, "outcome_unknown")
-        self.assertEqual((store.gets, len(store.writes)), (1, 1))
-        self.assertEqual(caught.exception.__cause__.status, "conflict")
-
-
-def admin_fixture():
-    value = metadata(); value["receipts"]["op"] = receipt()
-    stored = encoded(value["receipts"]["op"])
-    return encoded(value), encoded(TARGET), encoded(value["receipts"]["op"]["intent"]), stored, stored.hex().encode()
-
-
-def admin_noop(): return None
-
-
-def admin_cas(*args): return True
-
-
-def admin_cycle(raw=None, target=None, intent=None, stored=None, token=None):
-    if raw is None: raw, target, intent, stored, token = admin_fixture()
-    snapshot = core.cas_snapshot_open(raw, b'"original"', target)
-    try:
-        core.cas_admin_validate(target, 0, b"op", token, 0, None, 0, False)
-        core.cas_receipt_inspect(snapshot, b"op")
-        core.cas_receipt_list(snapshot)
-        core.cas_receipt_lookup_validate(intent, target)
-        core.cas_receipt_lookup(snapshot, intent)
-        core.cas_receipt_inspect_value(b"op", stored)
-        plan = core.cas_admin_open(snapshot, 0, b"op", token, 0, None, 0, False)
-    finally: core.cas_snapshot_close(snapshot)
-    try:
-        core.cas_admin_info(plan)
-        core.cas_admin_apply(plan, admin_noop, admin_cas)
-        core.cas_admin_finish(plan, True)
-        core.cas_admin_info(plan)
-    finally: core.cas_admin_close(plan)
-
-
-class PublicationFixture:
-    """Independent wire vectors; the callbacks only store immutable bytes."""
-    def __init__(self, directory):
-        vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
-        self.root, frames = vectors["BASE"], vectors["FRAMES"][:2]
-        stream, manifest = vectors["vector"]([self.root], frames)
-        self.directory = Path(directory)
-        self.objects, self.local, self.rows = {}, {}, []
-        for kind, data in [("manifests", manifest), *[("pieces", frame) for frame in frames]]:
-            digest = hashlib.sha256(data).hexdigest()
-            path = self.directory / digest
-            path.write_bytes(data)
-            if kind == "pieces":
-                record_kind, _, _, identifier = struct.unpack_from("<HHI16s", data)
-            else:
-                record_kind, identifier = 0, bytes(16)
-            self.rows.append((kind, (record_kind, identifier, bytes.fromhex(digest), len(data)), path))
-            self.local[kind, digest] = data
-        self.intent = receipt(self.root.hex(), hashlib.sha256(manifest).hexdigest(), hashlib.sha256(stream).hexdigest())["intent"]
-        self.intent_bytes, self.target_bytes = encoded(self.intent), encoded(TARGET)
-        self.directory_bytes = os.fsencode(self.directory)
-        self.decode_metadata = True
-        self.writes, self.attempts, self.cas_calls, self.data = [], 0, [], None
-
-    def open(self, value=None, etag=b'"original"'):
-        snapshot = core.cas_snapshot_open(None if value is None else encoded(value),
-                                          None if value is None else etag, self.target_bytes)
-        try: return core.cas_publication_open(snapshot, self.intent_bytes, 10, self.directory_bytes, 8 << 20)
-        finally: core.cas_snapshot_close(snapshot)
-
-    def fetch(self, kind, digest, size, destination):
-        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try: os.write(descriptor, self.local[kind, digest])
-        finally: os.close(descriptor)
-
-    def available(self, kind, rows):
-        return [self.objects.get((kind, digest)) == self.local[kind, digest] for digest, _ in rows]
-
-    def probe(self, kind, rows):
-        if not all(self.available(kind, rows)): raise OSError("missing published object")
-
-    def attempt(self):
-        self.attempts += 1
-
-    def put(self, kind, digest, size, path):
-        descriptor = os.open(path, os.O_RDONLY)
-        try: self.objects[kind, digest] = os.read(descriptor, size)
-        finally: os.close(descriptor)
-        self.writes.append((kind, digest))
-
-    def cas(self, etag, data):
-        self.cas_calls.append(etag)
-        self.data = json.loads(data) if self.decode_metadata else data
-        return True
-
-    def stage(self, handle):
-        for kind, row, path in self.rows:
-            core.cas_publication_stage(handle, kind, row, path, self.rows[0][2], self.available, self.attempt, self.put)
-
-
-class CasPublicationBindingTests(unittest.TestCase):
-    def test_native_publication_copies_snapshot_stages_absent_only_and_retries_exact_receipt(self):
-        with TemporaryDirectory(prefix="m26-binding-") as directory:
-            directory = Path(directory).resolve(strict=True)
-            fixture = PublicationFixture(directory)
-            handle = fixture.open()
+        with TemporaryDirectory(prefix="packed-projection-") as tmp:
+            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            handle = self.open(state)
+            marker = SyncError("not_found", "typed transport absence")
+            def get(*args, **kwargs): raise marker
+            store = SimpleNamespace(identity="fixture", get=get,
+                get_metadata=lambda: self.fail("capabilities read metadata"))
+            endpoint = ObjectStoreEndpoint(store, TARGET, 8 << 20)
+            endpoint.capabilities()
             try:
-                self.assertFalse(core.cas_publication_info(handle)["prepared"])
-                core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
-                fixture.stage(handle); fixture.stage(handle)
-                self.assertEqual(len(fixture.writes), 3)
-                core.cas_publication_publish(handle, fixture.fetch, fixture.probe, fixture.attempt, fixture.cas, 10)
-                info = core.cas_publication_info(handle)
-                self.assertTrue(info["published"] and info["terminal"])
-                self.assertFalse(info["unknown"])
-                self.assertEqual(fixture.cas_calls, [None])
-                self.assertEqual(fixture.data["heads"]["main"]["root"], fixture.root.hex())
-                with self.assertRaises(core.Error): fixture.stage(handle)
+                with self.assertRaises(core.Error) as caught:
+                    core.cas_snapshot_validate(handle, False, endpoint.fetch, directory, 8 << 20)
+                self.assertEqual(caught.exception.args[0], "integrity_error")
+                for marker in (FileNotFoundError("not a typed transport result"),
+                               SyncError("transport_error", "uncertain transport"), ValueError("arbitrary user callback")):
+                    with self.assertRaises(type(marker)) as caught:
+                        core.cas_snapshot_validate(handle, False, endpoint.fetch, directory, 8 << 20)
+                    self.assertIs(caught.exception, marker)
+            finally: core.cas_snapshot_close(handle); core.repo_close(repo)
+            self.assertEqual(sorted(path.name for path in directory.iterdir()), ["repo"])
+
+    def test_callback_primary_exception_keeps_native_cleanup_evidence(self):
+        with TemporaryDirectory(prefix="packed-cleanup-") as tmp:
+            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            handle = self.open(state); stranded = []
+            marker = LookupError("primary callback failure")
+            def broken(*args):
+                unexpected = Path(args[-1]).parent / "unexpected-callback-file"
+                unexpected.write_bytes(b"test-owned cleanup obstruction")
+                stranded.append(unexpected)
+                raise marker
+            try:
+                with self.assertRaises(LookupError) as caught:
+                    core.cas_snapshot_validate(handle, False, broken, directory, 8 << 20)
+                self.assertIs(caught.exception, marker)
+                self.assertGreater(caught.exception.cleanup_native_code, 0)
+                self.assertTrue(caught.exception.cleanup_detail)
             finally:
-                core.cas_publication_close(handle)
-                core.cas_publication_close(handle)
-            historical = fixture.open(fixture.data)
-            try:
-                core.cas_publication_prepare(historical, fixture.fetch, fixture.probe)
-                core.cas_publication_publish(historical, fixture.fetch, fixture.probe, fixture.attempt, fixture.cas, 10)
-                self.assertTrue(core.cas_publication_info(historical)["historical"])
-                self.assertEqual(fixture.cas_calls, [None])
-            finally: core.cas_publication_close(historical)
-            self.assertEqual(sorted(Path(directory).iterdir()), sorted(path for _, _, path in fixture.rows))
+                core.cas_snapshot_close(handle); core.repo_close(repo)
+                for path in stranded:
+                    parent = path.parent; path.unlink(); parent.rmdir()
 
-    def test_prepared_native_plan_rejects_wrong_typed_piece_and_callback_failure_is_terminal_unknown(self):
-        with TemporaryDirectory(prefix="m26-binding-fault-") as directory:
-            directory = Path(directory).resolve(strict=True)
-            fixture = PublicationFixture(directory)
-            for operation in ("wrong_type", "put", "cas", "stale"):
-                with self.subTest(operation=operation):
-                    handle = fixture.open()
+    def test_source_validate_read_snapshot_unique_roots_and_no_mutation(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            tx = core.txn_begin(repo, core.TXN_READ)
+            try:
+                before = core.txn_stats(tx)
+                core.cas_source_validate(tx, (root,), scratch_parent=directory)
+                core.cas_source_validate(tx, ())
+                self.assertEqual(core.txn_stats(tx), before)
+                with self.assertRaises(core.Error): core.cas_source_validate(tx, (root, root))
+                with self.assertRaises(core.Error): core.cas_source_validate(tx, (bytes(16),))
+                for roots in ([root], (b"short",), (True,)):
+                    with self.assertRaises((TypeError, ValueError)): core.cas_source_validate(tx, roots)
+                with self.assertRaises(ValueError): core.cas_source_validate(tx, (root,), "x\0y")
+            finally: core.txn_abort(tx)
+            tx = core.txn_begin(repo, core.TXN_WRITE)
+            try:
+                with self.assertRaises(core.Error): core.cas_source_validate(tx, ())
+                core.txn_commit(tx)
+            finally: core.txn_abort(tx)
+            with self.assertRaises(core.Error): core.cas_source_validate(tx, ())
+            core.repo_close(repo)
+
+    def test_publication_pack_enumeration_created_paths_and_repository_lifetime(self):
+        for created in (True, False):
+            with self.subTest(created=created), TemporaryDirectory() as tmp:
+                directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+                data = directory / "data"; data.mkdir()
+                snapshot = self.open()
+                publication = core.cas_publication_open(snapshot, encoded(intent(root.hex())), repo,
+                    data, directory / "cache", directory, 8 << 20, 10)
+                core.cas_snapshot_close(snapshot)
+                try:
+                    with self.assertRaises(RuntimeError): core.repo_close(repo)
+                    tx = core.txn_begin(repo, core.TXN_READ)
                     try:
-                        core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
-                        def failure(*args): raise TimeoutError("injected callback timeout")
-                        if operation == "wrong_type":
-                            kind, row, path = fixture.rows[1]
-                            with self.assertRaises(core.Error):
-                                core.cas_publication_stage(handle, kind, (6, *row[1:]), path, fixture.rows[0][2],
-                                                           fixture.available, fixture.attempt, fixture.put)
-                            self.assertFalse(core.cas_publication_info(handle)["attempted"])
-                        elif operation == "put":
-                            kind, row, path = fixture.rows[0]
-                            fixture.objects.clear()
-                            with self.assertRaises(TimeoutError):
-                                core.cas_publication_stage(handle, kind, row, path, fixture.rows[0][2],
-                                                           fixture.available, fixture.attempt, failure)
-                            self.assertTrue(core.cas_publication_info(handle)["unknown"])
-                            with self.assertRaises(core.Error): fixture.stage(handle)
-                        else:
-                            fixture.stage(handle)
-                            callback = failure if operation == "cas" else lambda *args: False
-                            with self.assertRaises(TimeoutError if operation == "cas" else core.Error):
-                                core.cas_publication_publish(handle, fixture.fetch, fixture.probe,
-                                                             fixture.attempt, callback, 11)
-                            info = core.cas_publication_info(handle)
-                            self.assertTrue(info["terminal"])
-                            self.assertEqual(info["unknown"], operation == "cas")
-                            with self.assertRaises(core.Error):
-                                core.cas_publication_publish(handle, fixture.fetch, fixture.probe,
-                                                             fixture.attempt, fixture.cas, 11)
-                    finally: core.cas_publication_close(handle)
+                        with self.assertRaises(RuntimeError): core.cas_publication_prepare(publication, lambda *a: None)
+                    finally: core.txn_abort(tx)
+                    core.cas_publication_prepare(publication, lambda *a: self.fail("empty catalog fetched"))
+                    self.assertEqual(core.cas_publication_pack_count(publication), 1)
+                    planned, path = core.cas_publication_pack(publication, 0)
+                    self.assertIs(type(path), bytes)
+                    self.assertEqual(hashlib.sha256(Path(path.decode()).read_bytes()).hexdigest(), planned["sha256"])
+                    for index in (True, -1):
+                        with self.assertRaises((TypeError, OverflowError)): core.cas_publication_pack(publication, index)
+                    with self.assertRaises(core.Error): core.cas_publication_pack(publication, 1)
+                    heads, puts, attempts, writes = [], [], [], []
+                    def available(packs):
+                        heads.append(packs); return tuple(True for _ in packs)
+                    def put(value, source):
+                        puts.append((value, source)); return created
+                    core.cas_publication_stage(publication, planned, path, available, lambda: attempts.append(1), put)
+                    self.assertEqual(len(puts), 1)
+                    self.assertEqual(len(heads), 0 if created else 1)
+                    def publish(etag, payload):
+                        writes.append((etag, payload)); return True
+                    core.cas_publication_publish(publication, lambda: attempts.append(1), publish, 11)
+                    self.assertEqual(len(writes), 1)
+                    updated = json.loads(writes[0][1]); self.assertEqual(updated["heads"], {"main": root.hex()})
+                    self.assertEqual(updated["receipts"]["op"]["intent"], intent(root.hex()))
+                    self.assertEqual(set(updated["packs"]), {planned["sha256"]})
+                finally: core.cas_publication_close(publication)
+                core.repo_close(repo)
 
-    def test_binding_shape_callback_contract_and_reentrancy(self):
-        with TemporaryDirectory(prefix="m26-binding-shape-") as directory:
-            directory = Path(directory).resolve(strict=True)
-            fixture = PublicationFixture(directory)
-            handle = fixture.open()
+    def test_borrowed_owner_busy_cross_thread_and_release_after_callback_failure(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            state["heads"].clear(); data = directory / "data"; data.mkdir()
+            snapshot = self.open(state)
+            plan = core.cas_publication_open(snapshot, encoded(intent(root.hex())), repo, data, None, directory, 8 << 20, 0)
+            core.cas_snapshot_close(snapshot)
+            marker = LookupError("callback")
+            def callback(*args):
+                with self.assertRaises(RuntimeError): core.txn_begin(repo, core.TXN_READ)
+                with self.assertRaises(RuntimeError): core.repo_schema(repo)
+                with self.assertRaises(RuntimeError): core.repo_close(repo)
+                with self.assertRaises(RuntimeError): core.cas_publication_close(plan)
+                raise marker
             try:
-                with self.assertRaises(TypeError): core.cas_publication_prepare(handle, None, fixture.probe)
-                core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
-                kind, row, path = fixture.rows[0]
-                for malformed in ((True, *row[1:]), (*row[:3], True), row[:3]):
-                    with self.assertRaises(TypeError):
-                        core.cas_publication_stage(handle, kind, malformed, path, fixture.rows[0][2],
-                                                   fixture.available, fixture.attempt, fixture.put)
-                with self.assertRaises(ValueError):
-                    core.cas_publication_stage(handle, kind, row, "bad\0path", fixture.rows[0][2],
-                                               fixture.available, fixture.attempt, fixture.put)
-                def reentrant():
-                    with self.assertRaises(RuntimeError): core.cas_publication_info(handle)
-                    with self.assertRaises(RuntimeError): core.cas_publication_close(handle)
-                core.cas_publication_stage(handle, kind, row, path, fixture.rows[0][2], fixture.available, reentrant, fixture.put)
-            finally: core.cas_publication_close(handle)
-            with self.assertRaises(RuntimeError): core.cas_publication_info(handle)
+                errors = []
+                def foreign():
+                    try: core.cas_publication_info(plan)
+                    except BaseException as error: errors.append(error)
+                thread = Thread(target=foreign); thread.start(); thread.join()
+                self.assertEqual(len(errors), 1); self.assertIsInstance(errors[0], RuntimeError)
+                with self.assertRaises(LookupError) as caught: core.cas_publication_prepare(plan, callback)
+                self.assertIs(caught.exception, marker)
+                tx = core.txn_begin(repo, core.TXN_READ); core.txn_abort(tx)
+            finally: core.cas_publication_close(plan)
+            core.repo_close(repo)
+
+    def test_historical_publication_needs_no_source_payload_or_cache(self):
+        state = metadata(); state["receipts"]["op"] = receipt()
+        snapshot = self.open(state)
+        plan = core.cas_publication_open(snapshot, encoded(intent()), None, None, None, None, 8 << 20, 0)
+        core.cas_snapshot_close(snapshot)
+        try:
+            core.cas_publication_prepare(plan, lambda *a: self.fail("historical payload IO"))
+            self.assertTrue(core.cas_publication_info(plan)["historical"])
+            self.assertEqual(core.cas_publication_pack_count(plan), 0)
+            core.cas_publication_publish(plan, lambda: self.fail("historical attempt"), lambda *a: self.fail("historical CAS"), 1)
+        finally: core.cas_publication_close(plan)
 
 
-def publication_cycle(fixture):
-    fixture.objects.clear(); fixture.writes.clear(); fixture.cas_calls.clear()
-    handle = fixture.open()
+def exercise_cycle(fixture):
+    raw, selected, target, parent, fetch, noop, cas = fixture
+    snapshot = plan = admin = None
     try:
-        core.cas_publication_info(handle)
-        core.cas_publication_prepare(handle, fixture.fetch, fixture.probe)
-        fixture.stage(handle)
-        core.cas_publication_publish(handle, fixture.fetch, fixture.probe, fixture.attempt, fixture.cas, 10)
-        core.cas_publication_info(handle)
-    finally: core.cas_publication_close(handle)
+        snapshot = core.cas_snapshot_open(raw, b'"original"', target)
+        copied = core.cas_snapshot_info(snapshot)["packs"]
+        core.cas_snapshot_validate(snapshot, False, fetch, parent, 8 << 20)
+        inspected = core.cas_receipt_inspect(snapshot, b"op")
+        core.cas_receipt_list(snapshot)
+        core.cas_receipt_lookup(snapshot, selected)
+        plan = core.cas_publication_open(snapshot, selected, None, None, None, parent, 8 << 20, 0)
+        core.cas_publication_prepare(plan, fetch)
+        core.cas_publication_pack_count(plan)
+        flags = core.cas_publication_info(plan)
+        admin = core.cas_admin_open(snapshot, 2, None, None, 0, None, 1, True)
+        core.cas_admin_apply(admin, noop, cas)
+        core.cas_admin_finish(admin, True)
+        core.cas_admin_info(admin)
+        return copied, inspected, flags
+    finally:
+        if admin is not None: core.cas_admin_close(admin)
+        if plan is not None: core.cas_publication_close(plan)
+        if snapshot is not None: core.cas_snapshot_close(snapshot)
+
+
+def sweep_fixture(directory):
+    repo, root, pack, body, state = graph(directory)
+    core.repo_close(repo)
+    selected = intent(root.hex())
+    state["receipts"]["op"] = {"created_at": 0, "intent": selected}
+    def fetch(digest, size, ranged, start, end, path):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try: os.write(fd, body[start:end+1] if ranged else body)
+        finally: os.close(fd)
+    return encoded(state), encoded(selected), encoded(TARGET), str(directory), fetch, lambda: None, lambda *args: True
 
 
 def allocation_sweep():
     import _testcapi
-    raw, target = encoded(metadata()), encoded(TARGET)
-    def open_info():
-        handle = core.cas_snapshot_open(raw, b'"original"', target)
-        try: return core.cas_snapshot_info(handle)
-        finally: core.cas_snapshot_close(handle)
-    vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
-    root, frames = vectors["BASE"], vectors["FRAMES"][:2]
-    stream, manifest = vectors["vector"]([root], frames)
-    digest = hashlib.sha256(manifest).hexdigest()
-    objects = {("manifests", digest): manifest}
-    objects.update({("pieces", hashlib.sha256(frame).hexdigest()): frame for frame in frames})
-    value = metadata()
-    value["heads"]["main"] = pointer(root=root.hex(), manifest=digest, stream=hashlib.sha256(stream).hexdigest())
-    handle = core.cas_snapshot_open(encoded(value), b'"x"', target)
-    def fetch(kind, digest, size, destination):
-        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try: os.write(descriptor, objects[kind, digest])
-        finally: os.close(descriptor)
-    def probe(kind, rows): return None
-    try:
-        calls = [(open_info, ()), (core.cas_snapshot_info, (handle,)),
-                 (core.cas_snapshot_validate, (handle, fetch, probe, None, 8 << 20))]
-        for function, args in calls:
-            expected = function(*args)
-            failures = 0
-            for position in range(128):
-                try:
-                    _testcapi.set_nomemory(position, position + 1)
-                    try: actual = function(*args)
-                    finally: _testcapi.remove_mem_hooks()
-                except MemoryError:
-                    failures += 1
-                else:
-                    if actual != expected: raise AssertionError((function, position, actual))
-            if failures == 0: raise AssertionError("allocation sweep did not inject failures")
-    finally: core.cas_snapshot_close(handle)
-    with TemporaryDirectory(prefix="m26-binding-allocation-") as directory:
-        directory = Path(directory).resolve(strict=True)
-        fixture = PublicationFixture(directory)
-        fixture.decode_metadata = False
-        fixture.rows = [(kind, row, os.fsencode(path)) for kind, row, path in fixture.rows]
-        expected_paths = sorted(Path(os.fsdecode(path)) for _, _, path in fixture.rows)
+    with TemporaryDirectory(prefix="packed-cas-allocation-") as tmp:
+        directory = Path(tmp).resolve()
+        fixture = sweep_fixture(directory)
+        expected = exercise_cycle(fixture)
         failures = 0
-        for position in range(256):
+        for position in range(384):
             try:
-                _testcapi.set_nomemory(position, position + 1)
-                try: publication_cycle(fixture)
+                _testcapi.set_nomemory(position, position+1)
+                try: actual = exercise_cycle(fixture)
                 finally: _testcapi.remove_mem_hooks()
             except MemoryError:
                 failures += 1
-            if sorted(Path(directory).iterdir()) != expected_paths:
-                raise AssertionError("publication allocation failure leaked scratch")
-        if failures == 0: raise AssertionError("publication allocation sweep injected no failures")
-    failures = 0
-    admin_args = admin_fixture()  # Never inject into CPython's JSON fixture encoder.
-    for position in range(256):
-        try:
-            _testcapi.set_nomemory(position, position + 1)
-            try: admin_cycle(*admin_args)
-            finally: _testcapi.remove_mem_hooks()
-        except MemoryError: failures += 1
-    if failures == 0: raise AssertionError("admin allocation sweep injected no failures")
-    print("CAS snapshot/publication/administration binding allocation sweep passed")
+            else:
+                if actual != expected: raise AssertionError((position, actual))
+            if sorted(path.name for path in directory.iterdir()) != ["repo"]:
+                raise AssertionError("packed CAS allocation failure leaked owned scratch")
+        if not failures: raise AssertionError("allocation sweep injected no failures")
+    print(f"packed CAS binding allocation: {failures} injected failures across 384 cycles")
 
 
 def memory_sweep():
-    vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
-    root, frames = vectors["BASE"], vectors["FRAMES"][:2]
-    stream, manifest = vectors["vector"]([root], frames)
-    digest = hashlib.sha256(manifest).hexdigest()
-    objects = {("manifests", digest): manifest}
-    objects.update({("pieces", hashlib.sha256(frame).hexdigest()): frame for frame in frames})
-    value = metadata()
-    value["heads"]["main"] = pointer(root=root.hex(), manifest=digest, stream=hashlib.sha256(stream).hexdigest())
-    target, raw = encoded(TARGET), encoded(value)
-    def fetch(kind, digest, size, destination):
-        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try: os.write(descriptor, objects[kind, digest])
-        finally: os.close(descriptor)
-    def probe(kind, rows): return None
-    def cycle():
-        handle = core.cas_snapshot_open(raw, b'"x"', target)
-        try:
-            core.cas_snapshot_info(handle)
-            core.cas_snapshot_validate(handle, fetch, probe, None, 8 << 20)
-        finally: core.cas_snapshot_close(handle)
-    for _ in range(16): cycle()
-    gc.collect(); tracemalloc.start(); baseline = tracemalloc.get_traced_memory()[0]
-    for _ in range(256): cycle()
-    gc.collect(); retained, peak = tracemalloc.get_traced_memory(); tracemalloc.stop()
-    if retained - baseline > 64 << 10: raise AssertionError((baseline, retained, peak))
-    print("CAS snapshot binding memory sweep passed", retained - baseline, "retained bytes")
-    with TemporaryDirectory(prefix="m26-binding-memory-") as directory:
-        directory = Path(directory).resolve(strict=True)
-        fixture = PublicationFixture(directory)
-        for _ in range(16): publication_cycle(fixture)
-        gc.collect(); tracemalloc.start(); baseline = tracemalloc.get_traced_memory()[0]
-        for _ in range(256): publication_cycle(fixture)
-        gc.collect(); retained, peak = tracemalloc.get_traced_memory(); tracemalloc.stop()
-        if retained - baseline > 64 << 10: raise AssertionError((baseline, retained, peak))
-        if sorted(Path(directory).iterdir()) != sorted(path for _, _, path in fixture.rows):
-            raise AssertionError("publication memory cycle leaked scratch")
-        print("CAS publication binding memory sweep passed", retained - baseline, "retained bytes")
-    for _ in range(16): admin_cycle()
-    gc.collect(); tracemalloc.start(); baseline = tracemalloc.get_traced_memory()[0]
-    for _ in range(256): admin_cycle()
-    gc.collect(); retained, peak = tracemalloc.get_traced_memory(); tracemalloc.stop()
-    if retained - baseline > 64 << 10: raise AssertionError((baseline, retained, peak))
-    print("CAS administration binding memory sweep passed", retained - baseline, "retained bytes")
+    with TemporaryDirectory(prefix="packed-cas-memory-") as tmp:
+        directory = Path(tmp).resolve(); fixture = sweep_fixture(directory)
+        for _ in range(16): exercise_cycle(fixture)
+        gc.collect(); tracemalloc.start(); before = tracemalloc.get_traced_memory()[0]
+        for _ in range(256): exercise_cycle(fixture)
+        gc.collect(); after, peak = tracemalloc.get_traced_memory(); tracemalloc.stop()
+        if after-before > 64 << 10: raise AssertionError((before, after, peak))
+        if sorted(path.name for path in directory.iterdir()) != ["repo"]:
+            raise AssertionError("packed CAS memory cycles leaked owned scratch")
+    print(f"packed CAS binding memory: {after-before} retained bytes; peak {peak}")
 
 
 if __name__ == "__main__":

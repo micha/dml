@@ -25,7 +25,7 @@ or current validation gates.
 | Native bounded snapshot/record export, DMLL streams, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Canonical DMLM v1, native typed pieces, split/assembly, per-root/union capture and native inventory | [Native manifests](manifest.md) |
 | Native saved-operation identity, durable lifecycle, portable filesystem identity, local envelopes, seals, bindings, marker schemas and CAS receipt-intent codecs | [Saved-operation identity and lifecycle](operation.md) |
-| Standalone native DMLK v1 codec/copied index and verified cache, native CAS metadata v1, copied original-ETag publication/administration plans, exact receipt inspection/pruning, guarded typed-ref deletion, all-retained closure validation, absent-only staging/publication and bounded guarded GC/token authority | [Native CAS](cas.md) |
+| Native DMLK v1 codec/copied index and verified tail cache, packed CAS metadata, selected-source validation/delta planning, copied original-ETag publication/admin plans, nonretaining receipts, guarded typed-ref deletion and bounded default/deep pack GC/token authority | [Native CAS](cas.md) |
 | Offline staging/caller-state classification, exact-token cleanup plans, OS no-follow containment and partial-deletion diagnostics | [Native administration](admin.md) |
 | Strict current protocol validators, native transport-neutral repository endpoint dispatch, copied options/identity and borrowed IO actions | [Native endpoints](endpoint.md) |
 | Native transport-neutral sync actions/events, bounded missing-piece planning, original-snapshot publication ordering, shared session outcomes, first attempted mutation and final close/EOF/exit aggregation | [Native synchronization and session outcomes](sync.md) |
@@ -64,13 +64,17 @@ SSH and executable adapters negotiate missing typed records across snapshots
 while preserving complete all-parent closure validation and guarded publication.
 Explicit filesystem/restricted-SSH and safely negotiated executable/CAS tags have
 kind-bound create-only publication and tracking-tag-only fetch. Shared CAS metadata
-uses an incompatible explicit typed layout; old layouts reject untouched. Fetch only
+uses the sole incompatible packed layout with raw typed ref IDs and DMLK packs;
+old layouts reject untouched. Native code owns verified index/cache membership,
+selected-record planning and dependency-first DMLF extraction, not Python. Fetch only
 changes tracking refs; inspected head-only local apply is separate and offline.
 Explicit exact-ID remote head deletion preserves local heads/tracking, immutable
 remote data and historical receipts; it is neither cancellation nor remote GC.
-Separate explicit CAS GC validates and retains every live head/tag/receipt closure,
-requires an inspected metadata/inventory token and quiescence, blocks foreign
-keys and deletes only unreachable digest-named immutable keys, never metadata.
+Separate explicit CAS GC retains every catalogued pack and requires an inspected
+metadata/inventory/depth token and quiescence. Default audit checks indexes,
+roots, exact HEADs and stable complete listing; deep independently verifies all
+bodies and head/tag closure. It blocks foreign keys and deletes only recognized
+packs absent from the catalog, never metadata. Receipts retain zero objects.
 Routine sync/metadata administration never invokes list/delete IO or needs S3
 delete permission. [Native remote maintenance](incremental-sync.md#remote-native-maintenance)
 uses native integrity-checked transactional GC and separate sidecar administration;
@@ -110,8 +114,8 @@ No historical module, command or native-method aliases are installed. Complete
 multi-root DMLL v1 imports, bounded snapshot/record exports and timestamped
 DMLP v1 complete-descriptor receipts are the current transfer surface.
 Other transfer/receipt formats reject; no compatibility reader is installed. DMLM v1 is the sole canonical manifest grammar;
-head/tag identity belongs to explicit operations and pointers. CAS metadata requires
-the sole `dml-cas-typed-refs-v1` version-1 layout and
+repository head/tag identity belongs to explicit operations and pointers. CAS
+metadata requires the sole `dml-cas-packed-v1` version-1 raw-ID/catalog layout and
 [complete saved-operation v1 receipt intents](operation.md), without migration. Mixed artifacts
 and missing tag capabilities reject, never downgrade or migrate. Older saved state, remote layouts and receipt
 identities are not silently migrated. Start fresh operation state and use dedicated initialized

@@ -702,9 +702,10 @@ capability rejection, age/duration CLI checks, expired lookup, and configured
 `serve --receipt-ttl` pruning. `cas-receipt-expiry-workflow` checks **15**
 deterministic policy cases with the real core and a disk-backed conditional store:
 TTL off/strict boundary/new receipt survival, guard/CAS rollback, cached receipt
-collisions, timestamp preservation, expiry between preflight/publication (including
-same-tip), unrelated published damage, inclusive cutoff, and TTL GC with
-original-token/CAS/replanned retention checks. Test-only clock controls and faults
+collisions, timestamp preservation across expiry boundaries (including same-tip),
+payload-free historical identity despite unrelated published damage, inclusive
+cutoff, and TTL GC with original-token/CAS checks. GC preserves every catalogued
+pack even after ref deletion and receipt pruning. Test-only clock controls and faults
 are not installed. Quint owns verdicts; native replay remains separate.
 
 Both workflows also run against installed wheels. Public porcelain checks cover
@@ -892,21 +893,20 @@ The wheel audit rejects production SQLite imports.
 real CLI subprocesses, executable CAS sessions and the native core. Separate
 [`cas_gc_workflow_rules.qnt`](../spec/cas_gc_workflow_rules.qnt) rules decide
 statuses, schemas, logical byte/count reports, exact removed/preserved keys,
-local repository bytes and unchanged metadata. Its 55 observations cover live
-heads plus historical receipt pins, head update/deletion and exact receipt
-pruning, shared all-parent pieces, orphan reclamation, missing initialization,
-foreign/malformed/traversal-looking names, old/non-CAS endpoints, CLI guard and
-quiescence requirements, damaged/missing live data, and digest-valid manifests
-with wrong stream/root or missing native dependencies. Malformed pagination
-covers duplicate/unordered keys, invalid sizes, empty truncation, repeated
-cursors and duplicates across pages. Real executable faults change/disappear
-metadata during scanning and after the first acknowledged delete; denied,
-partial, lost-acknowledgement and failed-close sweeps emit no success counts.
-Fresh inspection and a new guard safely finish or report the remainder. Historical
-lookup never lists/deletes. Synthetic rules reject altered observations. Observer infrastructure controls
-also force historical-first/reversed manifest-cache orderings and reject wrong
-bytes/root: only the sealed intent's exact manifest digest selects fixture
-identities, never filesystem enumeration order. This suite runs in the final
+local repository bytes and unchanged metadata. Its 62 observations cover complete
+catalog retention after head/tag deletion and receipt pruning, explicit
+fixture-only catalog removal, orphan-pack reclamation, initialization, legacy
+families/foreign/malformed keys, default/deep depth-bound tokens, exact HEAD
+size/SHA checks, index/root corruption and independently encoded DMLK data with
+an absent external parent. Shallow audit is not closure certification; deep
+validation rejects that closure. Pagination covers duplicate/unordered keys,
+invalid sizes, empty truncation, repeated cursors and cross-page duplicates.
+Real executable faults change/disappear metadata during scanning and after the
+first acknowledged delete; denied, partial, lost-ACK and failed-close paths emit
+no false success counts. Fresh inspection and a new guard report the remainder.
+Historical lookup never lists/deletes. Independent Quint controls reject altered
+outcomes, retention sets, counts, depth or mutation ordering. No production repack
+API or implicit catalog replacement is exercised. This suite runs in the final
 Quint gate and against the isolated installed core wheel.
 
 The [black-box adapter runner](#standalone-black-box-adapter-conformance) adds
@@ -1342,21 +1342,23 @@ against [disk-backed conditional IO](run_cas_tags.py); [Quint rules](../spec/cas
 judge 31 observations with closed coverage and synthetic rejection controls.
 It checks incompatible old metadata untouched, malformed/mixed/foreign-target
 retained receipts and pointers, equal-name isolation, absent-only fresh tags,
-typed receipt collisions/projection/pruning, original-preflight-ETag
-conflict after a real competing publication, and manifest dedup kind identity.
-Warm local payload cannot repair missing tag-only or receipt-only remote data.
-Explicit CAS GC retains complete tag-only and receipt-only histories; releasing
-a historical receipt reclaims only its unreferenced closure. A fresh native
-tracking-tag import independently reads every record through both parents after
-GC, without local head/tag adoption. A digest-valid missing-parent stream reaches
-the native validator and rejects before metadata CAS.
+typed receipt collisions/projection/pruning, original-ETag conflict after a real
+competing publication, and packed dedup kind identity. A hot verified index never
+certifies or repairs remote bodies: routine publication can reuse the index while
+GC independently detects a missing catalogued pack. Every catalogued pack is
+retained; receipts retain nothing. Explicit fixture-only catalog removal releases
+a pack while historical receipt lookup stays payload-free. Native tracking-tag
+receive reads every selected record through both parents without head/tag
+adoption. An independently encoded missing-parent DMLK passes shallow membership
+but fails deep native closure validation.
 
-`adapter-tags-workflow` checks [71 real executable cases](run_adapter_tags.py)
-(36 native-backed repository and 35 shared-CAS) using [independent Quint rules](../spec/adapter_tags_workflow_rules.qnt)
-and seven synthetic controls. It covers the narrow executable-tag prepare
-handshake, head preparation remaining offline, pre-launch malformed name/ID/kind/
-operation/guard rejection, unsupported native fetch, malformed/old capabilities,
-old CAS metadata and failed clean close before capture/state/cache writes.
+`adapter-tags-workflow` checks [72 real executable cases](run_adapter_tags.py)
+(36 native-backed repository and 36 packed-CAS) using [independent Quint rules](../spec/adapter_tags_workflow_rules.qnt)
+and synthetic controls. Executable head/tag prepare uses a capabilities-only
+child with zero metadata/payload HTTP requests and no cache writes; filesystem/
+SSH head preparation remains offline. Cases cover malformed local operands,
+unsupported native fetch, malformed/old capabilities, old CAS metadata rejection
+on execution, and failed prepare close before capture/state/cache writes.
 Paused/new-process publication, absent-only same-tip rejection, same-name typed
 listing, all-parent/native dedup, wrong-kind manifests/receipts, concurrent tracking
 CAS, selected-source corruption, lost committed replies and payload/source-free
@@ -1444,17 +1446,19 @@ replies and nonzero close after success/rejection. No fault state is installed.
 `remote-head-delete-cas` adds 27 real executable-CAS observations: one original-ETag
 write, unrelated receipt/prune races, selected-head advancement/deletion, definite
 CAS rejection, failure/close ambiguity, invalid guards, last-head `heads:{}`
-preservation, and post-delete preflight protecting surviving heads and retained
-receipts even when payload is missing. Both suites run in the Quint gate and
+preservation, post-delete index-membership rejection for an uncatalogued live
+head, and receipt-only validation requiring zero payload. Packed receipts are
+nonretaining; metadata-only deletion does not read or repair bodies. Both suites run in the Quint gate and
 against the isolated installed wheel during Packaging. Synthetic Quint controls
 reject false success, hidden retry, local mutation, receipt/object loss and
 unprotected repair.
 
 Before implementation, [the finite Quint design](../spec/remote_head_delete_design.qnt)
 was checked with Quint 0.34.0/TLC/Java 21 (171818 generated states, 50404 distinct).
-A final semantic audit restricted all-published head/receipt preflight pins to
-CAS: native receipts are not graph-retention roots, and native GC is outside this
-model. The final model was rechecked: 139348 generated states, 39960 distinct,
+This is a historical pre-packed design check, not the current CAS retention
+contract. Its final audit restricted then-existing all-published head/receipt
+preflight pins to CAS; M04 replaces those pins with complete pack-catalog
+retention and nonretaining receipts. Native GC is outside this historical model. The final model was rechecked: 139348 generated states, 39960 distinct,
 depth 11, no safety violation, all 10 reachability observations found. Bounds:
 two heads, three immutable closures, two receipts, one publisher/pruner/fetch and
 one delete, native-transaction or CAS mode. It assumes atomic storage, strong
@@ -1929,19 +1933,20 @@ to the installed executable found on PATH.
 The default first closure exceeds 64 MiB. A changed value adds six frames totaling
 1452 bytes to 45 shared frames. The installed filesystem/restricted OpenSSH/SigV4
 Boto3 loopbacks independently verify exact all-parent contents and count actual
-record body bytes both directions, including S3 PUT readback and cold old-history
-validation GETs. Fresh CAS SELECT independently downloads the complete selected
-closure to construct its union; the later sealed FETCH transfers only missing
-frames. The S3 oracle checks exact digest/size multiplicities for both phases,
-not just a combined byte total. Source-damage cases separately check fresh
-selection rejection without state/publication and sealed resume with complete
-local native reuse, zero record GETs and no tracking mutation. S3 also records
-**all** metadata/manifest bodies and GET/HEAD/PUT counts. The fixture has two
-heads/three receipts before the changed push. It uses
-explicit global `--manifest-cache PATH` for warm S3 publication checks and turns
-it off for the cold control comparison. Preflight's per-phase dedup assertion is
-in the focused Quint suite; total installed-operation HEAD counts include final
-validation and source checks, not just preflight.
+record/pack body bytes both directions. S3 uses native source-backed packed
+plans and exact index ranges, never manifests or mandatory PUT readback. Fresh
+SELECT is metadata-only; missing records require verified whole packs, while
+complete native local closures skip remote bodies. Source-damage cases use a
+receiver actually missing records and require zero local mutation; separate
+cases prove complete-local skip. Every prepare makes zero S3 HTTP requests.
+The packed fixture independently decodes native output to check 45 initial
+records and six new records (1452 decoded frame bytes), then verifies all parents
+and payloads through the installed binding. It checks exact created=false PUT/
+one-HEAD/no-GET behavior, created=true no post-PUT readback, cold index-only GETs,
+warm zero-payload same-tip operations, and explicit low-capacity MAP_FULL without
+auto-growth followed by source-free recovery with the caller's larger capacity.
+All metadata/pack HTTP bodies and GET/HEAD/PUT counts are recorded. The runtime
+`--pack-cache PATH` contains only natively reverified index tails.
 
 The script covers new-process interrupted push/fetch and lost piece/final replies,
 selected source changes, no early refs, cold native reuse, corrupt completions,
@@ -1970,21 +1975,22 @@ reply; it does not monkeypatch the endpoint. Unknown host key, unauthorized clie
 key and unexpected original command are negative checks. This temporary setup
 uses `StrictModes no`; it is not a production SSH configuration recipe.
 
-Both transports cover init and named remote add/list/show, offline prepare,
+Both transports cover init and named remote add/list/show, prepare (offline for
+SSH, capabilities-only/zero-HTTP for S3),
 paused push/resume after source retirement, tip/ls-remote, paused fetch/resume,
 tracking inspection, offline guarded apply, changed push/fetch with exactly
-**1452 new frame bytes** in missing-piece transfer, and payload-free historical
-lookup. Fresh S3 SELECT's full-closure validation GETs are reported and checked
-separately, not counted as a missing-only operation. The CLI fixture uses
+**1452 new decoded frame bytes** in the changed closure, and payload-free
+historical lookup. S3 transfers immutable packs and metadata-only SELECT, with
+whole-body verification only for missing reachable records. The CLI fixture uses
 nine 64-KiB values; the separate default incremental smoke above supplies the
-75-MiB evidence. S3 additionally compares cold/warm verified manifest caches,
+75-MiB/two-pack evidence. S3 additionally compares cold/warm verified index tails,
 forces overlapping real HTTP HEADs at default 8 and explicit 16/32 workers, checks
 serial 1-worker operation, and rejects runtime-option persistence in saved intent
 and native remote metadata. Pool sizing supports all 32 allowed HEAD workers.
 The shared store checks SigV4 HMAC signing, conditional checksums, service checksum
 HEADs and actual request/response body counts. It injects redirect, unrelated CAS,
-explicit conditional 409, lost final ACK, stale guard and missing/corrupt old-piece
-failures; no-repair failures require zero PUTs. Faults remain strictly in `tests/`.
+explicit conditional 409, lost final ACK, stale guards and missing/corrupt
+required pack failures; rejected attempts never repair remote bodies. Faults remain strictly in `tests/`.
 The stdlib helper's own signature-tampering, atomic competing-writer, body-count,
 shebang and swallowed-egress-assertion regressions run in the Unix gate and can
 also be checked directly:

@@ -6,7 +6,7 @@
 
 #define CAS_CAPSULE DML_PYTHON_MODULE_NAME ".cas_snapshot"
 typedef struct { dml_cas_snapshot *value; int busy; } cas_owner;
-typedef struct { PyObject *fetch, *probe, *available, *attempt, *put, *metadata, *list, *read, *remove; } cas_callbacks;
+typedef struct { PyObject *fetch, *available, *attempt, *put, *metadata, *list, *read, *remove; } cas_callbacks;
 
 static cas_owner *owner_get(PyObject *value) {
   return PyCapsule_GetPointer(value, CAS_CAPSULE);
@@ -32,6 +32,61 @@ static PyObject *hex_copy(const uint8_t *value, size_t count) {
   }
   return PyUnicode_FromStringAndSize(text, (Py_ssize_t)(count*2));
 }
+PyObject *dml_python_pack_info(const dml_cas_pack_info *pack) {
+  PyObject *sha = hex_copy(pack->sha256, 32), *index = hex_copy(pack->index_sha256, 32);
+  PyObject *out = sha == NULL || index == NULL ? NULL :
+      Py_BuildValue("{s:O,s:O,s:K,s:K,s:I,s:I}", "sha256", sha, "index_sha256", index,
+          "size", (unsigned long long)pack->size, "index_offset", (unsigned long long)pack->index_offset,
+          "records", pack->records, "chunks", pack->chunks);
+  Py_XDECREF(sha); Py_XDECREF(index);
+  return out;
+}
+static int pack_digest(PyObject *value, uint8_t out[32]) {
+  if (!PyUnicode_CheckExact(value)) {
+    PyErr_SetString(PyExc_TypeError, "pack digest must be a lowercase hex string"); return 0;
+  }
+  Py_ssize_t size = 0;
+  const char *text = PyUnicode_AsUTF8AndSize(value, &size);
+  if (text == NULL) return 0;
+  if (size != 64) { PyErr_SetString(PyExc_ValueError, "pack digest must contain 64 lowercase hex digits"); return 0; }
+  for (size_t i = 0; i < 32; ++i) {
+    unsigned byte = 0;
+    for (size_t j = 0; j < 2; ++j) {
+      unsigned char ch = (unsigned char)text[2*i+j];
+      if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+        PyErr_SetString(PyExc_ValueError, "pack digest must contain 64 lowercase hex digits"); return 0;
+      }
+      byte = byte * 16 + (ch <= '9' ? ch - '0' : ch - 'a' + 10);
+    }
+    out[i] = (uint8_t)byte;
+  }
+  return 1;
+}
+int dml_python_read_pack_info(PyObject *value, dml_cas_pack_info *out) {
+  static const char *const names[] = {"sha256", "index_sha256", "size", "index_offset", "records", "chunks"};
+  if (!PyDict_CheckExact(value) || PyDict_Size(value) != 6) {
+    PyErr_SetString(PyExc_TypeError, "pack info requires exactly six fields"); return 0;
+  }
+  PyObject *fields[6];
+  for (size_t i = 0; i < 6; ++i) {
+    fields[i] = PyDict_GetItemString(value, names[i]);
+    if (fields[i] == NULL) { PyErr_SetString(PyExc_ValueError, "pack info field missing"); return 0; }
+    if (i >= 2 && !PyLong_CheckExact(fields[i])) {
+      PyErr_SetString(PyExc_TypeError, "pack sizes and counts must be exact integers"); return 0;
+    }
+  }
+  dml_cas_pack_info pack = {0};
+  if (!pack_digest(fields[0], pack.sha256) || !pack_digest(fields[1], pack.index_sha256)) return 0;
+  pack.size = PyLong_AsUnsignedLongLong(fields[2]); if (PyErr_Occurred()) return 0;
+  pack.index_offset = PyLong_AsUnsignedLongLong(fields[3]); if (PyErr_Occurred()) return 0;
+  unsigned long long records = PyLong_AsUnsignedLongLong(fields[4]); if (PyErr_Occurred()) return 0;
+  unsigned long long chunks = PyLong_AsUnsignedLongLong(fields[5]); if (PyErr_Occurred()) return 0;
+  if (records > UINT32_MAX || chunks > UINT32_MAX) {
+    PyErr_SetString(PyExc_OverflowError, "pack counts exceed uint32"); return 0;
+  }
+  pack.records = (uint32_t)records; pack.chunks = (uint32_t)chunks;
+  *out = pack; return 1;
+}
 static PyObject *snapshot_open(PyObject *self, PyObject *args) {
   PyObject *metadata, *etag, *target;
   if (!PyArg_ParseTuple(args, "OOO:cas_snapshot_open", &metadata, &etag, &target)) return NULL;
@@ -53,79 +108,71 @@ static PyObject *snapshot_info(PyObject *self, PyObject *value) {
   dml_service_code code = dml_cas_snapshot_metadata(owner->value, &metadata, &error);
   if (code == DML_SERVICE_OK) code = dml_cas_snapshot_etag(owner->value, &etag, &error);
   if (code == DML_SERVICE_OK) code = dml_cas_snapshot_target(owner->value, &target, &error);
-  PyObject *out = NULL, *pointers = NULL, *a = NULL, *b = NULL, *c = NULL;
+  PyObject *out = NULL, *packs = NULL, *a = NULL, *b = NULL, *c = NULL;
   if (code != DML_SERVICE_OK) goto done;
   a = PyBytes_FromStringAndSize((const char *)metadata.data, (Py_ssize_t)metadata.len);
   b = etag.len ? PyBytes_FromStringAndSize((const char *)etag.data, (Py_ssize_t)etag.len) : Py_NewRef(Py_None);
   c = PyBytes_FromStringAndSize((const char *)target.data, (Py_ssize_t)target.len);
   if (a == NULL || b == NULL || c == NULL) goto done;
-  size_t count = dml_cas_snapshot_pointer_count(owner->value);
-  pointers = PyTuple_New((Py_ssize_t)count); if (pointers == NULL) goto done;
+  size_t count = dml_cas_snapshot_pack_count(owner->value);
+  packs = PyTuple_New((Py_ssize_t)count); if (packs == NULL) goto done;
   for (size_t i = 0; i < count; ++i) {
-    dml_cas_pointer pointer = {0};
-    code = dml_cas_snapshot_pointer(owner->value, i, &pointer, &error);
+    dml_cas_pack_info pack = {0};
+    code = dml_cas_snapshot_pack(owner->value, i, &pack, &error);
     if (code != DML_SERVICE_OK) goto done;
-    PyObject *root = hex_copy(pointer.root.bytes, 16);
-    PyObject *manifest = hex_copy(pointer.manifest_sha256, 32);
-    PyObject *stream = hex_copy(pointer.stream_sha256, 32);
-    PyObject *row = NULL;
-    if (root != NULL && manifest != NULL && stream != NULL)
-      row = Py_BuildValue("{s:s,s:O,s:O,s:O}", "ref_kind", pointer.ref_kind == DML_REF_HEAD ? "head" : "tag",
-          "root", root, "manifest_sha256", manifest, "stream_sha256", stream);
-    Py_XDECREF(root); Py_XDECREF(manifest); Py_XDECREF(stream);
+    PyObject *row = dml_python_pack_info(&pack);
     if (row == NULL) goto done;
-    PyTuple_SET_ITEM(pointers, (Py_ssize_t)i, row);
+    PyTuple_SET_ITEM(packs, (Py_ssize_t)i, row);
   }
-  out = Py_BuildValue("{s:O,s:O,s:O,s:O}", "metadata", a, "etag", b, "target", c, "pointers", pointers);
+  out = Py_BuildValue("{s:O,s:O,s:O,s:O}", "metadata", a, "etag", b, "target", c, "packs", packs);
 done:
   dml_buffer_free(&metadata); dml_buffer_free(&etag); dml_buffer_free(&target);
-  Py_XDECREF(a); Py_XDECREF(b); Py_XDECREF(c); Py_XDECREF(pointers);
+  Py_XDECREF(a); Py_XDECREF(b); Py_XDECREF(c); Py_XDECREF(packs);
   if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
   return out;
+}
+static void callback_cleanup(const dml_service_error *error) {
+  if (!PyErr_Occurred() || error == NULL || !error->cleanup_native_code) return;
+  PyObject *type = NULL, *value = NULL, *traceback = NULL;
+  PyErr_Fetch(&type, &value, &traceback);
+  PyErr_NormalizeException(&type, &value, &traceback);
+  PyObject *native = PyLong_FromLong(error->cleanup_native_code);
+  PyObject *detail = PyUnicode_FromString(error->cleanup_detail);
+  if (value && native) (void)PyObject_SetAttrString(value, "cleanup_native_code", native);
+  if (PyErr_Occurred()) PyErr_Clear();
+  if (value && detail) (void)PyObject_SetAttrString(value, "cleanup_detail", detail);
+  Py_XDECREF(native); Py_XDECREF(detail);
+  if (PyErr_Occurred()) PyErr_Clear();
+  PyErr_Restore(type, value, traceback);
 }
 static dml_service_code callback_error(dml_service_error *error) {
   if (!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, "CAS callback failed");
   if (error != NULL) { memset(error, 0, sizeof(*error)); error->code = DML_SERVICE_TRANSPORT_ERROR; }
   return DML_SERVICE_TRANSPORT_ERROR;
 }
-static dml_service_code fetch_callback(void *context, dml_cas_object object,
-    const uint8_t digest[32], uint64_t size, const char *destination, dml_service_error *error) {
+static dml_service_code fetch_callback(void *context, const uint8_t digest[32],
+    uint64_t size, bool ranged, uint64_t start, uint64_t end,
+    const char *destination, dml_service_error *error) {
   cas_callbacks *callbacks = context;
-  PyObject *hex = hex_copy(digest, 32);
-  if (hex == NULL) return callback_error(error);
-  PyObject *out = PyObject_CallFunction(callbacks->fetch, "sOKs",
-      object == DML_CAS_MANIFEST ? "manifests" : "pieces", hex, (unsigned long long)size, destination);
-  Py_DECREF(hex);
+  PyObject *hex = hex_copy(digest, 32), *path = PyUnicode_DecodeFSDefault(destination);
+  PyObject *out = hex == NULL || path == NULL ? NULL :
+      PyObject_CallFunction(callbacks->fetch, "OKOKKO", hex, (unsigned long long)size,
+          ranged ? Py_True : Py_False, (unsigned long long)start, (unsigned long long)end, path);
+  Py_XDECREF(hex); Py_XDECREF(path);
   if (out == NULL) return callback_error(error);
-  int valid = out == Py_None; Py_DECREF(out);
-  if (!valid) { PyErr_SetString(PyExc_TypeError, "CAS fetch callback must return None"); return callback_error(error); }
-  return DML_SERVICE_OK;
-}
-static dml_service_code probe_callback(void *context, dml_cas_object object,
-    const dml_manifest_row *rows, size_t count, dml_service_error *error) {
-  cas_callbacks *callbacks = context;
-  PyObject *items = PyTuple_New((Py_ssize_t)count);
-  if (items == NULL) return callback_error(error);
-  for (size_t i = 0; i < count; ++i) {
-    PyObject *hex = hex_copy(rows[i].sha256, 32);
-    if (hex == NULL) { Py_DECREF(items); return callback_error(error); }
-    PyObject *row = Py_BuildValue("(OK)", hex, (unsigned long long)rows[i].size);
-    Py_DECREF(hex);
-    if (row == NULL) { Py_DECREF(items); return callback_error(error); }
-    PyTuple_SET_ITEM(items, (Py_ssize_t)i, row);
+  int absent = out == Py_False, valid = out == Py_None; Py_DECREF(out);
+  if (absent) {
+    if (error != NULL) { memset(error, 0, sizeof(*error)); error->code = DML_SERVICE_NOT_FOUND; }
+    return DML_SERVICE_NOT_FOUND;
   }
-  PyObject *out = PyObject_CallFunction(callbacks->probe, "sO", object == DML_CAS_MANIFEST ? "manifests" : "pieces", items);
-  Py_DECREF(items);
-  if (out == NULL) return callback_error(error);
-  int valid = out == Py_None; Py_DECREF(out);
-  if (!valid) { PyErr_SetString(PyExc_TypeError, "CAS probe callback must return None"); return callback_error(error); }
+  if (!valid) { PyErr_SetString(PyExc_TypeError, "CAS fetch callback must return None or exact False"); return callback_error(error); }
   return DML_SERVICE_OK;
 }
 static PyObject *snapshot_validate(PyObject *self, PyObject *args) {
-  PyObject *value, *fetch, *probe, *parent, *map, *path = NULL;
-  if (!PyArg_ParseTuple(args, "OOOOO:cas_snapshot_validate", &value, &fetch, &probe, &parent, &map)) return NULL;
-  if (!PyCallable_Check(fetch) || (probe != Py_None && !PyCallable_Check(probe)) || !PyLong_CheckExact(map)) {
-    PyErr_SetString(PyExc_TypeError, "CAS validation requires fetch, optional probe and integer map size"); return NULL;
+  PyObject *value, *deep, *fetch, *parent, *map, *path = NULL;
+  if (!PyArg_ParseTuple(args, "OOOOO:cas_snapshot_validate", &value, &deep, &fetch, &parent, &map)) return NULL;
+  if (!PyBool_Check(deep) || !PyCallable_Check(fetch) || !PyLong_CheckExact(map)) {
+    PyErr_SetString(PyExc_TypeError, "CAS validation requires bool depth, fetch and integer map size"); return NULL;
   }
   size_t map_size = PyLong_AsSize_t(map); if (PyErr_Occurred()) return NULL;
   if (parent != Py_None) {
@@ -135,13 +182,12 @@ static PyObject *snapshot_validate(PyObject *self, PyObject *args) {
     }
   }
   cas_owner *owner = owner_open(value); if (owner == NULL) { Py_XDECREF(path); return NULL; }
-  cas_callbacks callbacks = {.fetch = fetch, .probe = probe}; dml_service_error error = {0};
+  cas_callbacks callbacks = {.fetch = fetch}; dml_service_error error = {0};
   owner->busy = 1;
-  dml_service_code code = dml_cas_snapshot_validate(owner->value, fetch_callback,
-      probe == Py_None ? NULL : probe_callback, &callbacks,
+  dml_service_code code = dml_cas_snapshot_validate(owner->value, deep == Py_True, fetch_callback, &callbacks,
       path == NULL ? NULL : PyBytes_AS_STRING(path), map_size, &error);
   owner->busy = 0; Py_XDECREF(path);
-  if (PyErr_Occurred()) return NULL;
+  if (PyErr_Occurred()) { callback_cleanup(&error); return NULL; }
   if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
   Py_RETURN_NONE;
 }
@@ -151,7 +197,7 @@ static PyObject *snapshot_close(PyObject *self, PyObject *value) {
   dml_cas_snapshot_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
 }
 #define PUBLICATION_CAPSULE DML_PYTHON_MODULE_NAME ".cas_publication"
-typedef struct { dml_cas_publication *value; unsigned long thread; int busy; } publication_owner;
+typedef struct { dml_cas_publication *value; PyObject *repository; unsigned long thread; int busy; } publication_owner;
 static publication_owner *publication_get(PyObject *value, int closed) {
   if (!PyCapsule_IsValid(value, PUBLICATION_CAPSULE)) {
     PyErr_SetString(PyExc_TypeError, "expected CAS publication handle"); return NULL;
@@ -167,7 +213,7 @@ static publication_owner *publication_get(PyObject *value, int closed) {
 }
 static void publication_destroy(PyObject *value) {
   publication_owner *owner = PyCapsule_GetPointer(value, PUBLICATION_CAPSULE);
-  if (owner != NULL) { dml_cas_publication_close(owner->value); PyMem_Free(owner); }
+  if (owner != NULL) { dml_cas_publication_close(owner->value); dml_python_repo_release(owner->repository); PyMem_Free(owner); }
   else PyErr_Clear();
 }
 static int publication_path(PyObject *value, PyObject **out) {
@@ -179,8 +225,10 @@ static int publication_path(PyObject *value, PyObject **out) {
   return 1;
 }
 static PyObject *publication_open(PyObject *self, PyObject *args) {
-  PyObject *snapshot, *intent, *now, *parent, *map, *path = NULL;
-  if (!PyArg_ParseTuple(args, "OOOOO:cas_publication_open", &snapshot, &intent, &now, &parent, &map)) return NULL;
+  PyObject *snapshot, *intent, *repository, *directory, *cache, *parent, *map, *now;
+  PyObject *path = NULL, *data_path = NULL, *cache_path = NULL;
+  if (!PyArg_ParseTuple(args, "OOOOOOOO:cas_publication_open", &snapshot, &intent, &repository,
+      &directory, &cache, &parent, &map, &now)) return NULL;
   if (!PyLong_CheckExact(now) || !PyLong_CheckExact(map)) {
     PyErr_SetString(PyExc_TypeError, "CAS time and map size must be integers"); return NULL;
   }
@@ -189,25 +237,47 @@ static PyObject *publication_open(PyObject *self, PyObject *args) {
   size_t map_size = PyLong_AsSize_t(map);
   if (PyErr_Occurred()) return NULL;
   dml_bytes bytes = {0};
-  if (!dml_python_read_bytes(intent, &bytes) || !publication_path(parent, &path)) return NULL;
+  if (!dml_python_read_bytes(intent, &bytes) || !publication_path(parent, &path) ||
+      !publication_path(directory, &data_path) || !publication_path(cache, &cache_path)) {
+    Py_XDECREF(path); Py_XDECREF(data_path); Py_XDECREF(cache_path); return NULL;
+  }
   cas_owner *source = owner_open(snapshot);
-  if (source == NULL) { Py_XDECREF(path); return NULL; }
+  if (source == NULL) { Py_XDECREF(path); Py_XDECREF(data_path); Py_XDECREF(cache_path); return NULL; }
   publication_owner *owner = PyMem_Calloc(1, sizeof(*owner));
-  if (owner == NULL) { Py_XDECREF(path); return PyErr_NoMemory(); }
+  if (owner == NULL) { Py_XDECREF(path); Py_XDECREF(data_path); Py_XDECREF(cache_path); return PyErr_NoMemory(); }
   owner->thread = PyThread_get_thread_ident();
-  dml_service_error error = {0};
-  dml_service_code code = dml_cas_publication_open(source->value, bytes, timestamp,
-      path == NULL ? NULL : PyBytes_AS_STRING(path), map_size, &owner->value, &error);
-  Py_XDECREF(path);
-  if (code != DML_SERVICE_OK) { PyMem_Free(owner); return dml_python_raise_service(self, code, &error); }
+  dml_cas_publication_options options = {.directory = data_path ? PyBytes_AS_STRING(data_path) : NULL,
+      .pack_cache = cache_path ? PyBytes_AS_STRING(cache_path) : NULL,
+      .scratch_parent = path ? PyBytes_AS_STRING(path) : NULL,
+      .import_map_size = map_size, .now_epoch_s = timestamp};
+  if (repository != Py_None) {
+    if (!dml_python_repo_acquire(repository, &options.repository)) goto open_fail;
+    owner->repository = repository;
+  }
+  if (!dml_python_repo_enter(owner->repository)) goto open_fail;
+  dml_service_error error = {0}; source->busy = 1;
+  dml_service_code code = dml_cas_publication_open(source->value, bytes, &options, &owner->value, &error);
+  source->busy = 0; dml_python_repo_leave(owner->repository);
+  Py_XDECREF(path); Py_XDECREF(data_path); Py_XDECREF(cache_path);
+  if (code != DML_SERVICE_OK) {
+    dml_python_repo_release(owner->repository); PyMem_Free(owner);
+    return dml_python_raise_service(self, code, &error);
+  }
   PyObject *out = PyCapsule_New(owner, PUBLICATION_CAPSULE, publication_destroy);
-  if (out == NULL) { dml_cas_publication_close(owner->value); PyMem_Free(owner); }
+  if (out == NULL) {
+    dml_cas_publication_close(owner->value); dml_python_repo_release(owner->repository); PyMem_Free(owner);
+  }
   return out;
+open_fail:
+  Py_XDECREF(path); Py_XDECREF(data_path); Py_XDECREF(cache_path);
+  dml_python_repo_release(owner->repository); PyMem_Free(owner); return NULL;
 }
 static PyObject *publication_info(PyObject *self, PyObject *value) {
   publication_owner *owner = publication_get(value, 0); if (owner == NULL) return NULL;
+  if (!dml_python_repo_enter(owner->repository)) return NULL;
   dml_cas_publication_info info = {0}; dml_service_error error = {0};
   dml_service_code code = dml_cas_publication_inspect(owner->value, &info, &error);
+  dml_python_repo_leave(owner->repository);
   if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
   return Py_BuildValue("{s:O,s:O,s:O,s:O,s:O,s:O}",
       "prepared", info.prepared ? Py_True : Py_False, "historical", info.historical ? Py_True : Py_False,
@@ -215,41 +285,62 @@ static PyObject *publication_info(PyObject *self, PyObject *value) {
       "unknown", info.unknown ? Py_True : Py_False, "terminal", info.terminal ? Py_True : Py_False);
 }
 static PyObject *publication_prepare(PyObject *self, PyObject *args) {
-  PyObject *value, *fetch, *probe;
-  if (!PyArg_ParseTuple(args, "OOO:cas_publication_prepare", &value, &fetch, &probe)) return NULL;
-  if (!PyCallable_Check(fetch) || !PyCallable_Check(probe)) {
-    PyErr_SetString(PyExc_TypeError, "CAS publication requires fetch and probe callbacks"); return NULL;
+  PyObject *value, *fetch;
+  if (!PyArg_ParseTuple(args, "OO:cas_publication_prepare", &value, &fetch)) return NULL;
+  if (!PyCallable_Check(fetch)) {
+    PyErr_SetString(PyExc_TypeError, "CAS publication requires a fetch callback"); return NULL;
   }
   publication_owner *owner = publication_get(value, 0); if (owner == NULL) return NULL;
-  cas_callbacks callbacks = {.fetch = fetch, .probe = probe}; dml_service_error error = {0};
+  if (!dml_python_repo_enter(owner->repository)) return NULL;
+  cas_callbacks callbacks = {.fetch = fetch}; dml_service_error error = {0};
   owner->busy = 1;
-  dml_service_code code = dml_cas_publication_prepare(owner->value, fetch_callback, probe_callback, &callbacks, &error);
-  owner->busy = 0;
-  if (PyErr_Occurred()) return NULL;
+  dml_service_code code = dml_cas_publication_prepare(owner->value, fetch_callback, &callbacks, &error);
+  owner->busy = 0; dml_python_repo_leave(owner->repository);
+  if (PyErr_Occurred()) { callback_cleanup(&error); return NULL; }
   if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
   Py_RETURN_NONE;
 }
-static dml_service_code available_callback(void *context, dml_cas_object object,
-    const dml_manifest_row *rows, size_t count, bool *available, dml_service_error *error) {
+static PyObject *publication_pack_count(PyObject *self, PyObject *value) {
+  (void)self;
+  publication_owner *owner = publication_get(value, 0); if (owner == NULL) return NULL;
+  if (!dml_python_repo_enter(owner->repository)) return NULL;
+  size_t count = dml_cas_publication_pack_count(owner->value);
+  dml_python_repo_leave(owner->repository);
+  return PyLong_FromSize_t(count);
+}
+static PyObject *publication_pack(PyObject *self, PyObject *args) {
+  PyObject *value, *index;
+  if (!PyArg_ParseTuple(args, "OO:cas_publication_pack", &value, &index)) return NULL;
+  if (!PyLong_CheckExact(index)) { PyErr_SetString(PyExc_TypeError, "pack index must be an integer"); return NULL; }
+  size_t position = PyLong_AsSize_t(index); if (PyErr_Occurred()) return NULL;
+  publication_owner *owner = publication_get(value, 0); if (owner == NULL) return NULL;
+  if (!dml_python_repo_enter(owner->repository)) return NULL;
+  dml_cas_pack_info pack = {0}; dml_buffer path = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_publication_pack(owner->value, position, &pack, &path, &error);
+  dml_python_repo_leave(owner->repository);
+  PyObject *info = code ? NULL : dml_python_pack_info(&pack);
+  PyObject *out = info ? Py_BuildValue("(Oy#)", info, path.data, (Py_ssize_t)path.len) : NULL;
+  Py_XDECREF(info); dml_buffer_free(&path);
+  return code ? dml_python_raise_service(self, code, &error) : out;
+}
+static dml_service_code available_callback(void *context,
+    const dml_cas_pack_info *packs, size_t count, bool *available, dml_service_error *error) {
   cas_callbacks *callbacks = context;
   PyObject *items = PyTuple_New((Py_ssize_t)count);
   if (items == NULL) return callback_error(error);
   for (size_t i = 0; i < count; ++i) {
-    PyObject *hex = hex_copy(rows[i].sha256, 32);
-    PyObject *row = hex == NULL ? NULL : Py_BuildValue("(OK)", hex, (unsigned long long)rows[i].size);
-    Py_XDECREF(hex);
+    PyObject *row = dml_python_pack_info(packs + i);
     if (row == NULL) { Py_DECREF(items); return callback_error(error); }
     PyTuple_SET_ITEM(items, (Py_ssize_t)i, row);
   }
-  PyObject *out = PyObject_CallFunction(callbacks->available, "sO",
-      object == DML_CAS_MANIFEST ? "manifests" : "pieces", items);
+  PyObject *out = PyObject_CallOneArg(callbacks->available, items);
   Py_DECREF(items);
   if (out == NULL) return callback_error(error);
-  if ((!PyTuple_CheckExact(out) && !PyList_CheckExact(out)) || PySequence_Size(out) != (Py_ssize_t)count) {
+  if (!PyTuple_CheckExact(out) || PyTuple_GET_SIZE(out) != (Py_ssize_t)count) {
     Py_DECREF(out); PyErr_SetString(PyExc_TypeError, "CAS availability must return exactly one bool per row"); return callback_error(error);
   }
   for (size_t i = 0; i < count; ++i) {
-    PyObject *flag = PyTuple_CheckExact(out) ? PyTuple_GET_ITEM(out, (Py_ssize_t)i) : PyList_GET_ITEM(out, (Py_ssize_t)i);
+    PyObject *flag = PyTuple_GET_ITEM(out, (Py_ssize_t)i);
     if (!PyBool_Check(flag)) {
       Py_DECREF(out); PyErr_SetString(PyExc_TypeError, "CAS availability entries must be bool"); return callback_error(error);
     }
@@ -265,17 +356,18 @@ static dml_service_code attempt_callback(void *context, dml_service_error *error
   if (!valid) { PyErr_SetString(PyExc_TypeError, "CAS attempt callback must return None"); return callback_error(error); }
   return DML_SERVICE_OK;
 }
-static dml_service_code put_callback(void *context, dml_cas_object object,
-    const uint8_t digest[32], uint64_t size, const char *path, dml_service_error *error) {
+static dml_service_code put_callback(void *context, const dml_cas_pack_info *pack,
+    const char *path, bool *created, dml_service_error *error) {
   cas_callbacks *callbacks = context;
-  PyObject *hex = hex_copy(digest, 32);
-  if (hex == NULL) return callback_error(error);
-  PyObject *out = PyObject_CallFunction(callbacks->put, "sOKs",
-      object == DML_CAS_MANIFEST ? "manifests" : "pieces", hex, (unsigned long long)size, path);
-  Py_DECREF(hex);
+  PyObject *info = dml_python_pack_info(pack), *filename = PyUnicode_DecodeFSDefault(path);
+  PyObject *out = info == NULL || filename == NULL ? NULL :
+      PyObject_CallFunctionObjArgs(callbacks->put, info, filename, NULL);
+  Py_XDECREF(info); Py_XDECREF(filename);
   if (out == NULL) return callback_error(error);
-  int valid = out == Py_None; Py_DECREF(out);
-  if (!valid) { PyErr_SetString(PyExc_TypeError, "CAS PUT callback must return None"); return callback_error(error); }
+  if (!PyBool_Check(out)) {
+    Py_DECREF(out); PyErr_SetString(PyExc_TypeError, "CAS PUT callback must return bool created"); return callback_error(error);
+  }
+  *created = out == Py_True; Py_DECREF(out);
   return DML_SERVICE_OK;
 }
 static dml_service_code metadata_callback(void *context, dml_bytes etag,
@@ -292,67 +384,49 @@ static dml_service_code metadata_callback(void *context, dml_bytes etag,
   *published = out == Py_True; Py_DECREF(out); return DML_SERVICE_OK;
 }
 static PyObject *publication_stage(PyObject *self, PyObject *args) {
-  PyObject *value, *row_value, *path_value, *manifest_value, *available, *attempt, *put, *path = NULL, *manifest = NULL;
-  const char *kind;
-  if (!PyArg_ParseTuple(args, "OsOOOOOO:cas_publication_stage", &value, &kind, &row_value, &path_value, &manifest_value, &available, &attempt, &put)) return NULL;
+  PyObject *value, *pack_value, *path_value, *available, *attempt, *put, *path = NULL;
+  if (!PyArg_ParseTuple(args, "OOOOOO:cas_publication_stage", &value, &pack_value, &path_value, &available, &attempt, &put)) return NULL;
   if (!PyCallable_Check(available) || !PyCallable_Check(attempt) || !PyCallable_Check(put)) {
     PyErr_SetString(PyExc_TypeError, "CAS stage requires availability, attempt and PUT callbacks"); return NULL;
   }
-  dml_cas_object object;
-  if (!strcmp(kind, "pieces")) object = DML_CAS_PIECE;
-  else if (!strcmp(kind, "manifests")) object = DML_CAS_MANIFEST;
-  else { PyErr_SetString(PyExc_ValueError, "unknown CAS immutable kind"); return NULL; }
-  if (!PyTuple_CheckExact(row_value) || PyTuple_GET_SIZE(row_value) != 4 ||
-      !PyLong_CheckExact(PyTuple_GET_ITEM(row_value, 0)) || !PyLong_CheckExact(PyTuple_GET_ITEM(row_value, 3))) {
-    PyErr_SetString(PyExc_TypeError, "CAS row requires (record_kind, ID, digest, size)"); return NULL;
-  }
-  long record_kind = PyLong_AsLong(PyTuple_GET_ITEM(row_value, 0));
-  if (PyErr_Occurred()) return NULL;
-  if (record_kind < 0 || record_kind > 255) { PyErr_SetString(PyExc_ValueError, "invalid CAS record kind"); return NULL; }
-  dml_manifest_row row = {.kind = (dml_record_type)record_kind};
-  row.size = PyLong_AsUnsignedLongLong(PyTuple_GET_ITEM(row_value, 3));
-  if (PyErr_Occurred()) return NULL;
-  dml_bytes digest = {0};
-  if (!dml_python_read_id(PyTuple_GET_ITEM(row_value, 1), &row.id) ||
-      !dml_python_read_bytes(PyTuple_GET_ITEM(row_value, 2), &digest)) return NULL;
-  if (digest.len != 32) { PyErr_SetString(PyExc_ValueError, "CAS digest must be 32 bytes"); return NULL; }
-  memcpy(row.sha256, digest.data, 32);
-  if (!publication_path(path_value, &path) || !publication_path(manifest_value, &manifest)) {
-    Py_XDECREF(path); Py_XDECREF(manifest); return NULL;
-  }
+  dml_cas_pack_info pack = {0};
+  if (!dml_python_read_pack_info(pack_value, &pack) || !publication_path(path_value, &path)) return NULL;
   publication_owner *owner = publication_get(value, 0);
-  if (owner == NULL) { Py_XDECREF(path); Py_XDECREF(manifest); return NULL; }
+  if (owner == NULL || !dml_python_repo_enter(owner->repository)) { Py_XDECREF(path); return NULL; }
   cas_callbacks callbacks = {.available = available, .attempt = attempt, .put = put}; dml_service_error error = {0};
   owner->busy = 1;
-  dml_service_code code = dml_cas_publication_stage(owner->value, object, &row,
-      path == NULL ? NULL : PyBytes_AS_STRING(path), manifest == NULL ? NULL : PyBytes_AS_STRING(manifest),
+  dml_service_code code = dml_cas_publication_stage(owner->value, &pack,
+      path == NULL ? NULL : PyBytes_AS_STRING(path),
       available_callback, attempt_callback, put_callback, &callbacks, &error);
-  owner->busy = 0; Py_XDECREF(path); Py_XDECREF(manifest);
-  if (PyErr_Occurred()) return NULL;
+  owner->busy = 0; dml_python_repo_leave(owner->repository); Py_XDECREF(path);
+  if (PyErr_Occurred()) { callback_cleanup(&error); return NULL; }
   if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
   Py_RETURN_NONE;
 }
 static PyObject *publication_publish(PyObject *self, PyObject *args) {
-  PyObject *value, *fetch, *probe, *attempt, *metadata, *now;
-  if (!PyArg_ParseTuple(args, "OOOOOO:cas_publication_publish", &value, &fetch, &probe, &attempt, &metadata, &now)) return NULL;
-  if (!PyCallable_Check(fetch) || !PyCallable_Check(probe) || !PyCallable_Check(attempt) ||
-      !PyCallable_Check(metadata) || !PyLong_CheckExact(now)) {
-    PyErr_SetString(PyExc_TypeError, "CAS publication requires fetch, probe, attempt, metadata callbacks and integer time"); return NULL;
+  PyObject *value, *attempt, *metadata, *now;
+  if (!PyArg_ParseTuple(args, "OOOO:cas_publication_publish", &value, &attempt, &metadata, &now)) return NULL;
+  if (!PyCallable_Check(attempt) || !PyCallable_Check(metadata) || !PyLong_CheckExact(now)) {
+    PyErr_SetString(PyExc_TypeError, "CAS publication requires attempt, metadata callbacks and integer time"); return NULL;
   }
   uint64_t timestamp = PyLong_AsUnsignedLongLong(now); if (PyErr_Occurred()) return NULL;
   publication_owner *owner = publication_get(value, 0); if (owner == NULL) return NULL;
-  cas_callbacks callbacks = {.fetch = fetch, .probe = probe, .attempt = attempt, .metadata = metadata};
+  if (!dml_python_repo_enter(owner->repository)) return NULL;
+  cas_callbacks callbacks = {.attempt = attempt, .metadata = metadata};
   dml_service_error error = {0}; owner->busy = 1;
-  dml_service_code code = dml_cas_publication_publish(owner->value, fetch_callback, probe_callback,
+  dml_service_code code = dml_cas_publication_publish(owner->value,
       attempt_callback, metadata_callback, &callbacks, timestamp, &error);
-  owner->busy = 0;
-  if (PyErr_Occurred()) return NULL;
+  owner->busy = 0; dml_python_repo_leave(owner->repository);
+  if (PyErr_Occurred()) { callback_cleanup(&error); return NULL; }
   if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
   Py_RETURN_NONE;
 }
 static PyObject *publication_close(PyObject *self, PyObject *value) {
   (void)self; publication_owner *owner = publication_get(value, 1); if (owner == NULL) return NULL;
-  dml_cas_publication_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
+  if (!dml_python_repo_enter(owner->repository)) return NULL;
+  dml_cas_publication_close(owner->value); owner->value = NULL;
+  dml_python_repo_leave(owner->repository);
+  dml_python_repo_release(owner->repository); owner->repository = NULL; Py_RETURN_NONE;
 }
 /* Administration only converts owned native results and transport callbacks. */
 static PyObject *admin_buffer(PyObject *self, dml_service_code code,
@@ -483,7 +557,7 @@ static PyObject *admin_apply(PyObject *self, PyObject *args) {
   dml_service_error error = {0}; owner->busy = 1;
   dml_service_code code = dml_cas_admin_apply(owner->value, attempt_callback, metadata_callback, &callbacks, &error);
   owner->busy = 0;
-  if (PyErr_Occurred()) return NULL;
+  if (PyErr_Occurred()) { callback_cleanup(&error); return NULL; }
   if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
   Py_RETURN_NONE;
 }
@@ -594,9 +668,9 @@ static PyObject *gc_validate(PyObject *self, PyObject *args) {
   Py_RETURN_NONE;
 }
 static PyObject *gc_open(PyObject *self, PyObject *args) {
-  PyObject *snapshot, *parent, *map, *path = NULL;
-  if (!PyArg_ParseTuple(args, "OOO:cas_gc_open", &snapshot, &parent, &map)) return NULL;
-  if (!PyLong_CheckExact(map)) { PyErr_SetString(PyExc_TypeError, "CAS GC map size must be integer"); return NULL; }
+  PyObject *snapshot, *deep, *parent, *map, *path = NULL;
+  if (!PyArg_ParseTuple(args, "OOOO:cas_gc_open", &snapshot, &deep, &parent, &map)) return NULL;
+  if (!PyBool_Check(deep) || !PyLong_CheckExact(map)) { PyErr_SetString(PyExc_TypeError, "CAS GC requires bool depth and integer map size"); return NULL; }
   size_t map_size = PyLong_AsSize_t(map); if (PyErr_Occurred()) return NULL;
   if (!publication_path(parent, &path)) return NULL;
   cas_owner *source = owner_open(snapshot);
@@ -604,7 +678,7 @@ static PyObject *gc_open(PyObject *self, PyObject *args) {
   gc_owner *owner = PyMem_Calloc(1, sizeof(*owner));
   if (owner == NULL) { Py_XDECREF(path); return PyErr_NoMemory(); }
   owner->thread = PyThread_get_thread_ident(); dml_service_error error = {0};
-  dml_service_code code = dml_cas_gc_open(source->value,
+  dml_service_code code = dml_cas_gc_open(source->value, deep == Py_True,
       path == NULL ? NULL : PyBytes_AS_STRING(path), map_size, &owner->value, &error);
   Py_XDECREF(path);
   if (code != DML_SERVICE_OK) { PyMem_Free(owner); return dml_python_raise_service(self, code, &error); }
@@ -613,40 +687,40 @@ static PyObject *gc_open(PyObject *self, PyObject *args) {
   return out;
 }
 static PyObject *gc_inspect(PyObject *self, PyObject *args) {
-  PyObject *value, *list, *fetch, *read;
-  if (!PyArg_ParseTuple(args, "OOOO:cas_gc_inspect", &value, &list, &fetch, &read)) return NULL;
-  if (!PyCallable_Check(list) || !PyCallable_Check(fetch) || !PyCallable_Check(read)) {
+  PyObject *value, *list, *fetch, *available, *read;
+  if (!PyArg_ParseTuple(args, "OOOOO:cas_gc_inspect", &value, &list, &fetch, &available, &read)) return NULL;
+  if (!PyCallable_Check(list) || !PyCallable_Check(fetch) || !PyCallable_Check(available) || !PyCallable_Check(read)) {
     PyErr_SetString(PyExc_TypeError, "CAS GC requires list, fetch and metadata callbacks"); return NULL;
   }
   gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
-  cas_callbacks callbacks = {.fetch = fetch, .list = list, .read = read};
+  cas_callbacks callbacks = {.fetch = fetch, .available = available, .list = list, .read = read};
   dml_buffer out = {0}; dml_service_error error = {0}; owner->busy = 1;
   dml_service_code code = dml_cas_gc_inspect(owner->value, gc_list_callback,
-      fetch_callback, gc_read_callback, &callbacks, &out, &error);
+      fetch_callback, available_callback, gc_read_callback, &callbacks, &out, &error);
   owner->busy = 0;
-  if (PyErr_Occurred()) { dml_buffer_free(&out); return NULL; }
+  if (PyErr_Occurred()) { dml_buffer_free(&out); callback_cleanup(&error); return NULL; }
   return admin_buffer(self, code, &out, &error);
 }
 static PyObject *gc_collect(PyObject *self, PyObject *args) {
-  PyObject *value, *expected, *quiescent, *now, *list, *fetch, *read, *attempt, *metadata, *remove;
-  if (!PyArg_ParseTuple(args, "OOOOOOOOOO:cas_gc_collect", &value, &expected, &quiescent,
-      &now, &list, &fetch, &read, &attempt, &metadata, &remove)) return NULL;
+  PyObject *value, *expected, *quiescent, *now, *list, *fetch, *available, *read, *attempt, *metadata, *remove;
+  if (!PyArg_ParseTuple(args, "OOOOOOOOOOO:cas_gc_collect", &value, &expected, &quiescent,
+      &now, &list, &fetch, &available, &read, &attempt, &metadata, &remove)) return NULL;
   if (!PyBool_Check(quiescent) || !PyLong_CheckExact(now) || !PyCallable_Check(list) ||
-      !PyCallable_Check(fetch) || !PyCallable_Check(read) || !PyCallable_Check(attempt) ||
+      !PyCallable_Check(fetch) || !PyCallable_Check(available) || !PyCallable_Check(read) || !PyCallable_Check(attempt) ||
       !PyCallable_Check(metadata) || !PyCallable_Check(remove)) {
     PyErr_SetString(PyExc_TypeError, "CAS GC requires boolean quiescence, integer time and callable IO"); return NULL;
   }
   dml_bytes token = {0}; if (!dml_python_read_bytes(expected, &token)) return NULL;
   uint64_t timestamp = PyLong_AsUnsignedLongLong(now); if (PyErr_Occurred()) return NULL;
   gc_owner *owner = gc_get(value, 0); if (owner == NULL) return NULL;
-  cas_callbacks callbacks = {.fetch = fetch, .list = list, .read = read,
+  cas_callbacks callbacks = {.fetch = fetch, .available = available, .list = list, .read = read,
       .attempt = attempt, .metadata = metadata, .remove = remove};
   dml_buffer out = {0}; dml_service_error error = {0}; owner->busy = 1;
   dml_service_code code = dml_cas_gc_collect(owner->value, token, quiescent == Py_True,
-      timestamp, gc_list_callback, fetch_callback, gc_read_callback, attempt_callback,
+      timestamp, gc_list_callback, fetch_callback, available_callback, gc_read_callback, attempt_callback,
       metadata_callback, gc_delete_callback, &callbacks, &out, &error);
   owner->busy = 0;
-  if (PyErr_Occurred()) { dml_buffer_free(&out); return NULL; }
+  if (PyErr_Occurred()) { dml_buffer_free(&out); callback_cleanup(&error); return NULL; }
   return admin_buffer(self, code, &out, &error);
 }
 static PyObject *gc_info(PyObject *self, PyObject *value) {
@@ -689,8 +763,30 @@ static PyObject *gc_close(PyObject *self, PyObject *value) {
   (void)self; gc_owner *owner = gc_get(value, 1); if (owner == NULL) return NULL;
   dml_cas_gc_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
 }
+static PyObject *source_validate(PyObject *self, PyObject *args, PyObject *kwargs) {
+  static char *keys[] = {"txn", "roots", "scratch_parent", NULL};
+  PyObject *owner, *roots, *parent = Py_None, *path = NULL;
+  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O:cas_source_validate", keys,
+      &owner, &roots, &parent)) return NULL;
+  if (!PyTuple_CheckExact(roots)) { PyErr_SetString(PyExc_TypeError, "CAS roots must be a tuple"); return NULL; }
+  Py_ssize_t count = PyTuple_GET_SIZE(roots);
+  if (count > 256) { PyErr_SetString(PyExc_ValueError, "CAS root count exceeds 256"); return NULL; }
+  dml_object_id ids[256];
+  for (Py_ssize_t i = 0; i < count; ++i)
+    if (!dml_python_read_id(PyTuple_GET_ITEM(roots, i), ids+i)) return NULL;
+  if (!publication_path(parent, &path)) return NULL;
+  dml_txn *txn = NULL;
+  if (!dml_python_get_txn(owner, &txn)) { Py_XDECREF(path); return NULL; }
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_source_validate(txn, count ? ids : NULL, (size_t)count,
+      path ? PyBytes_AS_STRING(path) : NULL, &error);
+  Py_XDECREF(path);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
 int dml_python_register_cas(PyObject *module) {
   static PyMethodDef methods[] = {
+    {"cas_source_validate", _PyCFunction_CAST(source_validate), METH_VARARGS | METH_KEYWORDS, NULL},
     {"cas_snapshot_open", snapshot_open, METH_VARARGS, NULL},
     {"cas_snapshot_info", snapshot_info, METH_O, NULL},
     {"cas_snapshot_validate", snapshot_validate, METH_VARARGS, NULL},
@@ -698,6 +794,8 @@ int dml_python_register_cas(PyObject *module) {
     {"cas_publication_open", publication_open, METH_VARARGS, NULL},
     {"cas_publication_info", publication_info, METH_O, NULL},
     {"cas_publication_prepare", publication_prepare, METH_VARARGS, NULL},
+    {"cas_publication_pack_count", publication_pack_count, METH_O, NULL},
+    {"cas_publication_pack", publication_pack, METH_VARARGS, NULL},
     {"cas_publication_stage", publication_stage, METH_VARARGS, NULL},
     {"cas_publication_publish", publication_publish, METH_VARARGS, NULL},
     {"cas_publication_close", publication_close, METH_O, NULL},

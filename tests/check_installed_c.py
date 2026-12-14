@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ("sync.h", "endpoint.h", "admin.h", "author.h", "builtin.h", "calls.h", "cas.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "operation.h", "transfer.h")
 SOURCES = ("tests/installed_frames.c", "tests/installed_sync_driver.c", "tests/installed_sync_outcome.c", "tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
-           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/installed_cas.c", "tests/installed_pack.c", "tests/cas_gc_cases.h", "tests/installed_calls.c", "tests/installed_manifest.c",
+           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/packed_admin_cases.h", "tests/installed_cas.c", "tests/installed_pack.c", "tests/cas_gc_cases.h", "tests/cas_admin_cases.h", "tests/installed_calls.c", "tests/installed_manifest.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
            "examples/handoff_request.h", "examples/transfer_stream.h",
            "examples/transfer_example.h", "examples/lineage.h")

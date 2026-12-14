@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import gc
 import os
+import struct
 import sys
 import unittest
 from unittest.mock import patch
@@ -212,28 +213,31 @@ class NativeManifestTests(unittest.TestCase):
         self.assertFalse(output.exists())
         # Published closure context is now native GC authority, not a Python
         # exception-rewriting helper. Keep this same independent damaged vector.
-        digest = sha256(raw).hexdigest()
-        metadata = encoded(dict(profile="dml-cas-typed-refs-v1", inventory_scope="typed-sha256",
-            version=1, heads={"live": dict(ref_kind="head", root=CHILD.hex(),
-                manifest_sha256=digest, stream_sha256=sha256(stream).hexdigest())},
-            tags={}, receipts={}))
-        objects = {"manifests/" + digest: raw}
-        objects.update({"pieces/" + sha256(frame).hexdigest(): frame for frame in FRAMES[:2]})
+        encode_pack = run_path(str(Path(__file__).with_name("pack_vectors.py")))["encode"]
+        body = encode_pack([(int.from_bytes(frame[:2], "little"), frame[8:24], frame)
+                            for frame in FRAMES[:2]], compressed=True)
+        offset, = struct.unpack_from("<Q", body, len(body)-24)
+        digest = sha256(body).hexdigest()
+        metadata = encoded(dict(profile="dml-cas-packed-v1", version=1,
+            heads={"live": CHILD.hex()}, tags={}, receipts={}, packs={digest: dict(
+                size=len(body), index_offset=offset, index_sha256=sha256(body[offset:]).hexdigest(), records=2)}))
+        objects = {"packs/" + digest: body}
         inventory = sorted([dict(key=key, size=len(data)) for key, data in objects.items()] +
                            [dict(key="metadata.json", size=len(metadata))], key=lambda row: row["key"])
         page = encoded(dict(objects=inventory, continuation=None))
         snapshot = core.cas_snapshot_open(metadata, b'"published"',
                                           encoded(dict(backend="plugin", label="manifest-damage")))
         try:
-            plan = core.cas_gc_open(snapshot, self.directory, 32 << 20)
+            plan = core.cas_gc_open(snapshot, False, self.directory, 32 << 20)
         finally:
             core.cas_snapshot_close(snapshot)
-        def fetch(kind, digest, size, destination):
-            Path(destination).write_bytes(objects[kind + "/" + digest])
+        def fetch(digest, size, ranged, start, end, destination):
+            data = objects["packs/" + digest]
+            Path(destination).write_bytes(data[start:end+1] if ranged else data)
         try:
             with self.assertRaises(core.Error) as published:
                 core.cas_gc_inspect(plan, lambda *args: page, fetch,
-                                    lambda: (metadata, b'"published"'))
+                                    lambda packs: tuple(True for _ in packs), lambda: (metadata, b'"published"'))
             self.assertEqual(published.exception.args[0], "integrity_error")
             self.assertEqual(published.exception.cause, "integrity_error")
         finally:

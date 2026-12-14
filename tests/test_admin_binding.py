@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from runpy import run_path
 import shutil
 import struct
 import sys
@@ -68,6 +69,37 @@ def create_state(path, classification="paused"):
     return path
 
 
+def packed_state(path, *, action="push"):
+    encode = run_path(str(Path(__file__).with_name("pack_vectors.py")))["encode"]
+    value = json.loads(encoded(INTENT))
+    value.update(stream_sha256=None, manifest_sha256=None, pointers=[])
+    if action == "fetch":
+        receiving = path.parent / ("receiver-"+path.name)
+        repo = core.repo_open(receiving, True, 8 << 20); core.repo_close(repo)
+        value["action"] = "fetch"
+        value["local"] = {"repository": str(receiving),
+            "repository_identity": core.operation_path_identity(receiving, True).decode(),
+            "remote_name": "origin", "definition": None, "tracking_expected": [
+                {key: value["updates"][0][key] for key in ("kind", "name", "expected")}], "owned_directory": None}
+    path.mkdir()
+    handle = core.operation_create(path, encoded(value))
+    raw_intent = core.operation_intent(handle)
+    core.operation_pre_mutation_failed(handle)
+    core.operation_close(handle)
+    body = encode([(5, TREE, PIECE)], compressed=True)
+    _, _, offset, _, records, _ = struct.unpack_from("<4sIQQII", body, len(body)-32)
+    digest = hashlib.sha256(body).hexdigest()
+    row = dict(sha256=digest, size=len(body), index_offset=offset,
+               index_sha256=hashlib.sha256(body[offset:]).hexdigest(), records=records)
+    plan = dict(profile="dml-packed-plan-v1", version=1, action=action,
+                intent_sha256=hashlib.sha256(raw_intent).hexdigest(), metadata_sha256=HASH, packs=[row])
+    data = path / "data"; family = "packs" if action == "push" else "downloads"
+    (data / family).mkdir(parents=True)
+    (data / family / digest).write_bytes(body)
+    (data / "plan.json").write_bytes(encoded(plan))
+    return path, plan, body, digest
+
+
 def identity(path):
     info = path.stat(follow_symlinks=False)
     return [info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
@@ -90,6 +122,122 @@ class AdminBindingTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def new_packed_publication(self, path):
+        # Envelope loading is payload-free for receipt-first recovery. Only a
+        # new publication after receipt absence validates saved artifacts.
+        loaded = core.operation_load(path); core.operation_close(loaded)
+        raw = (path / "intent.json").read_bytes(); value = json.loads(raw)
+        snapshot = core.cas_snapshot_open(None, None, encoded(value["target"]))
+        plan = None
+        try:
+            plan = core.cas_publication_open(snapshot, raw, None, path / "data", None, self.work, 8 << 20, 0)
+            core.cas_publication_prepare(plan, lambda *a: self.fail("damaged artifacts reached transport"))
+        finally:
+            if plan is not None: core.cas_publication_close(plan)
+            core.cas_snapshot_close(snapshot)
+
+    def test_packed_closed_plan_payload_integrity_missing_progress_and_cleanup(self):
+        path, plan, body, digest = packed_state(self.work / "packed")
+        report = caller._inspect(path)
+        self.assertTrue(report.cleanup_allowed); self.assertIsNotNone(report.token)
+        handle = core.operation_load(path); core.operation_close(handle)
+        payload = path / "data" / "packs" / digest
+        saved = payload.read_bytes(); payload.unlink()
+        # Missing planned payloads are resumable, not corruption or authority
+        # to invent an unlisted payload. The plan remains part of the token.
+        self.assertIsNotNone(caller._inspect(path).token)
+        handle = core.operation_load(path); core.operation_close(handle)
+        payload.write_bytes(saved)
+        for location in (path / "data" / "interrupted.tmp", payload.with_name("foreign"),
+                         path / "data" / "downloads" / digest):
+            location.parent.mkdir(exist_ok=True)
+            location.write_bytes(b"unrelated bytes never adopted")
+            self.assertIsNone(caller._inspect(path).token)
+            with self.assertRaises(core.Error): self.new_packed_publication(path)
+            self.assertEqual(location.read_bytes(), b"unrelated bytes never adopted")
+            location.unlink()
+        payload.write_bytes(b"x"+saved[1:])
+        self.assertIsNone(caller._inspect(path).token)
+        with self.assertRaises(core.Error): self.new_packed_publication(path)
+        raw = (path / "intent.json").read_bytes(); value = json.loads(raw)
+        state = {"profile": "dml-cas-packed-v1", "version": 1, "heads": {}, "tags": {}, "packs": {},
+                 "receipts": {value["operation_id"]: {"created_at": 0, "intent": {**value, "local": None}}}}
+        snapshot = core.cas_snapshot_open(encoded(state), b'"history"', encoded(value["target"]))
+        historical = core.cas_publication_open(snapshot, raw, None, path / "data", None, self.work, 8 << 20, 0)
+        try:
+            core.cas_publication_prepare(historical, lambda *a: self.fail("historical pack IO"))
+            self.assertTrue(core.cas_publication_info(historical)["historical"])
+        finally: core.cas_publication_close(historical); core.cas_snapshot_close(snapshot)
+        payload.write_bytes(saved)
+        report = caller._inspect(path)
+        removed = caller._cleanup(path, report.token)
+        self.assertEqual(removed.removed_states, 1)
+        self.assertFalse(path.exists())
+
+    def test_packed_fetch_downloads_are_plan_bound_and_reject_push_payloads(self):
+        path, plan, body, digest = packed_state(self.work / "fetch-plan", action="fetch")
+        self.assertIsNotNone(caller._inspect(path).token)
+        handle = core.operation_load(path); core.operation_close(handle)
+        packs = path / "data" / "packs"; packs.mkdir()
+        (packs / digest).write_bytes(body)
+        self.assertIsNone(caller._inspect(path).token)
+        loaded = core.operation_load(path); core.operation_close(loaded)
+        self.assertEqual((path / "data" / "downloads" / digest).read_bytes(), body)
+
+    def test_packed_plan_is_strict_bound_to_intent_and_no_follow(self):
+        import copy
+        path, plan, body, digest = packed_state(self.work / "strict-packed")
+        file = path / "data" / "plan.json"
+        mutations = [lambda p: p.update(unknown=None), lambda p: p.update(intent_sha256="0"*64),
+            lambda p: p.update(profile="other"), lambda p: p.update(version=True),
+            lambda p: p.update(action="fetch"), lambda p: p.update(metadata_sha256="F"*64),
+            lambda p: p["packs"].append(copy.deepcopy(p["packs"][0])),
+            lambda p: p["packs"][0].update(size=len(body)+1),
+            lambda p: p["packs"][0].update(index_sha256="0"*64),
+            lambda p: p["packs"][0].update(index_offset=11),
+            lambda p: p["packs"][0].update(records=True)]
+        for mutate in mutations:
+            value = copy.deepcopy(plan); mutate(value); file.write_bytes(encoded(value))
+            with self.subTest(value=value):
+                self.assertIsNone(caller._inspect(path).token)
+                with self.assertRaises(core.Error): self.new_packed_publication(path)
+        file.write_bytes(encoded(plan))
+        # A metadata-only hash edit is a freshness trigger, not a keyed seal.
+        value = copy.deepcopy(plan); value["metadata_sha256"] = "0"*64; file.write_bytes(encoded(value))
+        self.assertIsNotNone(caller._inspect(path).token)
+        file.write_bytes(encoded(plan))
+        payload = path / "data" / "packs" / digest
+        outside = self.work / "outside"; outside.write_bytes(body)
+        if os.name != "nt":
+            payload.unlink(); payload.symlink_to(outside)
+            self.assertIsNone(caller._inspect(path).token)
+            with self.assertRaises(core.Error): self.new_packed_publication(path)
+            payload.unlink(); os.link(outside, payload)
+            self.assertIsNone(caller._inspect(path).token)
+            with self.assertRaises(core.Error): self.new_packed_publication(path)
+            payload.unlink(); payload.write_bytes(body)
+        self.assertEqual(outside.read_bytes(), body)
+
+    def test_packed_plan_uses_one_mib_bound_not_marker_bound(self):
+        path, plan, body, digest = packed_state(self.work / "plan-cap")
+        (path / "data" / "packs" / digest).unlink()
+        plan["packs"] = []
+        row = dict(sha256="0"*64, size=200, index_offset=32, index_sha256=HASH, records=1)
+        limit = 1 << 20
+        count = (limit-len(encoded(plan))+1)//(len(encoded(row))+1)
+        plan["packs"] = [{**row, "sha256": f"{i:064x}"} for i in range(count)]
+        remainder = limit-len(encoded(plan))
+        for row in plan["packs"]:
+            extra = min(6, remainder); row["records"] = 10**extra; remainder -= extra
+            if not remainder: break
+        raw = encoded(plan); self.assertEqual(len(raw), limit)
+        file = path / "data" / "plan.json"; file.write_bytes(raw)
+        self.assertIsNotNone(caller._inspect(path).token)
+        handle = core.operation_load(path); core.operation_close(handle)
+        file.write_bytes(raw+b" ")
+        self.assertIsNone(caller._inspect(path).token)
+        with self.assertRaises(core.Error): self.new_packed_publication(path)
 
     def test_native_staging_report_and_facade_exact_shape(self):
         path = fixture(self.work / "repo")

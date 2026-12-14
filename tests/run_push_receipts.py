@@ -81,7 +81,7 @@ def workflow(o, backend):
                     for path in state_watch.rglob("*") if path.is_file()} if state_watch else {}
         saved_before = state_files()
         before, size_before, files_before = snapshot()
-        row = o.observe(backend + "-" + label, ["receipt", *operands] if not label.startswith("push") and label not in ("lookup", "retry") else operands,
+        row = o.observe(backend + "-" + label, ["receipt", *operands] if not label.startswith("push") and label not in ("lookup", "retry", "gc-live-damage") else operands,
                         destination if local else source, watch=watch,
                         metadata_watch=None if native else metadata, **kwargs)
         row["output"] = [bytes.fromhex(value).decode("utf-8").replace('"', '') for value in row["output"]]
@@ -122,8 +122,9 @@ def workflow(o, backend):
     # Timestamp is an observation; exact wire and storage receipt bytes are
     # independently reconstructed from saved input, not CLI inspection. The
     # opaque repository fixture has distinct wire/storage representations.
-    o.aliases = {token: "token-first", stored_token: "token-first", **o.aliases, intent["stream_sha256"]: "stream-base",
+    o.aliases = {token: "token-first", stored_token: "token-first", **o.aliases,
                  hashlib.sha256(receipt_descriptors(updates_for(intent))).hexdigest(): "updates-first"}
+    if intent["stream_sha256"] is not None: o.aliases[intent["stream_sha256"]] = "stream-base"
     def normalize_stamp(row):
         row["output"] = ["created_at=epoch" if item.startswith("created_at=") else
                          "[0].created_at=epoch" if item.startswith("[0].created_at=") else item for item in row["output"]]
@@ -137,7 +138,8 @@ def workflow(o, backend):
     normalize_stamp(observe("inspect", ["inspect", "first", "--remote", "upstream"]))
     if native:
         normalize_stamp(observe("local-inspect", ["inspect", "first"], local=True))
-    wrong_intent = alter_scalar(intent, stream_sha256="0" * 64)
+    wrong_intent = alter_scalar(intent, **({"expected": ids["side"].hex()} if backend == "testcas"
+                                         else {"stream_sha256": "0" * 64}))
     wrong = native_token(wrong_intent, first_stamp) if wire_native_receipts else encoded(receipt(wrong_intent, first_stamp)).hex()
     observe("stale", ["prune", "first", "--remote", "upstream", "--expected", wrong])
     observe("unguarded", ["prune", "first", "--remote", "upstream"])
@@ -194,27 +196,27 @@ def workflow(o, backend):
                 "--expected", ids["base"].hex(), "--operation-id", "capacity", "--state", work / "capacity"])
         observe("capacity-prune", ["prune", "bulk0000", "--remote", "upstream", "--expected", bulk_token])
         observe("push-capacity-reclaimed", ["resume", "--state", work / "capacity"])
-        # Pruning removes receipt-only pinning but NEVER the live head pin.
-        # Add a synthetic valid historical intent referencing absent content;
-        # native validated live publication remains real, not mocked.
+        # Historical receipts retain nothing. An unrelated absent historical
+        # target must not block publication or become a GC retention root.
         before = json.loads(metadata.read_bytes())
         # Reset only our synthetic capacity fixture between independent cases.
         before["receipts"] = {name: value for name, value in before["receipts"].items()
                               if not name.startswith("bulk")}
-        historical = receipt(alter_scalar(intent, operation_id="historical", manifest_sha256="1" * 64), first_stamp)
+        historical = receipt(alter_scalar(intent, operation_id="historical", root="1" * 32), first_stamp)
         before["receipts"]["historical"] = historical
         metadata.write_bytes(encoded(before))
         historical_token = encoded(historical).hex()
         o.aliases = {historical_token: "token-historical", **o.aliases}
         candidate = ["push", "upstream", "review", "--source-id", ids["merge"].hex(),
                      "--expected", ids["base"].hex(), "--operation-id", "candidate", "--state", work / "candidate"]
-        observe("push-pinned", candidate)
+        observe("push-history-unretained", candidate)
         observe("release", ["prune", "historical", "--remote", "upstream", "--expected", historical_token])
-        observe("push-released", ["resume", "--state", work / "candidate"])
-        live = json.loads(metadata.read_bytes())["heads"]["review"]
-        (destination / "objects/manifests" / live["manifest_sha256"]).unlink()
-        observe("push-live-damage", ["push", "upstream", "other", "--source-id", ids["next"].hex(),
-                "--expected", "absent", "--operation-id", "live-damage", "--state", work / "live-damage"])
+        observe("push-after-prune", ["resume", "--state", work / "candidate"])
+        # A hot verified index does not certify remote body presence. GC must
+        # independently HEAD every catalogued pack even after historical reuse.
+        live = json.loads(metadata.read_bytes())["packs"]
+        (destination / "objects/packs" / next(iter(live))).unlink()
+        observe("gc-live-damage", ["gc", "--inspect", "--remote", "upstream"])
 
 
 def main():

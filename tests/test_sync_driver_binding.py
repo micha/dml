@@ -55,7 +55,8 @@ class SyncDriverTests(unittest.TestCase):
             with self.assertRaises(core.Error):
                 core.sync_driver_event(handle, action["sequence"], "complete")
             self.assertEqual(action["kind"], "probe")
-            self.assertEqual(action["object"], "manifests")
+            self.assertTrue(action["manifest"])
+            self.assertEqual(action["packs"], ())
             with self.assertRaises(TypeError):
                 core.sync_driver_event(handle, action["sequence"], "available", available=(1,))
             core.sync_driver_event(handle, action["sequence"], "available", available=(False,))
@@ -81,7 +82,7 @@ class SyncDriverTests(unittest.TestCase):
                     break
                 if action["kind"] == "probe":
                     core.sync_driver_event(handle, action["sequence"], "available",
-                                           available=tuple(action["object"] == "manifests" for _ in action["rows"]))
+                                           available=tuple(action["manifest"] for _ in action["rows"]))
                 else:
                     core.sync_driver_event(handle, action["sequence"], "complete")
             self.assertEqual(seen[-1], "paused")
@@ -110,21 +111,8 @@ class SyncDriverTests(unittest.TestCase):
             self.assertEqual(core.sync_driver_next(handle)["kind"], "local_ready")
         finally:
             core.sync_driver_close(handle)
-        handle = core.sync_driver_open(encoded(intent), self.files.directory, protocol="cas-store")
-        try:
-            action = core.sync_driver_next(handle)
-            caps = {"protocol": "dml-remote-adapter-v1", "mode": "cas-store", "identity": "a" * 64,
-                    "checksum": "sha256", "features": ["head_batch"],
-                    "limits": {"object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256}}
-            core.sync_driver_event(handle, action["sequence"], "capabilities", bytes=encoded(caps))
-            action = core.sync_driver_next(handle)
-            with self.assertRaises(core.Error) as missing:
-                core.sync_driver_event(handle, action["sequence"], "not_found")
-            self.assertEqual(missing.exception.args[0], "not_found")
-            self.assertEqual(core.sync_driver_next(handle), action)
-            self.assertEqual(action["kind"], "lookup")
-        finally:
-            core.sync_driver_close(handle)
+        with self.assertRaises(core.Error):
+            core.sync_driver_open(encoded(intent), self.files.directory, protocol="cas-store")
 
     def test_paused_push_never_records_a_remote_ack(self):
         remote = self.directory / "remote"
@@ -166,10 +154,8 @@ class SyncDriverTests(unittest.TestCase):
     def test_cas_wrong_root_retains_private_invalid_state_projection(self):
         from daggerml._object_store import ObjectStoreEndpoint
         from daggerml._sync_driver import select_scalar
-        metadata = encoded({"profile": "dml-cas-typed-refs-v1", "version": 1,
-            "inventory_scope": "typed-sha256", "heads": {"main": {"ref_kind": "head", "root": CHILD.hex(),
-                "manifest_sha256": self.info["manifest_sha256"].hex(),
-                "stream_sha256": self.info["stream_sha256"].hex()}}, "tags": {}, "receipts": {}})
+        metadata = encoded({"profile": "dml-cas-packed-v1", "version": 1,
+            "packs": {}, "heads": {"main": CHILD.hex()}, "tags": {}, "receipts": {}})
         class Store:
             identity, batch_max = "a" * 64, 256
             def get_metadata(self):
@@ -245,7 +231,7 @@ class SyncDriverTests(unittest.TestCase):
         finally:
             core.sync_driver_close(handle)
 
-    def test_cas_native_plan_m22_bridge_and_staging_timeout_uncertainty(self):
+    def test_cas_native_packed_plan_and_staging_timeout_uncertainty(self):
         from daggerml._object_store import ObjectStoreEndpoint
         from daggerml._sync_driver import _execute, _report_failure, _close_events
         class DiskStore:
@@ -259,7 +245,7 @@ class SyncDriverTests(unittest.TestCase):
                 return ('"original"', path.read_bytes()) if path.exists() else (None, None)
             def cas_metadata(self, expected, data):
                 self.events.append("cas")
-                if self.get_metadata()[0] != expected: return False
+                if ('"original"' if (self.directory / "metadata.json").exists() else None) != expected: return False
                 (self.directory / "metadata.json").write_bytes(data)
                 return True
             def head(self, key):
@@ -272,11 +258,13 @@ class SyncDriverTests(unittest.TestCase):
                 return [self.head(key) for key in keys]
             def assert_bound(self, keys):
                 if not 0 < len(keys) <= self.batch_max: raise AssertionError("unbounded probe")
-            def get(self, key, stream, limit):
+            def get(self, key, stream, limit, *, range=None):
                 data = (self.directory / key).read_bytes()
+                if range is not None: data = data[range[0]:range[1]+1]
                 if len(data) > limit: raise AssertionError("unbounded GET")
                 stream.write(data)
-                return self.head(key)
+                self.events.append("range" if range is not None else "get")
+                return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             def put_immutable(self, key, size, digest, stream):
                 self.events.append("put")
                 data = stream.read(size + 1)
@@ -284,15 +272,18 @@ class SyncDriverTests(unittest.TestCase):
                     raise AssertionError("invalid immutable PUT")
                 path = self.directory / key
                 path.parent.mkdir(exist_ok=True)
+                if path.exists(): return False
                 with path.open("xb") as output: output.write(data)
+                return True
         target = {"backend": "plugin", "label": "m26-driver"}
         intent = operation.scalar("push", target, "head", "main", None,
-            {"root": CHILD.hex(), "manifest_sha256": self.info["manifest_sha256"].hex(),
-             "stream_sha256": self.info["stream_sha256"].hex()}, operation_id="m26-native")
+            {"root": CHILD.hex(), "manifest_sha256": None,
+             "stream_sha256": None}, operation_id="packed-native")
         for mode in ("success", "put_timeout", "cas_conflict", "failed_close"):
             with self.subTest(mode=mode):
                 store = DiskStore(self.directory / mode)
-                remote = ObjectStoreEndpoint(store, target, 32 << 20, self.files)
+                remote = ObjectStoreEndpoint(store, target, 32 << 20)
+                files = Files(self.directory / (mode + "-data")); files.directory.mkdir()
                 if mode == "put_timeout":
                     def timeout(*args): raise TimeoutError("PUT may have been partially written")
                     store.put_immutable = timeout
@@ -303,16 +294,18 @@ class SyncDriverTests(unittest.TestCase):
                     store.cas_metadata = conflict
                 def close():
                     if mode == "failed_close": raise OSError("close failed after acknowledged PUT/CAS")
-                handle = core.sync_driver_open(encoded(intent), self.files.directory, protocol="cas-store")
+                handle = core.sync_driver_open(encoded(intent), files.directory, protocol="cas-store", repository=self.repo)
                 try:
                     if mode == "success":
-                        result = _execute(handle, remote, self.files, SimpleNamespace(map_size=32 << 20),
+                        result = _execute(handle, remote, files, SimpleNamespace(map_size=32 << 20),
                                           intent=intent, close=close)
                         self.assertEqual(result, {"heads": {"main": CHILD.hex()}, "tags": {}})
                         self.assertEqual(core.sync_driver_next(handle)["outcome"], "acknowledged")
+                        self.assertNotIn("get", store.events)
+                        self.assertNotIn("head_batch", store.events)
                     else:
                         with self.assertRaises((TimeoutError, SyncError, OSError)) as caught:
-                            _execute(handle, remote, self.files, SimpleNamespace(map_size=32 << 20),
+                            _execute(handle, remote, files, SimpleNamespace(map_size=32 << 20),
                                      intent=intent, close=close)
                         _report_failure(handle, caught.exception)
                         action = core.sync_driver_next(handle)
@@ -321,11 +314,55 @@ class SyncDriverTests(unittest.TestCase):
                         self.assertEqual(core.sync_driver_next(handle)["outcome"],
                                          "rejected" if mode == "cas_conflict" else "unknown")
                         if mode == "cas_conflict":
-                            self.assertEqual(store.events.count("read"), 2)
+                            # Metadata-only lookup, original attempt snapshot,
+                            # then one read-only false-CAS classification.
+                            self.assertEqual(store.events.count("read"), 3)
                             self.assertEqual(store.events.count("cas"), 1)
                 finally:
-                    remote._close_publication()
                     core.sync_driver_close(handle)
+
+    def test_packed_import_capacity_exact_types_floor_and_zero_default(self):
+        scalar = run_path(str(Path(__file__).with_name("operation_fixtures.py")))["scalar"]
+        target = {"backend": "plugin", "label": "capacity"}
+        value = scalar("push", target, "head", "main", None,
+                       {"root": CHILD.hex(), "manifest_sha256": None, "stream_sha256": None}, operation_id="capacity")
+        directory = self.directory / "capacity"; directory.mkdir()
+        def opened(capacity):
+            return core.sync_driver_open(encoded(value), directory, protocol="cas-store",
+                                         repository=self.repo, import_map_size=capacity)
+        for capacity in (True, False, None, 1.5, "1048576"):
+            with self.subTest(capacity=capacity), self.assertRaises(TypeError): opened(capacity)
+        for capacity in (-1, 1 << 128):
+            with self.assertRaises(OverflowError): opened(capacity)
+        for capacity in (1, (1 << 20)-1):
+            with self.assertRaises(core.Error) as caught: opened(capacity)
+            self.assertEqual(caught.exception.args[0], "invalid_bounds")
+        for capacity in (0, 1 << 20, 32 << 20):
+            handle = opened(capacity)
+            try: self.assertEqual(core.sync_driver_next(handle)["kind"], "negotiate")
+            finally: core.sync_driver_close(handle)
+        self.assertEqual(list(directory.iterdir()), [])
+
+    def test_host_forwards_runtime_map_capacity_without_sealing_it(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        scalar = run_path(str(Path(__file__).with_name("operation_fixtures.py")))["scalar"]
+        from daggerml._object_store import ObjectStoreEndpoint
+        target = {"backend": "plugin", "label": "forward-capacity"}
+        value = scalar("push", target, "head", "main", None,
+                       {"root": CHILD.hex(), "manifest_sha256": None, "stream_sha256": None},
+                       operation_id="forward-capacity", repository=self.directory / "repo", label=None)
+        state = self.directory / "forward-state"; state.mkdir(); sync.save_state(state, value)
+        remote = ObjectStoreEndpoint(SimpleNamespace(identity="fixture"), target, 32 << 20)
+        @contextmanager
+        def endpoint(*args, **kwargs): yield remote
+        marker = RuntimeError("stop at native options boundary")
+        args = SimpleNamespace(map_size=32 << 20, piece_budget=None, pack_cache=None)
+        with patch.object(sync, "endpoint", endpoint), patch.object(core, "sync_driver_open", side_effect=marker) as opened:
+            with self.assertRaises(RuntimeError) as caught: sync.resume(state, args, local_handle=self.repo)
+            self.assertIs(caught.exception, marker)
+        self.assertEqual(opened.call_args.kwargs["import_map_size"], args.map_size)
+        self.assertNotIn("import_map_size", sync.load_state(state))
 
     def test_first_write_hook_ignores_reads_and_preserves_prewrite_failure(self):
         from daggerml._sync_outcome import SessionOutcome

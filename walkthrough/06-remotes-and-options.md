@@ -62,7 +62,7 @@ in `runtime_options`, never in saved targets.
 
 ## In-memory options and lazy typed selectors
 
-The only option keys are `timeout`, `ssh_config`, `manifest_cache`, `piece_budget`
+The only option keys are `timeout`, `ssh_config`, `pack_cache`, `piece_budget`
 and `runtime_options`. Values replace inherited options; `None` clears a key.
 `runtime_options` replaces the whole object rather than recursively merging it.
 Options are copied, never persisted, and omitted from representations.
@@ -93,9 +93,9 @@ with tempfile.TemporaryDirectory() as tmp:
         repo.remotes["archive"] = dml.S3Remote(
             bucket="team-bucket", prefix="models", region="us-east-1",
         )
-        archive = repo.remotes["archive"].with_options(manifest_cache=Path(tmp) / "cache")
-        assert archive.options["manifest_cache"] == str(Path(tmp) / "cache")
-        assert "manifest_cache" not in archive.with_options(manifest_cache=None).options
+        archive = repo.remotes["archive"].with_options(pack_cache=Path(tmp) / "cache")
+        assert archive.options["pack_cache"] == str(Path(tmp) / "cache")
+        assert "pack_cache" not in archive.with_options(pack_cache=None).options
 
         head = configured.refs.heads["main"]
         tag = configured.refs.tags["main"]
@@ -111,7 +111,8 @@ with tempfile.TemporaryDirectory() as tmp:
             raise AssertionError("remote selectors are not an inventory")
 ```
 
-`manifest_cache` is a path option for CAS backends, not filesystem/SSH sync.
+`pack_cache` overrides the native verified index-tail cache for CAS backends,
+not filesystem/SSH sync. It never certifies a remote pack body.
 Timeout is finite and in `(0, 86400]`; a piece budget is a nonnegative exact
 integer. Paths are nonempty string-valued paths. Runtime options are a strict
 JSON object, at most 4096 encoded bytes. Construction does not open these paths.

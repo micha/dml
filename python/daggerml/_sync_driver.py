@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 from pathlib import Path
-import shutil
 import sys
 from tempfile import TemporaryDirectory
 
@@ -22,46 +21,6 @@ def _capabilities(remote):
         return remote._driver_capabilities()
     caps = remote.capabilities()
     return remote.session.caps if hasattr(remote, "session") else caps
-
-
-def _validate_retained(remote, action, files, args):
-    """C owns the root plan/closure verdict; callbacks only copy and probe IO."""
-    if action["push"] and hasattr(remote, "store"):
-        remote._driver_validate_retained()
-        return
-    def fetch(kind, digest, size, destination):
-        cache = files
-        other = remote.manifest_cache if kind == "manifests" else None
-        if not cache.has(kind, digest, size or None) and other is not None and other.has(kind, digest, size or None):
-            cache = other
-        if cache.has(kind, digest, size or None):
-            with cache.path(kind, digest).open("rb") as source, open(destination, "wb") as output:
-                shutil.copyfileobj(source, output, 64 << 10)
-        else:
-            with open(destination, "wb") as output:
-                remote.get(kind, digest, output, size or None)
-        actual = Path(destination).stat().st_size
-        for output_cache in (files, other):
-            if output_cache is not None and not output_cache.has(kind, digest, actual):
-                with open(destination, "rb") as source:
-                    output_cache.put(kind, digest, actual, source)
-
-    def probe(kind, rows):
-        if kind == "manifests":
-            require(all(remote.has(kind, digest, size) for digest, size in rows), "missing published manifest")
-        else:
-            from ._incremental_sync import batches, has_batch
-            for group in batches(rows, remote.batch_max):
-                require(all(has_batch(remote, kind, group)), "missing published object")
-
-    snapshot = core.cas_snapshot_open(None if action["etag"] is None else action["metadata"],
-                                      action["etag"], encoded(remote.target))
-    try:
-        with TemporaryDirectory(prefix="dml-driver-retained-") as temporary:
-            native_manifest(core.cas_snapshot_validate, snapshot, fetch, probe,
-                            Path(temporary).resolve(strict=True), args.map_size)
-    finally:
-        core.cas_snapshot_close(snapshot)
 
 
 @contextmanager
@@ -150,13 +109,8 @@ def _execute(handle, remote, files, args, *, intent=None, local_handle=None, clo
         elif kind == "snapshot":
             etag, metadata = remote._driver_snapshot()
             event, values = "metadata", {"bytes": metadata, "etag": None if etag is None else etag.encode("ascii")}
-        elif kind == "validate_retained":
-            _validate_retained(remote, action, files, args)
         elif kind == "preflight":
-            if hasattr(remote, "store"):
-                remote._driver_preflight(intent, action["metadata"], action["etag"])
-            else:
-                remote.preflight_batch(intent)
+            remote.preflight_batch(intent)
         elif kind == "recover":
             recover = getattr(remote, "recover_fetch", None)
             if recover is not None:
@@ -167,19 +121,31 @@ def _execute(handle, remote, files, args, *, intent=None, local_handle=None, clo
         elif kind == "materialize":
             manifest = CanonicalManifest(action["path"])
             materialize(intent["local"]["repository"], files, manifest, args.map_size, repo_handle=local_handle)
+        elif kind in ("get_pack_index", "get_pack"):
+            pack, = action["packs"]
+            fetched = remote.fetch(pack["sha256"], pack["size"], action["ranged"],
+                                   action["range_start"], action["range_end"], action["path"])
+            require(fetched is None or fetched is False, "packed fetch result", "protocol_error")
+            if fetched is False:
+                event, values = "failure", {"failure": "not_found"}
         elif kind == "probe":
-            from ._incremental_sync import has_batch
-            available = ([remote.has(action["object"], digest, size or None) for digest, size in rows]
-                         if action["object"] == "manifests" else has_batch(remote, "pieces", rows))
+            if action["packs"]:
+                available = remote.available(action["packs"])
+            else:
+                from ._incremental_sync import has_batch
+                available = ([remote.has("manifests", digest, size or None) for digest, size in rows]
+                             if action["manifest"] else has_batch(remote, "pieces", rows))
             event, values = "available", {"available": tuple(available)}
         elif kind == "stage":
-            if hasattr(remote, "store"):
+            if action["packs"]:
+                pack, = action["packs"]
                 with _attempt_hook(handle, sequence, remote) as attempt:
-                    remote._driver_stage(action, files, attempt)
+                    attempt()
+                    values = {"created": remote.put(pack, action["path"])}
             else:
                 digest, size = rows[0]
                 with open(action["path"], "rb") as source:
-                    remote.put(action["object"], digest, size, source)
+                    remote.put("manifests" if action["manifest"] else "pieces", digest, size, source)
         elif kind == "get_piece":
             digest, size = rows[0]
             files.directory.mkdir(parents=True, exist_ok=True)
@@ -194,10 +160,17 @@ def _execute(handle, remote, files, args, *, intent=None, local_handle=None, clo
             remote.set_scope(manifest.stream_hash)
             remote.inventory(manifest.digest)
         elif kind == "publish":
-            with _attempt_hook(handle, sequence, remote):
-                result = result_copy(remote._driver_publish(intent, action["metadata"], action["etag"], scalar=scalar)
-                    if hasattr(remote, "store") else (remote.publish if scalar else remote.publish_batch)(intent))
-            event = "complete" if core.sync_driver_next(handle)["attempted"] else "found"
+            with _attempt_hook(handle, sequence, remote) as attempt:
+                if protocol(remote) == "cas-store":
+                    attempt()
+                    published = remote._driver_publish(action["metadata"], action["etag"])
+                    event = "complete" if published else "not_found"
+                    if published:
+                        from ._atomic_sync import result_for
+                        result = result_for(intent["updates"])
+                else:
+                    result = result_copy((remote.publish if scalar else remote.publish_batch)(intent))
+                    event = "complete" if core.sync_driver_next(handle)["attempted"] else "found"
         elif kind == "close":
             try:
                 if close is not None:
@@ -257,6 +230,8 @@ def transfer(remote, files, manifest, push, budget=None):
 def select_scalar(remote, kind, name, root, target):
     selected = select(remote, [{"kind": kind, "name": name, "op": "put", "expected": None,
                                 "target": root}], target)
+    if selected["stream_sha256"] is None:
+        return {"root": selected["roots"][0], "manifest_sha256": None, "stream_sha256": None}
     pointer, = selected["pointers"]
     return {key: pointer[key] for key in ("root", "manifest_sha256", "stream_sha256")}
 
@@ -304,7 +279,7 @@ def select(remote, updates, target, *, files=None):
 
 
 def _integrate_push(intent, args, local_handle):
-    """Execute the native definition+ALL non-delete tracking plan, once."""
+    """Guard the definition and ALL tracking rows in one post-ACK writer."""
     local = intent["local"]
     if local is None or local["definition"] is None:
         return  # Explicit low-level CLI plans do not publish local tracking.
@@ -314,9 +289,9 @@ def _integrate_push(intent, args, local_handle):
     expected = backend, canonical_target(backend, definition["target"])
     rows = [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
              row["name"].encode("ascii"), checked_id(guard["expected"], absent=True),
-             core.TRACKING_PUT, checked_id(row["target"]))
-            for row, guard in zip(intent["updates"], local["tracking_expected"])
-            if row["op"] != "delete"]
+             core.TRACKING_KEEP if row["op"] == "delete" else core.TRACKING_PUT,
+             None if row["op"] == "delete" else checked_id(row["target"]))
+            for row, guard in zip(intent["updates"], local["tracking_expected"])]
     with repository(local["repository"], args.map_size, repo_handle=local_handle) as repo:
         tx = core.txn_begin(repo, core.TXN_WRITE)
         try:
@@ -351,16 +326,44 @@ def resume(state, args, *, lookup=False, local_handle=None, expected_remote=None
         handle = native_manifest(core.sync_driver_open, encoded(intent), files.directory,
             state_directory=state, protocol=protocol(remote), lookup=lookup,
             piece_budget=args.piece_budget, destination_identity=destination,
-            batch_max=getattr(remote, "batch_max", 256))
+            batch_max=getattr(remote, "batch_max", 256),
+            repository=local_handle if protocol(remote) == "cas-store" else None,
+            pack_cache=getattr(args, "pack_cache", None),
+            import_map_size=args.map_size if protocol(remote) == "cas-store" else 0)
         result = _execute(handle, remote, files, args, intent=intent, local_handle=local_handle, close=close,
                           batch_result=batch_result)
         if lookup:
             return result if batch_result else operation.scalar_result(intent, result)
         ready = core.sync_driver_next(handle)
         require(ready["kind"] == "local_ready", "native local integration boundary", "invalid_state")
-        if intent["action"] == "fetch":
-            # The native local-ready action is reachable only after clean source
-            # closure. The receiving writer below never spans an IO action.
+        if intent["action"] == "fetch" and intent["stream_sha256"] is None:
+            # Native CLOSE+FINISH authorizes this local-only boundary. All
+            # definition/tracking guards run before the first imported frame.
+            from .remotes import canonical_target
+            definition = local["definition"]
+            backend = definition["backend"].encode("ascii")
+            expected = backend, canonical_target(backend, definition["target"])
+            guards = [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
+                       row["name"].encode("ascii"), checked_id(row["expected"], absent=True),
+                       core.TRACKING_KEEP, None) for row in local["tracking_expected"]]
+            updates = [(core.REF_TAG if row["kind"] == "tag" else core.REF_HEAD,
+                        row["name"].encode("ascii"), checked_id(guard["expected"], absent=True),
+                        core.TRACKING_PUT, checked_id(row["target"]))
+                       for row, guard in zip(intent["updates"], local["tracking_expected"])]
+            with repository(local["repository"], args.map_size, repo_handle=local_handle) as repo:
+                native_manifest(core.sync_driver_event, handle, ready["sequence"], "attempt")
+                tx = core.txn_begin(repo, core.TXN_WRITE)
+                try:
+                    core.txn_remote_apply_expected(tx, local["remote_name"].encode("ascii"), expected,
+                                                   core.REMOTE_KEEP, None, guards)
+                    core.txn_import_frames_file(tx, ready["path"])
+                    core.txn_remote_apply_expected(tx, local["remote_name"].encode("ascii"), expected,
+                                                   core.REMOTE_KEEP, None, updates)
+                    core.txn_commit(tx)
+                finally:
+                    core.txn_abort(tx)
+            result = result_for(intent["updates"])
+        elif intent["action"] == "fetch":
             manifest = CanonicalManifest(files.path("manifests", intent["manifest_sha256"]), intent["manifest_sha256"])
             with TemporaryDirectory(prefix="dml-driver-import-", dir=state) as temporary:
                 stream = Path(temporary) / "input.dmll"

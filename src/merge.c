@@ -290,7 +290,7 @@ static dml_service_code merge_tree(dml_txn *tx, dml_commit_graph *g, dml_merge_p
     uint8_t key[1 + DML_NAME_MAX_SIZE]; size_t len = 0, offset = 24; bool found;
     tree_state row;
     while ((s = dml_graph_scan(g, 't', key, &len, sizeof(key), &row, sizeof(row), &found, e)) == DML_SERVICE_OK && found) {
-      bool present; dml_object_id id;
+      bool present = false; dml_object_id id = {0};
       s = select_entry(p, &row, &present, &id, e);
       if (s != DML_SERVICE_OK) return s;
       if (!present) continue;

@@ -780,6 +780,7 @@ dml_service_code dml_fs_file_open(const dml_fs_handle *dir, const char *name,
   return code;
 }
 dml_service_code dml_fs_file_read(void *context, uint8_t *buffer, size_t capacity, size_t *count, dml_service_error *e) {
+  if (fault("file-read")) return failure(e, DML_SERVICE_RESOURCE_ERROR, EIO, "injected administration file read");
   dml_fs_file *file = context;
 #ifdef _WIN32
   DWORD n = 0;

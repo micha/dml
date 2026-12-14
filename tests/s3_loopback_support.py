@@ -158,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.head_active += 1
                 self.server.head_peak = max(self.server.head_peak, self.server.head_active)
                 # Manifests are probed scalarly before the first piece batch.
-                if self.server.head_gate_remaining and "/pieces/" in self.wire["key"]:
+                if self.server.head_gate_remaining and "/packs/" in self.wire["key"]:
                     self.server.head_gate_remaining -= 1
                     gate = self.server.head_gate
             elif self.command == "GET" and self.wire["range"] is not None and self.server.range_gate_remaining:
@@ -233,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         assert all(part not in ("", ".", "..") for part in key.split("/"))
         path = self.server.objects / key
         if self.command == "DELETE":
-            assert re.search(r"/(?:pieces|manifests)/[0-9a-f]{64}$", key), "unsafe GC delete key"
+            assert re.search(r"/packs/[0-9a-f]{64}$", key), "unsafe GC delete key"
             if self.consume_fault("gc-delete-denied"):
                 self.reply(403, b"<Error><Code>AccessDenied</Code></Error>")
                 return
@@ -366,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                     if status == 200:
                         temp.replace(path)
                         lost = (metadata and take_fault("lost_ack")) or (
-                            "/pieces/" in key and take_fault("piece_ack"))
+                            "/packs/" in key and take_fault("piece_ack"))
                 if status != 200:
                     body = {
                         404: b"<Error><Code>NoSuchKey</Code></Error>",

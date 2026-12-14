@@ -29,7 +29,7 @@ JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
 HEADS_JSON_MAX = 10 << 20
 LIST_JSON_MAX = 1 << 20
-EMPTY = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256",
+EMPTY = {"profile": "dml-cas-packed-v1", "packs": {},
          "version": 1, "heads": {}, "tags": {}, "receipts": {}}
 BINARY = b'\n\r\x00{"ok":"not a frame"}\n' + bytes(range(128, 256)) + bytes(range(128))
 DIGEST = sha256(BINARY).hexdigest()
@@ -322,7 +322,7 @@ class Runner:
             self.repo_wire()
 
     def cas_wire(self):
-        key, missing = "pieces/" + DIGEST, "pieces/" + MISSING
+        key, missing = "packs/" + DIGEST, "packs/" + MISSING
         def absent():
             with self.wire() as wire:
                 equal(wire.call("get_metadata"), {"exists": False}, "empty metadata target required")
@@ -394,7 +394,7 @@ class Runner:
         if {"list_page", "delete_object"} <= set(self.caps["features"]):
             def gc_io():
                 data = b"explicit GC wire orphan"
-                orphan = "manifests/" + sha256(data).hexdigest()
+                orphan = "packs/" + sha256(data).hexdigest()
                 with self.wire() as wire:
                     equal(wire.call("put_immutable", payload=data, key=orphan, size=len(data), sha256=sha256(data).hexdigest()),
                           {"created": True}, "GC wire orphan create")
@@ -424,7 +424,8 @@ class Runner:
                     equal(wire.call("head", key=orphan), {"exists": False}, "deleted object absent")
                     equal(wire.call("delete_object", key=orphan), None, "absent deletion is IO idempotent")
                     read(wire)
-                for invalid in ("metadata.json", "foreign/" + DIGEST, "pieces/" + DIGEST.upper(), "../" + key):
+                for invalid in ("metadata.json", "foreign/" + DIGEST, "packs/" + DIGEST.upper(),
+                                "pieces/" + DIGEST, "manifests/" + DIGEST, "../" + key):
                     with self.wire() as wire:
                         wire.error("invalid_argument", "delete_object", key=invalid)
                 for limit in (0, 129, True):
@@ -591,12 +592,32 @@ class Runner:
         changed = self.work / "changed"
         later = self.work / "later"
         target = {"backend": self.args.backend, **self.target}
+        def configure(handle):
+            if self.caps["mode"] != "cas-store":
+                return
+            txn = core.txn_begin(handle, core.TXN_WRITE)
+            try:
+                core.txn_remote_create(txn, b"upstream", self.args.backend.encode("ascii"), encode(self.target))
+                core.txn_commit(txn)
+            finally:
+                core.txn_abort(txn)
         def state(path, label, expected, operation, ref="review", ref_kind="head"):
             path.mkdir()
-            manifest = capture(source, ids[label], Files(path / "data"), app.MAP_SIZE, ref_kind=ref_kind)
             from operation_fixtures import scalar, selection
-            intent = scalar("push", target, ref_kind, ref, ids[expected].hex() if expected else None,
-                            selection(manifest), operation_id=operation)
+            if self.caps["mode"] == "cas-store":
+                with repository(source, app.MAP_SIZE) as handle:
+                    txn = core.txn_begin(handle, core.TXN_READ)
+                    try:
+                        core.cas_source_validate(txn, (ids[label],))
+                    finally:
+                        core.txn_abort(txn)
+                selected = {"root": ids[label].hex(), "stream_sha256": None, "manifest_sha256": None}
+                intent = scalar("push", target, ref_kind, ref, ids[expected].hex() if expected else None,
+                                selected, operation_id=operation, repository=source, label=None)
+            else:
+                manifest = capture(source, ids[label], Files(path / "data"), app.MAP_SIZE, ref_kind=ref_kind)
+                intent = scalar("push", target, ref_kind, ref, ids[expected].hex() if expected else None,
+                                selection(manifest), operation_id=operation)
             app.save_state(path, intent)
             return intent
         original = state(initial, "base", None, "conformance-initial")
@@ -618,16 +639,88 @@ class Runner:
             state(collision_tag, "tag-merge", None, original["operation_id"], ref_kind="tag")
         with repository(local, app.MAP_SIZE, create=True) as repo:
             import_expected(repo, streams["side"], b"main", None)
+            configure(repo)
         def resume(path, status="ok", **extra):
             return self.worker("resume", status, state=str(path), **extra)
         def tip(root):
             equal(self.worker("tip", ref="review"), ids[root].hex(), "remote tip")
+        if self.caps["mode"] == "cas-store" and "get_range" not in self.caps["features"]:
+            self.case("client.packed-requires-range-before-staging", lambda:
+                      self.worker("resume", "unsupported_profile", state=str(initial),
+                                  no_payload=True, no_mutation=True))
+            return
         def paused_push():
-            resume(initial, "paused", piece_budget=1, runtime_options=self.options)
-            source.rename(self.work / "retired-source")
+            resume(initial, "paused", piece_budget=0 if self.caps["mode"] == "cas-store" else 1,
+                   runtime_options=self.options)
+            retired = self.work / "retired-source"
+            source.rename(retired)
+            if self.caps["mode"] == "cas-store":
+                with repository(source, app.MAP_SIZE, create=True):
+                    pass
+                # A complete saved plan permits absence, never adoption of a
+                # different repository now occupying the captured source path.
+                resume(initial, "conflict", no_payload=True, no_mutation=True)
+                shutil.rmtree(source)
             equal(resume(initial), ids["base"].hex(), "new-process push resume")
+            # Packed prepare is source-backed. Only this paused operation has a
+            # verified payload plan; later independent states still need source.
+            if self.caps["mode"] == "cas-store":
+                retired.rename(source)
             tip("base")
         self.case("client.paused-push-after-source-retirement", paused_push)
+        if self.caps["mode"] == "cas-store":
+            def catalogued_source_loss():
+                pending = self.work / "catalog-plan-recovery"
+                state(pending, "side", None, "conformance-catalog-recovery", "temporary-recovery")
+                resume(pending, "paused", piece_budget=0)
+                retired = self.work / "retired-catalog-source"
+                source.rename(retired)
+                # Exercise cold index install and full saved-plan proof without
+                # publishing an extra fixture ref/receipt or moving later faults.
+                resume(pending, "paused", piece_budget=0, no_mutation=True)
+                retired.rename(source)
+            self.case("client.saved-plan-source-loss-with-existing-catalog-default-cache", catalogued_source_loss)
+            def historical_source_guards():
+                variants = [("missing", None), ("replacement", "conflict")]
+                if os.name != "nt":
+                    variants.append(("symlink", "integrity_error"))
+                    if os.geteuid() != 0:
+                        variants.append(("unreadable", "permission_denied"))
+                pending = self.work / "catalog-plan-recovery"
+                completed = []
+                for label, absent_status in variants:
+                    retired = self.work / ("historical-source-" + label)
+                    original_mode = (source / "data.mdb").stat().st_mode
+                    if label == "unreadable":
+                        (source / "data.mdb").chmod(0)
+                    else:
+                        source.rename(retired)
+                        if label == "replacement":
+                            with repository(source, app.MAP_SIZE, create=True):
+                                pass
+                        elif label == "symlink":
+                            source.symlink_to(retired, target_is_directory=True)
+                    try:
+                        equal(self.worker("lookup", state=str(initial), no_payload=True, no_mutation=True),
+                              ids["base"].hex(), "source-independent historical lookup")
+                        equal(resume(initial, no_payload=True, no_mutation=True), ids["base"].hex(),
+                              "source-independent historical retry")
+                        if absent_status:
+                            resume(pending, absent_status, no_payload=True, no_mutation=True)
+                        else:
+                            resume(pending, "paused", piece_budget=0, no_mutation=True)
+                        completed.append(label)
+                    finally:
+                        if label == "unreadable":
+                            (source / "data.mdb").chmod(original_mode)
+                        else:
+                            if label == "replacement":
+                                shutil.rmtree(source)
+                            elif label == "symlink":
+                                source.unlink()
+                            retired.rename(source)
+                self.report["historical_source_controls"] = completed
+            self.case("client.receipt-before-source-and-absence-only-attachment", historical_source_guards)
         self.case("client.second-head", lambda: equal(resume(mirror), ids["base"].hex(), "mirror push"))
         if typed:
             def tag_sync():
@@ -645,6 +738,7 @@ class Runner:
                 tag_local = self.work / "tag-local"
                 with repository(tag_local, app.MAP_SIZE, create=True) as handle:
                     import_expected(handle, streams["side"], b"main", None)
+                    configure(handle)
                 equal(self.worker("fetch", state=str(self.work / "tag-fetch"), root=ids["tag-merge"].hex(),
                                   local=str(tag_local), expected=None, ref_kind="tag"), ids["tag-merge"].hex(), "typed tag fetch")
                 with repository(tag_local, app.MAP_SIZE) as handle:
@@ -679,7 +773,8 @@ class Runner:
         def fetched():
             before = sha256((local / "data.mdb").read_bytes()).hexdigest()
             self.worker("fetch", "paused", state=str(fetch), root=ids["base"].hex(), local=str(local),
-                        expected=None, piece_budget=1, runtime_options=self.options)
+                        expected=None, piece_budget=0 if self.caps["mode"] == "cas-store" else 1,
+                        runtime_options=self.options)
             equal(sha256((local / "data.mdb").read_bytes()).hexdigest(), before, "paused fetch leaves native repository unchanged")
             with repository(local, app.MAP_SIZE) as repo:
                 txn = core.txn_begin(repo, core.TXN_READ)
@@ -729,17 +824,19 @@ class Runner:
         self.case("client.incremental-fetch-and-offline-apply", incremental_fetch)
         self.case("client.advance-head", lambda: equal(resume(later), ids["next"].hex(), "advance"))
         def historical():
+            if self.caps["mode"] == "cas-store":
+                source.rename(self.work / "retired-source")
             shutil.rmtree(self.work / "retired-source")
             shutil.rmtree(initial / "data")
             equal(self.worker("lookup", state=str(initial), no_payload=True), ids["base"].hex(), "historical lookup without payload")
             collision = self.work / "collision"
             collision.mkdir()
             from operation_fixtures import alter_scalar
-            app.save_state(collision, alter_scalar(original, stream_sha256="0" * 64))
+            app.save_state(collision, {**alter_scalar(original, root=ids["side"].hex()), "local": None})
             self.worker("lookup", "invalid_state", state=str(collision), no_payload=True)
             unknown = self.work / "unknown"
             unknown.mkdir()
-            app.save_state(unknown, {**original, "operation_id": "conformance-unknown"})
+            app.save_state(unknown, {**original, "operation_id": "conformance-unknown", "local": None})
             self.worker("lookup", "not_found", state=str(unknown), no_payload=True)
             equal(resume(initial, no_payload=True), ids["base"].hex(), "historical idempotent resume")
             if self.caps["mode"] == "cas-store" or "push_receipts" in self.caps["features"]:
@@ -771,7 +868,7 @@ class Runner:
                 heads = self.worker("list_heads")
                 refs = self.worker("list_refs")
                 data = b"unreachable black-box GC object"
-                key = "pieces/" + sha256(data).hexdigest()
+                key = "packs/" + sha256(data).hexdigest()
                 with Wire(self, self.target) as wire:
                     equal(wire.call("put_immutable", payload=data, key=key, size=len(data), sha256=sha256(data).hexdigest()),
                           {"created": True}, "GC candidate staged")
@@ -793,8 +890,8 @@ class Runner:
                 equal(self.worker("list_heads"), heads, "GC preserves exact head metadata")
                 equal(self.worker("list_refs"), refs, "GC preserves exact typed ref metadata")
                 tag_local = self.work / "post-gc-tag-local"
-                with repository(tag_local, app.MAP_SIZE, create=True):
-                    pass
+                with repository(tag_local, app.MAP_SIZE, create=True) as handle:
+                    configure(handle)
                 equal(self.worker("fetch", state=str(self.work / "post-gc-tag-fetch"), root=ids["tag-merge"].hex(),
                                   local=str(tag_local), expected=None, ref_kind="tag"), ids["tag-merge"].hex(),
                       "tag-only all-parent closure survives receipt pruning and CAS GC")
@@ -806,6 +903,7 @@ class Runner:
                 gc_local = self.work / "post-gc-local"
                 with repository(gc_local, app.MAP_SIZE, create=True) as repo:
                     import_expected(repo, streams["merge"], b"main", None)
+                    configure(repo)
                 equal(self.worker("fetch", state=str(self.work / "post-gc-fetch"), root=ids["next"].hex(),
                                   local=str(gc_local), expected=None), ids["next"].hex(), "post-GC fetch")
                 native_readback(gc_local, ids, records, "next", ids["merge"])
@@ -820,7 +918,8 @@ class Runner:
                         or "push_receipts" in self.caps["features"] else None)
             pending = self.work / "delete-fetch"
             self.worker("fetch", "paused", state=str(pending), root=ids["next"].hex(),
-                        local=str(local), expected=ids["merge"].hex(), piece_budget=1)
+                        local=str(local), expected=ids["merge"].hex(),
+                        piece_budget=0 if self.caps["mode"] == "cas-store" else 1)
             before = sha256((local / "data.mdb").read_bytes()).hexdigest()
             self.worker("delete_head", "invalid_state", ref="review", expected=ids["merge"].hex(), metadata_only=True)
             tip("next")
@@ -854,6 +953,7 @@ class Runner:
                     tag_only = self.work / "tag-only-no-heads-local"
                     with repository(tag_only, app.MAP_SIZE, create=True) as handle:
                         import_expected(handle, streams["side"], b"discard", None)
+                        configure(handle)
                         txn = core.txn_begin(handle, core.TXN_WRITE)
                         try:
                             core.txn_ref_delete_expected(txn, b"discard", ids["side"])
@@ -981,7 +1081,7 @@ def worker(request):
         return child
     remote_adapter.subprocess.Popen = spawn
     args = SimpleNamespace(map_size=app.MAP_SIZE, piece_budget=request.get("piece_budget"),
-                           runtime_options=request["runtime_options"], timeout=request["timeout"], manifest_cache=None)
+                           runtime_options=request["runtime_options"], timeout=request["timeout"], pack_cache=None)
     operation = request["operation"]
     status, value = "ok", None
     try:
@@ -999,6 +1099,8 @@ def worker(request):
                 from operation_fixtures import scalar
                 intent = scalar("fetch", {"backend": request["backend"], **request["target"]}, ref_kind,
                                 "review", request["expected"], selected, repository=request["local"])
+                if selected["stream_sha256"] is None:
+                    intent["local"]["definition"] = {"backend": request["backend"], "target": request["target"]}
                 app.save_state(path, intent)
                 local = app.LocalEndpoint(request["local"], args.map_size)
                 app.bind_state(path, intent, caps, local.capabilities()["identity"])

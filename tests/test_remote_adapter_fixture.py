@@ -64,8 +64,8 @@ class FixtureTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             directory = Path(temporary) / "remote"
             objects = directory / "objects"
-            (objects / "pieces").mkdir(parents=True)
-            key = "pieces/" + "a" * 64
+            (objects / "packs").mkdir(parents=True)
+            key = "packs/" + "a" * 64
             (objects / key).write_bytes(b"orphan")
             (objects / "metadata.json").write_bytes(b"{}")
             (objects / "foreign").write_bytes(b"protected")
@@ -74,6 +74,8 @@ class FixtureTests(unittest.TestCase):
                           ({"op": "list_page", "continuation": "2", "limit": 1}, b""),
                           ({"op": "delete_object", "key": "metadata.json"}, b""),
                           ({"op": "delete_object", "key": "foreign"}, b""),
+                          ({"op": "delete_object", "key": "pieces/"+"a"*64}, b""),
+                          ({"op": "delete_object", "key": "manifests/"+"a"*64}, b""),
                           ({"op": "delete_object", "key": key}, b""), ({"op": "close"}, b"")]
             result = self.exchange(directory, "testcas", operations)
             replies = [json.loads(line) for line in result.stdout.splitlines()]
@@ -82,8 +84,7 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(replies[1:4], [{"ok": {"objects": [{"key": "foreign", "size": 9}], "continuation": "1"}},
                                           {"ok": {"objects": [{"key": "metadata.json", "size": 2}], "continuation": "2"}},
                                           {"ok": {"objects": [{"key": key, "size": 6}], "continuation": None}}])
-            self.assertEqual(replies[4:], [{"error": "invalid_argument"}, {"error": "invalid_argument"},
-                                          {"ok": None}, {"ok": None}])
+            self.assertEqual(replies[4:], [{"error": "invalid_argument"}]*4 + [{"ok": None}, {"ok": None}])
             self.assertEqual((objects / "metadata.json").read_bytes(), b"{}")
             self.assertEqual((objects / "foreign").read_bytes(), b"protected")
             self.assertFalse((objects / key).exists())
@@ -94,14 +95,14 @@ class FixtureTests(unittest.TestCase):
             handshake = {"op": "capabilities", "protocol": PROTOCOL, "backend": "testcas",
                          "target": {"directory": str(directory)}, "runtime_options": {"gc": False}}
             result = self.exchange(directory, "testcas", [({"op": "list_page", "continuation": None, "limit": 1}, b""),
-                                   ({"op": "delete_object", "key": "pieces/" + "a" * 64}, b""), ({"op": "close"}, b"")],
+                                   ({"op": "delete_object", "key": "packs/" + "a" * 64}, b""), ({"op": "close"}, b"")],
                                    handshake=handshake)
             replies = [json.loads(line) for line in result.stdout.splitlines()]
             self.assertEqual(replies[0]["ok"]["features"], ["head_batch", "get_range"])
             self.assertEqual(replies[1:], [{"error": "unsupported_profile"}] * 2 + [{"ok": None}])
             directory = Path(temporary) / "partial"
-            (directory / "objects/pieces").mkdir(parents=True)
-            keys = ["pieces/" + char * 64 for char in "ab"]
+            (directory / "objects/packs").mkdir(parents=True)
+            keys = ["packs/" + char * 64 for char in "ab"]
             for key in keys:
                 (directory / "objects" / key).write_bytes(b"orphan")
             handshake.update(target={"directory": str(directory)}, runtime_options={"fault": "gc-delete-partial"})

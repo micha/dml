@@ -206,7 +206,7 @@ def observe(mode, directory, scanner):
                 with repo(dest) as handle:
                     remotes.add_remote(handle, b"upstream", b"filesystem", {"repository": str(source)})
                 before_cli = subprocess.run([scanner, dest], check=True, capture_output=True).stdout
-                child = subprocess.run([sys.executable, "-B", "-m", "daggerml", "-R", str(dest), "--manifest-cache",
+                child = subprocess.run([sys.executable, "-B", "-m", "daggerml", "-R", str(dest), "--pack-cache",
                                         str(directory / "cache"), "fetch", "upstream", "private", "--source-id",
                                         ids["merge"].hex(), "--expected", "absent", "--state", str(state)],
                                        capture_output=True, text=True, timeout=30)

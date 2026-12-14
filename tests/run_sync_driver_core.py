@@ -33,14 +33,12 @@ SELECTION = dict(roots=[], pointers=[], manifest_sha256="c" * 64, stream_sha256=
 
 def histories():
     result = {}
-    for mode in ("repo", "cas"):
+    for mode in ("repo",):
         result["receipt_" + mode] = ["create_" + mode, "next", "caps:1", "next", "found:2", "next",
             "unreaped:3", "finish:3", "closed:3", "finish:3", "next", "integrated:4", "next", "destroy"]
         result["cancel_" + mode] = ["create_" + mode, "next", "cancel:1", "next", "badclose:2", "finish:2", "next", "destroy"]
         result["wrong_mode_" + mode] = ["create_" + mode, "next", "wrongcaps:1", "complete:1", "caps:1", "next", "found:2", "next", "closed:3", "finish:3", "next", "destroy"]
-    result["original_snapshot"] = ["create_cas", "next", "caps:1", "next", "absent:2", "next", "snapshot:3", "next", "newer:4", "complete:4", "next", "failure:5", "next", "closed:6", "finish:6", "next", "destroy"]
     result["select_repo"] = ["create_select_repo", "next", "caps:1", "next", "selected:2", "next", "closed:3", "finish:3", "next", "integrated:4", "next", "destroy"]
-    result["select_cas"] = ["create_select_cas", "next", "caps:1", "next", "snapshot:2", "next", "complete:3", "next", "closed:4", "finish:4", "next", "integrated:5", "next", "destroy"]
     return result
 
 

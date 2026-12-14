@@ -1,12 +1,14 @@
-/* Shared installed/native GC boundary consumer; fixtures own their byte IO. */
-typedef struct { char key[75]; uint64_t size; bool removed; } gc_entry;
+/* Shared external-C/native packed-GC consumer. Only public APIs are used. */
+#define GC_ZERO "0000000000000000000000000000000000000000000000000000000000000000"
+#define GC_ONE "1111111111111111111111111111111111111111111111111111111111111111"
+typedef struct { char key[1025]; uint64_t size; bool removed; } gc_entry;
 typedef struct {
   transport io;
-  gc_entry entries[64]; size_t count, page_size, lists, reads, attempts, deletes, cas;
+  gc_entry entries[256]; size_t count, page_size, lists, reads, attempts, deletes, cas;
   dml_buffer metadata; const char *etag;
   dml_cas_gc *plan;
   unsigned mode; size_t fail_delete, change_read;
-  bool fail_read, fail_list, fail_cas, cas_result, reentry;
+  bool fail_read, fail_list, fail_cas, cas_result, reentry, missing_head;
 } gc_transport;
 static dml_buffer gc_owned(dml_bytes b) {
   dml_buffer out={0}; if(b.len) { out.data=malloc(b.len); CHECK(out.data); memcpy(out.data,b.data,b.len); out.len=b.len; } return out;
@@ -14,26 +16,18 @@ static dml_buffer gc_owned(dml_bytes b) {
 static int gc_compare(const void *a,const void *b) { return strcmp(((const gc_entry *)a)->key,((const gc_entry *)b)->key); }
 static void gc_add(gc_transport *g,const char *key,uint64_t size) {
   for(size_t i=0;i<g->count;i++) if(!strcmp(g->entries[i].key,key)) { CHECK(g->entries[i].size==size); return; }
-  CHECK(g->count<64&&strlen(key)<75); strcpy(g->entries[g->count].key,key); g->entries[g->count++].size=size;
+  CHECK(g->count<256&&strlen(key)<1025); strcpy(g->entries[g->count].key,key); g->entries[g->count++].size=size;
 }
-static void gc_setup(gc_transport *g,dml_cas_snapshot *snapshot,const char *data,const dml_capture_result *capture) {
-  *g=(gc_transport){.io={.data=data},.page_size=3,.etag="\"original\"",.cas_result=true};
+static void gc_setup(gc_transport *g,dml_cas_snapshot *snapshot,const char *data) {
+  *g=(gc_transport){.io={.data=data},.page_size=2,.etag="\"original\"",.cas_result=true};
   SERVICE(dml_cas_snapshot_metadata(snapshot,&g->metadata,NULL));
   gc_add(g,"metadata.json",g->metadata.len);
-  for(size_t i=0;i<3;i++) {
-    char digest[65],key[75],source[8192];
-    const dml_manifest_info *info=&capture->per_root[i]; hex(info->manifest_sha256,32,digest);
-    snprintf(key,sizeof(key),"manifests/%s",digest); gc_add(g,key,info->manifest_bytes);
-    snprintf(source,sizeof(source),"%s/%s",data,key);
-    dml_manifest *manifest=NULL; SERVICE(dml_manifest_open(source,info->manifest_sha256,&manifest,NULL));
-    for(;;) {
-      bool has=false; dml_manifest_row row={0};
-      SERVICE(dml_manifest_next(manifest,&has,&row,NULL)); if(!has)break;
-      hex(row.sha256,32,digest); snprintf(key,sizeof(key),"pieces/%s",digest); gc_add(g,key,row.size);
-    }
-    dml_manifest_close(manifest);
+  for(size_t i=0;i<dml_cas_snapshot_pack_count(snapshot);i++) {
+    char digest[65],key[75]; dml_cas_pack_info pack={0};
+    SERVICE(dml_cas_snapshot_pack(snapshot,i,&pack,NULL)); hex(pack.sha256,32,digest);
+    snprintf(key,sizeof(key),"packs/%s",digest); gc_add(g,key,pack.size);
   }
-  gc_add(g,"manifests/" HASH,17); gc_add(g,"pieces/" HASH,19);
+  gc_add(g,"packs/" GC_ZERO,17); gc_add(g,"packs/" GC_ONE,19);
   qsort(g->entries,g->count,sizeof(*g->entries),gc_compare);
 }
 static dml_service_code gc_list(void *ctx,dml_bytes continuation,size_t limit,dml_buffer *page,dml_service_error *e) {
@@ -43,36 +37,6 @@ static dml_service_code gc_list(void *ctx,dml_bytes continuation,size_t limit,dm
     CHECK(dml_cas_gc_get_info(g->plan,&info,NULL)==DML_SERVICE_INVALID_ARGUMENT); dml_cas_gc_close(g->plan);
   }
   if(g->fail_list)return transport_failure(e);
-  if(g->mode==13||g->mode==14) {
-    char raw[16384]; size_t used=(size_t)sprintf(raw,"{\"objects\":[");
-    if(g->mode==13&&!continuation.len) {
-      used+=(size_t)sprintf(raw+used,"{\"key\":\""); memset(raw+used,'a',1024); used+=1024;
-      used+=(size_t)sprintf(raw+used,"\",\"size\":0}],\"continuation\":\""); memset(raw+used,'x',2048); used+=2048;
-      used+=(size_t)sprintf(raw+used,"\"}");
-    } else if(g->mode==14&&!continuation.len) {
-      for(unsigned i=0;i<128;i++)used+=(size_t)sprintf(raw+used,"%s{\"key\":\"f%03u\",\"size\":0}",i?",":"",i);
-      used+=(size_t)sprintf(raw+used,"],\"continuation\":\"next\"}");
-    } else {
-      CHECK(continuation.len==(g->mode==13?2048:4));
-      if(g->mode==14)used+=(size_t)sprintf(raw+used,"{\"key\":\"f128\",\"size\":0},");
-      used+=(size_t)sprintf(raw+used,"{\"key\":\"metadata.json\",\"size\":128}],\"continuation\":null}");
-    }
-    CHECK(used<sizeof(raw)); *page=gc_owned(bytes(raw)); return DML_SERVICE_OK;
-  }
-  if(g->mode>=10&&g->mode<=12) {
-    char raw[16384]; size_t used=(size_t)sprintf(raw,"{\"objects\":[");
-    if(g->mode==10) {
-      for(unsigned i=0;i<129;i++)used+=(size_t)sprintf(raw+used,"%s{\"key\":\"x%03u\",\"size\":0}",i?",":"",i);
-      used+=(size_t)sprintf(raw+used,"],\"continuation\":null}");
-    } else if(g->mode==11) {
-      used+=(size_t)sprintf(raw+used,"{\"key\":\"a\",\"size\":0}],\"continuation\":\"");
-      memset(raw+used,'x',2049); used+=2049; used+=(size_t)sprintf(raw+used,"\"}");
-    } else {
-      used+=(size_t)sprintf(raw+used,"{\"key\":\""); memset(raw+used,'x',1025); used+=1025;
-      used+=(size_t)sprintf(raw+used,"\",\"size\":0}],\"continuation\":null}");
-    }
-    CHECK(used<sizeof(raw)); *page=gc_owned(bytes(raw)); return DML_SERVICE_OK;
-  }
   if(g->mode>=2&&g->mode<=7) {
     const char *bad=g->mode==2?"{\"objects\":[],\"continuation\":\"cycle\"}":
       g->mode==3?"{\"objects\":[{\"key\":\"a\",\"size\":1},{\"key\":\"a\",\"size\":1}],\"continuation\":null}":
@@ -87,7 +51,7 @@ static dml_service_code gc_list(void *ctx,dml_bytes continuation,size_t limit,dm
     char value[32]; CHECK(continuation.len<sizeof(value)); memcpy(value,continuation.data,continuation.len); value[continuation.len]=0;
     start=(size_t)strtoul(value,NULL,10); CHECK(start<=g->count);
   }
-  char raw[16384]; size_t used=(size_t)sprintf(raw,"{\"objects\":["); size_t rows=0,i=start;
+  char raw[32768]; size_t used=(size_t)sprintf(raw,"{\"objects\":["),rows=0,i=start;
   for(;i<g->count&&rows<g->page_size;i++) {
     if(g->entries[i].removed)continue;
     if(g->mode==8&&!strcmp(g->entries[i].key,"metadata.json"))continue;
@@ -102,127 +66,112 @@ static dml_service_code gc_read(void *ctx,dml_buffer *metadata,dml_buffer *etag,
   *metadata=gc_owned((dml_bytes){g->metadata.data,g->metadata.len});
   *etag=gc_owned(bytes(g->change_read&&g->reads>=g->change_read?"\"changed\"":g->etag)); return DML_SERVICE_OK;
 }
-static dml_service_code gc_fetch(void *ctx,dml_cas_object object,const uint8_t digest[32],uint64_t size,const char *destination,dml_service_error *e) {
-  return fetch(&((gc_transport *)ctx)->io,object,digest,size,destination,e);
+static dml_service_code gc_fetch(void *ctx,const uint8_t digest[32],uint64_t size,bool ranged,uint64_t start,uint64_t end,const char *destination,dml_service_error *e) {
+  return fetch(&((gc_transport *)ctx)->io,digest,size,ranged,start,end,destination,e);
+}
+static dml_service_code gc_available(void *ctx,const dml_cas_pack_info *packs,size_t count,bool *flags,dml_service_error *e) {
+  gc_transport *g=ctx;
+  dml_service_code code=available(&g->io,packs,count,flags,e);
+  if(!code&&g->missing_head)flags[0]=false;
+  return code;
 }
 static dml_service_code gc_attempt(void *ctx,dml_service_error *e) { (void)e; ((gc_transport *)ctx)->attempts++; return DML_SERVICE_OK; }
 static dml_service_code gc_cas(void *ctx,dml_bytes etag,dml_bytes metadata,bool *published,dml_service_error *e) {
   gc_transport *g=ctx; g->cas++; CHECK(etag.len==strlen(g->etag)&&!memcmp(etag.data,g->etag,etag.len));
   if(g->fail_cas)return transport_failure(e);
   *published=g->cas_result;
-  if(*published) { dml_buffer_free(&g->metadata); g->metadata=gc_owned(metadata); g->etag="\"expired\""; }
+  if(*published) {
+    dml_buffer_free(&g->metadata); g->metadata=gc_owned(metadata); g->etag="\"expired\"";
+    for(size_t i=0;i<g->count;i++)if(!strcmp(g->entries[i].key,"metadata.json"))g->entries[i].size=metadata.len;
+  }
   return DML_SERVICE_OK;
 }
 static dml_service_code gc_delete(void *ctx,dml_bytes key,dml_service_error *e) {
   gc_transport *g=ctx; g->deletes++;
-  CHECK((key.len==74&&!memcmp(key.data,"manifests/",10))||(key.len==71&&!memcmp(key.data,"pieces/",7)));
+  CHECK(key.len==70&&!memcmp(key.data,"packs/",6));
   if(g->fail_delete==g->deletes)return transport_failure(e);
   bool found=false;
   for(size_t i=0;i<g->count;i++) if(strlen(g->entries[i].key)==key.len&&!memcmp(g->entries[i].key,key.data,key.len)) { CHECK(!g->entries[i].removed); g->entries[i].removed=true; found=true; }
   CHECK(found); return DML_SERVICE_OK;
 }
-static dml_cas_gc *gc_open_plan(gc_transport *g,dml_cas_snapshot *snapshot,const char *parent) {
-  dml_cas_gc *plan=NULL; SERVICE(dml_cas_gc_open(snapshot,parent,32u<<20,&plan,NULL)); g->plan=plan; return plan;
+static dml_cas_gc *gc_open_plan(gc_transport *g,dml_cas_snapshot *snapshot,const char *parent,bool deep) {
+  dml_cas_gc *plan=NULL; SERVICE(dml_cas_gc_open(snapshot,deep,parent,32u<<20,&plan,NULL)); g->plan=plan; return plan;
 }
 static void gc_token(dml_buffer *report,char token[65]) {
   char *raw=malloc(report->len+1); CHECK(raw); memcpy(raw,report->data,report->len); raw[report->len]=0;
   char *start=strstr(raw,"\"token\":\""); CHECK(start); memcpy(token,start+9,64); token[64]=0; free(raw);
 }
+static bool gc_contains(const dml_buffer *report,const char *text) {
+  char *raw=malloc(report->len+1); CHECK(raw); memcpy(raw,report->data,report->len); raw[report->len]=0;
+  bool found=strstr(raw,text)!=NULL; free(raw); return found;
+}
+static dml_service_code gc_inspect_plan(dml_cas_gc *plan,gc_transport *g,dml_buffer *out,dml_service_error *e) {
+  return dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_available,gc_read,g,out,e);
+}
 static dml_service_code gc_run(dml_cas_gc *plan,gc_transport *g,const char *token,uint64_t now,dml_buffer *out,dml_service_error *e) {
-  return dml_cas_gc_collect(plan,bytes(token),true,now,gc_list,gc_fetch,gc_read,gc_attempt,gc_cas,gc_delete,g,out,e);
+  return dml_cas_gc_collect(plan,bytes(token),true,now,gc_list,gc_fetch,gc_available,gc_read,gc_attempt,gc_cas,gc_delete,g,out,e);
 }
 static void gc_done(gc_transport *g,dml_cas_gc *plan) { dml_cas_gc_close(plan); dml_buffer_free(&g->metadata); }
-static void gc_contract(dml_cas_snapshot *snapshot,const char *data,const char *parent,const dml_capture_result *capture) {
-  gc_transport g; gc_setup(&g,snapshot,data,capture); dml_cas_gc *plan=gc_open_plan(&g,snapshot,parent);
-  dml_buffer report={0},out={0}; g.reentry=true;
-  SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL));
-  char token[65]; gc_token(&report,token); CHECK(g.io.manifests==3&&g.io.pieces==9&&g.lists>1&&!g.attempts);
-  SERVICE(gc_run(plan,&g,token,1,&out,NULL)); CHECK(g.deletes==2&&g.attempts==2&&!g.cas);
-  dml_cas_gc_info info={0}; SERVICE(dml_cas_gc_get_info(plan,&info,NULL)); CHECK(info.removed==2&&info.removed_bytes==36&&info.terminal&&!info.unknown);
-  dml_buffer key={0}; SERVICE(dml_cas_gc_removed_key(plan,0,&key,NULL)); CHECK(key.len==74&&!memcmp(key.data,"manifests/" HASH,key.len)); dml_buffer_free(&key);
-  SERVICE(dml_cas_gc_removed_key(plan,1,&key,NULL)); CHECK(key.len==71&&!memcmp(key.data,"pieces/" HASH,key.len)); dml_buffer_free(&key);
-  CHECK(dml_cas_gc_removed_key(plan,2,&key,NULL)==DML_SERVICE_NOT_FOUND);
-  SERVICE(dml_cas_gc_finish(plan,true,NULL)); CHECK(gc_run(plan,&g,token,1,&key,NULL)==DML_SERVICE_INVALID_ARGUMENT);
-  gc_done(&g,plan); CHECK(report.data&&out.data); dml_buffer_free(&out); dml_buffer_free(&report);
-  /* A partial failed sweep exposes exactly the acknowledged prefix, never the
-   * second key whose delete response was lost. The token is spent. */
-  gc_setup(&g,snapshot,data,capture); plan=gc_open_plan(&g,snapshot,parent);
-  SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL)); gc_token(&report,token); dml_buffer_free(&report);
-  g.fail_delete=2; dml_service_error error={0};
-  CHECK(gc_run(plan,&g,token,1,&out,&error)==DML_SERVICE_TRANSPORT_ERROR&&!out.data&&!out.len);
-  CHECK(!strcmp(error.detail,"injected read failure")); info=(dml_cas_gc_info){0}; SERVICE(dml_cas_gc_get_info(plan,&info,NULL));
-  CHECK(info.removed==1&&info.removed_bytes==17&&info.unknown&&info.attempted&&g.deletes==2);
-  SERVICE(dml_cas_gc_removed_key(plan,0,&key,NULL)); CHECK(key.len==74); dml_buffer_free(&key);
-  CHECK(dml_cas_gc_removed_key(plan,1,&key,NULL)==DML_SERVICE_NOT_FOUND);
-  CHECK(gc_run(plan,&g,token,1,&out,NULL)==DML_SERVICE_INVALID_ARGUMENT&&g.deletes==2); SERVICE(dml_cas_gc_finish(plan,true,NULL)); gc_done(&g,plan);
-  for(unsigned mode=2;mode<=12;mode++) {
-    gc_setup(&g,snapshot,data,capture); g.mode=mode; plan=gc_open_plan(&g,snapshot,parent);
-    CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,&error)==(mode==8?DML_SERVICE_INTEGRITY_ERROR:DML_SERVICE_PROTOCOL_ERROR));
-    CHECK(!report.data&&!g.attempts); gc_done(&g,plan);
+static void gc_contract(dml_cas_snapshot *snapshot,const char *data,const char *parent) {
+  gc_transport g; dml_buffer report={0},out={0}; dml_cas_gc *plan=NULL;
+  char token[65],deep_token[65]; size_t catalog=dml_cas_snapshot_pack_count(snapshot); CHECK(catalog>0);
+  gc_setup(&g,snapshot,data); plan=gc_open_plan(&g,snapshot,parent,false); g.reentry=true;
+  SERVICE(gc_inspect_plan(plan,&g,&report,NULL)); gc_token(&report,token);
+  CHECK(gc_contains(&report,"\"deep\":false")&&gc_contains(&report,"\"target\":")&&gc_contains(&report,"\"unreachable\":{\"bytes\":36,\"count\":2}"));
+  CHECK(g.io.indexes==catalog&&g.io.bodies==0&&g.io.heads==catalog&&!g.attempts);
+  dml_buffer_free(&report); SERVICE(gc_run(plan,&g,token,1,&out,NULL)); dml_buffer_free(&out);
+  CHECK(g.deletes==2&&g.attempts==2&&g.io.bodies==0);
+  dml_buffer key={0}; SERVICE(dml_cas_gc_removed_key(plan,0,&key,NULL)); CHECK(key.len==70&&!memcmp(key.data,"packs/" GC_ZERO,70)); dml_buffer_free(&key);
+  SERVICE(dml_cas_gc_removed_key(plan,1,&key,NULL)); CHECK(key.len==70&&!memcmp(key.data,"packs/" GC_ONE,70)); dml_buffer_free(&key);
+  CHECK(dml_cas_gc_removed_key(plan,2,&key,NULL)==DML_SERVICE_NOT_FOUND&&!key.data);
+  SERVICE(dml_cas_gc_finish(plan,true,NULL)); dml_cas_gc_info info={0}; SERVICE(dml_cas_gc_get_info(plan,&info,NULL));
+  CHECK(info.removed==2&&info.removed_bytes==36&&info.attempted&&!info.unknown&&info.closed); gc_done(&g,plan);
+
+  gc_setup(&g,snapshot,data); plan=gc_open_plan(&g,snapshot,parent,true);
+  SERVICE(gc_inspect_plan(plan,&g,&report,NULL)); gc_token(&report,deep_token);
+  CHECK(gc_contains(&report,"\"deep\":true")&&strcmp(token,deep_token)&&g.io.bodies==catalog);
+  dml_buffer_free(&report); CHECK(gc_run(plan,&g,token,1,&out,NULL)==DML_SERVICE_CORE_ERROR&&!out.data&&!g.deletes); gc_done(&g,plan);
+
+  for(unsigned mode=2;mode<=9;mode++) {
+    gc_setup(&g,snapshot,data); plan=gc_open_plan(&g,snapshot,parent,false); g.mode=mode;
+    dml_service_code c=gc_inspect_plan(plan,&g,&report,NULL);
+    CHECK(c==(mode==8?DML_SERVICE_INTEGRITY_ERROR:DML_SERVICE_PROTOCOL_ERROR)&&!report.data&&!g.attempts); gc_done(&g,plan);
   }
-  /* Foreign names are findings; a safe token never exists for that namespace. */
-  gc_setup(&g,snapshot,data,capture); gc_add(&g,"foreign",1); qsort(g.entries,g.count,sizeof(*g.entries),gc_compare); plan=gc_open_plan(&g,snapshot,parent);
-  SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL));
-  char *text=malloc(report.len+1); CHECK(text); memcpy(text,report.data,report.len); text[report.len]=0;
-  CHECK(strstr(text,"\"collectible\":false")&&strstr(text,"\"token\":null")&&strstr(text,"\"foreign_keys\":[\"foreign\"]")); free(text); dml_buffer_free(&report);
-  CHECK(gc_run(plan,&g,HASH,1,&out,&error)==DML_SERVICE_CORE_ERROR&&!g.attempts); gc_done(&g,plan);
-  /* Shape/quiescence and stale tokens reject before writes. Metadata changes
-   * during sweep stop before the next key; dirty session close remains unknown. */
-  gc_setup(&g,snapshot,data,capture); plan=gc_open_plan(&g,snapshot,parent);
-  CHECK(dml_cas_gc_collect(plan,bytes(HASH),false,1,gc_list,gc_fetch,gc_read,gc_attempt,gc_cas,gc_delete,&g,&out,&error)==DML_SERVICE_INVALID_ARGUMENT&&!g.lists);
-  CHECK(gc_run(plan,&g,HASH,1,&out,&error)==DML_SERVICE_CORE_ERROR&&!g.attempts); gc_done(&g,plan);
-  gc_setup(&g,snapshot,data,capture); plan=gc_open_plan(&g,snapshot,parent); g.change_read=1;
-  CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,&error)==DML_SERVICE_CORE_ERROR&&error.cause==DML_INVALID_STATE); gc_done(&g,plan);
-  gc_setup(&g,snapshot,data,capture); plan=gc_open_plan(&g,snapshot,parent);
-  SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL)); gc_token(&report,token); dml_buffer_free(&report);
-  g.change_read=g.reads+3; CHECK(gc_run(plan,&g,token,1,&out,&error)==DML_SERVICE_CORE_ERROR&&g.deletes==1);
-  CHECK(dml_cas_gc_finish(plan,false,&error)==DML_SERVICE_TRANSPORT_ERROR); info=(dml_cas_gc_info){0}; SERVICE(dml_cas_gc_get_info(plan,&info,NULL)); CHECK(info.removed==1&&info.unknown); gc_done(&g,plan);
-  /* A missing live namespace row or corrupt immutable bytes cannot sweep. */
-  for(unsigned mode=0;mode<2;mode++) {
-    gc_setup(&g,snapshot,data,capture); plan=gc_open_plan(&g,snapshot,parent);
-    if(mode) g.io.corrupt_piece=true;
-    else { for(size_t i=0;i<g.count;i++) if(!strncmp(g.entries[i].key,"pieces/",7)&&strcmp(g.entries[i].key,"pieces/" HASH)) { g.entries[i].removed=true; break; } }
-    CHECK(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,&error)==DML_SERVICE_INTEGRITY_ERROR&&!g.attempts); gc_done(&g,plan);
+  const char *foreign[]={"notes.txt","pieces/" GC_ZERO,"manifests/" GC_ONE};
+  for(size_t i=0;i<3;i++) {
+    gc_setup(&g,snapshot,data); gc_add(&g,foreign[i],7); qsort(g.entries,g.count,sizeof(*g.entries),gc_compare);
+    plan=gc_open_plan(&g,snapshot,parent,false); SERVICE(gc_inspect_plan(plan,&g,&report,NULL));
+    CHECK(gc_contains(&report,"\"collectible\":false")&&gc_contains(&report,"\"token\":null")); dml_buffer_free(&report);
+    CHECK(gc_run(plan,&g,token,1,&out,NULL)==DML_SERVICE_CORE_ERROR&&!out.data&&!g.deletes); gc_done(&g,plan);
   }
-  /* Maximum entry/cursor/page sizes are accepted, and a complete foreign
-   * report is bounded without pretending its sample is the full namespace. */
-  dml_cas_snapshot *empty_snapshot=NULL; SERVICE(open_raw(EMPTY,&empty_snapshot,NULL));
-  /* Frozen independent stdlib SHA-256 vector: no Python/runtime helper is
-   * involved in this installed-C token verification and guarded sweep. */
-  g=(gc_transport){.io={.data=data},.page_size=3,.etag="\"original\"",.cas_result=true};
-  SERVICE(dml_cas_snapshot_metadata(empty_snapshot,&g.metadata,NULL));
-  gc_add(&g,"manifests/" HASH,17); gc_add(&g,"metadata.json",strlen(EMPTY)); gc_add(&g,"pieces/" HASH,19);
-  plan=gc_open_plan(&g,empty_snapshot,parent);
-  SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL)); gc_token(&report,token); dml_buffer_free(&report);
-  CHECK(!strcmp(token,"027d2dd91e6cc77533ee0d7d95abadd78c327fc4bd49ae08324b15117a5224ae"));
-  SERVICE(gc_run(plan,&g,token,1,&out,NULL)); CHECK(g.deletes==2&&!g.io.manifests&&!g.io.pieces);
-  dml_buffer_free(&out); SERVICE(dml_cas_gc_finish(plan,true,NULL)); gc_done(&g,plan);
-  for(unsigned mode=13;mode<=14;mode++) {
-    gc_setup(&g,empty_snapshot,data,capture); g.mode=mode; plan=gc_open_plan(&g,empty_snapshot,parent);
-    SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL));
-    text=malloc(report.len+1); CHECK(text); memcpy(text,report.data,report.len); text[report.len]=0;
-    CHECK(strstr(text,mode==13?"\"foreign_count\":1,":"\"foreign_count\":129,"));
-    CHECK(strstr(text,mode==13?"\"foreign_keys_truncated\":false":"\"foreign_keys_truncated\":true"));
-    CHECK(g.lists==2&&!g.io.manifests&&!g.io.pieces); free(text); dml_buffer_free(&report); gc_done(&g,plan);
+  for(unsigned fault=0;fault<6;fault++) {
+    gc_setup(&g,snapshot,data); plan=gc_open_plan(&g,snapshot,parent,false);
+    if(fault==0)g.fail_list=true;
+    if(fault==1)g.fail_read=true;
+    if(fault==2)g.change_read=1;
+    if(fault==3)g.missing_head=true;
+    if(fault>=4)for(size_t i=0;i<g.count;i++)if(!strncmp(g.entries[i].key,"packs/",6)&&strcmp(g.entries[i].key,"packs/" GC_ZERO)&&strcmp(g.entries[i].key,"packs/" GC_ONE)) {
+      if(fault==4)g.entries[i].removed=true; else g.entries[i].size++; break;
+    }
+    dml_service_code code=gc_inspect_plan(plan,&g,&report,NULL);
+    CHECK(code==(fault<2?DML_SERVICE_TRANSPORT_ERROR:fault==2?DML_SERVICE_CORE_ERROR:DML_SERVICE_INTEGRITY_ERROR)&&!report.data&&!g.attempts); gc_done(&g,plan);
   }
-  dml_cas_snapshot_close(empty_snapshot);
-  /* GC projects strict TTL; inclusive age pruning remains a different API.
-   * A definite rejected metadata CAS stays rejected only after clean close. */
-  dml_buffer original={0}; SERVICE(dml_cas_snapshot_metadata(snapshot,&original,NULL));
-  char expiry_raw[16384]; CHECK(original.len<sizeof(expiry_raw)-64);
-  CHECK(snprintf(expiry_raw,sizeof(expiry_raw),"%.*s,\"receipt_ttl_seconds\":10}",(int)(original.len-1),original.data)>0);
-  dml_buffer_free(&original); dml_cas_snapshot *expiry_snapshot=NULL; SERVICE(open_raw(expiry_raw,&expiry_snapshot,NULL));
-  for(unsigned mode=0;mode<5;mode++) {
-    gc_setup(&g,expiry_snapshot,data,capture); plan=gc_open_plan(&g,expiry_snapshot,parent);
-    SERVICE(dml_cas_gc_inspect(plan,gc_list,gc_fetch,gc_read,&g,&report,NULL)); gc_token(&report,token); dml_buffer_free(&report);
-    g.cas_result=mode<2; g.fail_cas=mode==4;
-    dml_service_code expected=mode<2?DML_SERVICE_OK:mode==4?DML_SERVICE_TRANSPORT_ERROR:DML_SERVICE_CONFLICT;
-    CHECK(gc_run(plan,&g,token,mode?12:11,&out,&error)==expected);
-    CHECK(g.cas==(mode?1:0)&&g.deletes==(mode==0?2:mode==1?3:0)); dml_buffer_free(&out);
-    CHECK(dml_cas_gc_finish(plan,mode!=3,&error)==(mode==3?DML_SERVICE_TRANSPORT_ERROR:DML_SERVICE_OK));
-    info=(dml_cas_gc_info){0}; SERVICE(dml_cas_gc_get_info(plan,&info,NULL));
-    CHECK(info.unknown==(mode>=3)&&info.attempted&&info.closed); gc_done(&g,plan);
+  for(unsigned fault=0;fault<3;fault++) {
+    gc_setup(&g,snapshot,data); plan=gc_open_plan(&g,snapshot,parent,false);
+    if(fault<2)g.fail_delete=fault+1; else g.change_read=3;
+    CHECK(gc_run(plan,&g,token,1,&out,NULL)==(fault<2?DML_SERVICE_TRANSPORT_ERROR:DML_SERVICE_CORE_ERROR)&&!out.data);
+    info=(dml_cas_gc_info){0}; SERVICE(dml_cas_gc_get_info(plan,&info,NULL)); CHECK(info.terminal&&info.removed==(fault==0?0:1));
+    if(fault<2)CHECK(info.unknown);
+    CHECK(gc_run(plan,&g,token,1,&out,NULL)==DML_SERVICE_INVALID_ARGUMENT); gc_done(&g,plan);
   }
-  dml_cas_snapshot_close(expiry_snapshot);
-  puts("Installed CAS GC: complete typed/receipt-only closure, exact token, paginated namespace, guarded one-key sweep, TTL/CAS, exact partial prefix and sticky close passed.");
+  gc_setup(&g,snapshot,data); plan=gc_open_plan(&g,snapshot,parent,false);
+  SERVICE(gc_run(plan,&g,token,1,&out,NULL)); dml_buffer_free(&out);
+  CHECK(dml_cas_gc_finish(plan,false,NULL)==DML_SERVICE_TRANSPORT_ERROR); info=(dml_cas_gc_info){0};
+  SERVICE(dml_cas_gc_get_info(plan,&info,NULL)); CHECK(info.unknown&&info.closed); gc_done(&g,plan);
+  CHECK(dml_cas_gc_request_validate(bytes(token),false,NULL)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_gc_request_validate(bytes("bad"),true,NULL)==DML_SERVICE_INVALID_ARGUMENT);
+  plan=NULL; CHECK(dml_cas_gc_open(snapshot,false,parent,1048575,&plan,NULL)==DML_SERVICE_INVALID_BOUNDS&&!plan);
+  CHECK(dml_cas_gc_open(NULL,false,parent,32u<<20,&plan,NULL)==DML_SERVICE_INVALID_ARGUMENT&&!plan);
 }
+#undef GC_ZERO
+#undef GC_ONE

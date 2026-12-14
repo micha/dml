@@ -294,25 +294,36 @@ def _resolve(args):
 
 
 def _cache_guard(target, args):
-    if args.manifest_cache is not None and target['backend'] in ('filesystem', 'ssh'):
-        raise UsageError('--manifest-cache requires a CAS-store backend')
+    if args.pack_cache is not None and target['backend'] in ('filesystem', 'ssh'):
+        raise UsageError('--pack-cache requires a CAS-store backend')
 
 
 def _prepare(args, target):
     state = Path(args.state)
     if state.exists():
         raise SyncError('invalid_state', 'fresh state directory')
-    # argparse/_validate already checked every local operand. Only executable
-    # tags negotiate support and a clean close here, before state or capture.
-    sync.prepare_capabilities(target, args, args.ref_kind, args.force)
+    packed = sync.prepare_capabilities(target, args, args.ref_kind, args.force)
+    local = None
+    if packed:
+        source = str(Path(args.repo).resolve(strict=True))
+        with _repo(source, args) as repo, _txn(repo) as tx:
+            backend, definition = core.txn_remote_get(tx, args.remote.encode('ascii'))
+            if {'backend': backend.decode('ascii'), **remotes._decoded(backend, definition)} != target:
+                raise SyncError('invalid_state', 'source remote definition changed during prepare')
+            core.cas_source_validate(tx, (bytes.fromhex(args.source_id),))
+            local = operation.local(source, sync.receiver_identity(source), None,
+                [{'kind': args.ref_kind, 'name': args.ref, 'expected': args.expected}])
+        selection = {'root': args.source_id, 'stream_sha256': None, 'manifest_sha256': None}
     state.mkdir()  # Never reuse an old intent or overwrite another operation.
-    manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size,
-                       ref_kind=args.ref_kind)
+    if not packed:
+        manifest = capture(args.repo, bytes.fromhex(args.source_id), Files(state / 'data'), args.map_size,
+                           ref_kind=args.ref_kind)
+        selection = {'root': manifest.root, 'stream_sha256': manifest.stream_hash,
+                     'manifest_sha256': manifest.digest}
     intent = operation.scalar('push', target, args.ref_kind, args.ref, args.expected,
-        {'root': manifest.root, 'stream_sha256': manifest.stream_hash, 'manifest_sha256': manifest.digest},
-        operation_id=args.operation_id, force=args.force)
+        selection, operation_id=args.operation_id, force=args.force, local=local)
     sync.save_state(state, intent)
-    return manifest.root
+    return selection['root']
 
 
 def _lookup(args):
@@ -424,11 +435,23 @@ def _push_batch(args):
         raise SyncError('invalid_state', 'fresh state directory')
     with sync.endpoint(target, args) as endpoint:
         batch.check_endpoint(endpoint)
+        packed = hasattr(endpoint, 'store')
         if any(row['op'] == 'force_put' for row in updates) and 'force_push' not in endpoint.features:
             raise SyncError('unsupported_profile', 'guarded batch force')
+    local = None
+    if packed:
+        source = str(Path(args.repo).resolve(strict=True))
+        with _repo(source, args) as repo, _txn(repo) as tx:
+            backend, definition = core.txn_remote_get(tx, args.remote.encode('ascii'))
+            if {'backend': backend.decode('ascii'), **remotes._decoded(backend, definition)} != target:
+                raise SyncError('invalid_state', 'source remote definition changed during prepare')
+            core.cas_source_validate(tx, tuple(bytes.fromhex(root) for root in batch.roots_for(updates)))
+            local = operation.local(source, sync.receiver_identity(source), None, updates)
+        selection = {'pointers': [], 'stream_sha256': None, 'manifest_sha256': None}
     state.mkdir()
-    selection = batch.capture_batch(args.repo, updates, Files(state / 'data'), args.map_size)
-    intent = operation.make('push', target, updates, selection, operation_id=args.operation_id)
+    if not packed:
+        selection = batch.capture_batch(args.repo, updates, Files(state / 'data'), args.map_size)
+    intent = operation.make('push', target, updates, selection, operation_id=args.operation_id, local=local)
     sync.save_state(state, intent)
     return sync.resume(state, args, batch_result=True)
 
@@ -476,7 +499,7 @@ def _merge_command(args):
 
 def _sync_options(args):
     return {key: getattr(args, key) for key in
-            ('timeout', 'ssh_config', 'manifest_cache', 'piece_budget', 'runtime_options')}
+            ('timeout', 'ssh_config', 'pack_cache', 'piece_budget', 'runtime_options')}
 
 
 def _pull(args):
@@ -517,12 +540,12 @@ def _remote_gc(args):
             if args.collect:
                 raise UsageError('CAS collection requires --expected TOKEN --quiescent, not --collect')
             if args.inspect:
-                return remote.gc_inspect()
-            return remote.gc_collect(args.expected, args.quiescent)
+                return remote.gc_inspect(deep=args.deep)
+            return remote.gc_collect(args.expected, args.quiescent, deep=args.deep)
         if not hasattr(remote, 'gc_inspect'):
             raise SyncError('unsupported_profile', 'remote native GC')
-        if args.expected is not None or args.quiescent:
-            raise UsageError('native collection requires --collect; CAS guards do not apply')
+        if args.expected is not None or args.quiescent or args.deep:
+            raise UsageError('native collection requires --collect; CAS guards/depth do not apply')
         if args.inspect:
             return remote.gc_inspect()
         return remote.gc_collect()
@@ -580,8 +603,8 @@ def _execute(args):
             package = core.VERSION  # An uninstalled Meson build of the same sources.
         return {'library': core.VERSION, 'package': package}, 0
     if command == 'serve':
-        if args.manifest_cache is not None or args.json:
-            raise UsageError('serve does not accept --json or --manifest-cache')
+        if args.pack_cache is not None or args.json:
+            raise UsageError('serve does not accept --json or --pack-cache')
         from ._incremental_ssh import serve
         serve(args.path, args.map_size, receipt_ttl_seconds=args.receipt_ttl,
               allow_gc=args.allow_gc, allow_staging_cleanup=args.allow_staging_cleanup)
@@ -696,8 +719,8 @@ def _parser():
     parser.add_argument('--json', action='store_true', help='deterministic JSON stdout')
     parser.add_argument('--ssh-config', help='ephemeral trusted OpenSSH configuration')
     parser.add_argument('--timeout', type=_timeout, default=120.0)
-    parser.add_argument('--piece-budget', type=_positive)
-    parser.add_argument('--manifest-cache', metavar='PATH')
+    parser.add_argument('--piece-budget', type=_nonnegative)
+    parser.add_argument('--pack-cache', metavar='PATH')
     parser.add_argument('--runtime-option', action='append', default=[], metavar='KEY=JSON')
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('version', 'schema', 'stats', 'heads'):
@@ -708,6 +731,7 @@ def _parser():
     gc.add_argument('--collect', action='store_true', help='explicit native remote collection (requires server privilege)')
     gc.add_argument('--expected', type=_gc_token, metavar='TOKEN', help='exact CAS GC token from inspection')
     gc.add_argument('--quiescent', action='store_true', help='assert ALL endpoint users stopped; NOT a lock')
+    gc.add_argument('--deep', action='store_true', help='independent packed body and full-closure audit; part of the token')
     commands.add_parser('compact', help='create a validated compact copy; never replace the source').add_argument(
         'destination', metavar='DEST', help='new or empty local destination directory')
     commands.add_parser('init').add_argument('path', metavar='PATH')
@@ -903,17 +927,19 @@ def _validate(args):
     if args.command == 'pull' and args.ff_only and args.strict:
         raise UsageError('pull --ff-only cannot be combined with --strict')
     if args.command == 'state':
-        if args.manifest_cache is not None or args.piece_budget is not None or args.runtime_option or args.ssh_config:
+        if args.pack_cache is not None or args.piece_budget is not None or args.runtime_option or args.ssh_config:
             raise UsageError('state administration rejects transport runtime options')
     if args.command == 'staging':
-        if args.manifest_cache is not None or args.piece_budget is not None:
-            raise UsageError('staging rejects manifest-cache and piece-budget')
+        if args.pack_cache is not None or args.piece_budget is not None:
+            raise UsageError('staging rejects pack-cache and piece-budget')
         if args.remote is None and (args.ssh_config is not None or args.runtime_options):
             raise UsageError('local staging rejects transport runtime options')
     if args.command == 'gc':
+        if args.pack_cache is not None or args.piece_budget is not None:
+            raise UsageError('GC rejects pack-cache and piece-budget')
         if args.remote is None:
-            if args.inspect or args.collect or args.expected is not None or args.quiescent:
-                raise UsageError('GC inspection/guard/quiescence require --remote')
+            if args.inspect or args.collect or args.expected is not None or args.quiescent or args.deep:
+                raise UsageError('GC inspection/guard/quiescence/depth require --remote')
         else:
             if args.inspect:
                 if args.collect or args.expected is not None or args.quiescent:
@@ -923,8 +949,6 @@ def _validate(args):
                     raise UsageError('native --collect cannot be mixed with CAS guards')
             elif args.expected is None or not args.quiescent:
                 raise UsageError('remote GC requires --inspect, native --collect, or CAS --expected TOKEN --quiescent')
-            if args.manifest_cache is not None or args.piece_budget is not None:
-                raise UsageError('remote GC rejects manifest-cache and piece-budget')
     if args.command in ('resume', 'lookup'):
         if (args.state is None) == (args.state_positional is None):
             raise UsageError('supply exactly one state directory, positional or --state')

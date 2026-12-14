@@ -118,7 +118,7 @@ def drive_recovery(remote, intent):
                 elif action["kind"] == "probe":
                     rows = [(digest.hex(), size) for _, _, digest, size in action["rows"]]
                     flags = ([remote.has("manifests", digest, size or None) for digest, size in rows]
-                             if action["object"] == "manifests" else remote.has_batch("pieces", rows))
+                             if action["manifest"] else remote.has_batch("pieces", rows))
                     event, values = "available", {"available": tuple(flags)}
                 elif action["kind"] == "get_manifest":
                     sync._manifest_from_remote(remote, action["rows"][0][2].hex(), files)

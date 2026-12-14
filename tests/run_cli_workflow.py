@@ -129,6 +129,8 @@ class Observer:
         argv += list(map(str, command))
         child = subprocess.run(argv, cwd=cwd or self.directory, env=self.env, capture_output=True,
                                text=True, encoding="utf-8", timeout=45)
+        if self.env.get("DML_TEST_WORKFLOW_TRACE"):
+            print(json.dumps({"label": label, "code": child.returncode, "stderr": child.stderr}), file=sys.stderr, flush=True)
         stdout = child.stdout.strip()
         parsed = json.loads(stdout) if stdout and (json_mode or stdout.startswith(("{", "["))) else None
         output = flat(parsed) if parsed is not None else ([stdout] if stdout else [])
@@ -322,14 +324,14 @@ def sync_backend(o, backend):
             file = destination / "state.json"
             return ["published=" + (json.loads(file.read_bytes())["heads"].get("review", {}).get("root", "not_found") if file.exists() else "not_found")]
         file = destination / "objects" / "metadata.json"
-        return ["published=" + (json.loads(file.read_bytes())["heads"].get("review", {}).get("root", "not_found") if file.exists() else "not_found")]
+        return ["published=" + (json.loads(file.read_bytes())["heads"].get("review", "not_found") if file.exists() else "not_found")]
     def observe(name, command, path, **kwargs):
         watch = [path] + ([destination] if backend in ("filesystem", "ssh") and path != destination else [])
         metadata = (destination / "state.json" if backend == "testrepo" else destination / "objects" / "metadata.json") if backend in ("testrepo", "testcas") else None
         return o.observe(backend + "-" + name, command, path, watch=watch, metadata_watch=metadata, **kwargs)
     observe("one-shot", ["push", "upstream", "first", "--source-id", ids["base"].hex(), "--expected", "absent", "--operation-id", "first", "--state", directory / "first-state"], source, extra=endpoint_head)
     observe("prepare", ["prepare", "upstream", "review", "--source-id", ids["merge"].hex(), "--expected", "absent", "--operation-id", "operation", "--state", state], source, extra=endpoint_head)
-    observe("paused", ["push", "--state", state], source, globals=("--piece-budget", "1"), extra=endpoint_head)
+    observe("paused", ["push", "--state", state], source, globals=("--piece-budget", "0" if backend == "testcas" else "1"), extra=endpoint_head)
     # Source retirement and a missing local -R prove saved state, not live names,
     # selects the target and exact closure when another process resumes.
     retired = directory / "retired"
@@ -337,7 +339,7 @@ def sync_backend(o, backend):
     observe("resumed", ["resume", "--state", state], directory / "missing", extra=endpoint_head)
     observe("tip", ["tip", "upstream", "review"], local)
     observe("ls-remote", ["ls-remote", "upstream"], local)
-    observe("fetch-paused", ["fetch", "upstream", "review", "--source-id", ids["merge"].hex(), "--expected", "absent", "--state", fetch_state], local, globals=("--piece-budget", "1"), extra=endpoint_head)
+    observe("fetch-paused", ["fetch", "upstream", "review", "--source-id", ids["merge"].hex(), "--expected", "absent", "--state", fetch_state], local, globals=("--piece-budget", "0" if backend == "testcas" else "1"), extra=endpoint_head)
     observe("fetch", ["resume", "--state", fetch_state], local, extra=endpoint_head)
     observe("inspect-tracking", ["inspect", "tracking", "upstream", "review"], local)
     observe("log-tracking", ["log", "--tracking", "upstream", "review", "--max-count", "1"], local)

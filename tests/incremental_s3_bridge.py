@@ -63,19 +63,31 @@ class _S3Store:
     def head_batch(self, keys):
         return [self.head(key) for key in keys]
 
-    def get(self, key, stream, limit):
+    def get(self, key, stream, limit, *, range=None):
         try:
-            response = self.client.get_object(Bucket=self.bucket, Key=self.prefix + "/" + key)
+            response = self.client.get_object(Bucket=self.bucket, Key=self.prefix + "/" + key,
+                **({"Range": f"bytes={range[0]}-{range[1]}"} if range is not None else {}))
         except Exception as error:
+            failure = getattr(error, "response", {})
+            if (_field(failure, "ResponseMetadata", "HTTPStatusCode") == 404
+                    and _field(failure, "Error", "Code") == "NoSuchKey"):
+                raise SyncError("not_found", "S3 GET") from error
             raise SyncError("transport_error", "S3 GET") from error
         body = response.get("Body")
         require(body is not None, "S3 body")
         try:
             with closing(body):
                 length = response.get("ContentLength")
-                require(_field(response, "ResponseMetadata", "HTTPStatusCode") == 200
-                        and "ContentRange" not in response and type(length) is int
-                        and 0 < length <= limit, "S3 length")
+                require(_field(response, "ResponseMetadata", "HTTPStatusCode") == (206 if range is not None else 200)
+                        and type(length) is int and 0 < length <= limit, "S3 length")
+                if range is None:
+                    require("ContentRange" not in response, "unexpected S3 ContentRange")
+                else:
+                    import re
+                    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.get("ContentRange", ""))
+                    require(match is not None and tuple(map(int, match.groups()[:2])) == tuple(range)
+                            and range[1] < int(match.group(3)) <= (1 << 31)
+                            and length == range[1]-range[0]+1, "S3 ContentRange")
                 actual = hashlib.sha256()
                 copy_bytes(body, stream, length, actual)
                 require(not body.read(1), "S3 extra body")
@@ -95,7 +107,7 @@ class _S3Store:
             if (_field(failure, "ResponseMetadata", "HTTPStatusCode") in (409, 412)
                     and _field(failure, "ResponseMetadata", "RetryAttempts") in (None, 0)):
                 return False
-            raise _error(error, "S3 staging upload") from error
+            raise _error(error, "S3 staging upload", publication=True) from error
         require(_field(response, "ResponseMetadata", "HTTPStatusCode") == 200
                 and _field(response, "ResponseMetadata", "RetryAttempts") in (None, 0),
                 "S3 staging upload", "transport_error")
@@ -149,10 +161,10 @@ class _S3Store:
 
 
 class S3Endpoint(ObjectStoreEndpoint):
-    def __init__(self, bucket, prefix, region, map_size, cache=None, _client=None, manifest_cache=None):
+    def __init__(self, bucket, prefix, region, map_size, cache=None, _client=None, pack_cache=None):
         from daggerml._incremental_sync import validate_target
         target = validate_target({"backend": "s3", "bucket": bucket, "prefix": prefix, "region": region})
         require(_client is not None, "test fixture client", "invalid_argument")
         client = _client
-        super().__init__(_S3Store(bucket, prefix, region, client), target, map_size, cache, manifest_cache)
+        super().__init__(_S3Store(bucket, prefix, region, client), target, map_size, cache, pack_cache)
         self.bucket, self.prefix, self.client = bucket, prefix, client

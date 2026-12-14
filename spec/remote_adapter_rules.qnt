@@ -29,7 +29,9 @@ module remote_adapter_rules {
       else if (a.mode == "cas-conflict") "conflict" else if (a.mode == "lying-head") "integrity_error"
       else if (Set("batch-bound", "list-heads-invalid-bounds").contains(a.mode)) "invalid_bounds" else if (Set("invalid-backend", "invalid-options").contains(a.mode)) "invalid_argument"
       else if (Set("list-heads-unsupported", "scalar-only", "badcap").contains(a.mode)) "unsupported_profile" else "transport_error"
-    val expectedPuts = if (flow) 13 else if (publication) 11 else if (a.mode == "short-batch" and a.backend == "testrepo") 1 else 0
+    val expectedPuts = if (flow) (if (a.backend == "testcas") 2 else 13)
+      else if (publication) (if (a.backend == "testcas") 1 else 11)
+      else if (a.mode == "short-batch" and a.backend == "testrepo") 1 else 0
     val expectedPublications = if (flow) 2 else if (publication) 1 else 0
     if (not(Set("testrepo", "testcas").contains(a.backend)) or not(modes(a.backend).indices().exists(i => modes(a.backend)[i] == a.mode))) "unknown-case"
     else if (a.setup != "ok") "fixture"
@@ -42,7 +44,8 @@ module remote_adapter_rules {
     else if (a.recovery != (if (flow or committed) "ok" else if (ambiguous) "not_found" else "unobserved") or
              a.collision != (if (flow) "invalid_state" else "unobserved") or a.lookupPayload != 0) "exact-historical-receipt"
     else if (not(a.batchBound) or not(a.ordered)) "bounded-ordered-batch"
-    else if ((a.batches > 0) != (flow or publication or Set("short-batch", "batch-order").contains(a.mode))) "batch-negotiation"
+    else if ((a.batches > 0) != (flow or (publication and a.backend == "testrepo") or
+      Set("short-batch", "batch-order").contains(a.mode) or (a.backend == "testcas" and a.mode == "lying-head"))) "batch-negotiation"
     else if (a.scalarPieceProbes != 0) "scalar-piece-probe"
     else if (a.largeBatch != (a.mode == "batch-order") or a.mode == "batch-order" and a.batches != 1) "batch-frame-size"
     else if (a.listed != (if (a.mode == "list-heads") List("review:base") else List())) "head-enumeration"
@@ -94,13 +97,16 @@ module remote_adapter_rules {
       not(verdictAccepted(verdict({ ...wire, childrenReaped: false }))),
       verdictAccepted(verdict(rejected)), verdictAccepted(verdict(published)), verdictAccepted(verdict(fetched)),
       Set("testrepo", "testcas").forall(backend => all {
-        verdictAccepted(verdict({ ...workflow, backend: backend })),
+        verdictAccepted(verdict({ ...workflow, backend: backend, puts: if (backend == "testcas") 2 else 13 })),
         verdictAccepted(verdict({ ...scalarOnly, backend: backend })),
-        not(verdictAccepted(verdict({ ...workflow, backend: backend, scalarPieceProbes: 1 }))),
+        not(verdictAccepted(verdict({ ...workflow, backend: backend, puts: if (backend == "testcas") 2 else 13, scalarPieceProbes: 1 }))),
         not(verdictAccepted(verdict({ ...scalarOnly, backend: backend, scalarPieceProbes: 1 }))),
         not(verdictAccepted(verdict({ ...scalarOnly, backend: backend, batches: 1 }))),
       }),
       not(verdictAccepted(verdict({ ...rejected, puts: 1 }))),
+      verdictAccepted(verdict({ ...published, backend: "testcas", puts: 1, batches: 0 })),
+      not(verdictAccepted(verdict({ ...published, backend: "testcas", puts: 1, batches: 1 }))),
+      not(verdictAccepted(verdict({ ...published, backend: "testcas", puts: 2, batches: 0 }))),
       not(verdictAccepted(verdict({ ...published, status: "transport_error" }))),
       not(verdictAccepted(verdict({ ...published, publications: 2 }))),
       not(verdictAccepted(verdict({ ...published, recovery: "not_found" }))),

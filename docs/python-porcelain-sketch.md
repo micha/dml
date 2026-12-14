@@ -296,7 +296,7 @@ with dml.open("./repo") as repo:
 - **Named remotes (`repo.remotes`):** Typed target descriptors
   (`FilesystemRemote`, `SshRemote`, `S3Remote`, `PluginRemote`) validated by
   `daggerml.remotes`. Credentials and runtime options (`timeout`, `ssh_config`,
-  `manifest_cache`, `piece_budget`, `runtime_options`) stay strictly external
+  `pack_cache`, `piece_budget`, `runtime_options`) stay strictly external
   (call kwargs or in-memory `origin.with_options(...)`). Removing or retargeting
   requires explicit tracking-ref pruning.
 - **Push guards & tracking advancement:** `origin.push(head)` uses local

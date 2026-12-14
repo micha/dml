@@ -56,7 +56,7 @@ def _arguments(options_data):
     import json
     options = json.loads(options_data)
     return SimpleNamespace(map_size=MAP_SIZE, timeout=options.get("timeout", 120.0),
-        ssh_config=options.get("ssh_config"), manifest_cache=options.get("manifest_cache"),
+        ssh_config=options.get("ssh_config"), pack_cache=options.get("pack_cache"),
         piece_budget=options.get("piece_budget"), runtime_options=options.get("runtime_options", {}))
 
 
@@ -75,8 +75,8 @@ def _configuration(remote, options):
     data = _options(remote._options_data, options)
     args = _arguments(data)
     args.map_size = remote._repo._map_size
-    if args.manifest_cache is not None and remote.target.backend in ("filesystem", "ssh"):
-        raise InvalidArgumentError("manifest cache requires a CAS-store backend")
+    if args.pack_cache is not None and remote.target.backend in ("filesystem", "ssh"):
+        raise InvalidArgumentError("pack cache requires a CAS-store backend")
     return data, args
 
 
@@ -97,14 +97,17 @@ def _tracking(tx, remote, kind, name):
     return None if identifier is None else identifier.hex()
 
 
-def _initial(remote, kind, name):
+def _initial(remote, kind, name, *, source_roots=None):
     _name(remote.name)
     _name(name)
     if kind not in ("head", "tag"):
         raise InvalidArgumentError("remote ref kind must be head or tag")
     with remote._repo._transaction() as tx:
         remote._check_current(tx)
-        return _tracking(tx, remote.name, kind, name)
+        expected = _tracking(tx, remote.name, kind, name)
+        if source_roots is not None:
+            core.cas_source_validate(tx, source_roots)
+        return expected
 
 
 def _fresh_state(state):
@@ -341,16 +344,21 @@ def prepare(remote, source, *, state=None, operation_id=None, force=False, **opt
         data, args = _configuration(remote, options)
         target = _target(remote)
         _self_target(repo, target)
-        expected = _initial(remote, kind, name)
+        packed = sync.prepare_capabilities(target, args, kind, force)
+        expected = _initial(remote, kind, name, source_roots=(commit.id,) if packed else None)
         if force and expected is None:
             raise InvalidArgumentError("force requires an existing local tracking head lease")
-        sync.prepare_capabilities(target, args, kind, force)
         path, owned = _allocate(state)
         try:
-            manifest = capture(repo._path, commit.id, Files(path / "data"), args.map_size, ref_kind=kind, repo_handle=repo._handle)
+            if packed:
+                selection = {"root": commit.id.hex(), "stream_sha256": None, "manifest_sha256": None}
+            else:
+                manifest = capture(repo._path, commit.id, Files(path / "data"), args.map_size,
+                                   ref_kind=kind, repo_handle=repo._handle)
+                selection = {"root": manifest.root, "stream_sha256": manifest.stream_hash,
+                             "manifest_sha256": manifest.digest}
             intent = codec.scalar("push", target, kind, name, None if kind == "tag" else expected,
-                {"root": manifest.root, "stream_sha256": manifest.stream_hash, "manifest_sha256": manifest.digest},
-                operation_id=operation_id, force=force)
+                selection, operation_id=operation_id, force=force)
             envelope = _envelope(repo, remote, intent, expected, operation_id, owned, path)
             intent = codec.intent({**intent, "local": envelope})
             sync.save_state(path, intent)

@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daggerml import core, _incremental_sync as app, remote_adapter as transport
+from daggerml import core, remotes, _incremental_sync as app, remote_adapter as transport
 from daggerml._incremental_files import capture
 from daggerml._sync_files import Files, SyncError, file_hash, repository
 from sync_test_helpers import seed
@@ -83,18 +83,30 @@ def observe(backend, mode, directory):
     aliases = {value.hex(): name for name, value in ids.items()}
     target = {"backend": backend, "directory": str(remote)}
     args = SimpleNamespace(map_size=app.MAP_SIZE, piece_budget=None, runtime_options={}, timeout=10,
-                           manifest_cache=None)
+                           pack_cache=None)
     with repository(local, app.MAP_SIZE, create=True) as repo:
         import_expected(repo, base, b"private", None)
+        if backend == "testcas": remotes.add_remote(repo, b"upstream", backend.encode(), {"directory": str(remote)})
 
     def state(name, selected, expected, operation):
-        path = directory / name
-        path.mkdir()
-        manifest = capture(source, ids[selected], Files(path / "data"), app.MAP_SIZE)
+        path = directory / name; path.mkdir()
+        if backend == "testcas":
+            with repository(source, app.MAP_SIZE) as repo:
+                tx = core.txn_begin(repo, core.TXN_READ)
+                try: core.cas_source_validate(tx, (ids[selected],))
+                finally: core.txn_abort(tx)
+            picked = {"root": ids[selected].hex(), "stream_sha256": None, "manifest_sha256": None}
+        else:
+            picked = selection(capture(source, ids[selected], Files(path / "data"), app.MAP_SIZE))
         intent = scalar("push", target, "head", "review", ids[expected].hex() if expected else None,
-                        selection(manifest), operation_id=operation)
+                        picked, operation_id=operation, repository=source if backend == "testcas" else None, label=None)
         app.save_state(path, intent)
-        return path, manifest, intent
+        return path, picked, intent
+
+    def fetch_intent(picked):
+        value = scalar("fetch", target, "head", "review", None, picked, repository=local)
+        if backend == "testcas": value["local"]["definition"] = {"backend": backend, "target": {"directory": str(remote)}}
+        return value
 
     def endpoint(options=None):
         timeout = 60 if mode.startswith("list-heads") else 10
@@ -103,6 +115,14 @@ def observe(backend, mode, directory):
     initial, _, _ = state("initial", "base", None, "initial")
     setup, _ = invoke(lambda: app.resume(initial, args))
     changed, manifest, intent = state("changed", "merge", "base", "changed")
+    if backend == "testcas" and mode in ("short-batch", "lying-head"):
+        args.piece_budget = 0
+        planned, _ = invoke(lambda: app.resume(changed, args))
+        args.piece_budget = None
+        if planned != "paused": setup = planned
+        if mode == "lying-head":
+            pack, = json.loads((changed / "data/plan.json").read_bytes())["packs"]
+            shutil.copyfile(changed / "data/packs" / pack["sha256"], remote / "objects/packs" / pack["sha256"])
     paused = "unobserved"
     status, result, recovery, collision = "unobserved", None, "unobserved", "unobserved"
     tracking, head, listed, ordered = "not_found", "unobserved", [], True
@@ -141,7 +161,7 @@ def observe(backend, mode, directory):
     args.runtime_options = options
     with patch.object(transport.subprocess, "Popen", spawn):
         if mode in ("workflow", "receipt"):
-            args.piece_budget = 1
+            args.piece_budget = 0 if backend == "testcas" else 1
             paused, _ = invoke(lambda: app.resume(changed, args))
             args.piece_budget = None
             args.runtime_options = {**options, "session_secret": "different-secret"}
@@ -156,12 +176,11 @@ def observe(backend, mode, directory):
             lookup_trace = trace(remote)[lookup_start:]
             wrong = directory / "collision"
             wrong.mkdir()
-            app.save_state(wrong, alter_scalar(intent, stream_sha256="0" * 64))
+            app.save_state(wrong, alter_scalar(intent, **({"root": ids["base"].hex()} if backend == "testcas" else {"stream_sha256": "0" * 64})))
             collision, _ = invoke(lambda: app.resume(wrong, args, lookup=True))
             fetch_state = directory / "fetch"
             fetch_state.mkdir()
-            app.save_state(fetch_state, scalar("fetch", target, "head", "review", None,
-                                               selection(later_manifest), repository=local))
+            app.save_state(fetch_state, fetch_intent(later_manifest))
             fetch_status, _ = invoke(lambda: app.resume(fetch_state, args))
             if fetch_status != "ok":
                 setup = fetch_status
@@ -177,8 +196,7 @@ def observe(backend, mode, directory):
             args.runtime_options = options
             fetched = directory / "bad-fetch"
             fetched.mkdir()
-            app.save_state(fetched, scalar("fetch", target, "head", "review", None,
-                                           selection(manifest), repository=local))
+            app.save_state(fetched, fetch_intent(manifest))
             status, result = invoke(lambda: app.resume(fetched, args))
             lookup_trace = []
         elif mode.startswith("list-heads"):
@@ -197,18 +215,20 @@ def observe(backend, mode, directory):
         elif mode == "batch-order":
             def ordered_batch():
                 nonlocal ordered
-                existing = next((remote / "objects" / "pieces").iterdir())
+                existing = next((remote / "objects" / ("packs" if backend == "testcas" else "pieces")).iterdir())
                 known = (existing.name, existing.stat().st_size)
                 expected = [index in (1, 129, 255) for index in range(256)]
                 items = [known if present else ("0" * 64, 1) for present in expected]
                 with endpoint() as remote_endpoint:
-                    ordered = remote_endpoint.has_batch("pieces", items) == expected
+                    ordered = (list(remote_endpoint.available(tuple({"sha256": digest, "size": size} for digest, size in items)))
+                               if backend == "testcas" else remote_endpoint.has_batch("pieces", items)) == expected
             status, _ = invoke(ordered_batch)
             lookup_trace = []
         elif mode == "batch-bound":
             def oversized():
                 with endpoint() as remote_endpoint:
-                    remote_endpoint.has_batch("pieces", [("0" * 64, 1)] * 257)
+                    if backend == "testcas": remote_endpoint.available(({"sha256": "0"*64, "size": 1},)*257)
+                    else: remote_endpoint.has_batch("pieces", [("0" * 64, 1)] * 257)
             status, _ = invoke(oversized)
             lookup_trace = []
         elif mode == "timer-failure":

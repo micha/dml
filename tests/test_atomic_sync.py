@@ -266,13 +266,15 @@ class AtomicSyncTests(unittest.TestCase):
         self.assertFalse(operation._state.info["completed"])
         self.assertEqual(dml.inspect_state(operation.state_path).entries[0].classification, "paused")
 
-    def test_delete_only_ack_uses_zero_row_definition_plan(self):
+    def test_delete_only_ack_guards_all_tracking_without_changing_them(self):
         self.initial()
         before = self.tracking()
         with patch.object(core, "txn_remote_apply_expected", wraps=core.txn_remote_apply_expected) as apply:
             self.origin.update(delete=[self.origin.refs.heads["main"], self.origin.refs.tags["main"]])
         self.assertEqual(apply.call_count, 1)
-        self.assertEqual(apply.call_args.args[-1], [])
+        self.assertEqual(apply.call_args.args[-1], [
+            (core.REF_HEAD, b"main", self.main.id, core.TRACKING_KEEP, None),
+            (core.REF_TAG, b"main", self.main.id, core.TRACKING_KEEP, None)])
         self.assertEqual(self.tracking(), before)
 
     def test_failed_close_after_publication_never_integrates_or_records_ack(self):
