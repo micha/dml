@@ -28,7 +28,7 @@ COMMANDS = {
     "inspect": ("commit", "tree", "dag", "node", "datum", "head", "tracking"),
     "remote": ("add", "list", "show", "remove", "retarget"),
     "push-batch": (), "tip": (), "ls-remote": (), "prepare": (), "push": (),
-    "fetch": (), "resume": (), "lookup": (),
+    "fetch": (), "resume": (), "lookup": (), "completion": (),
 }
 ID = "0123456789abcdef0123456789abcdef"
 TOKEN = "0" * 64
@@ -72,7 +72,7 @@ class CliHelpTests(unittest.TestCase):
         expected = {(), *((name,) for name in COMMANDS),
                     *((name, child) for name, children in COMMANDS.items() for child in children)}
         self.assertEqual(set(self.pages), expected)
-        self.assertEqual(len(self.pages), 57)
+        self.assertEqual(len(self.pages), 58)
         for path, parser in self.pages.items():
             with self.subTest(command=path):
                 self.assertTrue(parser.description and parser.description.strip())
@@ -137,8 +137,9 @@ class CliHelpTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="dml-help-") as directory:
             work = Path(directory)
             # Exercise the real module entry point, a group, and important leaves;
-            # the in-process check above covers all 57 pages without 57 startups.
-            for path in ((), ("remote",), ("remote", "add"), ("prepare",), ("pull",), ("gc",)):
+            # the in-process check above covers every page without one startup per page.
+            for path in ((), ("remote",), ("remote", "add"), ("prepare",), ("pull",), ("gc",),
+                         ("completion",)):
                 with self.subTest(command=path):
                     child = subprocess.run(
                         [sys.executable, "-B", "-m", "daggerml", "--repo", str(work / "missing"),
@@ -185,6 +186,8 @@ class CliHelpTests(unittest.TestCase):
                  "32 hex", "absent is allowed only where shown"],
             ("log",): ["first parents by default", "up to 100", "0 (no traversal)",
                         "16777216", "18446744073709551615"],
+            ("completion",): ["bash 4.3+", "older bash omits path matches",
+                               "source <(dml completion bash)", "static", "--json"],
         }
         for path, fragments in expected.items():
             for fragment in fragments:

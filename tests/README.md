@@ -724,7 +724,25 @@ usage and safety guidance. Subprocess checks request help with nonexistent
 repository/runtime paths and semantically invalid options, requiring success
 without creating files. Parser regressions cover accepted modes, incompatible
 selectors, exact guards and runtime defaults; they do not execute commands.
-The separate workflow suite below owns runtime behavior.
+The separate workflow suite below owns repository runtime behavior.
+
+`cli-completion` runs [`test_cli_completion.py`](test_cli_completion.py) in the
+`--quint` gate. It generates [static Bash completion](../docs/spec/cli.md#static-shell-completion)
+from the current parser, saves and sources the output, then invokes its registered
+hook in real Bash with an empty `PATH`. The full suite requires Bash 4.3+ (it does
+not skip when it is missing). It checks every parser path/option and fixed choice,
+nested/global/value contexts, attached and split `=` forms, multiword option
+arity, file/directory paths with spaces and special characters, malicious input,
+parser-driven future additions, usage errors and generation without repository
+access. A process-substitution check exercises the real module entry point. Unix
+PTY checks exercise actual Readline insertion for quoted paths, repeated ambiguous
+Tabs and commands that also name local directories. Reduced-mode checks cover the
+pre-4.3 version gate and disable `compopt` in the system Bash (including macOS 3.2
+when available), requiring command/option/choice completion without paths,
+diagnostics or external command fallback.
+Packaging repeats the suite against the installed wheel and compares installed
+console-script/module output. These checks exercise the available interpreters,
+not every supported Bash version. Only the Unix PTY case is skipped on Windows.
 
 `cli-workflow` runs [`dml` commands](../docs/spec/cli.md) in separate
 processes. The [workflow histories](../spec/cli_workflow_histories.qnt) and

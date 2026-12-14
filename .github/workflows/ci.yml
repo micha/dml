@@ -55,6 +55,12 @@ jobs:
             mingw-w64-ucrt-x86_64-nodejs
             mingw-w64-ucrt-x86_64-python
 
+      - name: Install Bash for completion checks (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install bash
+          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
+
       - name: Run Quint checks (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -127,6 +133,12 @@ jobs:
             mingw-w64-ucrt-x86_64-meson-python
             mingw-w64-ucrt-x86_64-python-setuptools
             mingw-w64-ucrt-x86_64-python-wheel
+
+      - name: Install Bash for completion checks (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install bash
+          echo "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
 
       - name: Verify installed wheels (Unix)
         if: runner.os != 'Windows'

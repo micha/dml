@@ -68,6 +68,55 @@ filesystem-read-only environment. `staging` and `state` are exceptions: their
 filesystem administration does not open LMDB or touch its data/lock files at all. Remote `tip` and `ls-remote` do not stage or
 publish. Lookup is read-only for saved state and receiver metadata. `serve` is a
 binary protocol endpoint, not ordinary JSON/text CLI output, and rejects `--json`.
+`completion` emits shell source rather than ordinary output and also rejects
+`--json`.
+
+## Static shell completion
+
+```text
+completion bash
+```
+
+`dml completion bash` emits a standalone, sourceable Bash script and exits 0.
+Generation derives commands, nested subcommands, options, option arities and fixed
+choices from the same argparse tree as command execution. Path arguments carry
+explicit file/directory completion metadata in that tree. There is no separately
+maintained command list. Bash is the only accepted shell; missing/unknown shells,
+extra operands and global `--json` are usage errors (exit 2, no stdout).
+
+Generation does not open a repository or contact an endpoint. As with help,
+syntactically accepted global options do not trigger ordinary semantic validation
+or runtime behavior. For example, a nonexistent `--repo` or unused runtime JSON
+cannot cause generation to access that path or decode that JSON.
+
+The script registers completion for `dml`. Full completion, including shell-safe
+paths, requires Bash 4.3 or newer with the `compopt` builtin enabled. Older Bash
+(including macOS's system Bash 3.2), or Bash without `compopt`, still completes
+commands, options and fixed choices, but silently omits path matches. Informative usage:
+
+```bash
+source <(dml completion bash)
+# Alternatively, generate once and source the saved script in later shells:
+dml completion bash > ~/.dml-completion.bash
+source ~/.dml-completion.bash
+```
+
+On Tab, the script uses only Bash builtins and local filename expansion. It MUST
+NOT run `dml`, Python, external commands, repository/remote/ref discovery or
+network lookups, or evaluate words from the command line as shell code. It offers
+nested commands, context-specific options, fixed choices and annotated local
+file/directory paths. Global options are offered only before the first command;
+option values, including `-R`/`--repo` paths and multiword options, are consumed
+before recognizing subsequent commands. Attached `--option=value` and `-Rpath`
+forms are supported. Simple safe path words remain unquoted; other paths receive
+shell escaping or quoting. Repeated Tabs on ambiguous paths do not accumulate
+quoting and can list candidates. Home-relative paths keep `~/` only at the unquoted
+start of a separate word; otherwise completions use shell-safe absolute paths so
+Bash passes the intended path. `--` stops option suggestions in the current command.
+Repository names, refs, IDs, remote labels, backend names and other unconstrained
+values are not discovered or guessed. Completion is assistance, not semantic
+validation of mutually exclusive modes or publication guards. Regenerate a saved
+script after upgrading to refresh its static grammar.
 
 ## Local administration
 
@@ -719,7 +768,8 @@ are unchanged; no new LMDB storage family is introduced.
 ## JSON output schema
 
 With global `--json`, each successful ordinary command emits exactly one ASCII
-JSON value and newline: sorted object keys, compact separators, no non-finite JSON
+JSON value and newline (`completion` and `serve` reject this option): sorted
+object keys, compact separators, no non-finite JSON
 numbers. Arrays preserve the orders above. Diagnostics remain on stderr. The
 following are the complete result shapes (angle names denote values, not literal
 strings):

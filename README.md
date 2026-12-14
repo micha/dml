@@ -42,15 +42,15 @@ on each of the same three active runners (Linux x86-64, Linux ARM64 and macOS).
 
 ### Quint behavior checks
 
-The opt-in Nix shell supplies Python and Node.js and pins
+The opt-in Nix shell supplies Python, Node.js and completion-capable Bash, and pins
 [Quint](https://quint.sh/) 0.33.1 for the TypeScript backend:
 
 ```sh
 nix develop .#quint -c ./scripts/check.sh --quint
 ```
 
-Without Nix, use CPython 3.10+ with its development headers and install Quint
-locally with Node.js 18+ and npm:
+Without Nix, use CPython 3.10+ with its development headers, Bash 4.3+ with
+programmable completion enabled, and install Quint locally with Node.js 18+ and npm:
 
 ```sh
 npm install --prefix build/quint-tool --no-save --ignore-scripts @informalsystems/quint@0.33.1
@@ -145,8 +145,21 @@ including MSYS2's `--no-build-isolation` option.
 The installed `dml` command (also `python -m daggerml`) provides local repository
 administration, guarded refs, object/history inspection, named remotes and
 incremental sync. Global flags precede the command; `-R` selects the exact path
-without parent-directory discovery. For example, with an existing recorded
-`./local` repository and an initialized peer:
+without parent-directory discovery. Enable optional static Bash completion with:
+
+```bash
+source <(dml completion bash)
+```
+
+The generated script needs no `dml`, Python or external command on Tab. It offers
+commands, options, fixed choices and local paths, not repository refs or remote
+lookups. Path completion requires Bash 4.3+; older Bash, including macOS's system
+Bash 3.2, omits paths.
+Save the output and source it from `~/.bashrc` for subsequent sessions;
+regenerate after upgrading. See the [completion contract](docs/spec/cli.md#static-shell-completion)
+for scope and output behavior.
+
+For example, with an existing recorded `./local` repository and an initialized peer:
 
 ```sh
 dml init ./peer
