@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ("sync.h", "endpoint.h", "admin.h", "author.h", "builtin.h", "calls.h", "cas.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "operation.h", "transfer.h")
-SOURCES = ("tests/installed_sync_driver.c", "tests/installed_sync_outcome.c", "tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
+SOURCES = ("tests/installed_frames.c", "tests/installed_sync_driver.c", "tests/installed_sync_outcome.c", "tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
            "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/installed_cas.c", "tests/cas_gc_cases.h", "tests/installed_calls.c", "tests/installed_manifest.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
@@ -39,6 +39,7 @@ executable('installed_sync_outcome', 'tests/installed_sync_outcome.c', dependenc
 executable('installed_sync_driver', 'tests/installed_sync_driver.c', dependencies: dml)
 executable('installed_maintenance', 'tests/installed_maintenance.c', dependencies: dml)
 executable('installed_dependencies', 'tests/dependencies.c', dependencies: dml)
+executable('installed_frames', 'tests/installed_frames.c', dependencies: dml)
 executable('installed_guarded_refs', 'tests/installed_guarded_refs.c', dependencies: dml)
 executable('installed_receipts', 'tests/installed_receipts.c', dependencies: dml)
 executable('installed_history', 'tests/installed_history.c', dependencies: dml)
@@ -202,6 +203,7 @@ def run(args, work):
     discovery = commands.run("installed-header-library-version", [executable("installed_discovery")], env=env)
     require(discovery.stdout.strip() == version, "pkg-config/header/library versions disagree")
     commands.run("installed-dependencies", [executable("installed_dependencies")], env=env)
+    commands.run("installed-frames", [executable("installed_frames"), work / "frames"], env=env)
     commands.run("installed-receipts", [executable("installed_receipts")], env=env)
     commands.run("installed-history", [executable("installed_history"), work / "history"], env=env)
     commands.run("installed-merge", [executable("installed_merge"), work / "merge"], env=env)
@@ -231,7 +233,7 @@ def run(args, work):
         *([] if os.name == "nt" else ["installed-private-structured-symbols"]),
         "no-system-package-fallback", "configure-external-consumers",
         "missing-installed-header", "missing-installed-library", "compile-external-consumers",
-        "installed-header-library-version", "installed-dependencies", "installed-receipts",
+        "installed-header-library-version", "installed-dependencies", "installed-frames", "installed-receipts",
         "installed-history", "installed-merge", "installed-profile", "installed-author",
         "installed-builtin", "installed-structured", "installed-operation", "installed-admin", "installed-cas",
         "installed-calls", "installed-manifest", "installed-endpoint", "installed-sync-outcome", "installed-sync-driver", "installed-maintenance",

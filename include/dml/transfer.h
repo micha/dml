@@ -98,6 +98,24 @@ dml_status dml_txn_export_record_file(dml_txn *txn, dml_record_type type,
                                        const dml_object_id *id, const char *path,
                                        dml_error *error);
 
+/* Import DMLF v1 into a live caller-owned WRITE transaction; never begins,
+ * commits or ends it and never changes refs or receipts. NULL, READ or poisoned
+ * txn returns INVALID_STATE before inspecting path. Once a usable writer is
+ * established, EVERY failure (including NULL/empty path or IO/close failure)
+ * poisons it: abort is required and commit rejects/rolls back all caller writes.
+ * DMLF: "DMLF", LE u32 version 1, LE u64 count, then count canonical 24-byte
+ * record headers + packed bytes as emitted by dml_txn_export_record_file().
+ * Count 0 with exact EOF is valid. No roots, padding or trailing bytes. Limits:
+ * 16,777,216 frames, 20..16 MiB packed bytes/record, 1 TiB complete file.
+ * Every typed dependency (including all parents and ERROR targets) must resolve
+ * in the current txn or earlier frames; no forward edges or repository export.
+ * Exact existing bytes/repeated frames are reused; conflicting bytes reject.
+ * One reusable <=16-MiB buffer; each stored/reused record spills unpublished
+ * pages without committing. Abort also rolls back spills. Paths are trusted
+ * local C strings. Inputs, txn/repo state and optional error must be disjoint. */
+dml_status dml_txn_import_frames_file(dml_txn *txn, const char *path,
+                                       dml_error *error);
+
 /* Disk-backed single-root DMLL v1 import. Paths are trusted local C strings. The repository
  * must have no active transactions. Scratch must not exist: it is an ephemeral
  * private LMDB index (8 GiB map on 64-bit POSIX; 256 MiB on Windows or 32-bit),

@@ -1363,6 +1363,21 @@ static PyObject *txn_export_record_file(PyObject *self, PyObject *args) {
   Py_RETURN_NONE;
 }
 
+static PyObject *txn_import_frames_file(PyObject *self, PyObject *args) {
+  PyObject *owner, *path;
+  if (!PyArg_ParseTuple(args, "OO:txn_import_frames_file", &owner, &path)) return NULL;
+  txn_handle *txn = get_txn(owner);
+  if (txn == NULL) return NULL;
+  PyObject *encoded_path = NULL;
+  if (!PyUnicode_FSConverter(path, &encoded_path)) return NULL;
+  dml_error error = {0};
+  dml_status status = dml_txn_import_frames_file(txn->txn,
+                                                PyBytes_AS_STRING(encoded_path), &error);
+  Py_DECREF(encoded_path);
+  if (status != DML_OK) return raise_status(self, status, &error);
+  Py_RETURN_NONE;
+}
+
 /* Disk transfer paths use the filesystem converter, like repo_open. The
  * return allocation precedes any filesystem/repository mutation. */
 static PyObject *file_transfer(PyObject *self, PyObject *args, int operation) {
@@ -2034,6 +2049,7 @@ static PyMethodDef methods[] = {
   {"record_dependencies", record_dependencies, METH_O, NULL},
   {"txn_lookup_node", txn_lookup_node, METH_VARARGS, NULL},
   {"txn_export_record_file", txn_export_record_file, METH_VARARGS, NULL},
+  {"txn_import_frames_file", txn_import_frames_file, METH_VARARGS, NULL},
   {"repo_import_incremental_file_expected_receipt", repo_import_incremental_file_expected_receipt, METH_VARARGS, NULL},
   {"repo_lookup_incremental_file_push_receipt", repo_lookup_incremental_file_push_receipt, METH_VARARGS, NULL},
   {"repo_import_file", repo_import_file, METH_VARARGS, NULL},

@@ -499,6 +499,16 @@ if get_option('quint_tests')
            files('spec/atomic_batch_core_rules.qnt')] + quint_args,
     timeout: replay_timeout,
   )
+  frames_replay = executable('frames_replay', 'tests/frames_replay.c', dependencies: dml_dep)
+  test('quint-frames-core', python,
+    args: ['-B', files('tests/run_frames_core.py'), quint.full_path(), frames_replay,
+           files('spec/frames_rules.qnt')] + quint_args,
+    timeout: replay_timeout,
+  )
+  test('frames-python-binding', python,
+    args: ['-B', files('tests/test_frames_binding.py')],
+    env: binding_env, depends: public_python_core, timeout: 120,
+  )
   test(
     'quint-file-transfer', python,
     args: ['-B', trace_interpreter, quint.full_path(), private_python_core, lmdb_inventory,
@@ -1774,6 +1784,10 @@ with tempfile.TemporaryDirectory() as tmp:
     dependencies: vendor_headers,
     c_args: ['-DDML_TEST_MALLOC=dml_fault_malloc', '-DDML_TEST_CALLOC=dml_fault_calloc', '-DDML_TEST_REALLOC=dml_fault_realloc',
              '-DDML_TEST_FREAD=dml_fault_fread', '-DDML_TEST_FWRITE=dml_fault_fwrite',
+             '-DDML_TEST_FOPEN=dml_fault_fopen', '-DDML_TEST_FCLOSE=dml_fault_fclose',
+             '-DDML_TEST_FERROR=dml_fault_ferror', '-DDML_TEST_FGETC=dml_fault_fgetc',
+             '-DDML_TEST_FRAMES_MAX_TOTAL=1048576',
+             '-Dmdb_get=dml_fault_get', '-Ddml_mdb_txn_spill=dml_fault_spill',
              '-Dmdb_put=dml_fault_put', '-Dmdb_del=dml_fault_del',
              '-Dmdb_cursor_del=dml_fault_cursor_del', '-Dmdb_txn_commit=dml_fault_commit'] + transfer_features + force_fault_header,
   )

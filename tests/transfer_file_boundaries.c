@@ -67,6 +67,125 @@ static void write32(uint8_t *p, uint32_t n) { for (size_t i = 0; i < 4; ++i) p[i
 static void path(char *out, size_t cap, const char *base, const char *name) {
   CHECK(snprintf(out, cap, "%s/%s", base, name) > 0);
 }
+/* DMLF is deliberately independent of the existing DMLL root grammar. */
+typedef struct { dml_record_type type; dml_buffer packed; dml_object_id id; } frame_record;
+static frame_record datum_record(dml_datum_input input) {
+  frame_record r = {.type = DML_REC_DATUM}; OK(dml_datum_encode(&input, &r.packed, NULL));
+  OK(dml_object_id_compute(r.packed.data, r.packed.len, &r.id, NULL)); return r;
+}
+static frame_record object_record(dml_object_input input) {
+  frame_record r = {.type = input.type}; OK(dml_object_encode(&input, &r.packed, NULL));
+  OK(dml_object_id_compute(r.packed.data, r.packed.len, &r.id, NULL)); return r;
+}
+static void frames_file(const char *file, const frame_record *records, size_t count) {
+  FILE *f = fopen(file, "wb"); CHECK(f != NULL); uint8_t header[16] = {'D','M','L','F',1};
+  for (size_t i = 0; i < 8; ++i) header[8+i] = (uint8_t)((uint64_t)count >> (8*i));
+  CHECK(fwrite(header, 1, 16, f) == 16);
+  for (size_t i = 0; i < count; ++i) {
+    uint8_t h[24] = {0}; h[0] = (uint8_t)records[i].type; write32(h + 4, (uint32_t)records[i].packed.len);
+    memcpy(h + 8, records[i].id.bytes, 16);
+    CHECK(fwrite(h, 1, 24, f) == 24 && fwrite(records[i].packed.data, 1, records[i].packed.len, f) == records[i].packed.len);
+  }
+  CHECK(fclose(f) == 0);
+}
+static void frames_reject(dml_repo *repo, const char *file, dml_status expected, size_t unchanged) {
+  dml_txn *txn = NULL; dml_error error = {0}; OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  dml_status status = dml_txn_import_frames_file(txn, file, &error);
+  if (status != expected) fprintf(stderr, "DMLF expected %s, got %s: %s\n", dml_status_name(expected), dml_status_name(status), error.detail);
+  CHECK(status == expected);
+  CHECK(dml_txn_import_frames_file(txn, NULL, NULL) == DML_INVALID_STATE);
+  CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE); CHECK(txn == NULL);
+  CHECK(rows(repo, 0) == unchanged);
+}
+static void frames_boundaries(const char *base, const uint8_t *dmll, size_t dmll_len) {
+  char repository[4096], tiny[4096], file[4096];
+  path(repository, sizeof(repository), base, "frames-repo"); path(tiny, sizeof(tiny), base, "frames-tiny");
+  path(file, sizeof(file), base, "frames-file");
+  dml_repo *repo = open_repo(repository, true, 64u << 20); dml_txn *txn = NULL;
+  frames_file(file, NULL, 0);
+  CHECK(dml_txn_import_frames_file(NULL, NULL, NULL) == DML_INVALID_STATE);
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
+  CHECK(dml_txn_import_frames_file(txn, NULL, NULL) == DML_INVALID_STATE);
+  dml_repo_stats stats; OK(dml_txn_stats(txn, &stats, NULL)); dml_txn_abort(&txn);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL)); OK(dml_txn_import_frames_file(txn, file, NULL));
+  OK(dml_txn_commit(&txn, NULL)); CHECK(rows(repo, 0) == 0);
+  frames_reject(repo, NULL, DML_INVALID_ARGUMENT, 0); frames_reject(repo, "", DML_INVALID_ARGUMENT, 0);
+  frames_reject(repo, "this-dmlf-does-not-exist", DML_STORAGE_ERROR, 0);
+  uint8_t header[17] = {'D','M','L','F',1};
+  for (size_t len = 0; len < 16; ++len) { write_file(file, header, len); frames_reject(repo, file, DML_INVALID_BOUNDS, 0); }
+  header[0] ^= 1; write_file(file, header, 16); frames_reject(repo, file, DML_INVALID_HEADER, 0); header[0] ^= 1;
+  header[4] = 2; write_file(file, header, 16); frames_reject(repo, file, DML_INVALID_HEADER, 0); header[4] = 1;
+  header[8] = 1; header[11] = 1; write_file(file, header, 16); frames_reject(repo, file, DML_INVALID_BOUNDS, 0);
+  memset(header + 8, 0xff, 8); write_file(file, header, 16); frames_reject(repo, file, DML_INVALID_BOUNDS, 0);
+  memset(header + 8, 0, 8); write_file(file, header, 17); frames_reject(repo, file, DML_INVALID_BOUNDS, 0);
+  frame_record r[17]; size_t count = 0;
+  r[count++] = datum_record((dml_datum_input){.kind = DML_DATUM_I64, .value.i64 = 7});
+  r[count++] = datum_record((dml_datum_input){.kind = DML_DATUM_I64, .value.i64 = 8});
+  dml_object_id members[2] = {r[0].id, r[1].id};
+  r[count++] = datum_record((dml_datum_input){.kind = DML_DATUM_LIST, .value.ids = {members, 2}});
+  r[count++] = datum_record((dml_datum_input){.kind = DML_DATUM_SET, .value.ids = {members, 2}});
+  dml_datum_map_entry map = {r[0].id, r[1].id};
+  r[count++] = datum_record((dml_datum_input){.kind = DML_DATUM_MAP, .value.map = {&map, 1}});
+  r[count++] = datum_record((dml_datum_input){.kind = DML_DATUM_ERROR, .value.target = r[0].id});
+  r[count++] = object_record((dml_object_input){.type = DML_REC_NODE, .value.node = {DML_NODE_LITERAL, r[2].id}});
+  r[count++] = object_record((dml_object_input){.type = DML_REC_NODE, .value.node = {DML_NODE_ERROR, r[5].id}});
+  dml_dag_binding binding = {{(const uint8_t *)"error", 5}, r[7].id};
+  r[count++] = object_record((dml_object_input){.type = DML_REC_DAG, .value.dag = {r[6].id, &binding, 1}});
+  r[count++] = object_record((dml_object_input){.type = DML_REC_NODE, .value.node = {DML_NODE_SUBDAG, r[8].id}});
+  r[count++] = object_record((dml_object_input){.type = DML_REC_DAG, .value.dag.root = r[9].id});
+  dml_tree_entry entry = {{(const uint8_t *)"data", 4}, r[10].id};
+  r[count++] = object_record((dml_object_input){.type = DML_REC_TREE, .value.tree = {&entry, 1}});
+  r[count++] = object_record((dml_object_input){.type = DML_REC_COMMIT, .value.commit.tree = r[11].id});
+  r[count++] = object_record((dml_object_input){.type = DML_REC_COMMIT, .value.commit = {r[11].id, {&r[12].id, 1}}});
+  dml_object_id parents[2] = {r[12].id, r[13].id};
+  r[count++] = object_record((dml_object_input){.type = DML_REC_COMMIT, .value.commit = {r[11].id, {parents, 2}}});
+  frames_file(file, &r[2], 1); frames_reject(repo, file, DML_NOT_FOUND, 0); /* composite forward edge */
+  frames_file(file, &r[14], 1); frames_reject(repo, file, DML_NOT_FOUND, 0);
+  frame_record swapped[2] = {r[2], r[0]}; frames_file(file, swapped, 2); frames_reject(repo, file, DML_NOT_FOUND, 0);
+  frames_file(file, r, 1); size_t len; uint8_t *raw = read_file(file, &len);
+  for (size_t i = 16; i < len; ++i) { write_file(file, raw, i); frames_reject(repo, file, DML_INVALID_BOUNDS, 0); }
+  raw[18] = 1; write_file(file, raw, len); frames_reject(repo, file, DML_INVALID_HEADER, 0); raw[18] = 0;
+  raw[16] = 1; write_file(file, raw, len); frames_reject(repo, file, DML_INVALID_KIND, 0); raw[16] = 2;
+  raw[16] = 5; write_file(file, raw, len); frames_reject(repo, file, DML_INVALID_KIND, 0); raw[16] = 2;
+  write32(raw + 20, 19); write_file(file, raw, len); frames_reject(repo, file, DML_INVALID_BOUNDS, 0);
+  write32(raw + 20, (16u << 20) + 1); write_file(file, raw, len); frames_reject(repo, file, DML_INVALID_BOUNDS, 0);
+  write32(raw + 20, UINT32_MAX); write_file(file, raw, len); frames_reject(repo, file, DML_INVALID_BOUNDS, 0);
+  write32(raw + 20, (uint32_t)r[0].packed.len); raw[24] ^= 1;
+  write_file(file, raw, len); frames_reject(repo, file, DML_INTEGRITY_ERROR, 0); raw[24] ^= 1;
+  raw[40] = 'X'; write_file(file, raw, len); frames_reject(repo, file, DML_INVALID_HEADER, 0); free(raw);
+  /* All-parent validation must not stop at parent zero. */
+  frames_file(file, r, 13); OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_import_frames_file(txn, file, NULL)); OK(dml_txn_commit(&txn, NULL));
+  frames_file(file, &r[14], 1); frames_reject(repo, file, DML_NOT_FOUND, 13);
+  frame_record wrong = object_record((dml_object_input){.type = DML_REC_NODE, .value.node = {DML_NODE_ERROR, r[0].id}});
+  frames_file(file, &wrong, 1); frames_reject(repo, file, DML_INVALID_KIND, 13); dml_buffer_free(&wrong.packed);
+  frames_file(file, r, count); OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_import_frames_file(txn, file, NULL)); OK(dml_txn_import_frames_file(txn, file, NULL));
+  OK(dml_txn_commit(&txn, NULL)); CHECK(rows(repo, 0) == count);
+  /* Streaming many frames does not retain frame-count-sized payload state. */
+  FILE *many = fopen(file, "wb"); CHECK(many != NULL); memset(header + 8, 0, 8); header[9] = 32;
+  CHECK(fwrite(header, 1, 16, many) == 16); uint8_t h[24] = {DML_REC_DATUM};
+  write32(h + 4, (uint32_t)r[0].packed.len); memcpy(h + 8, r[0].id.bytes, 16);
+  for (size_t i = 0; i < 8192; ++i) CHECK(fwrite(h, 1, 24, many) == 24 && fwrite(r[0].packed.data, 1, r[0].packed.len, many) == r[0].packed.len);
+  CHECK(fclose(many) == 0); OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  OK(dml_txn_import_frames_file(txn, file, NULL)); OK(dml_txn_commit(&txn, NULL)); CHECK(rows(repo, 0) == count);
+  for (size_t i = 0; i < count; ++i) dml_buffer_free(&r[i].packed);
+  /* Exact max record succeeds; max+1 is rejected from the frame header above. */
+  const size_t maximum = 16u << 20; uint8_t *payload = calloc(maximum, 1); CHECK(payload != NULL);
+  frame_record large = datum_record((dml_datum_input){.kind = DML_DATUM_BYTES, .value.bytes = {payload, maximum - 40}});
+  free(payload); CHECK(large.packed.len == maximum); frames_file(file, &large, 1);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL)); OK(dml_txn_import_frames_file(txn, file, NULL));
+  dml_txn_abort(&txn); CHECK(rows(repo, 0) == count); dml_buffer_free(&large.packed);
+  OK(dml_repo_close(&repo, NULL));
+  /* Real map exhaustion after a 2-MiB frame has spilled rolls back both. */
+  uint8_t *delta = malloc(dmll_len - 24); CHECK(delta != NULL); memset(delta, 0, 16); memcpy(delta, "DMLF\1", 5);
+  delta[8] = 7; memcpy(delta + 16, dmll + 40, dmll_len - 40); write_file(file, delta, dmll_len - 24); free(delta);
+  repo = open_repo(tiny, true, 3u << 20); frames_reject(repo, file, DML_MAP_FULL, 0); OK(dml_repo_close(&repo, NULL));
+  repo = open_repo(tiny, false, 32u << 20); CHECK(rows(repo, 0) == 0);
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL)); OK(dml_txn_import_frames_file(txn, file, NULL));
+  OK(dml_txn_commit(&txn, NULL)); CHECK(rows(repo, 0) == 7); OK(dml_repo_close(&repo, NULL));
+  puts("DMLF typed dependencies/all parents, exact framing, max record, 8192-frame streaming and spill rollback passed");
+}
 int main(int argc, char **argv) {
   CHECK(argc == 2); char source[4096], dest[4096], tiny[4096], wire[4096], bad[4096], scratch[4096];
   path(source, sizeof(source), argv[1], "source"); path(dest, sizeof(dest), argv[1], "dest");
@@ -194,6 +313,6 @@ int main(int argc, char **argv) {
   memset(&out, 0xa5, sizeof(out));
   CHECK(dml_repo_import_file_tracking_tag(b, wire, scratch, remote, head, &root, &out, NULL) == DML_INTEGRITY_ERROR);
   for (size_t i = 0; i < sizeof(out.bytes); ++i) CHECK(out.bytes[i] == 0xa5);
-  OK(dml_repo_close(&b, NULL)); free(data);
+  OK(dml_repo_close(&b, NULL)); frames_boundaries(argv[1], data, len); free(data);
   puts("native DMLL boundaries, map rollback, reopened retention and no-repair guard passed"); return 0;
 }

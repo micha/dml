@@ -80,7 +80,7 @@ CORE_BASE_METHODS = (
     "repo_import_incremental_file_tag_receipt", "repo_lookup_batch_push_receipt",
     "repo_lookup_incremental_file_push_receipt", "repo_lookup_incremental_file_tag_push_receipt",
     "repo_open", "repo_open_readonly", "repo_schema", "txn_abort", "txn_begin", "txn_check_integrity",
-    "txn_collect_garbage", "txn_commit", "txn_export_file", "txn_export_record_file", "txn_get_datum",
+    "txn_collect_garbage", "txn_commit", "txn_export_file", "txn_export_record_file", "txn_import_frames_file", "txn_get_datum",
     "txn_get_object", "txn_index_create", "txn_index_delete_expected", "txn_index_get", "txn_index_list",
     "txn_index_update", "txn_lookup_node", "txn_push_receipt_delete_expected", "txn_push_receipt_get",
     "txn_push_receipt_list", "txn_push_receipt_prune_older_than", "txn_put_datum", "txn_put_object",

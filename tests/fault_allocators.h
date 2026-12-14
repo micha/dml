@@ -27,6 +27,22 @@ void *DML_TEST_CALLOC(size_t count, size_t size);
 void *DML_TEST_REALLOC(void *ptr, size_t size);
 #define realloc DML_TEST_REALLOC
 #endif
+#ifdef DML_TEST_FOPEN
+FILE *DML_TEST_FOPEN(const char *path, const char *mode);
+#define fopen DML_TEST_FOPEN
+#endif
+#ifdef DML_TEST_FCLOSE
+int DML_TEST_FCLOSE(FILE *stream);
+#define fclose DML_TEST_FCLOSE
+#endif
+#ifdef DML_TEST_FERROR
+int DML_TEST_FERROR(FILE *stream);
+#define ferror DML_TEST_FERROR
+#endif
+#ifdef DML_TEST_FGETC
+int DML_TEST_FGETC(FILE *stream);
+#define fgetc DML_TEST_FGETC
+#endif
 #ifdef DML_TEST_FREAD
 size_t DML_TEST_FREAD(void *ptr, size_t size, size_t count, FILE *stream);
 #define fread DML_TEST_FREAD

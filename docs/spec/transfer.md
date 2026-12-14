@@ -2,13 +2,79 @@
 
 ## Authority boundary
 
-This document owns native DMLL framing, bounded snapshot and record export,
-atomic file import, guarded push receipts, local application of a fetched tracking tip, and the C
+This document owns native DMLL and DMLF framing, bounded snapshot and record export,
+atomic file import, caller-transaction frame import, guarded push receipts, local application of a fetched tracking tip, and the C
 provenance handoff example. [Records and datums](records.md) owns packed records
 and IDs; [repository and transactions](repository.md) owns persistence and refs.
 [Native manifests](manifest.md) owns DMLM, typed split/assembly, capture and native
 inventory; [incremental sync](incremental-sync.md) owns external staging and transport. [Tracked scale handoff](recorded-scale-transfer.md)
 owns the Python request/result workflow.
+
+## Caller-transaction DMLF import
+
+`dml_txn_import_frames_file(txn, path, error)` imports a dependency-ordered delta
+into a live caller-owned write transaction. It MUST NOT begin, commit or end a
+transaction, or change refs or receipts. The caller may check guards, import,
+update tracking and commit atomically in that same writer. No repository-wide
+export or complete-closure input is required.
+
+The function checks transaction readiness first. A NULL, read or already poisoned
+transaction returns `invalid_state` without inspecting the path or touching any
+other transaction. Once a usable writer is established, **every failure** poisons
+it, including NULL/empty path, allocation, open/read/close, framing, validation,
+storage and spill failures. NULL/empty path returns `invalid_argument`. The caller
+MUST abort; attempting commit rejects and rolls back all caller writes, including
+records already spilled to unpublished LMDB pages. Success leaves the transaction
+open and usable. Paths are trusted local C strings; inputs, transaction/repository
+state and optional error storage MUST be disjoint.
+
+### DMLF v1 format and limits
+
+DMLF has a 16-byte header: ASCII `DMLF`, little-endian uint32 version `1`, then
+little-endian uint64 frame count. Exactly that many frames follow:
+
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 2 | Little-endian record type: datum `2`, node `3`, DAG `4`, tree `5`, commit `6` |
+| 2 | 2 | Zero reserved |
+| 4 | 4 | Little-endian packed-record length |
+| 8 | 16 | Raw expected object ID |
+| 24 | length | Complete native packed record |
+
+Count MUST be 0–16,777,216, packed length 20–16,777,216 bytes, and complete file
+length at most 1 TiB. Count zero with exact EOF is valid and writes nothing.
+There are no roots, padding, checksums or trailing bytes. The frame grammar is
+shared with `dml_txn_export_record_file()`, which emits **one frame**, not a DMLF
+header or complete file. DMLF is neither a DMLL full-closure stream nor a stored
+repository entity.
+
+Every frame MUST fully decode, match its header type and recomputed native ID,
+and have all direct typed dependencies present in the current transaction or
+earlier frames. This includes composite datum members, every ordered commit
+parent and the ERROR-node requirement for an ERROR datum target. Forward/missing
+edges reject even if a later frame would supply the dependency. Existing and
+repeated records are reused only when byte-identical; conflicting stored bytes
+MUST NOT be overwritten. Each stored or reused record invokes native transfer
+spilling without committing.
+
+The importer owns one reusable at-most-16-MiB record buffer and no
+record-count-sized heap index or whole-repository export. Native decoder/cursor
+state, LMDB spill-ID metadata, map reservation, page cache and disk are separate
+from this payload bound; this is not a constant-RSS promise. Capacity is explicit,
+with no map growth or RAM fallback.
+
+| Failure | Status |
+| --- | --- |
+| Bad magic/version or nonzero frame reserved field | `invalid_header` |
+| Truncation, count/length/total limit or nonexact EOF | `invalid_bounds` |
+| Unsupported/mismatching type or wrong ERROR target kind | `invalid_kind` |
+| Wrong expected ID or conflicting stored bytes | `integrity_error` |
+| Missing typed dependency, including composite datum dependency | `not_found` |
+| File I/O, including final read/close | `storage_error` |
+| Allocation / LMDB capacity | `out_of_memory` / `map_full` |
+
+Malformed packed records retain more specific native decode errors. The first
+failure wins even if closing the input also fails.
 
 ## Repository behavior
 
