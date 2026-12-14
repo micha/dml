@@ -316,6 +316,115 @@ class CasBindingTests(unittest.TestCase):
             finally: core.cas_publication_close(plan)
             core.repo_close(repo)
 
+    def test_repack_native_coalescing_preserves_metadata_and_original_etag(self):
+        with TemporaryDirectory(prefix="packed-repack-binding-") as tmp:
+            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            tx = core.txn_begin(repo, core.TXN_WRITE)
+            tree = core.object_encode(core.REC_TREE)
+            tree_id = core.txn_put_object(tx, core.REC_TREE, tree)
+            commit = core.object_encode(core.REC_COMMIT, tree_id, root)
+            child = core.txn_put_object(tx, core.REC_COMMIT, commit)
+            core.txn_commit(tx); core.repo_close(repo)
+            row = (core.REC_COMMIT, child, struct.pack("<HHI16s", core.REC_COMMIT, 0, len(commit), child)+commit)
+            extra = encode([row], compressed=True)
+            _, _, offset, _, records, chunks = struct.unpack_from("<4sIQQII", extra, len(extra)-32)
+            second = dict(sha256=hashlib.sha256(extra).hexdigest(), index_sha256=hashlib.sha256(extra[offset:]).hexdigest(),
+                          size=len(extra), index_offset=offset, records=records, chunks=chunks)
+            state["packs"][second["sha256"]] = {key: second[key] for key in ("index_sha256", "size", "index_offset", "records")}
+            state["tags"]["child"] = child.hex()
+            state["receipts"]["op"] = receipt()  # Missing historical root is non-retaining.
+            state["receipt_ttl_seconds"] = (1 << 64)-1
+            bodies = {pack["sha256"]: body, second["sha256"]: extra}
+            calls = []; candidate = []
+            def fetch(digest, size, ranged, start, end, path):
+                calls.append(("get", ranged)); raw = bodies[digest]
+                Path(path).write_bytes(raw[start:end+1] if ranged else raw)
+            def put(value, path):
+                calls.append(("put", value["sha256"]))
+                bodies[value["sha256"]] = Path(path).read_bytes()
+                return True
+            def publish(etag, raw):
+                self.assertEqual(etag, b'"original"'); candidate.append(raw); return True
+            snapshot = self.open(state)
+            plan = core.cas_repack_open(snapshot, directory / "cache", directory, 8 << 20)
+            core.cas_snapshot_close(snapshot)
+            try:
+                core.cas_repack_apply(plan, fetch, lambda rows: self.fail("fresh HEAD"), lambda: None, put, publish)
+                core.cas_repack_finish(plan, True)
+                self.assertEqual(core.cas_repack_info(plan), dict(kept_packs=0, replaced_packs=2, new_packs=1,
+                    attempted=True, published=True, unknown=False, terminal=True, closed=True))
+                self.assertEqual(len(candidate), 1)
+                updated = json.loads(candidate[0])
+                self.assertEqual({k: v for k, v in updated.items() if k != "packs"},
+                                 {k: v for k, v in state.items() if k != "packs"})
+                self.assertEqual(len(updated["packs"]), 1)
+                verified = self.open(updated)
+                try: core.cas_snapshot_validate(verified, True, fetch, directory, 8 << 20)
+                finally: core.cas_snapshot_close(verified)
+            finally: core.cas_repack_close(plan)
+            snapshot = self.open(updated)
+            plan = core.cas_repack_open(snapshot, directory / "cache", directory, 8 << 20)
+            core.cas_snapshot_close(snapshot)
+            try:
+                core.cas_repack_apply(plan, fetch, lambda rows: self.fail("noop HEAD"),
+                    lambda: self.fail("noop attempt"), lambda *a: self.fail("noop PUT"), lambda *a: self.fail("noop CAS"))
+                core.cas_repack_finish(plan, True)
+                self.assertFalse(core.cas_repack_info(plan)["attempted"])
+            finally: core.cas_repack_close(plan)
+
+    def test_repack_conversion_lifetime_callbacks_and_sticky_unknown(self):
+        snapshot = self.open()
+        for cache, parent, size in (("bad\0cache", None, 0), (None, "bad\0scratch", 0), (None, None, True)):
+            with self.assertRaises((TypeError, ValueError)): core.cas_repack_open(snapshot, cache, parent, size)
+        with self.assertRaises(core.Error): core.cas_repack_open(snapshot, None, None, 1)
+        plan = core.cas_repack_open(snapshot, None, None, 8 << 20)
+        core.cas_snapshot_close(snapshot)
+        try:
+            with self.assertRaises(TypeError): core.cas_repack_finish(plan, 1)
+            with self.assertRaises(TypeError): core.cas_repack_apply(plan, None, None, None, None, None)
+            errors = []
+            def foreign():
+                try: core.cas_repack_info(plan)
+                except BaseException as error: errors.append(error)
+            thread = Thread(target=foreign); thread.start(); thread.join()
+            self.assertEqual(len(errors), 1); self.assertIsInstance(errors[0], RuntimeError)
+            core.cas_repack_apply(plan, *([lambda *a: self.fail("empty repack IO")] * 5))
+            core.cas_repack_finish(plan, True)
+            self.assertEqual(core.cas_repack_info(plan), dict(kept_packs=0, replaced_packs=0, new_packs=0,
+                attempted=False, published=False, unknown=False, terminal=True, closed=True))
+        finally: core.cas_repack_close(plan)
+        core.cas_repack_close(plan)
+        with self.assertRaises(RuntimeError): core.cas_repack_info(plan)
+        for result in (True, False, ValueError("CAS callback")):
+            # A fully-dead catalog still requires one packs-map CAS.
+            with TemporaryDirectory() as tmp:
+                directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+                core.repo_close(repo); state["heads"].clear()
+                snapshot = self.open(state); plan = core.cas_repack_open(snapshot, None, directory, 8 << 20)
+                core.cas_snapshot_close(snapshot)
+                def fetch(digest, size, ranged, start, end, path):
+                    with self.assertRaises(RuntimeError): core.cas_repack_close(plan)
+                    with self.assertRaises(RuntimeError): core.cas_repack_info(plan)
+                    Path(path).write_bytes(body[start:end+1] if ranged else body)
+                def publish(*args):
+                    if isinstance(result, BaseException): raise result
+                    return result
+                try:
+                    if result is True: core.cas_repack_apply(plan, fetch, lambda rows: (), lambda: None, lambda *a: True, publish)
+                    elif result is False:
+                        with self.assertRaises(core.Error) as caught:
+                            core.cas_repack_apply(plan, fetch, lambda rows: (), lambda: None, lambda *a: True, publish)
+                        self.assertEqual(caught.exception.args[0], "conflict")
+                    else:
+                        with self.assertRaises(ValueError) as caught:
+                            core.cas_repack_apply(plan, fetch, lambda rows: (), lambda: None, lambda *a: True, publish)
+                        self.assertIs(caught.exception, result)
+                    with self.assertRaises(core.Error): core.cas_repack_finish(plan, False)
+                    self.assertTrue(core.cas_repack_info(plan)["unknown"])
+                    with self.assertRaises(core.Error): core.cas_repack_finish(plan, True)
+                    self.assertTrue(core.cas_repack_info(plan)["unknown"])
+                finally: core.cas_repack_close(plan)
+
     def test_historical_publication_needs_no_source_payload_or_cache(self):
         state = metadata(); state["receipts"]["op"] = receipt()
         snapshot = self.open(state)

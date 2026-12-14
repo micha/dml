@@ -304,6 +304,39 @@ class Remote:
         self._repo._ensure_open()
         return Staging(self._repo, self)
 
+    def repack(self, *, pack_cache=None, timeout=120.0, runtime_options=None):
+        from pathlib import Path
+        from ._incremental_sync import endpoint, check_capabilities
+        from ._object_store import ObjectStoreEndpoint
+        from ._porcelain_errors import UnsupportedProfileError
+        from ._porcelain_sync import _configuration, _errors, _target
+        with _errors():
+            self._repo._ensure_identity()
+            if self.target.backend in ("filesystem", "ssh"):
+                raise UnsupportedProfileError("repack requires a packed CAS endpoint")
+            changes = {"timeout": timeout}
+            if pack_cache is not None:
+                changes["pack_cache"] = pack_cache
+            if runtime_options is not None:
+                changes["runtime_options"] = runtime_options
+            _, options = _configuration(self, changes)
+            if options.piece_budget is not None:
+                raise InvalidArgumentError("repack rejects piece_budget")
+            with self._repo._transaction() as tx:
+                self._check_current(tx)
+            cache = options.pack_cache or str(Path(self._repo._path) / ".dml-pack-cache")
+            # Negotiate mode before applying a CAS-only cache option, so generic
+            # repository adapters reject repack itself, not an incidental cache.
+            options.pack_cache = None
+            with endpoint(_target(self), options) as receiver:
+                check_capabilities(receiver.capabilities())
+                if not isinstance(receiver, ObjectStoreEndpoint):
+                    raise UnsupportedProfileError("repack requires a packed CAS endpoint")
+                if "get_range" not in receiver._driver_capabilities().get("features", ()):
+                    raise UnsupportedProfileError("packed CAS repack requires ranged GET")
+                options.pack_cache = receiver.pack_cache = cache
+                return receiver.repack()
+
     def gc_inspect(self, *, deep=False):
         from ._porcelain_maintenance import remote_gc_inspect
         return remote_gc_inspect(self, deep=deep)

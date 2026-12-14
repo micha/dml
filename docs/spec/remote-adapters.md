@@ -242,6 +242,13 @@ HEAD and complete stable listing, while deep independently checks bodies and
 full head/tag closure. Depth belongs to the token. Both collection modes require
 all users stopped and only delete unreferenced-catalog packs, never metadata.
 
+[Online repack](cas.md#online-repack) instead uses GET/range, conditional pack
+PUT, one HEAD only on an immutable create conflict, and at most one original-ETag
+metadata CAS. It makes zero list/DeleteObject calls, needs no GC privilege and
+never deletes the old physical packs. Readers with old metadata may finish;
+a competing writer causes conflict rather than a refreshed/retried CAS. Clean
+adapter close is required before reporting native repack success.
+
 ## Standalone AWS S3 adapter
 
 `dml-remote-s3` is separately packaged with `boto3>=1.35.69,<2`, importing neither

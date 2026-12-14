@@ -311,6 +311,17 @@ consult/write it. Repository/SSH endpoints reject this option. Cache writes can
 fail the operation, never authorize unverified membership. Native compaction
 excludes it. Loopback verifies protocol/SDK shape, not real AWS/IAM/TLS.
 
+## Online CAS repack
+
+`dml repack --remote NAME` and `origin.repack(...)` invoke the
+[native online repack contract](cas.md#online-repack), not a Python graph or
+metadata planner. They consolidate live head/tag/all-parent records and remove
+fully dead catalog entries without deleting any physical pack. Receipts do not
+retain objects. Readers of older metadata can continue; a concurrent writer
+wins or loses the single original-ETag CAS without lost updates or hidden retry.
+Repack needs ordinary read/write permissions, no quiescence or DeleteObject.
+Uncatalogued old/new-orphan packs remain until separate quiescent GC.
+
 ## Explicit CAS garbage collection
 
 This section owns retention/quiescence/scope; [native GC](cas.md#guarded-pack-gc)
@@ -340,7 +351,7 @@ physical/billed recovery. Use a separate narrowly scoped GC role.
 ## Commands
 
 Use public `prepare,push,fetch,resume,lookup,tip,ls-remote`, receipt admin, explicit
-remote GC/staging and restricted `serve`; underscored modules have no alternate
+online repack, remote GC/staging and restricted `serve`; underscored modules have no alternate
 client parser. Global `--map-size`, `--ssh-config`, `--timeout`, `--piece-budget`,
 `--pack-cache` and runtime options do not change saved identity or capture
 credentials. Old manifest-cache aliases are not accepted. GC/state/staging

@@ -370,6 +370,29 @@ mutation write through clean close it is `outcome_unknown`, with no automatic
 retry or success stdout. See the
 [native maintenance contract](incremental-sync.md#remote-native-maintenance).
 
+## Online remote CAS repack
+
+```text
+dml [-R REPO] [--pack-cache PATH] [--timeout SECONDS]
+    [--runtime-option KEY=JSON ...] [--json] repack --remote NAME
+```
+
+The named endpoint must be packed CAS; repository endpoints reject
+`unsupported_profile`. Repack delegates [native policy](cas.md#online-repack),
+changes only the remote packs map through at most one original-ETag CAS and
+never deletes physical objects. It needs no quiescence or DeleteObject grant;
+old-metadata readers survive. A stale ETag fails without refreshing or retrying.
+An unchanged catalog makes zero CAS calls. Default cache is the local repository's
+`.dml-pack-cache`; explicit cache/deadline/adapter options are runtime-only.
+`--piece-budget`, `--ssh-config`, saved-state operands and `--quiescent` are not
+accepted. No local records or refs are changed. Success is reported only after
+clean adapter close/native finish, not from counters or a provisional CAS reply.
+
+JSON result has integer `kept_packs,replaced_packs,new_packs` and Boolean
+`attempted,published,unknown,terminal,closed`, copied from native observations.
+Kept/replaced count original catalog rows retained/removed; new counts final
+rows absent from the original. No-op has attempted=false and published=false.
+
 ## Guarded remote CAS garbage collection
 
 ```text
@@ -709,6 +732,7 @@ strings):
 | stats | object of the 25 [native statistics fields](repository.md#repository-statistics), each an integer |
 | compact | `{"path":<absolute destination string>}` |
 | check | `{"report":<nine-counter object>}`; with flag also `"unreachable":[{"type":<type>,"id":<ID>},...]` |
+| repack --remote | [native repack info mapping](#online-remote-cas-repack) |
 | gc (local) | `{"removed":<integer>}` |
 | gc --remote --inspect | [CAS GC inspection object](#guarded-remote-cas-garbage-collection) |
 | gc --remote --expected --quiescent | `{"metadata_etag":<quoted opaque ETag>,"removed":<integer>,"removed_bytes":<integer>}` |

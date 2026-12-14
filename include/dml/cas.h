@@ -164,6 +164,39 @@ dml_service_code dml_cas_publication_inspect(const dml_cas_publication *publicat
     dml_cas_publication_info *out, dml_service_error *error);
 void dml_cas_publication_close(dml_cas_publication *publication);
 
+/* Online, one-shot catalog compaction. Old physical packs are never deleted;
+ * readers holding old metadata may finish. Open copies the snapshot/ETag and
+ * paths, creates bounded native scratch, and invokes no callbacks. NULL cache
+ * is session-only; import_map_size=0 selects 64 MiB, otherwise at least 1 MiB.
+ * No source repository, quiescence promise or delete permission is required. */
+typedef struct dml_cas_repack dml_cas_repack;
+typedef struct {
+  uint64_t kept_packs, replaced_packs, new_packs;
+  bool attempted, published, unknown, terminal, closed;
+} dml_cas_repack_info;
+dml_service_code dml_cas_repack_open(const dml_cas_snapshot *snapshot,
+    const char *pack_cache, const char *scratch_parent, size_t import_map_size,
+    dml_cas_repack **out, dml_service_error *error);
+/* Exact head/tag all-parent closure, excluding receipts. Keep all-live packs
+ * with >=8 MiB decoded frames and clean >=1 MiB-record singletons unchanged.
+ * Rebuild other live records once, dependency first; duplicate typed IDs must
+ * have identical bytes. Upload fresh packs, then replace only the packs map in
+ * ONE original-ETag CAS. False is conflict; no retry/guard refresh. A catalog
+ * identical to the original invokes neither PUT nor metadata CAS. */
+dml_service_code dml_cas_repack_apply(dml_cas_repack *plan,
+    dml_cas_fetch_fn fetch, dml_cas_available_fn available,
+    dml_cas_attempt_fn attempt, dml_cas_put_fn put,
+    dml_cas_metadata_fn metadata_cas, void *context,
+    dml_service_error *error);
+/* Finalize once after transport close. Failed close after attempted mutation
+ * makes unknown sticky. Counts/published are observations, not clean-close ACK. */
+dml_service_code dml_cas_repack_finish(dml_cas_repack *plan, bool clean_close,
+    dml_service_error *error);
+/* Output starts zero, remains unchanged on failure and copies numeric state. */
+dml_service_code dml_cas_repack_inspect(const dml_cas_repack *plan,
+    dml_cas_repack_info *out, dml_service_error *error);
+void dml_cas_repack_close(dml_cas_repack *plan);
+
 #define DML_CAS_RECEIPT_TOKEN_MAX_SIZE (512u * 1024u)
 #define DML_CAS_RECEIPT_LIST_MAX_SIZE (10u * 1024u * 1024u)
 /* Metadata-only receipt projections. Results are owned canonical JSON, freed

@@ -763,6 +763,93 @@ static PyObject *gc_close(PyObject *self, PyObject *value) {
   (void)self; gc_owner *owner = gc_get(value, 1); if (owner == NULL) return NULL;
   dml_cas_gc_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
 }
+#define REPACK_CAPSULE DML_PYTHON_MODULE_NAME ".cas_repack"
+typedef struct { dml_cas_repack *value; unsigned long thread; int busy; } repack_owner;
+static repack_owner *repack_get(PyObject *value, int closed) {
+  if (!PyCapsule_IsValid(value, REPACK_CAPSULE)) {
+    PyErr_SetString(PyExc_TypeError, "expected CAS repack handle"); return NULL;
+  }
+  repack_owner *owner = PyCapsule_GetPointer(value, REPACK_CAPSULE);
+  if (owner->thread != PyThread_get_thread_ident()) {
+    PyErr_SetString(PyExc_RuntimeError, "CAS repack used from another thread"); return NULL;
+  }
+  if (owner->busy || (!closed && owner->value == NULL)) {
+    PyErr_SetString(PyExc_RuntimeError, owner->busy ? "CAS repack is busy" : "CAS repack is closed"); return NULL;
+  }
+  return owner;
+}
+static void repack_destroy(PyObject *value) {
+  repack_owner *owner = PyCapsule_GetPointer(value, REPACK_CAPSULE);
+  if (owner != NULL) { dml_cas_repack_close(owner->value); PyMem_Free(owner); }
+  else PyErr_Clear();
+}
+static PyObject *repack_open(PyObject *self, PyObject *args) {
+  PyObject *snapshot, *cache, *parent, *map, *cache_path = NULL, *path = NULL;
+  if (!PyArg_ParseTuple(args, "OOOO:cas_repack_open", &snapshot, &cache, &parent, &map)) return NULL;
+  if (!PyLong_CheckExact(map)) { PyErr_SetString(PyExc_TypeError, "CAS repack map size must be integer"); return NULL; }
+  size_t map_size = PyLong_AsSize_t(map); if (PyErr_Occurred()) return NULL;
+  if (!publication_path(cache, &cache_path) || !publication_path(parent, &path)) {
+    Py_XDECREF(cache_path); Py_XDECREF(path); return NULL;
+  }
+  cas_owner *source = owner_open(snapshot);
+  if (source == NULL) { Py_XDECREF(cache_path); Py_XDECREF(path); return NULL; }
+  repack_owner *owner = PyMem_Calloc(1, sizeof(*owner));
+  if (owner == NULL) { Py_XDECREF(cache_path); Py_XDECREF(path); return PyErr_NoMemory(); }
+  owner->thread = PyThread_get_thread_ident(); dml_service_error error = {0};
+  source->busy = 1;
+  dml_service_code code = dml_cas_repack_open(source->value,
+      cache_path ? PyBytes_AS_STRING(cache_path) : NULL,
+      path ? PyBytes_AS_STRING(path) : NULL, map_size, &owner->value, &error);
+  source->busy = 0; Py_XDECREF(cache_path); Py_XDECREF(path);
+  if (code != DML_SERVICE_OK) { PyMem_Free(owner); return dml_python_raise_service(self, code, &error); }
+  PyObject *out = PyCapsule_New(owner, REPACK_CAPSULE, repack_destroy);
+  if (out == NULL) { dml_cas_repack_close(owner->value); PyMem_Free(owner); }
+  return out;
+}
+static PyObject *repack_apply(PyObject *self, PyObject *args) {
+  PyObject *value, *fetch, *available, *attempt, *put, *metadata;
+  if (!PyArg_ParseTuple(args, "OOOOOO:cas_repack_apply", &value, &fetch, &available, &attempt, &put, &metadata)) return NULL;
+  if (!PyCallable_Check(fetch) || !PyCallable_Check(available) || !PyCallable_Check(attempt) ||
+      !PyCallable_Check(put) || !PyCallable_Check(metadata)) {
+    PyErr_SetString(PyExc_TypeError, "CAS repack requires fetch, availability, attempt, PUT and metadata callbacks"); return NULL;
+  }
+  repack_owner *owner = repack_get(value, 0); if (owner == NULL) return NULL;
+  cas_callbacks callbacks = {.fetch = fetch, .available = available, .attempt = attempt, .put = put, .metadata = metadata};
+  dml_service_error error = {0}; owner->busy = 1;
+  dml_service_code code = dml_cas_repack_apply(owner->value, fetch_callback, available_callback,
+      attempt_callback, put_callback, metadata_callback, &callbacks, &error);
+  owner->busy = 0;
+  if (PyErr_Occurred()) { callback_cleanup(&error); return NULL; }
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *repack_info(PyObject *self, PyObject *value) {
+  repack_owner *owner = repack_get(value, 0); if (owner == NULL) return NULL;
+  dml_cas_repack_info info = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_cas_repack_inspect(owner->value, &info, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  return Py_BuildValue("{s:K,s:K,s:K,s:O,s:O,s:O,s:O,s:O}",
+      "kept_packs", (unsigned long long)info.kept_packs,
+      "replaced_packs", (unsigned long long)info.replaced_packs,
+      "new_packs", (unsigned long long)info.new_packs,
+      "attempted", info.attempted ? Py_True : Py_False, "published", info.published ? Py_True : Py_False,
+      "unknown", info.unknown ? Py_True : Py_False, "terminal", info.terminal ? Py_True : Py_False,
+      "closed", info.closed ? Py_True : Py_False);
+}
+static PyObject *repack_finish(PyObject *self, PyObject *args) {
+  PyObject *value, *clean;
+  if (!PyArg_ParseTuple(args, "OO:cas_repack_finish", &value, &clean)) return NULL;
+  if (!PyBool_Check(clean)) { PyErr_SetString(PyExc_TypeError, "CAS repack clean close must be bool"); return NULL; }
+  repack_owner *owner = repack_get(value, 0); if (owner == NULL) return NULL;
+  dml_service_error error = {0};
+  dml_service_code code = dml_cas_repack_finish(owner->value, clean == Py_True, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  Py_RETURN_NONE;
+}
+static PyObject *repack_close(PyObject *self, PyObject *value) {
+  (void)self; repack_owner *owner = repack_get(value, 1); if (owner == NULL) return NULL;
+  dml_cas_repack_close(owner->value); owner->value = NULL; Py_RETURN_NONE;
+}
 static PyObject *source_validate(PyObject *self, PyObject *args, PyObject *kwargs) {
   static char *keys[] = {"txn", "roots", "scratch_parent", NULL};
   PyObject *owner, *roots, *parent = Py_None, *path = NULL;
@@ -820,6 +907,11 @@ int dml_python_register_cas(PyObject *module) {
     {"cas_gc_removed_key", gc_removed_key, METH_VARARGS, NULL},
     {"cas_gc_finish", gc_finish, METH_VARARGS, NULL},
     {"cas_gc_close", gc_close, METH_O, NULL},
+    {"cas_repack_open", repack_open, METH_VARARGS, NULL},
+    {"cas_repack_apply", repack_apply, METH_VARARGS, NULL},
+    {"cas_repack_finish", repack_finish, METH_VARARGS, NULL},
+    {"cas_repack_info", repack_info, METH_O, NULL},
+    {"cas_repack_close", repack_close, METH_O, NULL},
     {NULL, NULL, 0, NULL}
   };
   return PyModule_AddFunctions(module, methods) < 0 ||

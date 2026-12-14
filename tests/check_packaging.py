@@ -217,6 +217,17 @@ if sys.argv[3] == 'core':
                 raise RuntimeError('installed native CAS TTL width differs')
         finally:
             core.cas_admin_close(plan)
+        repack = core.cas_repack_open(cas, None, None, 8 << 20)
+        try:
+            def no_repack_io(*args):
+                raise RuntimeError('empty installed repack performed IO')
+            core.cas_repack_apply(repack, no_repack_io, no_repack_io, no_repack_io, no_repack_io, no_repack_io)
+            core.cas_repack_finish(repack, True)
+            if core.cas_repack_info(repack) != dict(kept_packs=0, replaced_packs=0, new_packs=0,
+                    attempted=False, published=False, unknown=False, terminal=True, closed=True):
+                raise RuntimeError('installed native CAS repack identity differs')
+        finally:
+            core.cas_repack_close(repack)
         # Native GC token/report authority is available in the wheel. Keep the
         # independent installed-C consumer responsible for callback IO coverage.
         raw = cas_info['metadata']
@@ -707,6 +718,10 @@ def installed_checks(checks, args, wheels):
                *quint, ROOT / "spec/cas_gc_workflow_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
                "--testrepo-exe", helper["dml-remote-testrepo"], "--dml", dml,
                "--evidence", checks.logs / "cas-gc-observations.json", *extra])
+    checks.run("installed-packed-repack-workflow", [core_python, "-EB", ROOT / "tests/run_packed_repack.py",
+               *quint, ROOT / "spec/packed_repack_workflow_rules.qnt", "--testcas-exe", helper["dml-remote-testcas"],
+               "--testrepo-exe", helper["dml-remote-testrepo"], "--dml", dml,
+               "--evidence", checks.logs / "packed-repack-observations.json", *extra])
     # This driver invokes check_remote_adapter.py from the core venv against
     # native repository and CAS fixtures, single/two-target and strict v1 rejection.
     checks.run("installed-native-cas-conformance", [core_python, "-EB",
