@@ -46,7 +46,8 @@ CORE_CAS_METHODS = ("cas_source_validate", "cas_snapshot_open", "cas_snapshot_in
                     "cas_admin_validate", "cas_admin_open", "cas_admin_info", "cas_admin_apply",
                     "cas_admin_finish", "cas_admin_recheck", "cas_admin_close",
                     "cas_gc_validate", "cas_gc_open", "cas_gc_inspect", "cas_gc_collect",
-                    "cas_gc_info", "cas_gc_report", "cas_gc_removed_key", "cas_gc_finish", "cas_gc_close")
+                    "cas_gc_info", "cas_gc_report", "cas_gc_removed_key", "cas_gc_finish", "cas_gc_close",
+                    "cas_repack_open", "cas_repack_apply", "cas_repack_finish", "cas_repack_info", "cas_repack_close")
 CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/miniz/LICENSE", "vendor/README.md")
 MINIZ_LICENSE_SHA256 = "0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3"
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",

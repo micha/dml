@@ -172,6 +172,9 @@ def run(args, work):
         require(nm is not None, "vendor symbol audit requires nm")
         symbols = commands.run("installed-private-structured-symbols", [nm, "-g", prefix / "lib/libdml.a"], env=env)
         audit_private_symbols(symbols.stdout)
+        for suffix in ("open", "apply", "finish", "inspect", "close"):
+            require(("dml_cas_repack_" + suffix).encode() in symbols.stdout,
+                    "installed library omits public CAS repack symbol: " + suffix)
     missing = work / "missing-pkgconfig"
     missing.mkdir()
     commands.run("no-system-package-fallback", [pkgconfig, "--exists", "dml"],

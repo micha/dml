@@ -31,6 +31,51 @@ class PorcelainRemoteTests(unittest.TestCase):
         with self.repo._transaction(write=True) as tx:
             fn(tx, remote.encode(), name.encode(), self.root.id, None)
 
+    def test_repack_native_porcelain_options_guards_and_empty_noop(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from daggerml._object_store import ObjectStoreEndpoint
+        self.repo.remotes["packed"] = dml.PluginRemote("custom", {"label": "repack"})
+        origin = self.repo.remotes["packed"]
+        observed, reads, features = [], [], ["get_range"]
+        @contextmanager
+        def endpoint(target, options):
+            observed.append(options)
+            store = SimpleNamespace(identity="01" * 32, get_metadata=lambda: reads.append(1) or (None, None))
+            receiver = ObjectStoreEndpoint(store, target, options.map_size, pack_cache=options.pack_cache)
+            receiver._driver_capabilities = lambda: {"features": features}
+            yield receiver
+        before = (self.path / "data.mdb").read_bytes()
+        with patch("daggerml._incremental_sync.endpoint", endpoint):
+            result = origin.repack(timeout=12, runtime_options={"head_workers": 2})
+            copied = dict(result)
+            self.assertEqual(result, dict(kept_packs=0, replaced_packs=0, new_packs=0,
+                attempted=False, published=False, unknown=False, terminal=True, closed=True))
+            self.assertEqual(observed[-1].pack_cache, str(self.path / ".dml-pack-cache"))
+            self.assertEqual(observed[-1].timeout, 12)
+            self.assertEqual(observed[-1].runtime_options, {"head_workers": 2})
+            origin.repack(pack_cache=self.directory / "override")
+            self.assertEqual(observed[-1].pack_cache, str(self.directory / "override"))
+            self.assertEqual(copied, result)
+            for options in ({"timeout": True}, {"timeout": -1}, {"pack_cache": "bad\0path"}, {"runtime_options": []}):
+                with self.assertRaises(dml.InvalidArgumentError): origin.repack(**options)
+            with self.assertRaises(dml.InvalidArgumentError): origin.with_options(piece_budget=0).repack()
+            self.assertFalse((self.path / ".dml-pack-cache").exists())
+            self.assertEqual((self.path / "data.mdb").read_bytes(), before)
+            features.clear(); count = len(reads)
+            with self.assertRaises(dml.UnsupportedProfileError): origin.repack()
+            self.assertEqual(len(reads), count)
+            origin.retarget(dml.PluginRemote("custom", {"label": "replacement"}))
+            with self.assertRaises(dml.ConflictError): origin.repack()
+        with self.assertRaises(dml.UnsupportedProfileError): self.origin().repack()
+        parser = cli._parser()
+        args = parser.parse_args(["--pack-cache", "cache", "--timeout", "5", "--runtime-option", "head_workers=2",
+                                  "--json", "repack", "--remote", "packed"])
+        cli._validate(args)
+        self.assertEqual(args.runtime_options, {"head_workers": 2})
+        with self.assertRaises(cli.UsageError):
+            cli._validate(parser.parse_args(["--piece-budget", "0", "repack", "--remote", "packed"]))
+
     def test_descriptor_kinds_canonical_validation_and_copies(self):
         targets = [dml.FilesystemRemote(str(self.directory / "not-opened")),
                    dml.SshRemote(host="dml-peer"),

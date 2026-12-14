@@ -531,6 +531,13 @@ def _maintenance_target(args):
     return target
 
 
+def _repack(args):
+    from ._porcelain import Repository
+    with Repository(args.repo, map_size=args.map_size) as repo:
+        return repo.remotes[args.remote].repack(pack_cache=args.pack_cache, timeout=args.timeout,
+                                               runtime_options=args.runtime_options)
+
+
 def _remote_gc(args):
     from ._object_store import ObjectStoreEndpoint
     target = _maintenance_target(args)
@@ -619,6 +626,8 @@ def _execute(args):
         return _pull(args), 0
     if command == 'receipt':
         return _receipts(args), 0
+    if command == 'repack':
+        return _repack(args), 0
     if command == 'gc' and args.remote is not None:
         return _remote_gc(args), 0
     if command == 'ref' and args.ref_command == 'delete' and args.remote is not None:
@@ -725,6 +734,8 @@ def _parser():
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('version', 'schema', 'stats', 'heads'):
         commands.add_parser(name)
+    repack = commands.add_parser('repack', help='online native packed CAS consolidation; never deletes objects')
+    repack.add_argument('--remote', type=_name, required=True, help='named packed CAS endpoint')
     gc = commands.add_parser('gc', help='explicit local, native remote, or guarded CAS collection')
     gc.add_argument('--remote', type=_name, help='named native repository or CAS endpoint')
     gc.add_argument('--inspect', action='store_true', help='read-only native integrity/stats or CAS inventory/token')
@@ -934,6 +945,8 @@ def _validate(args):
             raise UsageError('staging rejects pack-cache and piece-budget')
         if args.remote is None and (args.ssh_config is not None or args.runtime_options):
             raise UsageError('local staging rejects transport runtime options')
+    if args.command == 'repack' and (args.piece_budget is not None or args.ssh_config is not None):
+        raise UsageError('repack rejects piece-budget and ssh-config')
     if args.command == 'gc':
         if args.pack_cache is not None or args.piece_budget is not None:
             raise UsageError('GC rejects pack-cache and piece-budget')

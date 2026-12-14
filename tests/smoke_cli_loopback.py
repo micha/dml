@@ -608,6 +608,74 @@ def s3_checks(client, call, push, prepare, work, source, local, old, root, first
     server.fault = "redirect"
     redirected = call("redirect", local, "tip", "upstream", "review", status="transport_error")
     assert len(redirected["wire"]) == 1 and redirected["wire"][0]["method"] == "GET"
+    repack_sdk_checks(client, source, target, metadata, work)
+
+
+def repack_sdk_checks(client, source, target, metadata, work):
+    """Real installed SDK: losing writer, old reader, clean ACK and no deletes."""
+    import daggerml as dml
+    from daggerml._object_store import ObjectStoreEndpoint
+    from daggerml._sync_files import encoded
+    from daggerml.remote_adapter import AdapterSession, SubprocessBlobStore
+    from smoke_porcelain_backends import environment
+    server = client.server
+    old = json.loads(metadata.read_bytes())
+    physical = {path.name: path.read_bytes() for path in (metadata.parent / "packs").iterdir()}
+    local_before = (source / "data.mdb").read_bytes()
+    assert len(old["packs"]) >= 2, old
+    server.fault = "repack-writer"
+    rejected = client.run("repack-rival-writer", source, "repack", "--remote", "upstream", status="conflict")
+    current = json.loads(metadata.read_bytes())
+    assert current["heads"] == {**old["heads"], "repack-rival": old["heads"]["review"]}
+    assert current["packs"] == old["packs"] and current["receipts"] == old["receipts"]
+    assert len(pack_http(rejected, "PUT")) == 1 and not pack_http(rejected, "HEAD"), rejected
+    assert sum(row["method"] == "PUT" and row["key"].endswith("metadata.json") for row in rejected["wire"]) == 1
+    # A framed CAS false is not a definite conflict if final process close fails.
+    marker = work / "repack-close-failure"
+    marker.write_text("close")
+    client.env["DML_S3_LOOPBACK_CLOSE_MARKER"] = str(marker)
+    server.fault = "conflict"
+    try:
+        uncertain = client.run("repack-conflict-unclean-close", source, "repack", "--remote", "upstream", status="outcome_unknown")
+    finally:
+        client.env.pop("DML_S3_LOOPBACK_CLOSE_MARKER", None)
+        marker.unlink(missing_ok=True)
+    assert json.loads(metadata.read_bytes()) == current
+    assert sum(row["method"] == "PUT" and row["key"].endswith("metadata.json") for row in uncertain["wire"]) == 1
+    with environment(client.env), AdapterSession("s3", target, timeout=60) as session:
+        receiver = ObjectStoreEndpoint(SubprocessBlobStore(session), {"backend": "s3", **target}, 64 << 20)
+        etag, raw = receiver.store.get_metadata()
+        snapshot = core.cas_snapshot_open(raw, etag.encode("ascii"), encoded(receiver.target))
+        try:
+            # The reader captured old metadata before the successful repack CAS.
+            result = client.run("repack-online", source, "repack", "--remote", "upstream",
+                                options=("--pack-cache", work / "repack-cache", "--timeout", "60",
+                                         "--runtime-option", "head_workers=2"))
+            info = result["result"]
+            assert info == dict(kept_packs=0, replaced_packs=len(old["packs"]), new_packs=1,
+                                attempted=True, published=True, unknown=False, terminal=True, closed=True), info
+            assert len(pack_http(result, "PUT")) == len(pack_http(result, "HEAD")) == 1, result
+            assert sum(row["method"] == "PUT" and row["key"].endswith("metadata.json") for row in result["wire"]) == 1
+            updated = json.loads(metadata.read_bytes())
+            assert {key: value for key, value in updated.items() if key != "packs"} == {
+                key: value for key, value in current.items() if key != "packs"}
+            core.cas_snapshot_validate(snapshot, True, receiver.fetch, work, 64 << 20)
+        finally:
+            core.cas_snapshot_close(snapshot)
+    before = len(wire_snapshot(server))
+    with environment(client.env), dml.open(source) as repo:
+        copied = repo.remotes["upstream"].repack(timeout=60)
+        assert copied == dict(kept_packs=1, replaced_packs=0, new_packs=0,
+                              attempted=False, published=False, unknown=False, terminal=True, closed=True), copied
+    no_op = wire_snapshot(server)[before:]
+    assert not [row for row in no_op if row["method"] in ("PUT", "DELETE")], no_op
+    for path, body in physical.items():
+        assert (metadata.parent / "packs" / path).read_bytes() == body
+    assert not [row for row in rejected["wire"] + uncertain["wire"] + result["wire"] + no_op if row["method"] == "DELETE"]
+    assert (source / "data.mdb").read_bytes() == local_before
+    print(json.dumps({"repack": "PASS", "old_reader": "deep validation completed after CAS",
+                      "losing_writer_cas": 1, "winning_repack_cas": 1, "delete_object": 0,
+                      "noop_cas": 0, "porcelain": copied}), flush=True)
 
 
 def ssh_negatives(client, local, stranger):

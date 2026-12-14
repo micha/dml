@@ -348,6 +348,10 @@ class Handler(BaseHTTPRequestHandler):
                             self.server.fault = None
                             return True
                         return False
+                    if metadata and take_fault("repack-writer"):
+                        value = json.loads(path.read_bytes())
+                        value["heads"]["repack-rival"] = value["heads"]["review"]
+                        replace_bytes(path, json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
                     if metadata and take_fault("unrelated"):
                         value = json.loads(path.read_bytes())
                         value["heads"]["unrelated"] = value["heads"]["review"]

@@ -1268,7 +1268,7 @@ repeating validation policy. Native repository closure damage remains an
 integrity failure even when assembly rejects before import. No Python
 implementation of the production DMLM codec remains.
 
-### Native CAS snapshots, publication, administration and GC
+### Native CAS snapshots, publication, administration, repack and GC
 
 `cas_snapshot_open(metadata, etag, target)` accepts bytes, with `None` for both
 metadata and ETag only when metadata is absent. Target is JSON bytes with an
@@ -1361,6 +1361,30 @@ verdict; failed close after an attempted write overrides success/rejection as
 sticky unknown. `cas_admin_recheck(plan, latest_snapshot)` permits one
 classification-only reread after a definite rejected CAS and clean close; it
 never retries or adopts a new guard. `cas_admin_close(plan)` is idempotent.
+
+`cas_repack_open(snapshot,pack_cache,scratch_parent,map_size)` copies a snapshot
+and filesystem paths into an owning thread-affine capsule; snapshot may close
+immediately. Paths accept str, bytes or PathLike without NUL; None cache is
+session-only, and exact non-Boolean integer map size is zero (64-MiB default) or
+at least 1 MiB. Conversion failures leave the native plan unchanged.
+`cas_repack_apply(plan,fetch,available,attempt,put,metadata_cas)` delegates all
+[native repack policy](cas.md#online-repack), using the publication callback
+shapes above. There is no delete callback or quiescence argument.
+`cas_repack_info(plan)` returns detached uint64 `kept_packs,replaced_packs,new_packs`
+and bool `attempted,published,unknown,terminal,closed` fields.
+`cas_repack_finish(plan,clean_close)` requires exact bool final transport evidence;
+failed close after any attempted mutation (immutable PUT or metadata CAS) is
+sticky unknown, not successful counts.
+`cas_repack_close(plan)` is idempotent; closed, cross-thread and callback-reentrant
+calls reject. Arbitrary callback exceptions propagate with native cleanup evidence.
+
+`origin.repack(*,pack_cache=None,timeout=120.0,runtime_options=None)` returns that
+copied mapping **after clean adapter close and native finish**. It validates the
+pinned named definition before I/O, defaults cache to `<repo>/.dml-pack-cache`,
+and never mutates the source repository. Runtime overrides remain external to
+remote definitions and saved state. Repository endpoints reject
+`unsupported_profile`; inherited piece budgets reject. No saved operation or
+automatic retry is created.
 
 `cas_gc_open(snapshot, deep, scratch_parent, import_map_size)` copies an initialized
 snapshot and exact bool depth into an owning thread-affine GC plan.

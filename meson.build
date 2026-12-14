@@ -53,6 +53,7 @@ libdml = static_library(
     'src/cas_publish.c',
     'src/cas_admin.c',
     'src/cas_gc.c',
+    'src/cas_repack.c',
     'src/operation_state.c',
     'src/admin.c',
     'src/endpoint.c',
@@ -714,6 +715,11 @@ if get_option('quint_tests')
     depends: public_python_core,
     timeout: replay_timeout,
   )
+  test('packed-repack-workflow', python,
+    args: ['-B', files('tests/run_packed_repack.py'), quint.full_path(),
+           files('spec/packed_repack_workflow_rules.qnt'), '--testcas-exe', adapter_testcas,
+           '--testrepo-exe', adapter_testrepo] + quint_args,
+    env: binding_env, depends: [public_python_core, adapter_testcas, adapter_testrepo], timeout: replay_timeout)
   test(
     'remote-adapters', python,
     args: ['-B', files('tests/run_remote_adapter.py'), quint.full_path(),
@@ -887,6 +893,17 @@ if get_option('quint_tests')
   test('native-cas-metadata', python,
     args: ['-B', files('tests/run_sync_driver_native.py'), cas_test.full_path()],
     depends: cas_test, timeout: 180)
+  repack_subject = static_library('repack_subject', 'src/cas_repack.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-DDML_CAS_REPACK_TEST'])
+  repack_test = executable('cas_repack', 'tests/cas_repack.c',
+    objects: [repack_subject.extract_all_objects(recursive: false),
+              cas_subject.extract_all_objects(recursive: false),
+              cas_graph_subject.extract_all_objects(recursive: false)],
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+  test('native-cas-repack', python,
+    args: ['-B', files('tests/run_sync_driver_native.py'), repack_test.full_path()],
+    depends: repack_test, timeout: 300)
 
   fault_header = meson.current_source_dir() / 'tests/fault_allocators.h'
   force_fault_header = ['-include', fault_header]

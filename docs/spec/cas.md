@@ -4,7 +4,7 @@
 
 This document owns [`dml/cas.h`](../../include/dml/cas.h): DMLK v1, verified
 index caches, packed metadata, source validation, native publication planning,
-receipt/ref administration and guarded GC. [Saved operations](operation.md) own
+receipt/ref administration, online repack and guarded GC. [Saved operations](operation.md) own
 the unified intent and lifecycle envelope; [synchronization](sync.md) owns the
 action/event machine and clean-close outcomes. [Remote adapters](remote-adapters.md)
 own transport and permissions. Repository-mode DMLM/pieces remain separate
@@ -237,6 +237,46 @@ even for dangling refs. Apply makes at most one metadata CAS; finish records
 clean-close uncertainty. A post-false-CAS recheck only classifies latest state,
 never changes the original plan or retries. Routine admin does no closure,
 list/delete-object or cache work.
+
+## Online repack
+
+`dml_cas_repack_open(snapshot,pack_cache,scratch_parent,import_map_size,out,error)`
+copies one metadata snapshot, original ETag and paths into an owning
+`dml_cas_repack`. It borrows no user repository. NULL cache means session-only
+scratch; porcelain supplies its repository's default cache. Zero import capacity
+selects 64 MiB; explicit capacity is at least 1 MiB, without auto-growth.
+
+`dml_cas_repack_apply(plan,fetch,available,attempt,put,metadata_cas,context,error)`
+uses the publication callback types and bounded ephemeral LMDB scratch. It
+verifies indexes/bodies and exact typed head/tag closure through **all** commit
+parents; receipts retain nothing. Duplicate typed IDs used from multiple packs
+must have byte-identical records; lookup selects the lowest pack SHA, and new
+output emits each typed ID once in dependency-first order.
+
+An all-live pack stays byte-for-byte if decoded frames total at least 8 MiB,
+or if it is a clean singleton whose packed record is at least 1 MiB. Other
+fragmented/dead-bearing packs contribute only live records to fresh DMLK v1
+packs. Fully dead packs leave the catalog without replacement. If the resulting
+catalog is unchanged, apply performs zero PUTs and zero metadata CAS calls.
+
+Fresh packs use conditional PUT: created=true is the checksum assertion and
+needs no HEAD/GET; created=false requires exactly one size/SHA HEAD. A changed
+catalog makes **one original-ETag packs-map-only CAS**, preserving heads, tags,
+receipts and optional TTL verbatim. False CAS is terminal conflict; no metadata
+refresh or retry occurs. Uploaded packs from a losing CAS are harmless orphans.
+There is no delete callback or quiescence operand: old physical packs remain so
+readers of old metadata can finish. Later physical reclamation is separate GC.
+
+`dml_cas_repack_inspect(plan,out,error)` copies `dml_cas_repack_info`: uint64
+`kept_packs,replaced_packs,new_packs` describe original/final catalog intersection,
+removals and additions; bool `attempted,published,unknown,terminal,closed` describe
+plan evidence. Counts do not prove remote ACK.
+`dml_cas_repack_finish(plan,clean_close,error)` records final transport closure;
+failed close after any attempted mutation (immutable PUT or metadata CAS) makes
+unknown sticky, including after
+a provisional true or false reply. `dml_cas_repack_close(plan)` is NULL-safe and
+removes only owned scratch, never cache, user repositories or remote objects.
+No repository or scratch transaction spans a callback.
 
 <a id="guarded-gc-planning-and-execution"></a>
 

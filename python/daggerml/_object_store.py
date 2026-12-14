@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import sys
 import time
 
 from daggerml import core
@@ -130,6 +131,54 @@ class ObjectStoreEndpoint:
 
     def _driver_publish(self, metadata, etag):
         return self.store.cas_metadata(None if etag is None else etag.decode("ascii"), metadata)
+
+    def repack(self):
+        """Run native policy, then consume the session's final close evidence."""
+        etag, data = self.store.get_metadata()
+        with self._native_snapshot(data, etag) as snapshot:
+            plan = native_manifest(core.cas_repack_open, snapshot, self.pack_cache, None, self.map_size)
+        session = getattr(self.store, "session", None)
+        def finish_transport(exc_info=(None, None, None)):
+            if session is not None:
+                session.__exit__(*exc_info)
+                return session.outcome.info()["failure"] == "ok"
+            return True
+        def attempt():
+            callback = getattr(self, "_driver_attempt", None)
+            if callback is not None:
+                callback()
+        try:
+            try:
+                native_manifest(core.cas_repack_apply, plan, self.fetch, self.available, attempt,
+                                self.put, lambda guard, metadata: self._driver_publish(metadata, guard))
+            except BaseException as error:
+                clean = False
+                try:
+                    clean = finish_transport(sys.exc_info())
+                except BaseException as cleanup_error:
+                    # A failed close after CAS overrides a provisional conflict.
+                    if getattr(cleanup_error, "status", None) == "outcome_unknown":
+                        cleanup_error.cleanup_error = error
+                        error = cleanup_error
+                    else:
+                        error.cleanup_error = cleanup_error
+                try:
+                    native_manifest(core.cas_repack_finish, plan, clean)
+                except BaseException as cleanup_error:
+                    error.cleanup_error = cleanup_error
+                raise error
+            try:
+                clean = finish_transport()
+            except BaseException as error:
+                try:
+                    native_manifest(core.cas_repack_finish, plan, False)
+                except BaseException as cleanup_error:
+                    error.cleanup_error = cleanup_error
+                raise
+            native_manifest(core.cas_repack_finish, plan, clean)
+            return core.cas_repack_info(plan)
+        finally:
+            core.cas_repack_close(plan)
 
     @contextmanager
     def _gc_plan(self, deep):

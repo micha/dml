@@ -135,6 +135,40 @@ static void metadata_contract(void) {
   rejected("{\"heads\":{\"main\":{}},\"packs\":{},\"profile\":\"dml-cas-packed-v1\",\"receipts\":{},\"tags\":{},\"version\":1}",DML_SERVICE_INTEGRITY_ERROR);
   rejected("{\"heads\":{},\"packs\":{},\"profile\":\"dml-cas-packed-v1\",\"receipts\":{},\"tags\":{},\"version\":1,\"receipt_ttl_seconds\":true}",DML_SERVICE_INTEGRITY_ERROR);
 }
+static void repack_contract(dml_cas_snapshot *snapshot,const dml_cas_pack_info *pack,const char *remote,const char *scratch) {
+  dml_cas_repack *plan=NULL; dml_cas_repack_info info={0};
+  CHECK(dml_cas_repack_open(NULL,NULL,scratch,32u<<20,&plan,NULL)==DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(dml_cas_repack_open(snapshot,NULL,scratch,1,&plan,NULL)==DML_SERVICE_INVALID_BOUNDS);
+  SERVICE(dml_cas_repack_open(snapshot,NULL,scratch,32u<<20,&plan,NULL));
+  publisher p={.io={.data=remote},.cas_result=true};
+  SERVICE(dml_cas_repack_apply(plan,pub_fetch,pub_available,pub_attempt,pub_put,pub_cas,&p,NULL));
+  SERVICE(dml_cas_repack_finish(plan,true,NULL)); SERVICE(dml_cas_repack_inspect(plan,&info,NULL));
+  CHECK(info.kept_packs==1&&!info.replaced_packs&&!info.new_packs&&!info.attempted&&!info.published&&!info.unknown&&info.terminal&&info.closed);
+  CHECK(!p.cas&&!p.io.puts&&!p.attempts); dml_cas_repack_close(plan); plan=NULL;
+  char hash[65],index[65],raw[1024]; hex(pack->sha256,32,hash); hex(pack->index_sha256,32,index);
+  CHECK(snprintf(raw,sizeof(raw),"{\"heads\":{},\"packs\":{\"%s\":{\"index_offset\":%llu,\"index_sha256\":\"%s\",\"records\":%u,\"size\":%llu}},\"profile\":\"dml-cas-packed-v1\",\"receipts\":{},\"tags\":{},\"version\":1}",hash,(unsigned long long)pack->index_offset,index,pack->records,(unsigned long long)pack->size)>0);
+  dml_cas_snapshot *dead=NULL; SERVICE(open_raw(raw,&dead,NULL));
+  for(unsigned mode=0;mode<3;mode++) {
+    p=(publisher){.io={.data=remote},.cas_result=mode!=1};
+    SERVICE(dml_cas_repack_open(dead,NULL,scratch,32u<<20,&plan,NULL));
+    dml_service_code code=dml_cas_repack_apply(plan,pub_fetch,pub_available,pub_attempt,pub_put,pub_cas,&p,NULL);
+    CHECK(code==(mode==1?DML_SERVICE_CONFLICT:DML_SERVICE_OK));
+    CHECK(p.cas==1&&p.attempts==1&&!p.io.puts&&!p.io.heads);
+    code=dml_cas_repack_finish(plan,mode!=2,NULL);
+    CHECK(code==(mode==2?DML_SERVICE_TRANSPORT_ERROR:DML_SERVICE_OK));
+    info=(dml_cas_repack_info){0}; SERVICE(dml_cas_repack_inspect(plan,&info,NULL));
+    CHECK(!info.kept_packs&&info.replaced_packs==1&&!info.new_packs&&info.attempted&&info.terminal&&info.closed);
+    CHECK(info.unknown==(mode==2));
+    if(mode==2)CHECK(dml_cas_repack_finish(plan,true,NULL)==DML_SERVICE_TRANSPORT_ERROR);
+    if(mode!=1) { dml_cas_snapshot *updated=NULL; SERVICE(dml_cas_snapshot_open((dml_bytes){p.metadata.data,p.metadata.len},bytes("\"new\""),bytes(TARGET),&updated,NULL)); CHECK(!dml_cas_snapshot_pack_count(updated)); dml_cas_snapshot_close(updated); }
+    dml_cas_repack_close(plan); plan=NULL; dml_buffer_free(&p.metadata);
+  }
+  dml_cas_snapshot_close(dead);
+  /* Metadata captured by an older reader still has every physical body. */
+  transport old_reader={.data=remote}; SERVICE(dml_cas_snapshot_validate(snapshot,true,fetch,&old_reader,scratch,32u<<20,NULL));
+  CHECK(old_reader.bodies==1);
+  dml_cas_repack_close(NULL);
+}
 #include "cas_gc_cases.h"
 #include "cas_admin_cases.h"
 int main(int argc,char **argv) {
@@ -196,6 +230,7 @@ int main(int argc,char **argv) {
   SERVICE(dml_cas_publication_open(snapshot,(dml_bytes){intent.data,intent.len},&publication_options,&plan,NULL)); size_t fetched=0;
   SERVICE(dml_cas_publication_prepare(plan,never_fetch,&fetched,NULL)); SERVICE(dml_cas_publication_publish(plan,pub_attempt,pub_cas,&p,102,NULL)); CHECK(!fetched&&p.cas==1&&!dml_cas_publication_pack_count(plan)); dml_cas_publication_close(plan); plan=NULL;
   admin_contract(snapshot,&intent,&merge);
+  repack_contract(snapshot,&pack,remote,argv[1]);
   gc_contract(snapshot,remote,argv[1]);
   /* Same-tip validates source, reuses membership, and needs no body GET/PUT. */
   path(retry,sizeof(retry),argv[1],"retry"); CHECK(mkdir_private(retry)==0); dml_buffer same_tip=intent_for("same","main",&merge,&merge,"put");
@@ -209,6 +244,6 @@ int main(int argc,char **argv) {
 #endif
   dml_cas_snapshot_close(snapshot); dml_buffer_free(&same_tip); dml_buffer_free(&intent); dml_buffer_free(&p.metadata);
   OK(dml_repo_close(&repo,NULL));
-  puts("Installed packed CAS: source READ validation, native pack enumeration/staging, zero fresh readbacks, default/deep audit, exact historical receipts and no-delta publication passed.");
+  puts("Installed packed CAS: source READ validation, pack enumeration/staging, zero fresh readbacks, deep audit, historical receipts, no-delta publication and online repack open/apply/finish/inspect/close with old-reader survival passed.");
   return 0;
 }
