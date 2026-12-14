@@ -718,6 +718,14 @@ methods. These loopbacks establish neither live AWS/IAM/TLS nor remote deploymen
 
 ## Unified CLI
 
+`cli-help` runs [`test_cli_help.py`](test_cli_help.py) against every help page,
+checking command and argument descriptions, bounded formatting, explicit mode
+usage and safety guidance. Subprocess checks request help with nonexistent
+repository/runtime paths and semantically invalid options, requiring success
+without creating files. Parser regressions cover accepted modes, incompatible
+selectors, exact guards and runtime defaults; they do not execute commands.
+The separate workflow suite below owns runtime behavior.
+
 `cli-workflow` runs [`dml` commands](../docs/spec/cli.md) in separate
 processes. The [workflow histories](../spec/cli_workflow_histories.qnt) and
 [independent Quint rules](../spec/cli_workflow_rules.qnt) check deterministic
