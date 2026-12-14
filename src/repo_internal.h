@@ -8,7 +8,7 @@ dml_status dml_repo_transfer_ready(dml_repo *repo, dml_error *error);
 /* Opaque named-definition operand validation shared with guarded file receive. */
 dml_status dml_validate_remote_target(dml_bytes target, dml_error *error);
 /* Spill unpublished dirty payload pages through the pinned LMDB adapter.
- * Only the new file receiver calls this; it does not commit a transaction. */
+ * File receivers call this; it does not commit a transaction. */
 dml_status dml_txn_spill_transfer(dml_txn *txn, dml_error *error);
 
 /* NULL remote selects a head; otherwise the pair selects a tracking ref.
@@ -19,6 +19,11 @@ dml_status dml_txn_read_ref_id(dml_txn *txn, const dml_bytes *remote, dml_bytes 
 dml_status dml_txn_read_typed_ref_id(dml_txn *txn, const dml_bytes *remote, bool tag,
                                      dml_bytes name, dml_object_id *out, dml_error *error);
 bool dml_txn_is_read(const dml_txn *txn);
+bool dml_txn_is_writable(const dml_txn *txn);
+/* Checked direct typed dependencies of a complete immutable frame. Missing
+ * dependencies retain NOT_FOUND, including composite datum dependencies. */
+dml_status dml_txn_validate_frame_dependencies(dml_txn *txn, dml_bytes packed,
+                                                dml_error *error);
 /* Binding result-allocation failure after native mutation must not be committable. */
 void dml_txn_poison(dml_txn *txn);
 dml_status dml_txn_validate_ref_target(dml_txn *txn, const dml_object_id *id, dml_error *error);

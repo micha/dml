@@ -10,11 +10,28 @@
  * scratch writes must succeed so late receiver faults reach publication. */
 static size_t fail_at, allocation_count;
 static size_t fail_read_at, read_count, fail_write_at, write_count;
+static bool fail_open, fail_close, io_read_error, fail_eof, fail_get, fail_spill, conflicting_get;
+static FILE *io_error_stream;
+static dml_buffer conflict_bytes;
+static size_t spill_count, get_count, largest_allocation, allocated_bytes;
+FILE *dml_fault_fopen(const char *path, const char *mode) {
+  if (fail_open) { errno = EIO; return NULL; } return fopen(path, mode);
+}
+int dml_fault_fclose(FILE *stream) {
+  if (io_error_stream == stream) io_error_stream = NULL;
+  int result = fclose(stream); if (fail_close) { errno = EIO; return EOF; } return result;
+}
+int dml_fault_ferror(FILE *stream) { return stream == io_error_stream ? 1 : ferror(stream); }
+int dml_fault_fgetc(FILE *stream) {
+  if (fail_eof) { io_error_stream = stream; errno = EIO; return EOF; } return fgetc(stream);
+}
 /* These wrappers affect only fault-subject objects, not the fixture's own IO.
  * Perform a real partial transfer before reporting the short item count. */
 size_t dml_fault_fread(void *data, size_t size, size_t count, FILE *stream) {
-  if (fail_read_at != 0 && ++read_count == fail_read_at && count > 0)
+  if (fail_read_at != 0 && ++read_count == fail_read_at && count > 0) {
+    if (io_read_error) { io_error_stream = stream; errno = EIO; }
     return fread(data, size, count - 1, stream);
+  }
   return fread(data, size, count, stream);
 }
 size_t dml_fault_fwrite(const void *data, size_t size, size_t count, FILE *stream) {
@@ -31,12 +48,24 @@ static const dml_bytes stage_ref = {(const uint8_t *)"incoming", 8};
 static const dml_bytes remote = {(const uint8_t *)"origin", 6};
 static const dml_bytes review_ref = {(const uint8_t *)"review", 6};
 static bool fail_allocation(void) { return fail_at != 0 && ++allocation_count == fail_at; }
-void *dml_fault_malloc(size_t n) { return fail_allocation() ? NULL : malloc(n); }
+void *dml_fault_malloc(size_t n) {
+  if (n > largest_allocation) largest_allocation = n;
+  allocated_bytes += n; return fail_allocation() ? NULL : malloc(n);
+}
 void *dml_fault_calloc(size_t n, size_t width) { return fail_allocation() ? NULL : calloc(n, width); }
 void *dml_fault_realloc(void *old, size_t n) { return fail_allocation() ? NULL : realloc(old, n); }
 static bool receiving(MDB_txn *txn) {
   const char *path = NULL;
   return fault_repo != NULL && mdb_env_get_path(mdb_txn_env(txn), &path) == MDB_SUCCESS && strcmp(path, fault_repo) == 0;
+}
+extern int dml_mdb_txn_spill(MDB_txn *txn, MDB_dbi db);
+int dml_fault_spill(MDB_txn *txn, MDB_dbi db) {
+  if (receiving(txn)) { ++spill_count; if (fail_spill) return MDB_MAP_FULL; }
+  return dml_mdb_txn_spill(txn, db);
+}
+int dml_fault_get(MDB_txn *txn, MDB_dbi db, MDB_val *key, MDB_val *value) {
+  if (receiving(txn)) { ++get_count; if (fail_get) return MDB_BAD_TXN; }
+  return mdb_get(txn, db, key, value);
 }
 static bool prefix(const MDB_val *key, const char *text) {
   size_t n = strlen(text); return key->mv_size >= n && memcmp(key->mv_data, text, n) == 0;
@@ -51,7 +80,11 @@ int dml_fault_put(MDB_txn *txn, MDB_dbi db, MDB_val *key, MDB_val *value, unsign
     if (fail_put || (receipt && fail_receipt_put) || (tag && fail_tag_put) ||
         (ref && fail_ref_at != 0 && batch_ref_puts == fail_ref_at)) return MDB_MAP_FULL;
   }
-  return mdb_put(txn, db, key, value, flags);
+  int result = mdb_put(txn, db, key, value, flags);
+  if (conflicting_get && receiving(txn) && result == MDB_KEYEXIST) {
+    value->mv_data = conflict_bytes.data; value->mv_size = conflict_bytes.len;
+  }
+  return result;
 }
 int dml_fault_del(MDB_txn *txn, MDB_dbi db, MDB_val *key, MDB_val *value) {
   if (fail_receipt_delete && receiving(txn) && prefix(key, "meta/push-receipts/")) return MDB_MAP_FULL;
@@ -116,7 +149,8 @@ static dml_object_id populate(dml_repo *repo, dml_object_id *tree) {
 }
 static void object_present(dml_repo *repo, dml_record_type type, const dml_object_id *id, dml_status expected) {
   dml_txn *txn = NULL; dml_buffer packed = {0}; OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL));
-  CHECK(dml_txn_get_object(txn, type, id, &packed, NULL) == expected);
+  CHECK((type == DML_REC_DATUM ? dml_txn_get_datum(txn, id, &packed, NULL) :
+    dml_txn_get_object(txn, type, id, &packed, NULL)) == expected);
   dml_buffer_free(&packed); dml_txn_abort(&txn);
 }
 static void ref_present(dml_repo *repo, dml_bytes name, const dml_object_id *root, dml_status expected) {
@@ -513,6 +547,95 @@ static void batch_faults(dml_repo *repo, const char *wire, const char *scratch,
   CHECK(remove(multi) == 0); free(multi);
 }
 
+static void frames_faults(dml_repo *repo, const char *wire, const char *scratch,
+                           const dml_object_id *root, const dml_object_id *tree) {
+  FILE *in = fopen(wire, "rb"), *out = fopen(scratch, "wb"); CHECK(in != NULL && out != NULL);
+  uint8_t old[40], header[16] = {'D','M','L','F',1}, block[4096]; size_t n;
+  CHECK(fread(old, 1, sizeof(old), in) == sizeof(old)); memcpy(header + 8, old + 16, 8);
+  CHECK(fwrite(header, 1, 16, out) == 16);
+  while ((n = fread(block, 1, sizeof(block), in)) != 0) CHECK(fwrite(block, 1, n, out) == n);
+  CHECK(!ferror(in) && fclose(in) == 0 && fclose(out) == 0);
+  /* Every injected post-writer failure rolls back definition plus any earlier
+   * imported/spilled pages, and failed commit consumes the poisoned writer. */
+  for (size_t mode = 0; mode < 12; ++mode) {
+    dml_txn *txn = NULL; OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    OK(dml_txn_remote_create(txn, remote, (dml_bytes){(const uint8_t *)"filesystem", 10},
+      (dml_bytes){(const uint8_t *)"A", 1}, NULL));
+    fail_open = mode == 0; fail_close = mode == 1 || mode == 10 || mode == 11;
+    fail_read_at = mode >= 2 && mode <= 4 ? mode - 1 : mode == 10 ? 1 : 0; read_count = 0;
+    io_read_error = mode >= 2 && mode <= 4; fail_eof = mode == 5;
+    fail_get = mode == 6; fail_put = mode == 7; fail_spill = mode == 8;
+    if (mode == 9 || mode == 11) { allocation_count = 0; fail_at = 1; }
+    dml_status status = dml_txn_import_frames_file(txn, scratch, NULL);
+    fail_open = fail_close = io_read_error = fail_eof = fail_get = fail_put = fail_spill = false;
+    fail_read_at = fail_at = 0;
+    CHECK(status == (mode == 9 || mode == 11 ? DML_OUT_OF_MEMORY : mode == 10 ? DML_INVALID_BOUNDS :
+      mode == 7 || mode == 8 ? DML_MAP_FULL : DML_STORAGE_ERROR));
+    CHECK(dml_txn_import_frames_file(txn, scratch, NULL) == DML_INVALID_STATE);
+    CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE && txn == NULL);
+    object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND); object_present(repo, DML_REC_COMMIT, root, DML_NOT_FOUND);
+    OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL)); dml_repo_stats stats; OK(dml_txn_stats(txn, &stats, NULL));
+    CHECK(stats.named_remotes == 0 && stats.tracking == 0); dml_txn_abort(&txn);
+  }
+  /* Exhaust each actual allocation, without inventing a production allocator. */
+  size_t allocations = 0;
+  for (size_t attempt = 1; attempt < 256; ++attempt) {
+    dml_txn *txn = NULL; OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    allocation_count = 0; fail_at = attempt;
+    dml_status status = dml_txn_import_frames_file(txn, scratch, NULL); fail_at = 0;
+    if (status == DML_OK) { allocations = allocation_count; dml_txn_abort(&txn); CHECK(allocations == attempt - 1); break; }
+    CHECK(status == DML_OUT_OF_MEMORY && attempt != 255);
+    CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE); object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+  }
+  CHECK(allocations > 0);
+  dml_txn *txn = NULL; OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+  largest_allocation = allocated_bytes = spill_count = 0;
+  OK(dml_txn_import_frames_file(txn, scratch, NULL));
+  CHECK(largest_allocation == (16u << 20) && spill_count == 50);
+  printf("DMLF 50-frame allocation bytes=%zu max=%zu spill calls=%zu\n", allocated_bytes, largest_allocation, spill_count);
+  OK(dml_txn_import_frames_file(txn, scratch, NULL)); CHECK(spill_count == 100); /* reuse spills too */
+  dml_tree_entry wrong_entry = {{(const uint8_t *)"different", 9}, {{0}}};
+  dml_object_input wrong_tree = {.type = DML_REC_TREE, .value.tree = {&wrong_entry, 1}};
+  OK(dml_object_encode(&wrong_tree, &conflict_bytes, NULL));
+  for (size_t malformed = 0; malformed < 2; ++malformed) {
+    if (malformed) { OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL)); OK(dml_txn_import_frames_file(txn, scratch, NULL)); conflict_bytes.data[0] = 'X'; }
+    conflicting_get = true; dml_status conflict = dml_txn_import_frames_file(txn, scratch, NULL); conflicting_get = false;
+    CHECK(conflict == DML_INTEGRITY_ERROR); CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE);
+    object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+  }
+  dml_buffer_free(&conflict_bytes);
+  /* A late native commit failure rolls back payload and tracking together. */
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL)); OK(dml_txn_import_frames_file(txn, scratch, NULL));
+  OK(dml_txn_remote_create(txn, remote, (dml_bytes){(const uint8_t *)"filesystem", 10}, (dml_bytes){(const uint8_t *)"A", 1}, NULL));
+  dml_remote_expected expected = {true, {(const uint8_t *)"filesystem", 10}, {(const uint8_t *)"A", 1}};
+  dml_tracking_update row = {.kind = DML_REF_HEAD, .name = stage_ref, .action = DML_TRACKING_PUT, .target = *root};
+  OK(dml_txn_remote_apply_expected(txn, remote, &expected, DML_REMOTE_KEEP, NULL, &row, 1, NULL));
+  fail_commit = true; CHECK(dml_txn_commit(&txn, NULL) == DML_MAP_FULL); fail_commit = false;
+  object_present(repo, DML_REC_TREE, tree, DML_NOT_FOUND);
+  OK(dml_txn_begin(repo, DML_TXN_READ, &txn, NULL)); dml_repo_stats stats; OK(dml_txn_stats(txn, &stats, NULL));
+  CHECK(stats.tracking == 0 && stats.named_remotes == 0); dml_txn_abort(&txn);
+  /* A test-copy-only 1MiB aggregate seam exercises the same uint64 arithmetic
+   * as the production 1TiB bound, without terabyte fixture IO. */
+  const size_t limit = 1u << 20; uint8_t *payload = calloc(limit, 1); CHECK(payload != NULL);
+  for (size_t extra = 0; extra < 2; ++extra) {
+    dml_buffer packed = {0}; dml_object_id id;
+    dml_datum_input input = {.kind = DML_DATUM_BYTES, .value.bytes = {payload, limit - 80 + extra}};
+    OK(dml_datum_encode(&input, &packed, NULL)); CHECK(packed.len + 40 == limit + extra);
+    OK(dml_object_id_compute(packed.data, packed.len, &id, NULL));
+    FILE *file = fopen(scratch, "wb"); CHECK(file != NULL);
+    uint8_t file_header[16] = {'D','M','L','F',1,0,0,0,1}, frame[24] = {DML_REC_DATUM};
+    for (size_t i = 0; i < 4; ++i) frame[4+i] = (uint8_t)(packed.len >> (8*i));
+    memcpy(frame + 8, id.bytes, 16);
+    CHECK(fwrite(file_header, 1, 16, file) == 16 && fwrite(frame, 1, 24, file) == 24 &&
+      fwrite(packed.data, 1, packed.len, file) == packed.len && fclose(file) == 0);
+    dml_buffer_free(&packed); OK(dml_txn_begin(repo, DML_TXN_WRITE, &txn, NULL));
+    dml_status status = dml_txn_import_frames_file(txn, scratch, NULL);
+    CHECK(status == (extra ? DML_INVALID_BOUNDS : DML_OK));
+    if (extra) CHECK(dml_txn_commit(&txn, NULL) == DML_INVALID_STATE); else dml_txn_abort(&txn);
+    object_present(repo, DML_REC_DATUM, &id, DML_NOT_FOUND);
+  }
+  free(payload); CHECK(remove(scratch) == 0);
+}
 static int compare_roots(const void *a, const void *b) { return memcmp(a, b, DML_OBJECT_ID_SIZE); }
 static void root_limit(dml_repo *source, dml_repo *dest, const char *scratch, const dml_object_id *tree) {
   dml_object_id roots[DML_REF_BATCH_MAX]; dml_ref_update updates[DML_REF_BATCH_MAX];
@@ -593,7 +716,8 @@ int main(int argc, char **argv) {
   fault_repo = argv[2]; io_faults(dest, source, wire, scratch, &root, &tree);
   stage_faults(dest, wire, scratch, &root, &tree); apply_faults(dest, wire, scratch, &root);
   OK(dml_repo_close(&dest, NULL)); OK(dml_repo_open(argv[3], &options, &dest, NULL));
-  fault_repo = argv[3]; batch_faults(dest, wire, scratch, &root, &tree);
+  fault_repo = argv[3]; frames_faults(dest, wire, scratch, &root, &tree);
+  batch_faults(dest, wire, scratch, &root, &tree);
   root_limit(source, dest, scratch, &tree);
   tag_faults(dest, wire, scratch, &root, &tree);
   definition_faults(dest, wire, scratch, &root, &tree);

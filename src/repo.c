@@ -941,6 +941,10 @@ bool dml_txn_is_read(const dml_txn *txn) {
   return txn != NULL && txn->mode == DML_TXN_READ;
 }
 
+bool dml_txn_is_writable(const dml_txn *txn) {
+  return txn != NULL && txn->mode == DML_TXN_WRITE && !txn->poisoned;
+}
+
 void dml_txn_poison(dml_txn *txn) {
   if (txn != NULL && txn->mode == DML_TXN_WRITE) txn->poisoned = 1;
 }
@@ -993,6 +997,29 @@ static dml_status validate_object_references(dml_txn *txn, dml_record_type type,
   return DML_OK;
 }
 
+dml_status dml_txn_validate_frame_dependencies(dml_txn *txn, dml_bytes packed,
+                                                dml_error *error) {
+  dml_dependency_cursor *cursor = NULL;
+  dml_status status = dml_dependencies_open(packed, &cursor, error);
+  while (status == DML_OK) {
+    bool found;
+    dml_record_type type;
+    dml_object_id id;
+    status = dml_dependencies_next(cursor, &found, &type, &id, error);
+    if (status != DML_OK || !found) break;
+    MDB_val value;
+    status = lookup_object(txn, type, &id, &value, error);
+    if (status == DML_OK && dml_read_u16_le(packed.data + 6) == DML_REC_NODE &&
+        dml_read_u32_le(packed.data + 20) == DML_NODE_ERROR &&
+        dml_read_u32_le((const uint8_t *)value.mv_data + 20) != DML_DATUM_ERROR) {
+      status = dml_set_error(error, DML_INVALID_KIND, 0,
+                             "record_type=node;detail=error_target_not_error_datum");
+    }
+  }
+  dml_dependencies_close(cursor);
+  return status;
+}
+
 dml_status dml_txn_require_stored_object(dml_txn *txn, dml_record_type type,
                                          const dml_object_id *id, dml_bytes record,
                                          dml_error *error) {
@@ -1018,6 +1045,13 @@ dml_status dml_txn_store_validated_object(dml_txn *txn, dml_record_type type,
   MDB_val value = {record.len, (void *)record.data};
   int code = mdb_put(txn->native, txn->repo->dbi, &key, &value, MDB_NOOVERWRITE);
   if (code == MDB_KEYEXIST) {
+    /* NOOVERWRITE returns the existing row through value. Compare before
+     * decoding it: any differing bytes, even an invalid envelope, are immutable
+     * storage corruption rather than a malformed incoming frame. */
+    if (value.mv_size != record.len || memcmp(value.mv_data, record.data, record.len) != 0) {
+      txn->poisoned = 1;
+      return dml_set_error(error, DML_INTEGRITY_ERROR, 0, "object id collision or stored corruption");
+    }
     MDB_val existing;
     dml_status status = lookup_object(txn, type, id, &existing, error);
     if (status == DML_OK &&

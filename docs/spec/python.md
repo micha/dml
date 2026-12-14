@@ -1154,6 +1154,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `manifest_inventory(txn, handle, directory, scratch_parent)` | Native typed record-local inventory under the caller's read snapshot; `None`. |
 | `manifest_validate_reader(reader)`, `manifest_validate_piece_reader(reader)`, `manifest_check_piece(path, kind, id, sha256, size)` | Native streaming DMLM validation and exact typed-piece check; reader `read(n)` returns bytes and receives at most 64 KiB per call. |
 | `txn_export_record_file(txn, type, id, path)` | Exclusively writes one [bounded canonical typed frame](transfer.md#native-incremental-inventory-and-receipt-isolation) from a caller-owned read transaction. `type` supports `REC_DATUM` through `REC_COMMIT`. Returns `None`; validates only that record, not its dependencies or closure. |
+| `txn_import_frames_file(txn, path)` | Import [DMLF v1](transfer.md#caller-transaction-dmlf-import) into the caller's live write transaction; return `None`. Does not end the transaction or change refs/receipts. Native failures poison the writer; caller aborts. |
 | `txn_lookup_node(txn, dag, name)` | Node ID from the named binding in `dag`. |
 | `name_validate(name)` | Validate name-profile `bytes` through `dml_name_validate`; return `None`. |
 | `datum_id(packed)` | Validate/hash packed datum bytes; return a copied 16-byte native datum ID without storage. |
@@ -1208,6 +1209,16 @@ read transaction and does not end it; it accepts the same filesystem path types
 but no scratch path. The [native limits and resource qualifications](transfer.md#dmll-v1-format-and-limits)
 apply; these functions do not add Python network or resume semantics. The removed
 M1 whole-stream exporters and buffer-based DMLB transfer APIs remain absent.
+
+`txn_import_frames_file(txn, path)` accepts the same `str`, `bytes` and
+`os.PathLike` filesystem conversion, including rejection of embedded NULs, and
+requires no scratch-path argument. Argument/handle/thread/path-conversion errors
+before C entry do not poison a writer. Once C establishes a usable writer, every
+native failure poisons it; committing then rejects and rolls back all writes.
+A read, closed or already poisoned native transaction returns `invalid_state`.
+No implicit transaction, commit, ref update, network I/O or Python framing policy
+is added. The [native DMLF contract](transfer.md#caller-transaction-dmlf-import)
+owns validation, duplicate reuse, status mapping, spilling and resource limits.
 
 `txn_export_file` requires exact frozen tuples for `roots` and `selections`,
 16-byte immutable root IDs, and an exact `bool` for `reachable_only`. Each

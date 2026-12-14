@@ -29,6 +29,28 @@
 #define MAX_RECORD (16u * 1024u * 1024u)
 #define MAX_COUNT UINT64_C(16777216)
 #define MAX_TOTAL (UINT64_C(1) << 40)
+
+/* A reduced aggregate bound exercises checked total arithmetic in the test
+ * copy without constructing a 1-TiB input. No installed runtime fault state. */
+#ifdef DML_TEST_FRAMES_MAX_TOTAL
+#define FRAMES_MAX_TOTAL DML_TEST_FRAMES_MAX_TOTAL
+#else
+#define FRAMES_MAX_TOTAL MAX_TOTAL
+#endif
+
+/* Compile-time test interception only; installed builds use stdio directly. */
+#ifndef DML_TEST_FOPEN
+#define DML_TEST_FOPEN fopen
+#endif
+#ifndef DML_TEST_FCLOSE
+#define DML_TEST_FCLOSE fclose
+#endif
+#ifndef DML_TEST_FERROR
+#define DML_TEST_FERROR ferror
+#endif
+#ifndef DML_TEST_FGETC
+#define DML_TEST_FGETC fgetc
+#endif
 /* Windows extends LMDB files to map capacity on open; avoid an 8-GiB
  * scratch allocation for tiny transfers there. Capacity failure is explicit. */
 #if defined(_WIN32) || SIZE_MAX <= UINT32_MAX
@@ -160,6 +182,86 @@ dml_status dml_txn_export_record_file(dml_txn *txn, dml_record_type type,
   else dml_error_clear(e);
   return s;
 }
+dml_status dml_txn_import_frames_file(dml_txn *txn, const char *path, dml_error *e) {
+  /* Establish the usable writer before inspecting any other operand or doing
+   * IO. Every subsequent failure makes the caller's whole writer abort-only. */
+  if (!dml_txn_is_writable(txn))
+    return fail(e, DML_INVALID_STATE, "frame import requires a usable write transaction");
+  if (path == NULL || path[0] == '\0') {
+    dml_txn_poison(txn);
+    return fail(e, DML_INVALID_ARGUMENT, "frame import requires a nonempty path");
+  }
+  FILE *file = DML_TEST_FOPEN(path, "rb");
+  if (file == NULL) {
+    dml_txn_poison(txn);
+    return io_error(e, "opening frame input failed");
+  }
+  uint8_t header[16], *buffer = NULL;
+  uint64_t count = 0, total = sizeof(header);
+  dml_status s = DML_OK;
+  if (fread(header, 1, sizeof(header), file) != sizeof(header))
+    s = DML_TEST_FERROR(file) ? io_error(e, "reading frame input failed")
+                            : fail(e, DML_INVALID_BOUNDS, "truncated frame file header");
+  if (s == DML_OK) {
+    if (memcmp(header, "DMLF", 4) != 0 || dml_read_u32_le(header + 4) != 1)
+      s = fail(e, DML_INVALID_HEADER, "unsupported frame file magic/version");
+    else {
+      count = dml_read_u64_le(header + 8);
+      if (count > MAX_COUNT) s = fail(e, DML_INVALID_BOUNDS, "frame count limit");
+    }
+  }
+  if (s == DML_OK && count != 0) {
+    buffer = malloc(MAX_RECORD);
+    if (buffer == NULL) s = fail(e, DML_OUT_OF_MEMORY, "allocating frame record buffer");
+  }
+  for (uint64_t i = 0; s == DML_OK && i < count; ++i) {
+    uint8_t wire[FRAME_HEADER];
+    if (fread(wire, 1, sizeof(wire), file) != sizeof(wire)) {
+      s = DML_TEST_FERROR(file) ? io_error(e, "reading frame header failed")
+                              : fail(e, DML_INVALID_BOUNDS, "truncated frame header");
+      break;
+    }
+    dml_record_type type = (dml_record_type)dml_read_u16_le(wire);
+    uint32_t length = dml_read_u32_le(wire + 4);
+    if (dml_read_u16_le(wire + 2) != 0)
+      s = fail(e, DML_INVALID_HEADER, "nonzero frame reserved field");
+    else if (type < DML_REC_DATUM || type > DML_REC_COMMIT)
+      s = fail(e, DML_INVALID_KIND, "unsupported frame record type");
+    else if (length < DML_HEADER_SIZE || length > MAX_RECORD ||
+             FRAME_HEADER + (uint64_t)length > FRAMES_MAX_TOTAL - total)
+      s = fail(e, DML_INVALID_BOUNDS, "frame record/total byte limit");
+    if (s != DML_OK) break;
+    if (fread(buffer, 1, length, file) != length) {
+      s = DML_TEST_FERROR(file) ? io_error(e, "reading frame record failed")
+                              : fail(e, DML_INVALID_BOUNDS, "truncated frame record");
+      break;
+    }
+    dml_object_id id, actual;
+    memcpy(id.bytes, wire + 8, sizeof(id.bytes));
+    s = dml_object_id_compute(buffer, length, &actual, e);
+    if (s == DML_OK && dml_read_u16_le(buffer + 6) != type)
+      s = fail(e, DML_INVALID_KIND, "frame and packed record type differ");
+    if (s == DML_OK && !equal_id(&id, &actual))
+      s = fail(e, DML_INTEGRITY_ERROR, "frame and packed record ID differ");
+    dml_bytes packed = {buffer, length};
+    if (s == DML_OK) s = dml_txn_validate_frame_dependencies(txn, packed, e);
+    if (s == DML_OK) s = dml_txn_store_validated_object(txn, type, &id, packed, e);
+    if (s == DML_OK) s = dml_txn_spill_transfer(txn, e);
+    total += FRAME_HEADER + (uint64_t)length;
+  }
+  if (s == DML_OK) {
+    int trailing = DML_TEST_FGETC(file);
+    if (DML_TEST_FERROR(file)) s = io_error(e, "checking frame file end failed");
+    else if (trailing != EOF) s = fail(e, DML_INVALID_BOUNDS, "trailing frame file bytes");
+  }
+  if (DML_TEST_FCLOSE(file) != 0 && s == DML_OK)
+    s = io_error(e, "closing frame input failed");
+  free(buffer);
+  if (s != DML_OK) dml_txn_poison(txn);
+  else dml_error_clear(e);
+  return s;
+}
+
 static dml_status indexed_record(file_input *in, uint64_t order, dml_record_type *type,
                                   dml_object_id *id, object_meta *meta, dml_error *e) {
   uint8_t key[9], object[19]; bool found;
