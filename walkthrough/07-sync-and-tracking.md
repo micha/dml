@@ -4,7 +4,11 @@
 
 Push explicitly publishes one selected local head or tag; fetch updates only
 local tracking observations. Neither operation adopts a remote result into
-local heads or tags.
+local heads or tags. Filesystem/SSH endpoints use native repository transfer;
+CAS endpoints use native selected-record deltas in immutable DMLK packs, not
+per-record object-store writes. Remote metadata/catalogs and local verified index
+caches are not new repository entities. The same original semantic guards and
+clean-close acknowledgment boundary apply to both transports.
 
 ## Push named heads and local-tag snapshots
 

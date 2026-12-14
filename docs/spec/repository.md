@@ -220,9 +220,11 @@ v5/v6, MUST reject. Unsupported or malformed values are not migrated:
 lookup/import reject with `integrity_error`, integrity checks report an invalid
 entry, and collection rejects. The repository schema and other key families are
 unchanged.
-External incremental pieces, manifests, saved intents, native scratch
-indexes and validated temporary spools are not LMDB repository entities or
-retention roots. Incremental inventory materializes bounded native frames in a
+External incremental pieces/manifests, DMLK packs, verified index-tail caches,
+saved intents/plans, native scratch indexes and validated temporary spools are
+not LMDB repository entities or retention roots. Packed CAS changes no repository
+schema or key family; its metadata and pack catalog live at the remote endpoint.
+Incremental inventory materializes bounded native frames in a
 read snapshot; it does not add stored inventory/progress metadata or native GC
 roots. See [native inventory](transfer.md#native-incremental-inventory-and-receipt-isolation).
 

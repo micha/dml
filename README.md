@@ -179,6 +179,18 @@ This deletes only the guarded remote head, never local heads/tracking, remote
 objects/staging or historical receipts. It is not cancellation or remote GC.
 After `outcome_unknown`, inspect explicitly; deletion never retries automatically.
 See the [remote deletion contract](docs/spec/cli.md#guarded-remote-head-deletion).
+CAS/S3 online repack is separate from collection and does not stop readers or
+publishers:
+
+```sh
+dml -R ./local --json repack --remote origin
+```
+
+Repack coalesces live records and updates the pack catalog with one original-ETag
+CAS, preserving refs and historical receipts. It never deletes old physical
+packs, so readers using old metadata can finish; a concurrent writer may instead
+cause a conflict, without an automatic retry. It makes no listing/deletion calls
+and needs no delete permission.
 CAS/S3 immutable collection is separate and never implicit:
 
 ```sh
@@ -187,14 +199,20 @@ dml -R ./local --json gc --remote origin --inspect
 dml -R ./local --json gc --remote origin --expected "$gc_token" --quiescent
 ```
 
-This validates and retains every live head and retained receipt's complete
-closure, blocks foreign keys/missing metadata/damaged live data, and deletes only
-unreachable digest-named pieces/manifests, never `metadata.json`. Prune unwanted
-historical receipts separately before inspection. Quiescence is an operator
-promise, not a lock; interrupted/unknown sweeps require reinspection, not blind
-retry. Routine push/fetch/metadata operations never list/delete and need no S3
-delete permission; use a dedicated prefix-scoped GC administrator. Native remote
-repositories are unsupported. See the [CAS GC contract and JSON/exit schemas](docs/spec/cli.md#guarded-remote-cas-garbage-collection)
+Default inspection verifies bound indexes, head/tag root membership, exact pack
+HEAD checksums/sizes, complete listing and metadata stability. Add `--deep` to
+**both** inspection and collection for independent pack-body and complete
+head/tag-closure validation; the token binds the depth. Every catalogued pack is
+retained, even if some of its records are unreachable. Collection deletes only
+recognized `packs/<sha256>` absent from the catalog, never `metadata.json`.
+Repack reduces the catalog first; receipts retain no objects and pruning them is
+not a prerequisite for pack collection. Foreign keys, missing metadata and
+detected damage block collection. Quiescence means stopping **all** readers,
+pushers and repackers throughout collection; it is an operator promise, not a
+lock. Interrupted/unknown sweeps require reinspection, not blind retry. Routine
+push/fetch/repack/metadata operations never list/delete and need no S3 delete
+permission; use a dedicated prefix-scoped GC administrator. Native repository
+maintenance uses its separate native GC interface. See the [CAS GC contract and JSON/exit schemas](docs/spec/cli.md#guarded-remote-cas-garbage-collection)
 and [S3 permission boundary](docs/spec/remote-adapters.md#s3-deployment-and-limits).
 
 `check` is read-only and returns failure for damage. Local accounting, logical
@@ -208,7 +226,7 @@ dml -R ./local compact ./local-compact  # New or empty destination; source uncha
 
 Compaction validates a separate storage snapshot, preserving metadata and any
 intact unreachable objects that have not been collected. It never replaces an
-open repository or copies external sync staging. `stats` and `compact` open the
+open repository or copies external sync staging or `.dml-pack-cache` index tails. `stats` and `compact` open the
 source read-only without resizing it, including on Windows; normal LMDB locking
 still applies. External staging is a separate local-only maintenance choice:
 
@@ -252,11 +270,12 @@ dml -R ./receiver fetch origin review --source-id "$source_id" --expected absent
   --state ./incremental-fetch
 ```
 
-`prepare` is offline. Keep state after `outcome_unknown`; use historical `lookup`,
+Filesystem/SSH `prepare` is offline; executable adapters negotiate capabilities
+only, without metadata or payload I/O. Keep state after `outcome_unknown`; use historical `lookup`,
 not a changed guard or new operation ID. A missing receipt does not prove failure.
 Use `--map-size BYTES` for sufficient local LMDB capacity; there is no automatic
 growth. The [incremental contract](docs/spec/incremental-sync.md) owns state,
-manifest bounds, resource qualifications and publication safety.
+repository manifests, packed plans, resource qualifications and publication safety.
 
 For SSH, configure a remote with `--backend ssh --host dml-peer` and install the
 [restricted fixed-repository endpoint](docs/spec/incremental-sync.md#restricted-openssh-deployment-informative).
@@ -265,9 +284,12 @@ with `--backend s3 --bucket BUCKET --prefix PREFIX --region REGION`. Use only an
 authorized dedicated initially empty prefix in an existing general-purpose
 bucket. Follow the [S3 IAM/deployment rules](docs/spec/remote-adapters.md#s3-deployment-and-limits).
 Daggerml has no SDK dependency. Optional `--pack-cache PATH` overrides the native
-CAS index-tail cache; every hit is verified and never certifies a remote body.
-Packed sync transfers only missing records in immutable packs, with bounded
-native planning rather than a per-record object-store inventory. See [validation evidence](docs/incremental-sync-validation.md)
+CAS index-tail cache (default `<repo>/.dml-pack-cache`); every hit is verified and
+never certifies a remote body. Metadata, remote packs, index-tail files and
+private ephemeral LMDB scratch are not repository LMDB entities. Packed sync
+transfers only missing records in immutable packs, with bounded native planning
+rather than a per-record object-store inventory. `--piece-budget` counts missing
+packs actually transferred for CAS, and missing pieces for repository endpoints. See [validation evidence](docs/incremental-sync-validation.md)
 and [installed loopback checks](tests/README.md#installed-named-remote-cli-loopbacks-opt-in).
 
 #### Inspect and apply a fetched tip

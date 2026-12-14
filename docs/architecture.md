@@ -23,9 +23,9 @@ repository entities from application DAG conventions and external state.
 | Structured identity and files | `structured.c`, `operation.c`, `operation_state.c`, `fs_identity.c`: [canonical JSON/targets](spec/structured.md), [saved-operation codecs, durable lifecycle and portable filesystem identity](spec/operation.md). |
 | Offline administration | `admin.c`, `fs_identity.c`: [classification, exact tokens, no-follow containment and guarded cleanup](spec/admin.md), without opening LMDB. |
 | Endpoints and synchronization | `endpoint*.c`, `sync.c`, `sync_outcome.c`: strict [protocol validation/repository dispatch](spec/endpoint.md), [transport-neutral actions/events and final session outcomes](spec/sync.md). |
-| Per-record CAS | `cas_metadata.c`, `cas_publish.c`, `cas_admin.c`, `cas_gc.c`: [metadata, all-retained preflight, original-ETag publication, receipt/ref administration and guarded GC](spec/cas.md). Hosts provide bounded I/O callbacks, not publication or collection policy. |
+| Packed CAS | `cas_pack.c`, `cas_frames.c`, `cas_metadata.c`, `cas_publish.c`, `cas_admin.c`, `cas_gc.c`, `cas_repack.c` and `sync_packed.c`: [DMLK codec/indexes, selected-record delta planning, original-ETag publication, nonretaining receipts, online repack and guarded GC](spec/cas.md). Hosts provide bounded I/O callbacks, not codec, graph, publication or collection policy. |
 
-xxHash, LMDB, utf8proc, uriparser and the vendored yyjson/Ryu integration are
+xxHash, LMDB, utf8proc, uriparser and the vendored yyjson/Ryu and pinned miniz integrations are
 private implementation dependencies. Vendor headers and symbols are not public
 C or wheel interfaces; [notices and provenance](../vendor/README.md) accompany
 the relevant installations.
@@ -35,6 +35,14 @@ imports own their short writer. Native drivers and callback services hold no
 repository or scratch transaction across host transport I/O. Original guards,
 remote acknowledgement and guarded local tracking publication remain distinct;
 see the owning contracts for exact ordering, ownership, bounds and uncertainty.
+
+Packed remote `metadata.json` and immutable `packs/` live outside the repository.
+The native verified `.dml-pack-cache/*.idx` cache stores descriptor-bound index
+tails, not records or retention roots. Private ephemeral LMDB scratch indexes
+also remain outside the repository and add no schema rows. Online repack changes
+the catalog without deleting old physical packs; explicit GC requires all users
+stopped and distinguishes default index/HEAD auditing from deep body/closure
+auditing. See [packed CAS](spec/cas.md) for the authoritative boundaries.
 
 ## Host adapters
 

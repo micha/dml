@@ -20,7 +20,8 @@ Packaging job on the active CI runners builds and checks installed wheels; see
 [installed wheel packaging](../tests/README.md#installed-wheel-packaging). The Quint
 gate covers head and create-only local tag refs, tag-only full-closure retention,
 guarded release and damaged-root rejection, atomic snapshot publication and rollback, caller-side conditional publication,
-native record-stream transfer and the staged result round trip, read-only integrity and
+native record-stream transfer, caller-transaction DMLF delta import, independent
+DMLK codec/interoperability vectors and the staged result round trip, read-only integrity and
 reachability checks, explicit transactional garbage collection, transaction-scoped
 statistics and validated local compact copies. It also runs
 [independent interpreter conformance](../tests/README.md#interpreter-conformance),
@@ -36,11 +37,12 @@ explicit typed-tag filesystem/restricted-SSH publication and tracking-only fetch
 (absent-only tags, kind-bound receipts, concurrent tracking CAS, source integrity,
 paused staging recovery and tag-only GC retention),
 explicit typed executable/CAS tag publication/tracking (pre-capture negotiation,
-absent-only tags, kind-bound receipts, original-preflight-ETag conflicts and full
-all-parent tag-only/receipt-only retention), exact receipt inspection/guarded
+absent-only tags, kind-bound nonretaining receipts, original-ETag conflicts,
+all-parent tag closures and payload-free historical receipt recovery), exact receipt inspection/guarded
 pruning, exact-ID remote head deletion (including one-shot CAS conflicts and
-ambiguous writes/closes), explicit guarded CAS GC (complete live head/tag/receipt
-closure validation, foreign/pagination rejection,
+ambiguous writes/closes), explicit guarded packed CAS GC (catalogued-pack
+retention, default index/root-membership/HEAD auditing, optional independent deep
+body/head/tag-closure validation, depth-bound tokens, foreign/pagination rejection,
 ETag/quiescence guards and partial/ambiguous sweep reinspection), local external-staging inspection and
 guarded cleanup (including paused filesystem/SSH push recovery, local fetch native
 rematerialization, reachable-only SSH/adapter single and distinct-batch recovery,
@@ -48,8 +50,10 @@ privilege-gated native remote GC/staging administration, no-follow containment a
 partial deletion/reinspection), and metadata-capacity/concurrent-CAS/recovery workflows, atomic mixed multi-ref
 push/delete and all-ref tracking fetch (DMLL v1, DMLP v1, complete-batch rollback,
 exact-intent recovery, original-ETag publication and definition/ALL-tracking CAS),
-and separate incremental manifest/SSH/S3 workflow checks (including all-published
-preflight, control-cache/dedup and selected-source integrity),
+and separate incremental repository-manifest/SSH and packed CAS/S3 workflow
+checks (including native verified-index caching, selected-record delta planning,
+recovery and selected-source integrity), online native repack (catalog-only
+original-ETag publication, old-reader survival and zero deletion calls),
 recorded scale handoff and local publication retry
 [by filesystem path](../tests/README.md#recorded-scale-request-by-filesystem-path)
 and [over SSH](../tests/README.md#recorded-scale-request-over-ssh), current

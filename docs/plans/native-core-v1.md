@@ -1,9 +1,11 @@
 # Epic: native semantic core and a clean v1 baseline
 
-Status: Implementation plan with M00 architecture and installed-C discovery
-implementation. M28 guarded CAS GC is complete; other milestone statuses are not
-reassessed here. Validation, reviewed tree and commit identity are reported
-separately in completion reports; this plan is not a passing test result.
+Status: **Completed historical delivery plan, M00–M30**. The assignments below
+preserve the original native-core baseline; their per-record CAS design was
+subsequently replaced by the completed [packed-CAS v1 epic](packed-cas-v1.md).
+Current contracts live in the [as-built specification](../spec/README.md).
+Validation, reviewed tree and commit identity are reported separately in
+completion reports; this plan is not a passing test result.
 
 Planning baseline: `0de22dcc1abc072874ecb4647186e5ebefc08e6c`. Recheck the
 source revision and prerequisite results before handing off each milestone.
@@ -244,7 +246,9 @@ semantics.
 > preflight and closure-retaining CAS receipts. M18 cuts metadata/receipt identity
 > over atomically; M25–M28 extract its native services. Packed CAS, DMLF/DMLK,
 > pack-index caches and repacking are excluded; the packed design remains a
-> separate proposal. `dml_repo_compact` still copies only validated LMDB, not
+> separate successor, now completed in [packed-CAS v1](packed-cas-v1.md).
+> These exclusions describe this epic's baseline, not the current implementation.
+> `dml_repo_compact` still copies only validated LMDB, not
 > sidecars, caller state or external caches.
 
 Primary sources: `python/daggerml/_object_store.py`, CAS portions of

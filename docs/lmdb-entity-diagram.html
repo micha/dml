@@ -368,6 +368,13 @@ function select(id = '') {
     details.append(heading('Overview', 'h2'), paragraph('Select an entity to inspect its packed byte layout and linked reference fields.'),
       paragraph('Drag to pan · scroll to zoom · focus the diagram and use + / − to zoom, 0 to fit · Escape returns to Overview', 'layout-caption'),
       heading('Physical layout'), paragraph('All thirteen key families coexist in LMDB’s main database. These cards are logical entity types, not SQL tables or named LMDB databases.'),
+      heading('External packed-CAS boundary'), list([
+        'Remote metadata.json and immutable packs/<sha256> are external objects, not repository LMDB rows. Head/tag IDs in metadata refer to records carried by DMLK packs.',
+        'The local .dml-pack-cache/*.idx contains descriptor-verified index tails, not records, authoritative remote-body evidence or retention roots. Compact copies exclude this cache.',
+        'Native bounded ephemeral LMDB scratch supports indexes, graph traversal, delta extraction and validation outside the repository; saved plan/payload files are external too. No repository or scratch transaction spans transport I/O.',
+        'Online repack changes only the catalog with one original-ETag CAS and never deletes physical packs, so old-snapshot readers can finish. Receipts preserve acknowledgement, not objects.',
+        'GC requires all readers, pushers and repackers stopped. It retains every catalogued pack; default audit checks indexes/root membership/HEADs/listing/stability, while deep audit also verifies bodies and full head/tag closure. The exact token binds depth; partial or unknown deletion requires reinspection.'
+      ]),
       heading('Content identity'), paragraph('The five immutable object types use 16-byte XXH3-128 content IDs. Keys use 32 lowercase hex characters; embedded references use raw 16-byte IDs.'),
       heading('Storage identity · record facet'), paragraph('Here storage identity means the implemented full-record/content ID, not a computational reuse identity. ◆ marks every body field hashed for Datum, Node, DAG, Tree and Commit. Refs and repository metadata have no content-addressed entity ID (—).'),
       heading('Hash domain'), list(identityEnvelope.map(item => `${item.hashed ? '◆ Included' : '○ Zeroed before hashing'}: ${item.label} (${item.width} bytes, byte ${item.offset})`)),
@@ -378,7 +385,8 @@ function select(id = '') {
       heading('Porcelain write-through boundary'), paragraph('Python DagBuilder freezes host values and topology without a writer, then selects explicit native captured-authoring start/append/finalize/promote/abort/failure-retention operations in short caller-owned writers. Context managers and exceptions select an operation; native services own publication and retention records. Native operations create refs/index/<run_id> immediately and atomically advance flat WIP Commits with one parent (the captured base) and that base’s full Tree, adding or replacing only the DAG being built and preserving every sibling DAG ID. Ordinary append rejects a moved head or index; it never adopts later head changes. The WIP DAG root reaches an ordinary private envelope DAG; pin.i bindings retain anonymous and overwritten nodes during active and crashed runs. Sidecars inspect completed user bindings, not the unfinished value. Commit/fail atomically publish a full-Tree child on the guarded head and delete the guarded index; abort only deletes the index. Failed automatic publication retains the last durable WIP, including the error when a stale-head exit can still write. Superseded WIP wrappers are collectible; no native codec or LMDB key family is added.'),
       heading('Scope'), paragraph('The handoff example records computation requests and results with ordinary commits and DAGs, not additional native LMDB entities. DMLL full-closure streams and DMLF deltas are external transfer data, not stored entity types. Only metadata kind 1 and immutable record kinds 2–6 are supported; refs are raw IDs, not immutable records. Unsupported kinds, including 7–10, reject without tombstone-body interpretation.', 'note'));
     for (const [section, label] of [['reachable-only-wire-fetch-recovery', 'Reachable-only fetch recovery →'],
-                                    ['remote-native-maintenance', 'Remote native maintenance →']]) {
+                                    ['remote-native-maintenance', 'Remote native maintenance →'],
+                                    ['explicit-cas-garbage-collection', 'Packed CAS GC →']]) {
       const link = document.createElement('a');
       link.href = `spec/incremental-sync.md#${section}`; link.textContent = label;
       const line = document.createElement('p'); line.append(link); details.append(line);

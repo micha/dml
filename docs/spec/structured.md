@@ -130,3 +130,5 @@ licenses, file hashes and integration adaptations are recorded in the
 downloading these dependencies. C installs include the three upstream license
 texts under `share/licenses/dml/`; wheels include them and the provenance manifest
 under `dist-info/licenses/`, not as runtime modules or development headers.
+The separate [DMLK codec](cas.md#dmlk-v1-codec) adds its private miniz MIT notice
+to those same C-install and wheel license inventories.

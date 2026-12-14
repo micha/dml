@@ -8,11 +8,14 @@ those selections rather than refreshing them.
 
 ## Pause and resume owned temporary state
 
-`piece_budget=0` pauses before transferring pieces. The error carries its
+`piece_budget=0` pauses before transferring missing pieces (repository endpoints)
+or packs (CAS endpoints). The error carries its
 operation, and tracking stays unchanged. `SyncOperation.load` validates the
-intent/envelope seals and lifecycle markers, without opening a repository or
-endpoint or requiring the captured payload. Runtime options and credentials are
-external: supply them again when loading state. `lookup` and `resume` explicitly
+intent/envelope seals and lifecycle markers without opening LMDB, contacting an
+endpoint or requiring the captured payload. Repository-mode push and all fetch
+loads still probe a present captured `data.mdb` file's identity; packed-push load
+defers every source probe until receipt absence on resume. Runtime options and
+credentials are external: supply them again when loading state. `lookup` and `resume` explicitly
 contact the sealed endpoint.
 
 ```python
@@ -65,8 +68,9 @@ with tempfile.TemporaryDirectory() as tmp:
 Default state is an owned temporary directory, removed only after definite full
 success or proven never-attempted pre-external failure. Paused/unknown attempts
 and post-ACK local failures retain it. Ownership binds the exact directory path,
-device and inode: copied, moved or replaced state is usable but never silently
-cleaned up. Explicit caller-owned `state=` is never automatically deleted.
+device and inode. Native checkpoint identity independently rejects copied,
+moved or replaced state untouched; it never rebinds it to a fresh operation.
+Explicit caller-owned `state=` is never automatically deleted.
 
 ## Prepare, attach after reopening, and inspect a historical receipt
 
@@ -130,6 +134,19 @@ resubmits an unknown outcome, regenerates an ID or widens a stale tracking guard
 Even repeating a previously successful resume can conflict with its original
 local guard.
 
+Packed CAS prepare validates the selected closure in one local read snapshot
+without capturing a full DMLL payload or creating a hidden retention ref. After
+receipt absence, resume validates the same physical source. Only genuine source
+absence permits attachment-free fallback to a complete verified saved pack plan;
+replaced, symlinked or unreadable sources reject even with a plan. A verified plan
+can also cover a selection lost to local GC after valid source attachment. Exact
+historical receipt lookup still needs no source, pack cache or payload. A new
+explicit attempt may use a current metadata ETag only after checking that every
+original semantic guard is unchanged; there is never a second automatic CAS.
+Packed receipts retain no objects, so lookup can outlive remote ref deletion and
+pack collection. Pruning/TTL removes that evidence, never proves nonpublication
+or permits operation-ID reuse.
+
 ## Unknown outcome versus acknowledged remote success
 
 - **`OutcomeUnknownError`:** publication may have happened. Inspect
@@ -181,4 +198,4 @@ checks, `MapFullError` reports LMDB capacity exhaustion, and `StorageError`
 reports storage failures. `Error` is data, not an extra exception class
 ([Lesson 3](03-errors-and-wip.md)).
 
-[Previous: Sync and Tracking](07-sync-and-tracking.md) · [Index](README.md) · Next: —
+[Previous: Sync and Tracking](07-sync-and-tracking.md) · [Index](README.md) · [Next: Batches and Force](09-batches-and-force.md)

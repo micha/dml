@@ -62,9 +62,32 @@ use `dml state cleanup PATH --expected TOKEN`. Paused/unknown state additionally
 requires `--include-unresolved`. Discarding unknown state is not cancellation or
 proof that publication failed. Corrupt/foreign entries always block cleanup.
 
+## Packed CAS repack and collection
+
 SSH/repository servers must explicitly grant native GC/staging administration;
-routine endpoints default to neither. CAS GC instead requires its own inspected
-token and quiescence. Every catalogued pack remains live; native and packed CAS
-receipts retain acknowledgement metadata, not objects. Prune deliberately; TTL
-is opt-in and defaults off. Partial deletion requires reinspection, never a retry
-with an old token; an invalidated state envelope needs operator investigation.
+routine endpoints default to neither. On a configured CAS `Remote`,
+`origin.repack()` coalesces live records and removes dead packs from the catalog
+with one original-ETag CAS. It preserves refs and receipts and never deletes old
+physical packs, so readers of old metadata can finish. No quiescence or deletion
+permission is required, and no listing call is made; a concurrent metadata writer
+can cause a conflict.
+Repack does not accept a piece budget or saved-operation state.
+
+CAS `origin.gc_inspect()` validates bound indexes, root membership, exact pack
+HEADs, complete listing and metadata stability. `origin.gc_inspect(deep=True)`
+additionally downloads/verifies every catalogued body and full head/tag closure.
+Collection uses `origin.gc(expected=report.token, quiescent=True, deep=True)`
+for a deep report (omit `deep=True` for a default report). Its token binds the
+inspection depth. Stop **all** readers, pushers and repackers throughout GC;
+this is an operator promise, not a lock or a check/delete-race guarantee.
+Every catalogued pack remains live; only recognized physical packs absent from
+the catalog can be deleted. Repack reduces that catalog before a separate GC.
+Use a dedicated prefix-scoped listing/deletion role, not routine credentials;
+see [S3 permissions](../docs/spec/remote-adapters.md#s3-deployment-and-limits).
+
+Native and packed CAS receipts retain acknowledgement metadata, not objects.
+Prune deliberately; TTL is opt-in and defaults off. Lost receipt evidence does
+not authorize operation-ID reuse. Partial/unknown deletion requires reinspection,
+never a retry with an old token; an invalidated state envelope needs operator
+investigation. Local compact copies never include `.dml-pack-cache`, saved
+operations or private ephemeral LMDB scratch; none is a repository entity.
