@@ -44,7 +44,7 @@
         in
         {
           default = mkDevShell [ ];
-          quint = mkDevShell [ quintCli pkgs.nodejs ];
+          quint = mkDevShell [ quintCli pkgs.nodejs pkgs.bashInteractive ];
         });
     };
 }

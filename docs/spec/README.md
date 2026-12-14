@@ -31,7 +31,7 @@ or current validation gates.
 | Native transport-neutral sync actions/events, bounded missing-piece/pack planning, original-snapshot publication ordering, shared session outcomes, first attempted mutation and final close/EOF/exit aggregation | [Native synchronization and session outcomes](sync.md) |
 | Incremental publication, staging/recovery, local/remote sidecar administration workflows, guarded remote ref deletion, native remote maintenance, online CAS repack and GC retention/quiescence, native reuse, restricted SSH, CAS index/cache workflows | [Incremental sync](incremental-sync.md) |
 | Executable adapters, process lifecycle, shared CAS publication/administration and bounded list/delete IO, S3 IO/IAM/deployment | [Remote adapters](remote-adapters.md) |
-| Public `dml` commands, selection, output schemas, exit status | [Unified CLI](cli.md) |
+| Public `dml` commands, selection, output schemas, exit status, static shell completion | [Unified CLI](cli.md) |
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
 | Current scale implementation identities, exact request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
 | Local/remote Python maintenance porcelain, immutable caller-state administration wrappers, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |

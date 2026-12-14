@@ -47,6 +47,7 @@ and remains required.
 | --- | --- |
 | `__init__`, `__main__` | Public exports and dispatch to the sole CLI. |
 | `cli` | Arguments, presentation and explicit user confirmation. |
+| `_completion` | Static shell-source generation from the CLI's argparse tree; no Tab-time Python runtime. |
 | `_porcelain` | Repository/context lifetime and ergonomic ref/snapshot wrappers. |
 | `_porcelain_errors`, `_merge` | Exception and copied native merge-result conversion. |
 | `_porcelain_datums` | Freeze/thaw exact Python values and exception diagnostics; native authoring owns encoding. |

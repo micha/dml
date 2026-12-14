@@ -754,19 +754,27 @@ def _execute(args):
             return _log(txn, root, args), 0
 
 
+def _path_argument(parser, *args, completion='directory', **kwargs):
+    action = parser.add_argument(*args, **kwargs)
+    action.completion = completion
+    return action
+
+
 def _parser():
     parser = _ArgumentParser(prog='dml', description=__doc__)
-    parser.add_argument('-R', '--repo', default='.', metavar='PATH')
+    _path_argument(parser, '-R', '--repo', default='.', metavar='PATH')
     parser.add_argument('--map-size', type=_positive, default=DEFAULT_MAP_SIZE, metavar='BYTES')
     parser.add_argument('--json', action='store_true')
-    parser.add_argument('--ssh-config')
+    _path_argument(parser, '--ssh-config', completion='file')
     parser.add_argument('--timeout', type=_timeout, default=120.0)
     parser.add_argument('--piece-budget', type=_nonnegative)
-    parser.add_argument('--pack-cache', metavar='PATH')
+    _path_argument(parser, '--pack-cache', metavar='PATH')
     parser.add_argument('--runtime-option', action='append', default=[], metavar='KEY=JSON')
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('version', 'schema', 'stats', 'heads'):
         commands.add_parser(name)
+    completion = commands.add_parser('completion')
+    completion.add_argument('shell', choices=('bash',))
     repack = commands.add_parser('repack')
     repack.add_argument('--remote', type=_name, required=True)
     gc = commands.add_parser('gc')
@@ -776,10 +784,10 @@ def _parser():
     gc.add_argument('--expected', type=_gc_token, metavar='TOKEN')
     gc.add_argument('--quiescent', action='store_true')
     gc.add_argument('--deep', action='store_true')
-    commands.add_parser('compact').add_argument('destination', metavar='DEST')
-    commands.add_parser('init').add_argument('path', metavar='PATH')
+    _path_argument(commands.add_parser('compact'), 'destination', metavar='DEST')
+    _path_argument(commands.add_parser('init'), 'path', metavar='PATH')
     serve = commands.add_parser('serve')
-    serve.add_argument('path', metavar='REPO_PATH')
+    _path_argument(serve, 'path', metavar='REPO_PATH')
     serve.add_argument('--receipt-ttl', type=_duration, default=0, metavar='DURATION')
     serve.add_argument('--allow-gc', action='store_true')
     serve.add_argument('--allow-staging-cleanup', action='store_true')
@@ -787,9 +795,9 @@ def _parser():
     state = commands.add_parser('state')
     states = state.add_subparsers(dest='state_command', required=True)
     state_inspect = states.add_parser('inspect')
-    state_inspect.add_argument('path')
+    _path_argument(state_inspect, 'path')
     state_cleanup = states.add_parser('cleanup')
-    state_cleanup.add_argument('path')
+    _path_argument(state_cleanup, 'path')
     state_cleanup.add_argument('--expected', type=_staging_token, required=True, metavar='TOKEN')
     state_cleanup.add_argument('--include-unresolved', action='store_true')
 
@@ -860,7 +868,7 @@ def _parser():
     policy.add_argument('--merge', action='store_true')
     pull.add_argument('--strict', action='store_true')
     pull.add_argument('--expected', type=_id, metavar='ID')
-    pull.add_argument('--state', metavar='DIR')
+    _path_argument(pull, '--state', metavar='DIR')
     log = commands.add_parser('log')
     selection = log.add_mutually_exclusive_group(required=True)
     selection.add_argument('head', nargs='?', type=_name)
@@ -881,7 +889,8 @@ def _parser():
             command.add_argument('name', type=_name)
         if name in ('add', 'retarget'):
             command.add_argument('--backend', type=_name, required=True)
-            for field in ('repository', 'host', 'bucket', 'prefix', 'region', 'target-json'):
+            _path_argument(command, '--repository')
+            for field in ('host', 'bucket', 'prefix', 'region', 'target-json'):
                 command.add_argument('--' + field)
         if name in ('remove', 'retarget'):
             command.add_argument('--prune-tracking', action='append', default=[], metavar='REF=COMMIT_ID')
@@ -890,10 +899,10 @@ def _parser():
     atomic = commands.add_parser('push-batch')
     atomic.add_argument('remote', type=_name)
     plans = atomic.add_mutually_exclusive_group(required=True)
-    plans.add_argument('--plan', metavar='JSON_FILE')
+    _path_argument(plans, '--plan', completion='file', metavar='JSON_FILE')
     plans.add_argument('--update', action='append', metavar='JSON_DESCRIPTOR')
     atomic.add_argument('--operation-id', type=_name, required=True)
-    atomic.add_argument('--state', required=True, metavar='DIR')
+    _path_argument(atomic, '--state', required=True, metavar='DIR')
     for name in ('tip', 'ls-remote', 'prepare', 'push', 'fetch'):
         command = commands.add_parser(name)
         command.add_argument('--ref-kind', choices=('head', 'tag', 'all') if name == 'ls-remote' else ('head', 'tag'),
@@ -909,11 +918,11 @@ def _parser():
             if name != 'fetch':
                 command.add_argument('--force', action='store_true')
                 command.add_argument('--operation-id', type=_name, required=name != 'push')
-            command.add_argument('--state', required=True, metavar='DIR')
+            _path_argument(command, '--state', required=True, metavar='DIR')
     for name in ('resume', 'lookup'):
         command = commands.add_parser(name)
-        command.add_argument('state_positional', nargs='?', metavar='DIR')
-        command.add_argument('--state', metavar='DIR')
+        _path_argument(command, 'state_positional', nargs='?', metavar='DIR')
+        _path_argument(command, '--state', metavar='DIR')
     _configure_help(parser)
     return parser
 
@@ -1296,6 +1305,15 @@ _HELP = {
               'GC and staging inspection/mutation grants default off and are separate.\n'
               'Receipt expiry defaults off; DURATION is a positive integer plus\n'
               's, m, h or d. Operation IDs must never be reused after expiry.'),
+    'completion': ('Generate a standalone shell completion script.',
+                   'Write static Bash completion without repository access.\n'
+                   'Full completion requires Bash 4.3+; older Bash omits path matches.\n'
+                   'Load now: source <(dml completion bash)\n'
+                   'Or save: dml completion bash > ~/.dml-completion.bash\n'
+                   'Then run: source ~/.dml-completion.bash\n'
+                   'Tab uses only shell builtins and local filesystem paths; it never\n'
+                   'runs dml or queries repositories or remotes. Regenerate after a\n'
+                   'CLI upgrade. --json is not supported.'),
     'version': ('Report library and package versions without repository access.', None),
 }
 
@@ -1333,6 +1351,7 @@ _USAGE = {
 
 _ARGUMENT_HELP = {
     'help': 'show this help message and exit',
+    'shell': 'shell to generate completion for (bash)',
     'repo': "exact local repository path; default '.' (no parent search)",
     'map_size': 'LMDB capacity: default 67108864 (64 MiB), minimum 1048576 bytes; no auto-growth',
     'json': 'emit deterministic JSON on stdout; diagnostics stay on stderr',
@@ -1394,7 +1413,7 @@ _ARGUMENT_HELP = {
 }
 
 _METAVARS = {
-    'repo': 'PATH', 'map_size': 'BYTES', 'ssh_config': 'FILE',
+    'repo': 'PATH', 'map_size': 'BYTES', 'ssh_config': 'FILE', 'shell': 'SHELL',
     'timeout': 'SECONDS', 'piece_budget': 'N', 'pack_cache': 'PATH',
     'runtime_option': 'KEY=JSON', 'destination': 'DEST', 'path': 'DIR',
     'remote': 'REMOTE', 'name': 'NAME', 'id': 'COMMIT_ID', 'ref': 'REF',
@@ -1433,7 +1452,7 @@ def _configure_help(parser, path=''):
                                                      'fetch', 'pull')),
                     ('Recovery and maintenance', ('resume', 'lookup', 'check', 'gc',
                                                   'repack', 'state', 'staging', 'receipt')),
-                    ('Other', ('serve', 'version')),
+                    ('Other', ('serve', 'version', 'completion')),
                 )
             for name, child in action.choices.items():
                 _configure_help(child, (path + ' ' + name).strip())
@@ -1604,6 +1623,12 @@ def _text(value):
 def main(argv=None):
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == 'completion':
+        if args.json:
+            parser.error('completion does not support --json')
+        from ._completion import bash
+        sys.stdout.write(bash(parser))
+        return 0
     try:
         _validate(args)
         value, status = _execute(args)

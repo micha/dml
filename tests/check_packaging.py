@@ -591,6 +591,12 @@ def installed_checks(checks, args, wheels):
     help_result = checks.run("installed-dml-help", [dml, "--help"])
     module_help = checks.run("installed-dml-module-help", [core_python, "-I", "-m", "daggerml", "--help"])
     require(help_result.stdout == module_help.stdout, "public client entrypoints have different grammars")
+    completion = checks.run("installed-dml-completion", [dml, "completion", "bash"])
+    module_completion = checks.run("installed-dml-module-completion",
+                                  [core_python, "-I", "-m", "daggerml", "completion", "bash"])
+    require(completion.stdout == module_completion.stdout and completion.stdout,
+            "public client entrypoints have different/empty completion scripts")
+    checks.run("installed-cli-completion", [core_python, "-IB", ROOT / "tests/test_cli_completion.py"])
     version = checks.run("installed-dml-version", [dml, "--json", "version"])
     # CLI JSON is text output with native line endings (CRLF on Windows),
     # unlike the adapter's binary protocol frames, which must always use LF.

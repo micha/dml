@@ -66,7 +66,7 @@ CORE_AUTHOR_METHODS = ("author_plan", "author_plan_info", "author_plan_write", "
 # runtime module or native method requires reviewing this boundary explicitly.
 CORE_SOURCES = {f"daggerml/{name}.py" for name in (
     "__init__", "__main__", "builtin", "calls", "cli", "remote_adapter", "remotes",
-    "_atomic_sync", "_incremental_files", "_incremental_ssh", "_incremental_sync", "_merge",
+    "_atomic_sync", "_completion", "_incremental_files", "_incremental_ssh", "_incremental_sync", "_merge",
     "_object_store", "_operation", "_porcelain", "_porcelain_batch", "_porcelain_builder",
     "_porcelain_datums", "_porcelain_errors", "_porcelain_maintenance", "_porcelain_nodes",
     "_porcelain_profiles", "_porcelain_remotes", "_porcelain_sync", "_porcelain_tracking",
