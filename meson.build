@@ -164,11 +164,13 @@ if get_option('quint_tests')
     endif
     quint_args = ['--quint-script', quint_script]
   endif
+  # Group exclusive tests before parallel work without changing worker limits.
   test(
     'installed-c-consumers', python,
     args: ['-B', files('tests/check_installed_c.py'), quint.full_path(),
            '--log-dir', meson.current_build_dir() / 'meson-logs' / 'installed-c'] + quint_args,
     is_parallel: false,
+    priority: 1,
     timeout: 600,
   )
   test(
@@ -562,6 +564,7 @@ if get_option('quint_tests')
       env: binding_env,
       depends: public_python_core,
       is_parallel: false,
+      priority: 1,
       timeout: replay_timeout,
     )
   endforeach
@@ -573,6 +576,7 @@ if get_option('quint_tests')
       env: binding_env,
       depends: public_python_core,
       is_parallel: false,
+      priority: 1,
       timeout: replay_timeout,
     )
   endforeach
@@ -584,6 +588,7 @@ if get_option('quint_tests')
     env: binding_env,
     depends: [public_python_core, adapter_testnative, adapter_testcas, cli_ssh],
     is_parallel: false,
+    priority: 1,
     timeout: replay_timeout,
   )
   test(
@@ -592,6 +597,9 @@ if get_option('quint_tests')
            files('spec/staging_boundary_rules.qnt')] + quint_args,
     env: binding_env,
     depends: public_python_core,
+    # Keep the no-follow scan isolated regardless of equal-priority ordering.
+    is_parallel: false,
+    priority: 1,
     timeout: replay_timeout,
   )
   test(
@@ -602,6 +610,7 @@ if get_option('quint_tests')
     # Stable ancestor entries are part of the no-follow staging precondition.
     # Do not let other test fixtures churn /tmp during these quiescent scans.
     is_parallel: false,
+    priority: 1,
     timeout: replay_timeout,
   )
   test(
@@ -611,6 +620,7 @@ if get_option('quint_tests')
     env: binding_env,
     depends: public_python_core,
     is_parallel: false,
+    priority: 1,
     timeout: replay_timeout,
   )
   test(
@@ -1696,6 +1706,7 @@ with tempfile.TemporaryDirectory() as tmp:
       env: binding_env,
       depends: public_python_core,
       is_parallel: false,
+      priority: 1,
       timeout: replay_timeout,
     )
   endforeach
@@ -1708,6 +1719,7 @@ with tempfile.TemporaryDirectory() as tmp:
     env: binding_env,
     depends: public_python_core,
     is_parallel: false,
+    priority: 1,
     timeout: replay_timeout,
   )
   test(
