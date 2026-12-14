@@ -72,7 +72,7 @@ class CasBindingTests(unittest.TestCase):
         core.cas_snapshot_close(handle); core.cas_snapshot_close(handle)
         with self.assertRaises(RuntimeError): core.cas_snapshot_info(handle)
         with TemporaryDirectory() as tmp:
-            repo, root, pack, body, state = graph(Path(tmp))
+            repo, root, pack, body, state = graph(Path(tmp).resolve())
             try:
                 handle = self.open(state)
                 info = core.cas_snapshot_info(handle)
@@ -155,7 +155,7 @@ class CasBindingTests(unittest.TestCase):
 
     def test_fetch_exact_false_projects_absence_and_other_falsy_values_reject(self):
         with TemporaryDirectory(prefix="packed-absence-") as tmp:
-            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
             handle = self.open(state)
             try:
                 for deep in (False, True):
@@ -184,7 +184,7 @@ class CasBindingTests(unittest.TestCase):
         from daggerml._object_store import ObjectStoreEndpoint
         from daggerml._sync_files import SyncError
         with TemporaryDirectory(prefix="packed-projection-") as tmp:
-            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
             handle = self.open(state)
             marker = SyncError("not_found", "typed transport absence")
             def get(*args, **kwargs): raise marker
@@ -206,7 +206,7 @@ class CasBindingTests(unittest.TestCase):
 
     def test_callback_primary_exception_keeps_native_cleanup_evidence(self):
         with TemporaryDirectory(prefix="packed-cleanup-") as tmp:
-            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
             handle = self.open(state); stranded = []
             marker = LookupError("primary callback failure")
             def broken(*args):
@@ -227,7 +227,7 @@ class CasBindingTests(unittest.TestCase):
 
     def test_source_validate_read_snapshot_unique_roots_and_no_mutation(self):
         with TemporaryDirectory() as tmp:
-            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
             tx = core.txn_begin(repo, core.TXN_READ)
             try:
                 before = core.txn_stats(tx)
@@ -251,7 +251,7 @@ class CasBindingTests(unittest.TestCase):
     def test_publication_pack_enumeration_created_paths_and_repository_lifetime(self):
         for created in (True, False):
             with self.subTest(created=created), TemporaryDirectory() as tmp:
-                directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+                directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
                 data = directory / "data"; data.mkdir()
                 snapshot = self.open()
                 publication = core.cas_publication_open(snapshot, encoded(intent(root.hex())), repo,
@@ -291,7 +291,7 @@ class CasBindingTests(unittest.TestCase):
 
     def test_borrowed_owner_busy_cross_thread_and_release_after_callback_failure(self):
         with TemporaryDirectory() as tmp:
-            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
             state["heads"].clear(); data = directory / "data"; data.mkdir()
             snapshot = self.open(state)
             plan = core.cas_publication_open(snapshot, encoded(intent(root.hex())), repo, data, None, directory, 8 << 20, 0)
@@ -318,7 +318,7 @@ class CasBindingTests(unittest.TestCase):
 
     def test_repack_native_coalescing_preserves_metadata_and_original_etag(self):
         with TemporaryDirectory(prefix="packed-repack-binding-") as tmp:
-            directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+            directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
             tx = core.txn_begin(repo, core.TXN_WRITE)
             tree = core.object_encode(core.REC_TREE)
             tree_id = core.txn_put_object(tx, core.REC_TREE, tree)
@@ -398,7 +398,7 @@ class CasBindingTests(unittest.TestCase):
         for result in (True, False, ValueError("CAS callback")):
             # A fully-dead catalog still requires one packs-map CAS.
             with TemporaryDirectory() as tmp:
-                directory = Path(tmp); repo, root, pack, body, state = graph(directory)
+                directory = Path(tmp).resolve(); repo, root, pack, body, state = graph(directory)
                 core.repo_close(repo); state["heads"].clear()
                 snapshot = self.open(state); plan = core.cas_repack_open(snapshot, None, directory, 8 << 20)
                 core.cas_snapshot_close(snapshot)
