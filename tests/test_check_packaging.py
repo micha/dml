@@ -36,6 +36,7 @@ def members(kind="core", extension="daggerml/core.cpython-312-x86_64-linux-gnu.s
         result.update({member: "VALUE = 1\n" for member in CORE_SOURCES})
         result[extension] = b"native extension placeholder"
         result.update({f"{info}/licenses/{name}": "vendor license notice\n" for name in CORE_STRUCTURED_LICENSES})
+        result[f"{info}/licenses/vendor/miniz/LICENSE"] = (ROOT / "vendor/miniz/LICENSE").read_bytes()
     else:
         result["dml_remote_s3.py"] = "# test wheel\n"
     return result
@@ -171,6 +172,13 @@ class WheelAuditTests(unittest.TestCase):
         contents[key] = contents[key].replace("License-File: vendor/yyjson/LICENSE\n", "")
         with self.assertRaisesRegex(ValueError, "missing structured vendor license declarations"):
             self.audit(contents)
+
+    def test_miniz_notice_requires_exact_pinned_bytes(self):
+        for notice in (b"MIT\n", (ROOT / "vendor/miniz/LICENSE").read_bytes() + b"\n"):
+            contents = members()
+            contents["daggerml-0.1.0.dist-info/licenses/vendor/miniz/LICENSE"] = notice
+            with self.subTest(notice=notice), self.assertRaisesRegex(ValueError, "miniz MIT notice"):
+                self.audit(contents)
 
     def test_adapter_dependency_bound_order(self):
         for dependency in ("boto3<2,>=1.35.69", "boto3 (>=1.35.69, <2)"):

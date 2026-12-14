@@ -285,19 +285,22 @@ static bool path_separator(char c) {
 #endif
 }
 
-static bool sync_sidecar_path(const char *path) {
-  static const char marker[] = ".dml-incremental-sync-v1";
+static bool compact_excluded_path(const char *path) {
+  static const char *const markers[] = {".dml-incremental-sync-v1", ".dml-pack-cache"};
   while (*path != '\0') {
     while (path_separator(*path)) path++;
     const char *start = path;
     while (*path != '\0' && !path_separator(*path)) path++;
-    if ((size_t)(path - start) == sizeof(marker) - 1 &&
+    for (size_t i = 0; i < sizeof(markers) / sizeof(*markers); i++) {
+      size_t length = strlen(markers[i]);
+      if ((size_t)(path - start) == length &&
 #ifdef _WIN32
-        _strnicmp(start, marker, sizeof(marker) - 1) == 0
+          _strnicmp(start, markers[i], length) == 0
 #else
-        memcmp(start, marker, sizeof(marker) - 1) == 0
+          memcmp(start, markers[i], length) == 0
 #endif
-    ) return true;
+      ) return true;
+    }
   }
   return false;
 }
@@ -374,8 +377,8 @@ dml_status dml_repo_compact(dml_repo *repo, const char *destination, dml_error *
     return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact requires repository and destination");
   if (repo->active_txns != 0)
     return dml_set_error(error, DML_INVALID_STATE, 0, "compact requires no active transactions");
-  if (sync_sidecar_path(destination))
-    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact cannot use incremental-sync staging");
+  if (compact_excluded_path(destination))
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact cannot use staging or pack cache paths");
   int is_directory = 0;
   int exists = path_kind(destination, &is_directory);
   if (exists < 0 || (exists > 0 && !is_directory))
@@ -391,10 +394,10 @@ dml_status dml_repo_compact(dml_repo *repo, const char *destination, dml_error *
 #else
   bool same = exists && strcmp(source, resolved) == 0;
 #endif
-  bool sidecar = sync_sidecar_path(source) || sync_sidecar_path(resolved);
+  bool sidecar = compact_excluded_path(source) || compact_excluded_path(resolved);
   free(resolved);
   if (same || sidecar)
-    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact cannot use source or incremental-sync staging");
+    return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "compact cannot use source, staging or pack cache paths");
   if (exists) {
     int empty = directory_empty(destination);
     if (empty != 1) return dml_set_error(error, empty == 0 ? DML_INVALID_STATE : DML_STORAGE_ERROR,

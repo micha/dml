@@ -233,6 +233,37 @@ static void aliases(dml_repo *repo, const char *root, const char *source) {
   CHECK(dml_repo_compact(staging, alias, NULL) == DML_INVALID_ARGUMENT); check_no_data(alias);
   OK(dml_repo_close(&staging, NULL));
 }
+static void cache_exclusion(dml_repo *repo, const char *root, const char *source) {
+  char cache[4096], path[4096], alias[4096], marker[4096], destination[4096];
+  join(cache, sizeof(cache), source, ".dml-pack-cache"); CHECK(make_directory(cache) == 0);
+  CHECK(dml_repo_compact(repo, cache, NULL) == DML_INVALID_ARGUMENT); check_no_data(cache);
+  join(path, sizeof(path), cache, "nested"); CHECK(make_directory(path) == 0);
+  CHECK(dml_repo_compact(repo, path, NULL) == DML_INVALID_ARGUMENT); check_no_data(path);
+  join(path, sizeof(path), cache, "new");
+  CHECK(dml_repo_compact(repo, path, NULL) == DML_INVALID_ARGUMENT); check_no_data(path);
+#ifndef _WIN32
+  join(alias, sizeof(alias), root, "pack-cache-alias"); CHECK(symlink(cache, alias) == 0);
+  CHECK(dml_repo_compact(repo, alias, NULL) == DML_INVALID_ARGUMENT); check_no_data(alias);
+  join(path, sizeof(path), alias, "new");
+  CHECK(dml_repo_compact(repo, path, NULL) == DML_INVALID_ARGUMENT); check_no_data(path);
+#else
+  (void)alias;
+#endif
+  join(marker, sizeof(marker), cache, "unrelated.idx");
+  FILE *file = fopen(marker, "wbx"); CHECK(file != NULL);
+  CHECK(fwrite("preserved", 1, 9, file) == 9 && fclose(file) == 0);
+  join(destination, sizeof(destination), root, "cache-free-clone");
+  OK(dml_repo_compact(repo, destination, NULL));
+  join(path, sizeof(path), destination, ".dml-pack-cache");
+  struct stat info; CHECK(stat(path, &info) != 0 && errno == ENOENT);
+  file = fopen(marker, "rb"); CHECK(file != NULL); char bytes[10] = {0};
+  CHECK(fread(bytes, 1, 9, file) == 9 && fclose(file) == 0 && strcmp(bytes, "preserved") == 0);
+  join(path, sizeof(path), cache, "repository"); seed(path);
+  dml_repo *cached_repo = NULL; OK(dml_repo_open_readonly(path, &cached_repo, NULL));
+  join(destination, sizeof(destination), root, "cache-source-clone");
+  CHECK(dml_repo_compact(cached_repo, destination, NULL) == DML_INVALID_ARGUMENT);
+  check_no_data(destination); OK(dml_repo_close(&cached_repo, NULL));
+}
 static void captured_copy(const char *source, const char *root, const char *program) {
   dml_repo *repo = NULL; dml_txn *txn = NULL; dml_repo_stats before, after, clone;
   OK(dml_repo_open_readonly(source, &repo, NULL));
@@ -279,6 +310,7 @@ int main(int argc, char **argv) {
   OK(dml_repo_open(path, NULL, &repo, NULL)); stats_failures(repo);
   uint64_t fingerprint = data_fingerprint(path); compact_failures(repo, argv[1]);
   CHECK(data_fingerprint(path) == fingerprint); aliases(repo, argv[1], path);
+  cache_exclusion(repo, argv[1], path);
   CHECK(data_fingerprint(path) == fingerprint);
   snapshot_isolation(repo, argv[0], path);
   CHECK(dml_repo_compact(repo, path, NULL) == DML_INVALID_ARGUMENT);

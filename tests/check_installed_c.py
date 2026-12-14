@@ -6,6 +6,7 @@ consumer sources and build outputs live outside the checkout.
 """
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ("sync.h", "endpoint.h", "admin.h", "author.h", "builtin.h", "calls.h", "cas.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "operation.h", "transfer.h")
 SOURCES = ("tests/installed_frames.c", "tests/installed_sync_driver.c", "tests/installed_sync_outcome.c", "tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
-           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/installed_cas.c", "tests/cas_gc_cases.h", "tests/installed_calls.c", "tests/installed_manifest.c",
+           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/installed_cas.c", "tests/installed_pack.c", "tests/cas_gc_cases.h", "tests/installed_calls.c", "tests/installed_manifest.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
            "examples/handoff_request.h", "examples/transfer_stream.h",
            "examples/transfer_example.h", "examples/lineage.h")
@@ -51,6 +52,7 @@ executable('installed_structured', 'tests/installed_structured.c', dependencies:
 executable('installed_operation', 'tests/installed_operation.c', dependencies: dml)
 executable('installed_admin', 'tests/installed_admin.c', dependencies: dml)
 executable('installed_cas', 'tests/installed_cas.c', dependencies: dml)
+executable('installed_pack', 'tests/installed_pack.c', dependencies: dml)
 executable('installed_calls', 'tests/installed_calls.c', dependencies: dml)
 executable('installed_manifest', 'tests/installed_manifest.c', dependencies: dml)
 executable('provenance_handoff', 'examples/provenance_handoff.c', dependencies: dml)
@@ -67,8 +69,9 @@ def audit_private_symbols(output):
     # Scan the full nm output: Darwin/Mach-O adds a leading underscore, unlike
     # ELF. Substrings catch both without depending on GNU-only nm options.
     require(not any(token in output for token in
-                    (b"yyjson_", b"d2s_buffered", b"s2d_n", b"ryu_", b"dml_endpoint_test_", b"dml_admin_test_", b"dml_sync_test_")),
-            "installed archive exports private structured vendor symbols")
+                    (b"yyjson_", b"d2s_buffered", b"s2d_n", b"ryu_", b"mz_", b"miniz", b"tinfl_", b"tdefl_",
+                     b"dml_pack_test_", b"dml_endpoint_test_", b"dml_admin_test_", b"dml_sync_test_")),
+            "installed archive exports private vendor or test symbols")
 
 
 def consumer_environment(environ, pkgconfig):
@@ -133,11 +136,18 @@ def run(args, work):
     commands.run("install-core-only", [meson, "install", "-C", core, "--no-rebuild"], env=build_env)
     expected = {"lib/libdml.a", "lib/pkgconfig/dml.pc", *("include/dml/" + name for name in HEADERS),
                 "share/licenses/dml/yyjson/LICENSE", "share/licenses/dml/ryu/LICENSE-Apache2",
-                "share/licenses/dml/ryu/LICENSE-Boost"}
+                "share/licenses/dml/ryu/LICENSE-Boost", "share/licenses/dml/miniz/LICENSE"}
     installed = {path.relative_to(prefix).as_posix() for path in prefix.rglob("*") if path.is_file()}
     require(installed == expected, f"unexpected C-only installed artifacts: {sorted(installed ^ expected)}")
     shutil.copyfile(prefix / "lib/pkgconfig/dml.pc", args.log_dir / "dml.pc")
-    for vendor, names in (("yyjson", ("LICENSE",)), ("ryu", ("LICENSE-Apache2", "LICENSE-Boost"))):
+    pc = (prefix / "lib/pkgconfig/dml.pc").read_bytes().lower()
+    require(not any(token in pc for token in (b"miniz", b"zlib", b"-lz", b"-dminiz")),
+            "installed dml.pc exposes compression implementation")
+    require(sha256((prefix / "share/licenses/dml/miniz/LICENSE").read_bytes()).hexdigest() ==
+            "0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3",
+            "installed miniz notice is not the pinned exact MIT bytes")
+    for vendor, names in (("yyjson", ("LICENSE",)), ("ryu", ("LICENSE-Apache2", "LICENSE-Boost")),
+                          ("miniz", ("LICENSE",))):
         for name in names:
             require((prefix / "share/licenses/dml" / vendor / name).read_bytes() ==
                     (ROOT / "vendor" / vendor / name).read_bytes(), "installed vendor notice differs")
@@ -155,7 +165,7 @@ def run(args, work):
     require(str(ROOT).encode() not in flags.stdout and str(core).encode() not in flags.stdout,
             "pkg-config leaks checkout/build paths")
     require(not any(token in flags.stdout.lower() for token in
-                    (b"xxhash", b"lmdb", b"utf8proc", b"uri_static", b"uri_no_unicode", b"uriparser", b"yyjson", b"ryu")),
+                    (b"xxhash", b"lmdb", b"utf8proc", b"uri_static", b"uri_no_unicode", b"uriparser", b"yyjson", b"ryu", b"miniz", b"zlib", b"-lz")),
             "pkg-config leaks private vendor requirements")
     if os.name != "nt":
         nm = shutil.which("nm")
@@ -214,6 +224,7 @@ def run(args, work):
     commands.run("installed-operation", [executable("installed_operation")], env=env)
     commands.run("installed-admin", [executable("installed_admin"), work / "admin"], env=env)
     commands.run("installed-cas", [executable("installed_cas"), work / "cas"], env=env)
+    commands.run("installed-pack", [executable("installed_pack"), work], env=env)
     commands.run("installed-calls", [executable("installed_calls"), work / "calls"], env=env)
     commands.run("installed-manifest", [executable("installed_manifest"), work / "manifest"], env=env)
     commands.run("installed-endpoint", [executable("installed_endpoint"), work / "endpoint"], env=env)
@@ -235,7 +246,7 @@ def run(args, work):
         "missing-installed-header", "missing-installed-library", "compile-external-consumers",
         "installed-header-library-version", "installed-dependencies", "installed-frames", "installed-receipts",
         "installed-history", "installed-merge", "installed-profile", "installed-author",
-        "installed-builtin", "installed-structured", "installed-operation", "installed-admin", "installed-cas",
+        "installed-builtin", "installed-structured", "installed-operation", "installed-admin", "installed-cas", "installed-pack",
         "installed-calls", "installed-manifest", "installed-endpoint", "installed-sync-outcome", "installed-sync-driver", "installed-maintenance",
         "installed-guarded-refs", "installed-process-handoff",
     ]

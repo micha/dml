@@ -32,7 +32,9 @@ class InstalledCControls(unittest.TestCase):
 
     def test_private_symbols_rejected_with_elf_and_macho_spelling(self):
         for name in (b"yyjson_read", b"d2s_buffered_n", b"s2d_n", b"ryu_d2s",
-                     b"dml_endpoint_test_malloc", b"dml_admin_test_malloc", b"dml_sync_test_malloc"):
+                     b"dml_endpoint_test_malloc", b"dml_admin_test_malloc", b"dml_sync_test_malloc",
+                     b"mz_inflate", b"miniz_def_alloc_func", b"tinfl_decompress", b"tdefl_compress",
+                     b"dml_pack_test_malloc"):
             for prefix in (b"", b"_"):
                 with self.subTest(name=name, prefix=prefix), self.assertRaisesRegex(ValueError, "private"):
                     audit_private_symbols(b"libdml.a(structured.o):\n00000000 T " + prefix + name + b"\n")

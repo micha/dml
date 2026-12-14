@@ -163,8 +163,10 @@ dml_status dml_repo_open_readonly(const char *path, dml_repo **out, dml_error *e
 dml_status dml_repo_schema(dml_repo *repo, uint32_t *out, dml_error *error);
 /* Explicit copy-compact, never GC or in-place replacement. Requires no active
  * transaction on this handle. Destination must be a new or empty directory;
- * source aliases, occupied paths and incremental-sync sidecar paths are rejected.
- * Copies one LMDB snapshot, including intact unreachable objects and metadata.
+ * source aliases, occupied paths, incremental-sync sidecar paths and
+ * .dml-pack-cache components (including resolved aliases) are rejected.
+ * Copies only one LMDB snapshot, including intact unreachable objects and
+ * metadata; pack caches and other external sidecars are never copied or removed.
  * Unsupported DB flags, schema or integrity damage reject publication. Source
  * data is unchanged; errors never publish destination/data.mdb. Only owned
  * private artifacts are cleaned (cleanup failures can leave private artifacts).

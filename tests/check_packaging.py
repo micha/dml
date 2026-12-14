@@ -779,7 +779,7 @@ def run(args, work):
                args.quint, "--log-dir", checks.logs / "installed-c", "--work-parent", checks.work,
                *(["--quint-script", args.quint_script] if args.quint_script else [])], timeout=900)
     results = installed_checks(checks, args, wheels)
-    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=32 if os.name == "nt" else 33)
+    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=33 if os.name == "nt" else 34)
     (args.log_dir / "result.json").write_text(json.dumps({"ok": True, "platform": sys.platform, **results}, indent=2) + "\n",
                                              encoding="utf-8")
     print("Installed wheel packaging verification passed (no real AWS/IAM/TLS coverage).", flush=True)

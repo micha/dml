@@ -1,15 +1,17 @@
-# Private structured-data dependencies
+# Private native dependencies
 
 ## Authority boundary
 
 This manifest owns the provenance, licenses and integration adaptations of the
 sources in this directory. The [structured-data contract](../docs/spec/structured.md)
-owns implemented JSON behavior. Existing Meson-wrap dependencies remain declared
+owns implemented JSON behavior; the [CAS contract](../docs/spec/cas.md) owns the
+native pack codec. Existing Meson-wrap dependencies remain declared
 in `subprojects/`.
 
 These files are checked in. Builds perform no downloads for these dependencies,
 install no vendor headers and expose no vendor symbols. `src/structured.c`
-compiles the upstream sources in one private translation unit.
+compiles yyjson/Ryu; `src/cas_pack.c` compiles miniz. Each implementation has
+internal linkage in its sole private translation unit.
 
 Retrieval used `curl --fail --silent --show-error -L` against immutable raw-file
 URLs, then `sha256sum` over every downloaded file. The URL patterns are
@@ -54,7 +56,56 @@ annotated, so the commit above is its peeled target, not the tag-object hash.
   conversion belongs to yyjson rather than Ryu's limited-length `s2d` interface.
   No upstream source files are modified.
 
-## SHA-256 of checked-in upstream files
+## miniz
+
+- Upstream: <https://github.com/richgel999/miniz>
+- Release: `3.0.2`; commit `293d4db1b7d0ffee9756d035b9ac6f7431ef8492`.
+- License: MIT; `miniz/LICENSE` is copied unchanged from that commit.
+- Reviewed subset: streaming level-6 deflate and RFC 1950 inflate with Adler-32.
+- Integration: `MINIZ_EXPORT` is `static`. Archive, archive-writing, stdio, time,
+  zlib-compatible aliases and default allocation are disabled. Explicit bounded
+  per-stream allocators are used; convenience heap helpers are never called.
+  Builds need neither CMake nor an external miniz/zlib package.
+
+The single-file header was generated once using upstream's
+`BUILD_HEADER_ONLY=ON`. Before generation, the only source adaptation removes
+`extern ` from exactly these three declarations in `miniz_common.h`:
+
+```diff
+-extern MINIZ_EXPORT void *miniz_def_alloc_func(void *opaque, size_t items, size_t size);
+-extern MINIZ_EXPORT void miniz_def_free_func(void *opaque, void *address);
+-extern MINIZ_EXPORT void *miniz_def_realloc_func(void *opaque, void *address, size_t items, size_t size);
++MINIZ_EXPORT void *miniz_def_alloc_func(void *opaque, size_t items, size_t size);
++MINIZ_EXPORT void miniz_def_free_func(void *opaque, void *address);
++MINIZ_EXPORT void *miniz_def_realloc_func(void *opaque, void *address, size_t items, size_t size);
+```
+
+This permits static linkage without the invalid `extern static` storage class.
+No other upstream source changes are applied. Reproduce in an empty temporary
+directory (CMake 4 requires the policy compatibility argument shown):
+
+```sh
+curl --fail --silent --show-error -L \
+  https://codeload.github.com/richgel999/miniz/tar.gz/293d4db1b7d0ffee9756d035b9ac6f7431ef8492 \
+  -o miniz.tar.gz
+mkdir source
+tar -xzf miniz.tar.gz -C source --strip-components=1
+# Apply the three-declaration patch above to source/miniz_common.h.
+cmake -S source -B generated -DBUILD_HEADER_ONLY=ON \
+  -DBUILD_EXAMPLES=OFF -DINSTALL_PROJECT=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cp generated/amalgamation/miniz.h vendor/miniz/miniz.h
+cp source/LICENSE vendor/miniz/LICENSE
+sha256sum vendor/miniz/miniz.h vendor/miniz/LICENSE
+```
+
+Generated patched header and unchanged notice:
+
+```text
+10fb1d41ebc73a164cddb56fa2f4b3aba82b4eebe56158c4325dc2ad5e10894a  miniz/miniz.h
+0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3  miniz/LICENSE
+```
+
+## SHA-256 of checked-in yyjson/Ryu upstream files
 
 ```text
 45e384d3d52c73cba3a64d6e6c25d47cd738cd8a55c30629e3201046eda62947  yyjson/LICENSE

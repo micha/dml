@@ -47,6 +47,7 @@ libdml = static_library(
     'src/structured.c',
     'src/operation.c',
     'src/cas_metadata.c',
+    'src/cas_pack.c',
     'src/cas_publish.c',
     'src/cas_admin.c',
     'src/cas_gc.c',
@@ -112,6 +113,8 @@ install_headers(
 
 # Redistributing the installed static archive also redistributes these notices.
 # Wheels carry their copies in dist-info/licenses via PEP 639 metadata.
+install_data('vendor/miniz/LICENSE',
+  install_dir: get_option('datadir') / 'licenses/dml/miniz', install_tag: 'devel')
 install_data('vendor/yyjson/LICENSE',
   install_dir: get_option('datadir') / 'licenses/dml/yyjson', install_tag: 'devel')
 install_data('vendor/ryu/LICENSE-Apache2', 'vendor/ryu/LICENSE-Boost',
@@ -786,6 +789,28 @@ if get_option('quint_tests')
   )
 
   # Instrument the test copies only, never the installed library.
+  cas_pack_test = executable('cas_pack', 'tests/cas_pack.c', dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+  cas_pack_fault_subject = static_library('cas_pack_fault_subject', 'src/cas_pack.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-DDML_CAS_PACK_TEST'])
+  cas_pack_fault_test = executable('cas_pack_faults', 'tests/cas_pack.c',
+    objects: cas_pack_fault_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+  cas_pack_reduced_subject = static_library('cas_pack_reduced_subject', 'src/cas_pack.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-DDML_CAS_PACK_MAP_SIZE=65536'])
+  cas_pack_reduced_test = executable('cas_pack_reduced', 'tests/cas_pack.c',
+    objects: cas_pack_reduced_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+  cas_pack_bounds_subject = static_library('cas_pack_bounds_subject', 'src/cas_pack.c',
+    include_directories: dml_inc, dependencies: vendor_headers,
+    c_args: ['-DDML_CAS_PACK_INDEX_MAX=432', '-DDML_CAS_PACK_TAIL_MAX=476'])
+  cas_pack_bounds_test = executable('cas_pack_bounds', 'tests/cas_pack.c',
+    objects: cas_pack_bounds_subject.extract_all_objects(recursive: false),
+    dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')])
+  test('native-cas-pack-vectors', python,
+    args: ['-B', files('tests/pack_vectors.py'), cas_pack_test, cas_pack_fault_test, cas_pack_reduced_test, cas_pack_bounds_test], timeout: 300)
+
   structured_subject = static_library(
     'structured_subject', 'src/structured.c',
     include_directories: [dml_inc, structured_inc],
