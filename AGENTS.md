@@ -25,6 +25,14 @@ when its depicted storage or boundaries change.
 Treat `build/` as disposable and keep temporary Git worktrees outside it. Preserve
 experiment evidence separately; see `git show archive/experiments:experiments/README.md`.
 
+## Local virtual environments
+
+Treat `.venv/` as a user-managed environment for manual testing,
+not a project build or validation dependency. Its installed packages
+and CLI may be stale. Do not modify or reinstall anything there
+unless explicitly requested. Use the current checkout and project
+build outputs when inspecting or validating behavior.
+
 ## Worktrees
 
 Check out worktrees into the `worktrees` dir, at `worktrees/<owner>/<repository>`.
