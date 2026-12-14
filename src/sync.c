@@ -3,6 +3,7 @@
 #endif
 #define _POSIX_C_SOURCE 200809L
 #include "dml/sync.h"
+#include "sync_packed_internal.h"
 #include "commit_graph.h"
 #include "service_internal.h"
 #include <errno.h>
@@ -59,6 +60,7 @@ typedef struct {
   dml_ref_kind ref_kind;
 } selection;
 struct dml_sync {
+  dml_packed_sync *packed;
   dml_sync_options options;
   char *directory, *state_directory, *scratch_parent, *manifest_path, *path;
   dml_buffer intent, destination, target, etag, request, result;
@@ -122,11 +124,11 @@ static char *join(const char *a, const char *b) {
   if (p) snprintf(p, n+m+2, "%s/%s", a, b);
   return p;
 }
-static char *object_path(const dml_sync *h, dml_cas_object object, const uint8_t digest[32]) {
+static char *object_path(const dml_sync *h, bool manifest, const uint8_t digest[32]) {
   static const char hex[] = "0123456789abcdef";
   char name[80];
-  size_t n = object == DML_CAS_MANIFEST ? 10 : 7;
-  memcpy(name, object == DML_CAS_MANIFEST ? "manifests/" : "pieces/", n);
+  size_t n = manifest ? 10 : 7;
+  memcpy(name, manifest ? "manifests/" : "pieces/", n);
   for (size_t i = 0; i < 32; i++) {
     name[n+i*2] = hex[digest[i]>>4]; name[n+i*2+1] = hex[digest[i]&15];
   }
@@ -190,7 +192,8 @@ static dml_service_code read_intent(dml_sync *h, dml_service_error *e) {
   for (size_t i = 0; i < yyjson_arr_size(updates); i++)
     h->force |= equals(yyjson_obj_get(yyjson_arr_get(updates, i), "op"), "force_put");
   selection *s = &h->selections[0];
-  bool valid = decode(yyjson_obj_get(root, "manifest_sha256"), s->digest, 32) &&
+  bool packed = yyjson_is_null(yyjson_obj_get(root, "manifest_sha256"));
+  bool valid = !packed && decode(yyjson_obj_get(root, "manifest_sha256"), s->digest, 32) &&
       decode(yyjson_obj_get(root, "stream_sha256"), s->stream, 32);
   yyjson_val *roots = yyjson_obj_get(root, "roots");
   s->root_count = yyjson_arr_size(roots);
@@ -199,9 +202,8 @@ static dml_service_code read_intent(dml_sync *h, dml_service_error *e) {
     valid = decode(yyjson_arr_get(roots, i), s->roots[i].bytes, DML_OBJECT_ID_SIZE);
   h->selection_count = 1;
   yyjson_val *pointers = yyjson_obj_get(root, "pointers");
-  /* Push stages all ordinary pointer manifests, then the union once. CAS fetch
-   * consumes per-root pointers and assembles the exact captured union natively. */
-  if ((h->push || h->options.protocol == DML_ENDPOINT_CAS_STORE) && valid) {
+  /* Repository push stages per-root manifests, then the union once. */
+  if (h->push && valid) {
     for (size_t i = 0; i < yyjson_arr_size(pointers); i++) {
       yyjson_val *p = yyjson_arr_get(pointers, i);
       selection one = {0}; one.root_count = 1;
@@ -222,7 +224,7 @@ static dml_service_code read_intent(dml_sync *h, dml_service_error *e) {
   }
   size_t length = 0;
   char *target = yyjson_val_write_opts(yyjson_obj_get(root, "target"), YYJSON_WRITE_NOFLAG, &driver_allocator, &length, NULL);
-  dml_service_code code = valid ? DML_SERVICE_OK : fail(e, DML_SERVICE_INTEGRITY_ERROR, "captured manifest identity");
+  dml_service_code code = valid ? DML_SERVICE_OK : fail(e, packed ? DML_SERVICE_UNSUPPORTED_PROFILE : DML_SERVICE_INTEGRITY_ERROR, "repository driver requires manifest payload mode");
   if (!code && h->push && h->destination.len)
     code = fail(e, DML_SERVICE_INVALID_ARGUMENT, "push has no receiving local identity");
   if (!code && !h->push) {
@@ -260,6 +262,7 @@ static bool alias(const dml_sync *h, const void *p, size_t n) {
 }
 void dml_sync_destroy(dml_sync *h) {
   if (!h) return;
+  if (h->packed) { dml_packed_sync_destroy(h->packed); free(h); return; }
   dml_manifest_close(h->manifest);
   dml_cas_snapshot_close(h->snapshot);
   dml_operation_destroy(h->operation);
@@ -277,6 +280,15 @@ dml_service_code dml_sync_create(const dml_sync_options *o, dml_sync **out,
       overlap(o, sizeof(*o), out, sizeof(*out)) || overlap(o, sizeof(*o), e, sizeof(*e)))
     return DML_SERVICE_INVALID_ARGUMENT;
   if (!o || !out || *out) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "null/dirty driver output");
+  if (o->protocol == DML_ENDPOINT_CAS_STORE) {
+    dml_sync *h=driver_malloc(sizeof(*h));
+    if (!h) return fail(e,DML_SERVICE_RESOURCE_ERROR,"allocate packed driver wrapper");
+    memset(h,0,sizeof(*h));
+    dml_service_code code=dml_packed_sync_create(o,&h->packed,e);
+    if (code) free(h); else *out=h;
+    return code;
+  }
+  if (o->pack_cache) return fail(e,DML_SERVICE_UNSUPPORTED_PROFILE,"repository endpoints reject pack_cache");
   const char *paths[] = {o->directory, o->state_directory, o->scratch_parent, o->manifest_path};
   for (size_t i = 0; i < 4; i++) if (paths[i] &&
       (overlap(paths[i], strlen(paths[i])+1, out, sizeof(*out)) ||
@@ -357,7 +369,7 @@ dml_service_code dml_sync_create(const dml_sync_options *o, dml_sync **out,
 const char *dml_sync_action_name(dml_sync_action_kind kind) {
   static const char *const names[] = {"done", "negotiate", "lookup", "snapshot", "validate_retained",
     "preflight", "recover", "get_manifest", "materialize", "probe", "stage", "get_piece",
-    "inventory", "publish", "close", "local_ready", "paused", "select"};
+    "inventory", "publish", "close", "local_ready", "paused", "select", "get_pack_index", "get_pack"};
   return (unsigned)kind < sizeof(names)/sizeof(*names) ? names[kind] : "invalid";
 }
 static dml_service_code emit(dml_sync *h, dml_sync_action_kind kind, dml_service_error *e) {
@@ -384,9 +396,9 @@ static dml_service_code emit(dml_sync *h, dml_sync_action_kind kind, dml_service
   h->pending = true;
   return DML_SERVICE_OK;
 }
-static dml_service_code set_path(dml_sync *h, dml_cas_object object, const uint8_t digest[32],
+static dml_service_code set_path(dml_sync *h, bool manifest, const uint8_t digest[32],
                                   dml_service_error *e) {
-  char *p = object_path(h, object, digest);
+  char *p = object_path(h, manifest, digest);
   if (!p) return fail(e, DML_SERVICE_RESOURCE_ERROR, "allocate immutable path");
   free(h->path); h->path = p; return DML_SERVICE_OK;
 }
@@ -394,7 +406,7 @@ static dml_service_code open_manifest(dml_sync *h, dml_service_error *e) {
   selection *s = &h->selections[h->selection_index];
   if (!h->path) {
     if (h->options.transfer_only) h->path = copy_string(h->manifest_path);
-    else h->path = object_path(h, DML_CAS_MANIFEST, s->digest);
+    else h->path = object_path(h, true, s->digest);
     if (!h->path) return fail(e, DML_SERVICE_RESOURCE_ERROR, "allocate manifest path");
   }
   bool exists = false; uint64_t size = 0;
@@ -406,7 +418,7 @@ static dml_service_code open_manifest(dml_sync *h, dml_service_error *e) {
     code = emit(h, DML_SYNC_ACTION_GET_MANIFEST, e);
     if (!code) {
       h->manifest_row = (dml_manifest_row){0}; memcpy(h->manifest_row.sha256, s->digest, 32);
-      h->action.object = DML_CAS_MANIFEST; h->action.rows = &h->manifest_row; h->action.count = 1;
+      h->action.manifest = true; h->action.rows = &h->manifest_row; h->action.count = 1;
     }
     return code;
   }
@@ -452,71 +464,12 @@ static dml_service_code reopen_manifest(dml_sync *h, dml_service_error *e) {
 }
 static dml_service_code local_piece(dml_sync *h, const dml_manifest_row *row,
                                     bool *exists, dml_service_error *e) {
-  char *p = object_path(h, DML_CAS_PIECE, row->sha256);
+  char *p = object_path(h, false, row->sha256);
   if (!p) return fail(e, DML_SERVICE_RESOURCE_ERROR, "allocate piece path");
   uint64_t size = 0;
   dml_service_code code = file_size(p, exists, &size, e);
   if (!code && *exists) code = dml_manifest_check_piece(p, row, e);
   free(p); return code;
-}
-static int selection_compare(const void *left, const void *right) {
-  const selection *a = left, *b = right;
-  int kind = (int)a->ref_kind - (int)b->ref_kind;
-  return kind ? kind : memcmp(a->roots[0].bytes, b->roots[0].bytes, DML_OBJECT_ID_SIZE);
-}
-static dml_service_code select_cas(dml_sync *h, dml_service_error *e) {
-  dml_buffer metadata = {0};
-  dml_service_code code = dml_cas_snapshot_metadata(h->snapshot, &metadata, e);
-  yyjson_doc *request = code ? NULL : parse(span(&h->request));
-  yyjson_doc *snapshot = code ? NULL : parse(span(&metadata));
-  selection *values = driver_malloc(sizeof(h->selections));
-  if (!code && (!request || !snapshot || !values))
-    code = fail(e, DML_SERVICE_RESOURCE_ERROR, "allocate bounded selection plan");
-  size_t count = 0;
-  if (!code) {
-    memset(values, 0, sizeof(h->selections));
-    yyjson_val *updates = yyjson_obj_get(yyjson_doc_get_root(request), "updates");
-    yyjson_val *state = yyjson_doc_get_root(snapshot);
-    for (size_t i = 0; !code && i < yyjson_arr_size(updates); i++) {
-      yyjson_val *row = yyjson_arr_get(updates, i);
-      bool tag = equals(yyjson_obj_get(row, "kind"), "tag");
-      yyjson_val *map = yyjson_obj_get(state, tag ? "tags" : "heads");
-      yyjson_val *name = yyjson_obj_get(row, "name");
-      yyjson_val *pointer = yyjson_obj_getn(map, yyjson_get_str(name), yyjson_get_len(name));
-      if (!pointer) { code = fail(e, DML_SERVICE_NOT_FOUND, "selected CAS ref absent"); break; }
-      if (!yyjson_equals(yyjson_obj_get(pointer, "root"), yyjson_obj_get(row, "target"))) {
-        code = fail(e, DML_SERVICE_CONFLICT, "selected CAS ref differs from original target"); break;
-      }
-      selection *one = &values[++count]; one->root_count = 1;
-      one->ref_kind = tag ? DML_REF_TAG : DML_REF_HEAD;
-      if (!decode(yyjson_obj_get(pointer, "root"), one->roots[0].bytes, DML_OBJECT_ID_SIZE) ||
-          !decode(yyjson_obj_get(pointer, "stream_sha256"), one->stream, 32) ||
-          !decode(yyjson_obj_get(pointer, "manifest_sha256"), one->digest, 32))
-        code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "selected CAS pointer identity");
-    }
-    if (!code) {
-      qsort(values+1, count, sizeof(*values), selection_compare);
-      size_t unique = 0;
-      for (size_t i = 1; i <= count; i++) {
-        if (unique && !selection_compare(&values[unique], &values[i])) {
-          if (memcmp(values[unique].digest, values[i].digest, 32) ||
-              memcmp(values[unique].stream, values[i].stream, 32)) {
-            code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "conflicting selected CAS pointer"); break;
-          }
-        } else {
-          unique++;
-          if (unique != i) values[unique] = values[i];
-        }
-      }
-      if (!code) {
-        memcpy(h->selections, values, sizeof(h->selections));
-        h->selection_count = unique+1; h->selection_index = 1;
-        h->phase = unique ? P_MANIFEST : P_UNION;
-      }
-    }
-  }
-  free(values); yyjson_doc_free(request); yyjson_doc_free(snapshot); dml_buffer_free(&metadata);
-  return code;
 }
 static dml_service_code selected_repository(dml_sync *h, dml_bytes bytes, dml_service_error *e) {
   if (!bytes.data || !bytes.len || bytes.len > DML_OPERATION_MAX_SIZE)
@@ -580,17 +533,17 @@ static dml_service_code prepare(dml_sync *h, dml_service_error *e) {
         h->manifest_row = (dml_manifest_row){0};
         memcpy(h->manifest_row.sha256, h->selections[0].digest, 32);
         code = emit(h, DML_SYNC_ACTION_PROBE, e);
-        h->action.object = DML_CAS_MANIFEST; h->action.rows = &h->manifest_row; h->action.count = 1;
+        h->action.manifest = true; h->action.rows = &h->manifest_row; h->action.count = 1;
         return code;
       case P_MANIFEST: code = open_manifest(h, e); break;
       case P_MANIFEST_PROBE:
       case P_SOURCE_MANIFEST:
         code = emit(h, DML_SYNC_ACTION_PROBE, e);
-        h->action.object = DML_CAS_MANIFEST; h->action.rows = &h->manifest_row; h->action.count = 1;
+        h->action.manifest = true; h->action.rows = &h->manifest_row; h->action.count = 1;
         return code;
       case P_MANIFEST_STAGE:
         code = emit(h, DML_SYNC_ACTION_STAGE, e);
-        h->action.object = DML_CAS_MANIFEST; h->action.rows = &h->manifest_row; h->action.count = 1;
+        h->action.manifest = true; h->action.rows = &h->manifest_row; h->action.count = 1;
         return code;
       case P_INVENTORY: return emit(h, DML_SYNC_ACTION_INVENTORY, e);
       case P_MATERIALIZE:
@@ -611,7 +564,7 @@ static dml_service_code prepare(dml_sync *h, dml_service_error *e) {
         }
         if (h->push || h->phase == P_SOURCE_ROWS || h->phase == P_RECOVERY_ROWS) {
           code = emit(h, DML_SYNC_ACTION_PROBE, e);
-          h->action.object = DML_CAS_PIECE; h->action.rows = h->rows; h->action.count = h->row_count;
+          h->action.manifest = false; h->action.rows = h->rows; h->action.count = h->row_count;
           return code;
         }
         memset(h->available, 0, sizeof(h->available)); h->phase = P_ROW_TRANSFER; break;
@@ -625,15 +578,15 @@ static dml_service_code prepare(dml_sync *h, dml_service_error *e) {
           if (h->options.bounded_budget && h->transferred >= h->options.piece_budget) {
             h->paused = true; h->phase = h->options.transfer_only ? P_PAUSED : P_CLOSE; break;
           }
-          code = set_path(h, DML_CAS_PIECE, row->sha256, e);
+          code = set_path(h, false, row->sha256, e);
           if (!code) code = emit(h, h->push ? DML_SYNC_ACTION_STAGE : DML_SYNC_ACTION_GET_PIECE, e);
-          h->action.object = DML_CAS_PIECE; h->action.rows = row; h->action.count = 1;
+          h->action.manifest = false; h->action.rows = row; h->action.count = 1;
           return code;
         }
         if (!code && h->phase == P_ROW_TRANSFER) {
           /* Restore the manifest path after single-piece IO. */
           free(h->path); h->path = h->options.transfer_only ? copy_string(h->manifest_path) :
-              object_path(h, DML_CAS_MANIFEST, h->selections[h->selection_index].digest);
+              object_path(h, true, h->selections[h->selection_index].digest);
           if (!h->path) code = fail(e, DML_SERVICE_RESOURCE_ERROR, "restore manifest path");
           else h->phase = P_ROWS;
         }
@@ -657,7 +610,7 @@ static dml_service_code prepare(dml_sync *h, dml_service_error *e) {
         /* A scalar pointer may equal its union. Then index zero was fetched. */
         size_t first = h->options.select_only ? 1 : h->selection_count == 1 ? 0 : 1;
         for (size_t i = first; i < h->selection_count; i++) {
-          owned[count] = object_path(h, DML_CAS_MANIFEST, h->selections[i].digest);
+          owned[count] = object_path(h, true, h->selections[i].digest);
           if (!owned[count]) { code = fail(e, DML_SERVICE_RESOURCE_ERROR, "allocate union paths"); break; }
           paths[count] = owned[count]; count++;
         }
@@ -688,6 +641,7 @@ static dml_service_code prepare(dml_sync *h, dml_service_error *e) {
 }
 dml_service_code dml_sync_next_action(dml_sync *h, dml_sync_action *out,
                                        dml_service_error *e) {
+  if (h && h->packed) return dml_packed_sync_next(h->packed,out,e);
   if (alias(h, out, sizeof(*out)) || alias(h, e, sizeof(*e)) ||
       overlap(out, sizeof(*out), e, sizeof(*e))) return DML_SERVICE_INVALID_ARGUMENT;
   if (!h || !out || !zero(out, sizeof(*out)))
@@ -707,7 +661,7 @@ static dml_service_code check_captured_manifests(dml_sync *h, dml_service_error 
    * captured local manifest operands before remote preflight/guard policy. */
   for (size_t i = 0; i < h->selection_count; i++) {
     const selection *s = &h->selections[i];
-    char *path = object_path(h, DML_CAS_MANIFEST, s->digest);
+    char *path = object_path(h, true, s->digest);
     if (!path) return fail(e, DML_SERVICE_RESOURCE_ERROR, "allocate captured manifest path");
     dml_manifest *manifest = NULL; dml_manifest_info info = {0};
     dml_service_code code = dml_manifest_open(path, s->digest, &manifest, e);
@@ -764,6 +718,7 @@ static bool event_shape(const dml_sync_event *v) {
 }
 dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
                                         dml_service_error *e) {
+  if (h && h->packed) return dml_packed_sync_event(h->packed,v,e);
   if (alias(h, v, sizeof(*v)) || alias(h, e, sizeof(*e)) ||
       overlap(v, sizeof(*v), e, sizeof(*e))) return DML_SERVICE_INVALID_ARGUMENT;
   if (!h || !v) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "null driver event");
@@ -773,7 +728,7 @@ dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
       overlap(v->etag.data, v->etag.len, e, sizeof(*e)) ||
       overlap(v->available, v->count <= DML_ENDPOINT_BATCH_MAX ? v->count*sizeof(bool) : 0, e, sizeof(*e)))
     return DML_SERVICE_INVALID_ARGUMENT;
-  if (!h->pending || v->sequence != h->action.sequence || !event_shape(v))
+  if (!h->pending || v->sequence != h->action.sequence || !event_shape(v) || v->created)
     return fail(e, DML_SERVICE_INVALID_ARGUMENT, "event does not match pending action");
   dml_service_code code = check_operation(h, e);
   if (code) return code;
@@ -825,13 +780,8 @@ dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
       }
       break;
     case DML_SYNC_ACTION_SELECT:
-      if (h->options.protocol == DML_ENDPOINT_CAS_STORE) {
-        if (v->kind != DML_SYNC_EVENT_COMPLETE) goto invalid;
-        code = select_cas(h, e);
-      } else {
-        if (v->kind != DML_SYNC_EVENT_SELECTED) goto invalid;
-        code = selected_repository(h, v->bytes, e);
-      }
+      if (v->kind != DML_SYNC_EVENT_SELECTED) goto invalid;
+      code = selected_repository(h, v->bytes, e);
       break;
     case DML_SYNC_ACTION_VALIDATE_RETAINED:
       if (v->kind != DML_SYNC_EVENT_COMPLETE) goto invalid;
@@ -989,7 +939,9 @@ dml_service_code dml_sync_accept_event(dml_sync *h, const dml_sync_event *v,
       if (!code) { h->local_ready = true; h->phase = P_DONE; }
       break;
     case DML_SYNC_ACTION_DONE:
-    case DML_SYNC_ACTION_PAUSED: goto invalid;
+    case DML_SYNC_ACTION_PAUSED:
+    case DML_SYNC_ACTION_GET_PACK_INDEX:
+    case DML_SYNC_ACTION_GET_PACK: goto invalid;
   }
   if (code) return code;
   h->pending = false; dml_service_error_clear(e); return DML_SERVICE_OK;

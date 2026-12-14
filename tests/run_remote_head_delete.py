@@ -109,7 +109,7 @@ def workflow(o, backend, attempts):
         observe("unsupported", delete, fault="unsupported")
     fetch_state = work / "fetch-state"
     observe("fetch-paused", ["fetch", "upstream", "review", "--source-id", ids["base"].hex(),
-            "--expected", ids["side"].hex(), "--state", fetch_state], globals=("--piece-budget", "1"))
+            "--expected", ids["side"].hex(), "--state", fetch_state], globals=("--piece-budget", "0" if backend == "testcas" else "1"))
     observe("delete", delete)
     observe("resume-fetch", ["resume", "--state", fetch_state])
     observe("repeat", delete)

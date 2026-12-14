@@ -396,7 +396,8 @@ class TransportMaintenanceTests(unittest.TestCase):
             from daggerml._porcelain_maintenance import _endpoint
             payload = b"unreachable-cas-data"
             with _endpoint(origin) as endpoint:
-                endpoint.put("pieces", sha256(payload).hexdigest(), len(payload), BytesIO(payload))
+                endpoint.store.put_immutable("packs/"+sha256(payload).hexdigest(), len(payload),
+                                             sha256(payload).hexdigest(), BytesIO(payload))
             report = origin.gc_inspect()
             self.assertEqual(report.backend, "cas")
             self.assertGreater(report.live.count, 0)

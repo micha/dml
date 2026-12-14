@@ -31,7 +31,7 @@ def workflow(o, backend):
     o.env['DML_TEST_CLI_SSH_REPO'] = str(destination)
     o.env['DML_TEST_CLI_SSH_LOG'] = str(work / 'ssh.jsonl')
     options = ('--runtime-option', f'map_size={DEFAULT_MAP_SIZE}') if backend == 'testnative' else ()
-    args = SimpleNamespace(map_size=DEFAULT_MAP_SIZE, timeout=30, ssh_config=None, manifest_cache=None,
+    args = SimpleNamespace(map_size=DEFAULT_MAP_SIZE, timeout=30, ssh_config=None, pack_cache=None,
                            runtime_options={'map_size': DEFAULT_MAP_SIZE} if backend == 'testnative' else {})
     def inspect():
         # Filesystem inspection is a test observer, not a wire fallback.
@@ -40,7 +40,7 @@ def workflow(o, backend):
             return remote.tip('review'), remote.list_receipts()
         state = json.loads((destination / 'objects/metadata.json').read_bytes())
         from daggerml._push_receipts import inspection
-        return state['heads']['review']['root'], [inspection(name, encoded(value)) for name, value in sorted(state['receipts'].items())]
+        return state['heads']['review'], [inspection(name, encoded(value)) for name, value in sorted(state['receipts'].items())]
     rows = []
     def call(label, operands, globals=()):
         observed = o.observe(backend + '-' + label, operands, source, globals=(*options, *globals), inspect_native=False, watch=[])

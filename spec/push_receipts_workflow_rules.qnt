@@ -8,6 +8,7 @@ module push_receipts_workflow_rules {
     metadataBefore: int, metadataAfter: int, statePathsChanged: List[str],
     stateLifecycle: str, lifecycleValid: bool }
   type Observation = { attempts: List[Attempt] }
+  pure def mapList(xs: List[a], f: a => b): List[b] = xs.foldl(List(), (out, x) => out.append(f(x)))
   pure val backends = List("filesystem", "ssh", "testrepo", "testnative", "testcas")
   pure val firstRow = List("created_at=epoch", "operation_id=first", "profile=dml-push-receipt-v1", "roots[0]=base",
     "stream_sha256=stream-base", "token=token-first", "updates[0].expected=null", "updates[0].kind=head",
@@ -26,14 +27,15 @@ module push_receipts_workflow_rules {
     .concat(if (backend == "testcas") List("concurrent") else List())
     .concat(if (Set("testrepo", "testcas").contains(backend)) List("unknown-before", "recover-before", "unknown") else List("prune"))
     .concat(List("absent", "repeat", "lookup", "retry", "neighbor"))
-    .concat(if (backend == "testcas") List("push-capacity", "capacity-prune", "push-capacity-reclaimed", "push-pinned", "release", "push-released", "push-live-damage") else List())
+    .concat(if (backend == "testcas") List("push-capacity", "capacity-prune", "push-capacity-reclaimed", "push-history-unretained", "release", "push-after-prune", "gc-live-damage") else List())
   pure def status(label: str): str = if (Set("unsupported-list", "unsupported-inspect", "unsupported-prune").contains(label)) "unsupported_profile"
     else if (label == "stale") "invalid_state"
     else if (Set("unguarded", "bad-token").contains(label)) "invalid_argument"
     else if (Set("unknown", "unknown-before").contains(label)) "outcome_unknown"
     else if (label == "concurrent") "conflict"
     else if (label == "push-capacity") "invalid_bounds"
-    else if (Set("absent", "repeat", "lookup", "retry", "push-pinned", "push-live-damage").contains(label)) "not_found"
+    else if (label == "gc-live-damage") "integrity_error"
+    else if (Set("absent", "repeat", "lookup", "retry").contains(label)) "not_found"
     else ""
   pure def output(label: str): List[str] = if (status(label) != "") List()
     else if (label == "list") listRow
@@ -42,7 +44,7 @@ module push_receipts_workflow_rules {
     else if (label == "prune") List("operation_id=first")
     else if (label == "release") List("operation_id=historical")
     else if (label == "capacity-prune") List("operation_id=bulk0000")
-    else if (label == "push-released") List("id=merge")
+    else if (Set("push-history-unretained", "push-after-prune").contains(label)) List("id=merge")
     else List("id=base")
   pure def accepted(attempt: Attempt): bool = {
     val backend = attempt.backend
@@ -50,18 +52,27 @@ module push_receipts_workflow_rules {
     all {
       backends.foldl(false, (found, choice) => found or choice == backend),
       labels(backend).foldl(false, (found, choice) => found or choice == label),
-      attempt.status == status(label),
+      attempt.status == (if (backend == "testcas" and label == "retry") "invalid_state" else status(label)),
       attempt.code == (if (Set("unguarded", "bad-token").contains(label)) 2
         else if (status(label) == "") 0 else 1),
-      attempt.output == output(label), attempt.canonical, attempt.lifecycleValid,
+      attempt.output == output(label).mapList(textField =>
+        if (backend != "testcas") textField
+        else if (textField == "stream_sha256=stream-base") "stream_sha256=null"
+        else if (textField == "[0].stream_sha256=stream-base") "[0].stream_sha256=null" else textField),
+      attempt.canonical, attempt.lifecycleValid,
       // A failed explicit retry cannot undo a previously completed local
       // integration or rewrite its terminal evidence after receipt pruning.
       not(attempt.stateChanged),
       attempt.statePathsChanged == List(),
       attempt.stateLifecycle == (if (Set("lookup", "retry").contains(label)) "completed" else ""),
-      if (Set("list", "inspect", "local-inspect", "stale", "unguarded", "bad-token", "absent", "repeat", "lookup", "retry", "neighbor", "push-pinned", "push-live-damage", "push-capacity", "unknown-before", "recover-before", "unsupported-list", "unsupported-inspect", "unsupported-prune").contains(label))
+      if (Set("list", "inspect", "local-inspect", "stale", "unguarded", "bad-token", "absent", "repeat", "lookup", "retry", "neighbor", "push-after-prune", "gc-live-damage", "push-capacity", "unknown-before", "recover-before", "unsupported-list", "unsupported-inspect", "unsupported-prune").contains(label))
         not(attempt.changed) and not(attempt.bytesChanged) and not(attempt.publishedChanged) and
           attempt.removed == List() and attempt.added == List() and attempt.modified == List() and attempt.filesChanged == List() else true,
+      if (label == "push-history-unretained") all {
+        attempt.publishedChanged, attempt.added == List("receipts/candidate"),
+        attempt.removed == List(), attempt.modified == List("heads/review", "packs"),
+        attempt.filesChanged.length() == 1,
+      } else true,
       if (label == "concurrent") all { attempt.publishedChanged, attempt.added == List("receipts/concurrent"),
         attempt.removed == List(), attempt.modified == List(), attempt.filesChanged == List() } else true,
       if (Set("prune", "release", "unknown", "capacity-prune").contains(label)) all {
@@ -88,6 +99,10 @@ module push_receipts_workflow_rules {
   pure val controlsPass = all {
     verdict(control) == "pass",
     verdict(retryControl) == "pass",
+    verdict({ ...retryControl, backend: "testcas", status: "invalid_state" }) == "pass",
+    verdict({ ...retryControl, backend: "testcas", status: "not_found" }) != "pass",
+    verdict({ ...control, backend: "testcas", scenario: "gc-live-damage", status: "integrity_error" }) == "pass",
+    verdict({ ...control, backend: "testcas", scenario: "gc-live-damage", status: "not_found" }) != "pass",
     verdict({ ...retryControl, statePathsChanged: List("intent.json", "lifecycle.json") }) != "pass",
     verdict({ ...retryControl, stateLifecycle: "pre_mutation_failed" }) != "pass",
     verdict({ ...retryControl, lifecycleValid: false }) != "pass",

@@ -1,6 +1,6 @@
 """Observe real one-shot CAS head deletion; Quint owns behavioral verdicts.
 
-All selected manifests/pieces are deliberately unavailable: deletion is bounded
+All selected packed bodies are deliberately unavailable: deletion is bounded
 metadata work, not closure validation or remote garbage collection.
 """
 import argparse
@@ -13,9 +13,10 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from daggerml import remote_adapter as transport
+from daggerml import core, remote_adapter as transport
 from operation_fixtures import scalar, receipt, alter_scalar
 from daggerml._sync_files import SyncError, encoded
+from daggerml._incremental_files import native_manifest as native
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 OLD, NEW, OTHER = (char * 32 for char in "123")
@@ -70,11 +71,10 @@ def observe(directory, scenario):
     metadata = objects / "metadata.json"
     (objects / "sentinel").write_bytes(b"must survive remote head deletion\n")
     target = {"backend": "testcas", "directory": str(directory)}
-    pointer = {"root": OLD, "stream_sha256": "a" * 64, "manifest_sha256": "b" * 64}
+    pointer = {"root": OLD, "stream_sha256": None, "manifest_sha256": None}
     intent = scalar("push", target, "head", "review", None, pointer, operation_id="first")
-    state = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 1,
-             "heads": {"review": {"ref_kind": "head", **pointer},
-                       "other": {"ref_kind": "head", **pointer, "root": OTHER}}, "tags": {},
+    state = {"profile": "dml-cas-packed-v1", "version": 1, "packs": {},
+             "heads": {"review": OLD, "other": OTHER}, "tags": {},
              "receipts": {"first": receipt(intent, 100), "neighbor": receipt({**intent, "operation_id": "neighbor"}, 100)}}
     if scenario == "missing":
         del state["heads"]["review"]
@@ -100,7 +100,9 @@ def observe(directory, scenario):
             with transport.open_adapter("testcas", {"directory": str(directory)}, fault, timeout=10) as endpoint:
                 endpoint.delete_head("review", guards.get(scenario, OLD))
                 if scenario in ("deleted-receipt-pin", "deleted-released-pin", "surviving-head-pin"):
-                    endpoint.preflight(alter_scalar(intent, ref="new", operation_id="probe"))
+                    etag, data = endpoint._driver_snapshot()
+                    with endpoint._native_snapshot(data, etag) as snapshot:
+                        native(core.cas_snapshot_validate, snapshot, False, endpoint.fetch, directory, 8 << 20)
         except SyncError as error:
             status = error.status
     reaped = all(child.poll() is not None for child in children)
@@ -115,7 +117,7 @@ def observe(directory, scenario):
     aliases = {OLD: "old", NEW: "new", OTHER: "other"}
     immutable_after = immutable_snapshot(objects, metadata)
     return {"label": scenario, "status": status,
-            "heads": [name + ":" + aliases.get(value["root"], value["root"])
+            "heads": [name + ":" + aliases.get(value, value)
                       for name, value in sorted(after["heads"].items())],
             "receipts": sorted(after["receipts"]),
             "receiptValuesChanged": [name for name in sorted(state["receipts"].keys() & after["receipts"].keys())

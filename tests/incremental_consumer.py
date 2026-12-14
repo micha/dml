@@ -28,9 +28,23 @@ class Counted:
 class ObservedEndpoint:
     def __init__(self, endpoint):
         self.endpoint = endpoint
+        if hasattr(endpoint, "store"):
+            original_put, original_get = endpoint.store.put_immutable, endpoint.store.get
+            def packed_put(key, size, digest, source):
+                counted = Counted(source)
+                try: return original_put(key, size, digest, counted)
+                finally: records.append({"op": "put", "kind": "packs", "digest": digest, "bytes": counted.count})
+            def packed_get(key, destination, limit, **kwargs):
+                counted = Counted(destination)
+                try: return original_get(key, counted, limit, **kwargs)
+                finally: records.append({"op": "get", "kind": "packs", "digest": key.removeprefix("packs/"),
+                                          "ranged": "range" in kwargs, "bytes": counted.count})
+            endpoint.store.put_immutable, endpoint.store.get = packed_put, packed_get
     def __getattr__(self, name):
         return getattr(self.endpoint, name)
-    def put(self, kind, digest, size, source):
+    def put(self, *args):
+        if hasattr(self.endpoint, "store"): return self.endpoint.put(*args)
+        kind, digest, size, source = args
         counted = Counted(source)
         try:
             return self.endpoint.put(kind, digest, size, counted)

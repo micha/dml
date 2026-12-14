@@ -36,7 +36,7 @@ def workflow(directory, backend, args):
     os.environ["DML_M4_ADAPTER_TRACE"] = str(work / "native.jsonl")
     base_options = {"map_size": MAP_SIZE} if backend == "testnative" else {}
     endpoint_args = SimpleNamespace(map_size=MAP_SIZE, timeout=30, ssh_config=None,
-        manifest_cache=None, piece_budget=None, runtime_options=base_options)
+        pack_cache=None, piece_budget=None, runtime_options=base_options)
     target = {"backend": backend, **({"repository": str(destination)} if backend == "filesystem" else
                                    {"host": "cli-fixture"} if backend == "ssh" else {"directory": str(destination)})}
     rows = []

@@ -36,18 +36,22 @@ def validate_ref_target(target, ref_kind="head"):
 
 
 def prepare_capabilities(target, args, ref_kind, force=False):
-    """Narrow executable-tag exception: negotiate/clean-close before capture.
+    """Negotiate payload mode before prepare; never reserve a metadata guard.
 
-    Callers validate ALL local operands first. This exchange never reserves a
-    ref or a metadata ETag; execution independently revalidates the endpoint.
-    No operation cache is supplied and capability checks do not create one.
+    Callers validate local operands first. Execution independently revalidates
+    capabilities. Read-only negotiation does not consult or create pack caches.
     """
     validate_ref_target(target, ref_kind)
-    if force or ref_kind == "tag" and target["backend"] not in ("filesystem", "ssh"):
+    if force or target["backend"] not in ("filesystem", "ssh"):
         with endpoint(target, args) as remote:
             check_capabilities(remote.capabilities(), ref_kind)
+            if hasattr(remote, "store"):
+                require("get_range" in remote._driver_capabilities().get("features", ()),
+                        "packed CAS range capability", "unsupported_profile")
             if force:
                 require("force_push" in getattr(remote, "features", ()), "force push capability", "unsupported_profile")
+            return hasattr(remote, "store")
+    return False
 
 
 BASE_FEATURES = ("has_batch", "list_heads", "push_receipts", "atomic_batch")
@@ -367,8 +371,10 @@ def recover_remote_fetch(remote, intent):
 
 
 def save_state(state, intent):
-    with operation.State(state, validate_intent(intent)):
-        pass
+    intent = validate_intent(intent)
+    with operation.State(state, intent):
+        if intent["stream_sha256"] is None:
+            (Path(state) / "data").mkdir(exist_ok=True)
 
 
 def load_state(state):
@@ -390,9 +396,9 @@ def bind_state(state, intent, caps, destination_identity=None, *, saved=None, ch
 @contextmanager
 def endpoint(target, args, cache=None):
     validate_target(target)
-    manifest_cache = getattr(args, "manifest_cache", None)
-    require(manifest_cache is None or target["backend"] not in ("filesystem", "ssh"),
-            "manifest cache requires CAS store", "invalid_argument")
+    pack_cache = getattr(args, "pack_cache", None)
+    require(pack_cache is None or target["backend"] not in ("filesystem", "ssh"),
+            "pack cache requires CAS store", "invalid_argument")
     if target["backend"] == "filesystem":
         yield LocalEndpoint(target["repository"], args.map_size)
     elif target["backend"] == "ssh":
@@ -404,7 +410,7 @@ def endpoint(target, args, cache=None):
         from .remote_adapter import open_adapter
         runtime_options = getattr(args, "runtime_options", {})
         with open_adapter(target["backend"], {key: value for key, value in target.items() if key != "backend"},
-                          runtime_options, args.timeout, args.map_size, cache, manifest_cache) as remote:
+                          runtime_options, args.timeout, args.map_size, cache, pack_cache) as remote:
             yield remote
 
 

@@ -264,9 +264,10 @@ For S3, separately install `dml-remote-s3` on trusted PATH and configure a remot
 with `--backend s3 --bucket BUCKET --prefix PREFIX --region REGION`. Use only an
 authorized dedicated initially empty prefix in an existing general-purpose
 bucket. Follow the [S3 IAM/deployment rules](docs/spec/remote-adapters.md#s3-deployment-and-limits).
-Daggerml has no SDK dependency. Optional `--manifest-cache PATH` caches verified
-CAS publication-control manifests. Missing-only record payload is not constant
-or sublinear inventory/control work. See [validation evidence](docs/incremental-sync-validation.md)
+Daggerml has no SDK dependency. Optional `--pack-cache PATH` overrides the native
+CAS index-tail cache; every hit is verified and never certifies a remote body.
+Packed sync transfers only missing records in immutable packs, with bounded
+native planning rather than a per-record object-store inventory. See [validation evidence](docs/incremental-sync-validation.md)
 and [installed loopback checks](tests/README.md#installed-named-remote-cli-loopbacks-opt-in).
 
 #### Inspect and apply a fetched tip

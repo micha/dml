@@ -1,27 +1,31 @@
-"""Observe real shared CAS tag publication, typed metadata and full-closure GC.
+"""Observe packed native tag publication, all-parent fetch and receipt-free GC.
 
-The disk store implements only conditional immutable IO; installed native code
-and ObjectStoreEndpoint run unchanged. This is not AWS/SDK/concurrent-server
-coverage. Quint, not the observer, chooses success and rejection verdicts.
+The disk fixture is transport-only. Quint owns verdicts. No AWS/SDK, IAM/TLS or
+hostile filesystem/concurrent-server claim follows from these observations.
 """
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from daggerml import core, _incremental_sync as app
-from daggerml._incremental_files import Manifest, capture
 from daggerml._object_store import ObjectStoreEndpoint
-from daggerml._sync_files import Files, SyncError, encoded, repository
-from fixture_streams import HEADER
+from daggerml._incremental_files import native_manifest
+from daggerml._sync_files import SyncError, encoded, repository
 from check_remote_adapter import seed
+from operation_fixtures import scalar, receipt as cas_receipt, alter_scalar
+from pack_vectors import encode as encode_pack, FOOTER
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 
 
 class DiskStore:
     gc_supported = True
-    batch_max = 3
+    batch_max = 256
     identity = "a" * 64
 
     def __init__(self, directory):
@@ -44,8 +48,8 @@ class DiskStore:
 
     def cas_metadata(self, expected, data):
         self.events.append("cas")
-        etag, _ = self.get_metadata()
-        if etag != expected:
+        current = f'"revision-{self.revision}"' if self.path("metadata.json").exists() else None
+        if current != expected:
             return False
         self.path("metadata.json").write_bytes(data)
         self.revision += 1
@@ -56,17 +60,20 @@ class DiskStore:
         return {"size": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest()} if path.exists() else None
 
     def head_batch(self, keys):
-        assert 0 < len(keys) <= self.batch_max
+        assert 0 < len(keys) <= 256
         self.events.append("head_batch")
-        rows = []
-        for key in keys:
-            path = self.path(key)
-            rows.append({"size": path.stat().st_size, "sha256": sha256(path.read_bytes()).hexdigest()}
-                        if path.exists() else None)
-        return rows
+        return [self.head(key) for key in keys]
 
-    def get(self, key, stream, limit):
-        data = self.path(key).read_bytes()
+    def get(self, key, stream, limit, *, range=None):
+        self.events.append("range" if range is not None else "get")
+        path = self.path(key)
+        if not path.exists():
+            raise SyncError("not_found", "missing fixture immutable object")
+        data = path.read_bytes()
+        if range is not None:
+            start, end = range
+            assert 0 <= start <= end < len(data)
+            data = data[start:end + 1]
         assert len(data) <= limit
         stream.write(data)
         return {"size": len(data), "sha256": sha256(data).hexdigest()}
@@ -81,7 +88,8 @@ class DiskStore:
             with path.open("xb") as output:
                 output.write(data)
         except FileExistsError:
-            pass
+            return False
+        return True
 
     def list_page(self, continuation, limit):
         self.events.append("list")
@@ -96,38 +104,48 @@ class DiskStore:
         self.path(key).unlink(missing_ok=True)
 
 
-from operation_fixtures import scalar, selection, receipt as cas_receipt, alter_scalar
-
-
 def workflow(work):
     source = work / "source"
     ids, records, _ = seed(source)
     source_before = (source / "data.mdb").read_bytes()
     store = DiskStore(work / "objects")
     target = {"backend": "testcas", "directory": str(store.directory)}
-    rows = []
+    args = SimpleNamespace(map_size=app.MAP_SIZE, piece_budget=None, timeout=10,
+                           runtime_options=None, pack_cache=work / "cache")
     aliases = {value.hex(): name for name, value in ids.items()}
-    files = Files(work / "capture")
-    manifests = {}
+    rows = []
+    publication_serial = 0
 
     def endpoint():
-        return ObjectStoreEndpoint(store, target, app.MAP_SIZE, files)
+        return ObjectStoreEndpoint(store, target, app.MAP_SIZE, pack_cache=args.pack_cache)
+
+    @contextmanager
+    def transport(*_args, **_kwargs):
+        yield endpoint()
 
     def state():
         path = store.path("metadata.json")
-        return json.loads(path.read_bytes()) if path.exists() else {"heads": {}, "tags": {}, "receipts": {}}
+        return json.loads(path.read_bytes()) if path.exists() else {"heads": {}, "packs": {}, "tags": {}, "receipts": {}}
 
     def intent(label, kind, operation, ref="review", expected=None):
-        manifest = capture(source, ids[label], files, app.MAP_SIZE, ref_kind=kind)
-        manifests[operation] = manifest
+        with repository(source, app.MAP_SIZE) as handle:
+            txn = core.txn_begin(handle, core.TXN_READ)
+            try:
+                core.cas_source_validate(txn, (ids[label],))
+            finally:
+                core.txn_abort(txn)
+        selected = {"root": ids[label].hex(), "stream_sha256": None, "manifest_sha256": None}
         return scalar("push", target, kind, ref, ids[expected].hex() if expected else None,
-                      selection(manifest), operation_id=operation)
+                      selected, operation_id=operation, repository=source, label=None)
 
-    def publish(value, receiver=None):
-        receiver = receiver or endpoint()
-        receiver.preflight(value)
-        app._copy_push(receiver, files, Manifest(files.path("manifests", value["manifest_sha256"])), None)
-        return receiver.publish(value)
+    def publish(value, *, handle=None):
+        nonlocal publication_serial
+        publication_serial += 1
+        path = work / ("state-" + value["operation_id"] + "-" + str(publication_serial))
+        path.mkdir()
+        app.save_state(path, value)
+        with patch.object(app, "endpoint", transport):
+            return app.resume(path, args, local_handle=handle)
 
     def immutable():
         return {path.relative_to(store.directory).as_posix(): sha256(path.read_bytes()).hexdigest()
@@ -135,7 +153,8 @@ def workflow(work):
 
     def observe(label, call):
         before, previous = state(), immutable()
-        raw = store.path("metadata.json").read_bytes() if store.path("metadata.json").exists() else None
+        path = store.path("metadata.json")
+        raw = path.read_bytes() if path.exists() else None
         start = len(store.events)
         status, value = "ok", None
         try:
@@ -143,17 +162,17 @@ def workflow(work):
         except (core.Error, SyncError) as error:
             status = error.status if isinstance(error, SyncError) else error.args[0]
         after, current = state(), immutable()
-        now = store.path("metadata.json").read_bytes() if store.path("metadata.json").exists() else None
+        now = path.read_bytes() if path.exists() else None
         events = store.events[start:]
         def refs(snapshot, key):
-            return [name + ":" + aliases.get(pointer["root"], pointer["root"])
-                    for name, pointer in sorted(snapshot.get(key, {}).items())]
+            def root(value):
+                return aliases.get(value, value) if isinstance(value, str) else "malformed"
+            return [name + ":" + root(value) for name, value in sorted(snapshot.get(key, {}).items())]
         rows.append({"label": label, "status": status,
                      "headsPreserved": before.get("heads") == after.get("heads"),
                      "tagsPreserved": before.get("tags") == after.get("tags"),
                      "receiptsPreserved": before.get("receipts") == after.get("receipts"),
-                     "metadataPreserved": raw == now,
-                     "immutablePreserved": previous == current,
+                     "metadataPreserved": raw == now, "immutablePreserved": previous == current,
                      "oldBytesPreserved": all(current.get(key) == digest for key, digest in previous.items()),
                      "sourcePreserved": source_before == (source / "data.mdb").read_bytes(),
                      "heads": refs(after, "heads"), "tags": refs(after, "tags"),
@@ -166,50 +185,56 @@ def workflow(work):
                      "nativeTracking": value.get("nativeTracking", "") if isinstance(value, dict) else ""})
         return value
 
-    old = {"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
-           "heads": {}, "tags": {}, "receipts": {}}
-    store.replace_metadata(old)
-    observe("old-layout", lambda: endpoint().capabilities())
+    store.replace_metadata({"profile": "dml-cas-typed-refs-v1", "inventory_scope": "typed-sha256", "version": 2,
+                            "heads": {}, "tags": {}, "receipts": {}})
+    observe("old-layout", lambda: endpoint().tip("review"))
     store.path("metadata.json").unlink()
     head = intent("base", "head", "head")
     tag = intent("tag-merge", "tag", "tag")
     duplicate = intent("tag-merge", "tag", "duplicate")
     historical = intent("divergent", "tag", "historical", ref="historical")
     observe("head-create", lambda: publish(head))
+    head_packs = set(state()["packs"])
     observe("tag-create", lambda: publish(tag))
+    tag_pack, = set(state()["packs"]) - head_packs
     observe("same-tip-tag", lambda: publish(duplicate))
-    observe("nonabsent-tag", lambda: endpoint().publish(alter_scalar(duplicate, expected=ids["tag-merge"].hex())))
+    observe("nonabsent-tag", lambda: publish(alter_scalar(duplicate, expected=ids["tag-merge"].hex())))
     observe("kind-collision", lambda: endpoint().lookup({**tag, "operation_id": "head"}))
     receipt = observe("typed-inspection", lambda: endpoint().inspect_receipt("tag"))
     observe("tag-receipt-prune", lambda: endpoint().prune_receipt("tag", receipt["token"]))
 
-    # A missing live tag-only piece cannot be repaired from the warm local cache.
-    tag_manifest = manifests["tag"]
-    head_rows = set(manifests["head"].rows())
-    digest, _ = next(row for row in reversed(list(tag_manifest.rows())) if row not in head_rows)
-    damaged = store.path("pieces/" + digest)
+    warm = intent("base", "head", "warm", ref="warm")
+    cached = intent("base", "head", "cache", ref="cache")
+    observe("warm-indexes", lambda: publish(warm))
+    damaged = store.path("packs/" + tag_pack)
     original = damaged.read_bytes()
     damaged.unlink()
-    fresh = intent("side", "head", "fresh", ref="fresh")
-    observe("missing-tag-preflight", lambda: publish(fresh))
+    # Verified hot membership does not authorize a repair or an old-body HEAD
+    # preflight. Independent default GC still detects the missing catalog body.
+    observe("missing-pack-no-repair", lambda: publish(cached))
     observe("missing-tag-gc", lambda: endpoint().gc_inspect())
     damaged.write_bytes(original)
-    inspect = observe("tag-only-gc-inspect", lambda: endpoint().gc_inspect())
-    observe("tag-only-gc-collect", lambda: endpoint().gc_collect(inspect["token"], True))
+    inspection = observe("tag-only-gc-inspect", lambda: endpoint().gc_inspect())
+    observe("tag-only-gc-collect", lambda: endpoint().gc_collect(inspection["token"], True))
 
-    # Complete native readback after the tag receipt is gone and explicit GC ran.
     def readback():
-        pointer = endpoint().select_tag("review", ids["tag-merge"].hex())
-        manifest = Manifest(store.path("manifests/" + pointer["manifest_sha256"]))
-        manifest.check_intent({**pointer, "ref_kind": "tag"})
-        incoming = Files(work / "readback-files")
-        for digest, size in manifest.rows():
-            with store.path("pieces/" + digest).open("rb") as source_file:
-                incoming.put("pieces", digest, size, source_file)
-        stream = work / "readback.dmll"
-        manifest.assemble(incoming, stream)
-        with repository(work / "readback", app.MAP_SIZE, create=True) as handle:
-            core.repo_import_file_tracking_tag(handle, stream, work / "readback-index", b"origin", b"review", None)
+        local = work / "readback"
+        with repository(local, app.MAP_SIZE, create=True) as handle:
+            txn = core.txn_begin(handle, core.TXN_WRITE)
+            try:
+                core.txn_remote_create(txn, b"origin", b"testcas", encoded({"directory": str(store.directory)}))
+                core.txn_commit(txn)
+            finally:
+                core.txn_abort(txn)
+        selected = endpoint().select_tag("review", ids["tag-merge"].hex())
+        value = scalar("fetch", target, "tag", "review", None, selected, repository=local, label="origin")
+        value["local"]["definition"] = {"backend": "testcas", "target": {"directory": str(store.directory)}}
+        saved = work / "readback-state"
+        saved.mkdir()
+        app.save_state(saved, value)
+        with patch.object(app, "endpoint", transport):
+            app.resume(saved, args)
+        with repository(local, app.MAP_SIZE) as handle:
             txn = core.txn_begin(handle, core.TXN_READ)
             try:
                 result = {"nativeHeads": len(core.txn_ref_list(txn)), "nativeTags": len(core.txn_tag_list(txn)),
@@ -217,60 +242,65 @@ def workflow(work):
                           "nativeMatches": 0, "nativeRecords": 0}
                 for (kind, identifier), (packed, label) in records.items():
                     if label in ("base", "side", "tag-parent", "tag-merge"):
-                        actual = (core.txn_get_datum(txn, identifier) if kind == core.REC_DATUM
-                                  else core.txn_get_object(txn, kind, identifier))
+                        actual = core.txn_get_datum(txn, identifier) if kind == core.REC_DATUM else core.txn_get_object(txn, kind, identifier)
                         result["nativeMatches"] += actual == packed
                         result["nativeRecords"] += 1
                 return result
             finally:
                 core.txn_abort(txn)
     observe("all-parent-native-readback", readback)
+    previous_packs = set(state()["packs"])
     observe("historical-tag-create", lambda: publish(historical))
+    historical_pack, = set(state()["packs"]) - previous_packs
     saved = state()
-    del saved["tags"]["historical"]  # Fixture-owned release, NOT a tag-delete API.
+    del saved["tags"]["historical"]
+    del saved["packs"][historical_pack]  # Fixture simulates a later catalog replacement; not M05 repack.
     store.replace_metadata(saved)
-    historical_manifest = manifests["historical"]
-    only_piece = store.path("pieces/" + next(historical_manifest.rows())[0])
-    original = only_piece.read_bytes()
-    only_piece.unlink()
-    observe("receipt-only-missing-preflight", lambda: publish(fresh))
-    observe("receipt-only-missing-gc", lambda: endpoint().gc_inspect())
-    only_piece.write_bytes(original)
-    inspect = observe("receipt-only-gc-inspect", lambda: endpoint().gc_inspect())
-    observe("receipt-only-gc-collect", lambda: endpoint().gc_collect(inspect["token"], True))
+    only_pack = store.path("packs/" + historical_pack)
+    original = only_pack.read_bytes()
+    only_pack.unlink()
+    observe("receipt-only-payload-free", lambda: endpoint().lookup(historical))
+    only_pack.write_bytes(original)
+    inspection = observe("receipt-only-gc-inspect", lambda: endpoint().gc_inspect())
+    observe("receipt-only-gc-collect", lambda: endpoint().gc_collect(inspection["token"], True))
     observe("typed-historical-recovery", lambda: endpoint().lookup(historical))
     record = endpoint().inspect_receipt("historical")
     observe("historical-prune", lambda: endpoint().prune_receipt("historical", record["token"]))
-    inspect = endpoint().gc_inspect()
-    observe("released-history-gc", lambda: endpoint().gc_collect(inspect["token"], True))
+    inspection = endpoint().gc_inspect()
+    observe("released-history-gc", lambda: endpoint().gc_collect(inspection["token"], True))
 
-    # A protocol writer publishes between this preflight and final publication.
-    # The first endpoint must not adopt its new ETag or bypass its new root pin.
-    receiver = endpoint()
-    receiver.preflight(fresh)
-    app._copy_push(receiver, files, manifests["fresh"], None)
+    fresh = intent("side", "head", "fresh", ref="fresh")
     rival = intent("side", "tag", "rival", ref="rival")
-    publish(rival)
-    observe("post-preflight-writer", lambda: receiver.publish(fresh))
+    data = work / "one-shot-data"
+    data.mkdir()
+    with repository(source, app.MAP_SIZE) as handle:
+        etag, metadata = store.get_metadata()
+        snapshot = core.cas_snapshot_open(metadata, etag.encode("ascii"), encoded(target))
+        plan = core.cas_publication_open(snapshot, encoded(fresh), handle, data, args.pack_cache,
+                                         None, app.MAP_SIZE, 100)
+        core.cas_snapshot_close(snapshot)
+        try:
+            core.cas_publication_prepare(plan, endpoint().fetch)
+            for index in range(core.cas_publication_pack_count(plan)):
+                pack, path = core.cas_publication_pack(plan, index)
+                native_manifest(core.cas_publication_stage, plan, pack, path, endpoint().available,
+                                lambda: None, endpoint().put)
+            publish(rival, handle=handle)
+            observe("post-preflight-writer", lambda: native_manifest(core.cas_publication_publish,
+                    plan, lambda: None, endpoint()._driver_publish, 101))
+        finally:
+            core.cas_publication_close(plan)
 
     good = state()
-    wrong = json.loads(encoded(good))
-    wrong["tags"]["review"]["ref_kind"] = "head"
-    store.replace_metadata(wrong)
-    observe("wrong-pointer-kind", lambda: endpoint().capabilities())
-    store.replace_metadata(good)
-    wrong = json.loads(encoded(good))
-    # A canonical manifest may be shared across ref kinds, but never roots.
-    wrong["tags"]["alias"] = {"ref_kind": "tag", **{key: head["pointers"][0][key] for key in ("root", "manifest_sha256", "stream_sha256")},
-                              "root": ids["tag-merge"].hex()}
-    store.replace_metadata(wrong)
-    observe("dedup-root-alias-preflight", lambda: publish(fresh))
-    observe("dedup-root-alias-gc", lambda: endpoint().gc_inspect())
-    store.replace_metadata(good)
-    for label in ("receipt-missing-kind", "receipt-nonabsent", "receipt-foreign-target", "receipt-invalid-id", "pointer-missing-kind"):
+    for label in ("wrong-raw-tag", "descriptor-bounds", "receipt-missing-kind", "receipt-nonabsent",
+                  "receipt-foreign-target", "receipt-invalid-id", "receipt-payload-mode"):
         malformed = json.loads(encoded(good))
         value = json.loads(encoded(tag))
-        if label == "receipt-missing-kind":
+        if label == "wrong-raw-tag":
+            malformed["tags"]["review"] = {"root": ids["tag-merge"].hex()}
+        elif label == "descriptor-bounds":
+            malformed["packs"][tag_pack]["index_offset"] = malformed["packs"][tag_pack]["size"]
+        elif label == "receipt-missing-kind":
             del value["updates"][0]["kind"]
         elif label == "receipt-nonabsent":
             value["updates"][0]["expected"] = ids["tag-merge"].hex()
@@ -279,28 +309,30 @@ def workflow(work):
         elif label == "receipt-invalid-id":
             malformed["receipts"]["../invalid"] = cas_receipt(value, 1)
         else:
-            del malformed["tags"]["review"]["ref_kind"]
-        if label != "pointer-missing-kind":
+            value["stream_sha256"] = "0" * 64
+        if label not in ("wrong-raw-tag", "descriptor-bounds"):
             malformed["receipts"]["tag"] = cas_receipt(value, 1)
         store.replace_metadata(malformed)
-        observe(label, lambda: endpoint().capabilities())
+        observe(label, lambda: endpoint().tip("review"))
         store.replace_metadata(good)
 
-    # Digest-valid, typed, correctly sized stream with a missing commit parent.
-    original_manifest = manifests["tag"].path.read_bytes().splitlines()
-    header, root, entries = original_manifest[0].split(), original_manifest[1], original_manifest[2:]
-    entries = [line for line in entries if line.split()[1] != ids["tag-parent"].hex().encode()]
-    total = HEADER.size + 16 + sum(int(line.split()[3]) for line in entries)
-    stream_hash = sha256(HEADER.pack(b"DMLL", 1, 1, 0, len(entries)) + ids["tag-merge"])
-    for line in entries:
-        stream_hash.update(store.path("pieces/" + line.split()[2].decode()).read_bytes())
-    header[3:6] = [str(len(entries)).encode(), str(total).encode(), stream_hash.hexdigest().encode()]
-    data = b" ".join(header) + b"\n" + root + b"\n" + b"\n".join(entries) + b"\n"
-    digest = sha256(data).hexdigest()
-    (store.path("manifests") / digest).write_bytes(data)
-    broken = alter_scalar(tag, operation_id="broken", ref="broken", manifest_sha256=digest,
-                          stream_sha256=stream_hash.hexdigest())
-    observe("missing-parent-native-reject", lambda: endpoint().publish(broken))
+    # Independent DMLK bytes retain root membership but omit one external commit
+    # parent. Shallow index/HEAD audit must not claim a complete-closure proof.
+    selected = []
+    for (kind, identifier), (packed, label) in records.items():
+        if label in ("base", "side", "tag-parent", "tag-merge") and identifier != ids["tag-parent"]:
+            selected.append((kind, identifier, struct.pack("<HHI16s", kind, 0, len(packed), identifier) + packed))
+    body = encode_pack(selected)
+    digest = sha256(body).hexdigest()
+    _, _, offset, _, count, _ = FOOTER.unpack_from(body, len(body) - FOOTER.size)
+    store.path("packs/" + digest).write_bytes(body)
+    broken = json.loads(encoded(good))
+    del broken["packs"][tag_pack]
+    broken["packs"][digest] = {"size": len(body), "index_offset": offset,
+                                "index_sha256": sha256(body[offset:]).hexdigest(), "records": count}
+    store.replace_metadata(broken)
+    observe("default-membership-not-closure", lambda: endpoint().gc_inspect())
+    observe("missing-parent-native-reject", lambda: endpoint().gc_inspect(deep=True))
     return rows
 
 
@@ -317,7 +349,7 @@ def main():
             args.evidence.write_text(json.dumps(observations, indent=2) + "\n")
         verdicts = evaluate(quint_command(args), args.rules.absolute(), work, observations)
         check_verdicts([[{"op": row["label"], "args": []} for row in observations[0]["attempts"]]], observations, verdicts)
-    print(f"typed CAS publication/retention: {len(observations[0]['attempts'])} observations accepted by Quint")
+    print(f"Packed CAS tags/receipt-free retention: {len(observations[0]['attempts'])} observations accepted by Quint")
 
 
 if __name__ == "__main__":

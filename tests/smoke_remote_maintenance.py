@@ -182,15 +182,16 @@ def exercise(work, args, backend):
                     cli(receiver_path, "gc", "--remote", "origin", "--collect", config=config, expected="outcome_unknown")
                     assert cli(receiver_path, "gc", "--remote", "origin", "--inspect", config=config)["clean"]
                 else:
-                    # Real SDK GC retains EVERY batch receipt put-root closure,
-                    # even after every live ref disappears; sweep a loose key.
+                    # M04 retains catalogued whole packs, not receipt closures,
+                    # after every live ref disappears; sweep only an unlisted key.
                     origin.update(delete=[origin.refs.heads["main"], origin.refs.heads["side"]])
-                    runtime = SimpleNamespace(map_size=64 << 20, timeout=60, manifest_cache=None, runtime_options={})
+                    runtime = SimpleNamespace(map_size=64 << 20, timeout=60, pack_cache=None, runtime_options={})
                     target = {"backend": "s3", "bucket": "dml-full-fixture", "prefix": "maintenance", "region": "us-east-1"}
-                    payload = b"unreferenced-loopback-piece"
+                    payload = b"unreferenced-loopback-pack"
                     with sync.endpoint(target, runtime) as remote:
                         remote.capabilities()
-                        remote.put("pieces", sha256(payload).hexdigest(), len(payload), BytesIO(payload))
+                        digest = sha256(payload).hexdigest()
+                        assert remote.store.put_immutable("packs/" + digest, len(payload), digest, BytesIO(payload))
                     before = snapshot(source)
                     inspected = cli(source_path, "gc", "--remote", "origin", "--inspect")
                     assert inspected["live"]["count"] > 0 and inspected["unreachable"]["count"] > 0
@@ -200,9 +201,14 @@ def exercise(work, args, backend):
                     assert after["live"] == inspected["live"] and after["unreachable"]["count"] == 0
                     assert snapshot(source) == before
                     assert operation.lookup()["heads"] == {"main": initial.id, "side": second.id}
+                    for info in origin.receipts.list():
+                        origin.receipts.prune(info.operation_id, expected=info.token)
+                    unreferenced = origin.gc_inspect(deep=True)
+                    assert unreferenced.deep and unreferenced.heads == unreferenced.tags == unreferenced.receipts == 0
+                    assert unreferenced.live.count == after["live"]["count"] and unreferenced.live.bytes == after["live"]["bytes"]
                     cli(source_path, "staging", "inspect", "--remote", "origin", expected="unsupported_profile")
                     cli(source_path, "gc", "--remote", "origin", "--collect", expected="invalid_argument")
-                    rows.append({"label": "sdk-cas-gc-all-batch-receipt-roots-preserved", "status": "ok"})
+                    rows.append({"label": "sdk-packed-catalog-retained-without-refs-or-receipts", "status": "ok"})
                 # M5 adds immutable public reports on the same live endpoints.
                 public = origin.gc_inspect()
                 assert isinstance(public, dml.GcReport)

@@ -123,7 +123,7 @@ static PyObject *outcome_reply(PyObject *self, PyObject *args) {
   Py_RETURN_NONE;
 }
 #define DRIVER_CAPSULE DML_PYTHON_MODULE_NAME ".sync_driver"
-typedef struct { dml_sync *native; unsigned long thread; } driver_handle;
+typedef struct { dml_sync *native; PyObject *repository; unsigned long thread; int busy; } driver_handle;
 static driver_handle *get_driver(PyObject *capsule, bool closed) {
   if (!PyCapsule_IsValid(capsule, DRIVER_CAPSULE)) {
     PyErr_SetString(PyExc_TypeError, "expected sync driver handle"); return NULL;
@@ -132,15 +132,15 @@ static driver_handle *get_driver(PyObject *capsule, bool closed) {
   if (h->thread != PyThread_get_thread_ident()) {
     PyErr_SetString(PyExc_RuntimeError, "sync driver used from another thread"); return NULL;
   }
-  if (!closed && !h->native) {
-    PyErr_SetString(PyExc_RuntimeError, "sync driver is closed"); return NULL;
+  if (h->busy || (!closed && !h->native)) {
+    PyErr_SetString(PyExc_RuntimeError, h->busy ? "sync driver is busy" : "sync driver is closed"); return NULL;
   }
   return h;
 }
 static void destroy_driver(PyObject *capsule) {
   driver_handle *h = PyCapsule_GetPointer(capsule, DRIVER_CAPSULE);
   if (!h) { PyErr_Clear(); return; }
-  dml_sync_destroy(h->native); PyMem_Free(h);
+  dml_sync_destroy(h->native); dml_python_repo_release(h->repository); PyMem_Free(h);
 }
 static int driver_path(PyObject *value, PyObject **out) {
   if (value == Py_None) return 1;
@@ -153,18 +153,20 @@ static int driver_path(PyObject *value, PyObject **out) {
 static PyObject *driver_open(PyObject *self, PyObject *args, PyObject *kwargs) {
   static char *keys[] = {"intent", "directory", "state_directory", "protocol", "lookup",
       "piece_budget", "destination_identity", "manifest_path", "push", "batch_max",
-      "selection", "target", "verify_source", NULL};
+      "selection", "target", "verify_source", "repository", "pack_cache", "import_map_size", NULL};
   PyObject *intent, *directory, *state = Py_None, *lookup = Py_False, *budget = Py_None,
       *identity = Py_None, *manifest = Py_None, *push = Py_False, *batch_max = Py_None,
-      *selection = Py_None, *target = Py_None, *verify_source = Py_False;
+      *selection = Py_None, *target = Py_None, *verify_source = Py_False,
+      *repository = Py_None, *pack_cache = Py_None, *import_map_size = NULL;
   const char *protocol = "ssh";
-  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|OsOOOOOOOOO:sync_driver_open", keys,
+  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|OsOOOOOOOOOOOO:sync_driver_open", keys,
       &intent, &directory, &state, &protocol, &lookup, &budget, &identity, &manifest, &push, &batch_max,
-      &selection, &target, &verify_source)) return NULL;
+      &selection, &target, &verify_source, &repository, &pack_cache, &import_map_size)) return NULL;
   if (!PyBool_Check(lookup) || !PyBool_Check(push) || !PyBool_Check(verify_source) ||
       (budget != Py_None && !PyLong_CheckExact(budget)) ||
-      (batch_max != Py_None && !PyLong_CheckExact(batch_max))) {
-    PyErr_SetString(PyExc_TypeError, "sync flags must be bool and piece budget an integer or None"); return NULL;
+      (batch_max != Py_None && !PyLong_CheckExact(batch_max)) ||
+      (import_map_size != NULL && !PyLong_CheckExact(import_map_size))) {
+    PyErr_SetString(PyExc_TypeError, "sync flags must be bool; budget/batch/import capacity must be exact integers"); return NULL;
   }
   dml_sync_options options = {0};
   if (!strcmp(protocol, "ssh")) options.protocol = DML_ENDPOINT_SSH;
@@ -187,77 +189,107 @@ static PyObject *driver_open(PyObject *self, PyObject *args, PyObject *kwargs) {
     options.probe_max = PyLong_AsSize_t(batch_max);
     if (PyErr_Occurred()) return NULL;
   }
-  PyObject *a = NULL, *b = NULL, *c = NULL;
-  if (!driver_path(directory, &a) || !driver_path(state, &b) || !driver_path(manifest, &c)) goto fail;
+  if (import_map_size != NULL) {
+    options.import_map_size = PyLong_AsSize_t(import_map_size);
+    if (PyErr_Occurred()) return NULL;
+  }
+  PyObject *a = NULL, *b = NULL, *c = NULL, *d = NULL;
+  if (!driver_path(directory, &a) || !driver_path(state, &b) || !driver_path(manifest, &c) ||
+      !driver_path(pack_cache, &d)) goto fail;
   options.directory = a ? PyBytes_AS_STRING(a) : NULL;
   options.state_directory = b ? PyBytes_AS_STRING(b) : NULL;
   options.manifest_path = c ? PyBytes_AS_STRING(c) : NULL;
+  options.pack_cache = d ? PyBytes_AS_STRING(d) : NULL;
   driver_handle *h = PyMem_Calloc(1, sizeof(*h));
   if (!h) { PyErr_NoMemory(); goto fail; }
   h->thread = PyThread_get_thread_ident();
+  if (repository != Py_None) {
+    if (!dml_python_repo_acquire(repository, &options.repository)) { PyMem_Free(h); goto fail; }
+    h->repository = repository;
+  }
   PyObject *result = PyCapsule_New(h, DRIVER_CAPSULE, destroy_driver);
-  if (!result) { PyMem_Free(h); goto fail; }
-  dml_service_error error = {0};
+  if (!result) { dml_python_repo_release(h->repository); PyMem_Free(h); goto fail; }
+  if (!dml_python_repo_enter(h->repository)) { Py_DECREF(result); goto fail; }
+  dml_service_error error = {0}; h->busy = 1;
   dml_service_code code = dml_sync_create(&options, &h->native, &error);
-  Py_XDECREF(a); Py_XDECREF(b); Py_XDECREF(c);
+  h->busy = 0; dml_python_repo_leave(h->repository);
+  Py_XDECREF(a); Py_XDECREF(b); Py_XDECREF(c); Py_XDECREF(d);
   if (code) { Py_DECREF(result); return dml_python_raise_service(self, code, &error); }
   return result;
 fail:
-  Py_XDECREF(a); Py_XDECREF(b); Py_XDECREF(c); return NULL;
+  Py_XDECREF(a); Py_XDECREF(b); Py_XDECREF(c); Py_XDECREF(d); return NULL;
 }
 static PyObject *driver_close(PyObject *self, PyObject *capsule) {
   (void)self; driver_handle *h = get_driver(capsule, true); if (!h) return NULL;
-  dml_sync_destroy(h->native); h->native = NULL; Py_RETURN_NONE;
+  if (!dml_python_repo_enter(h->repository)) return NULL;
+  dml_sync_destroy(h->native); h->native = NULL;
+  dml_python_repo_leave(h->repository);
+  dml_python_repo_release(h->repository); h->repository = NULL;
+  Py_RETURN_NONE;
 }
 static PyObject *driver_next(PyObject *self, PyObject *capsule) {
   driver_handle *h = get_driver(capsule, false); if (!h) return NULL;
-  dml_sync_action action = {0}; dml_service_error error = {0};
+  if (!dml_python_repo_enter(h->repository)) return NULL;
+  dml_sync_action action = {0}; dml_service_error error = {0}; h->busy = 1;
   dml_service_code code = dml_sync_next_action(h->native, &action, &error);
+  h->busy = 0; dml_python_repo_leave(h->repository);
   if (code) return dml_python_raise_service(self, code, &error);
-  PyObject *rows = PyTuple_New((Py_ssize_t)action.count);
+  PyObject *rows = PyTuple_New(action.rows ? (Py_ssize_t)action.count : 0);
   if (!rows) return NULL;
-  for (size_t i = 0; i < action.count; ++i) {
+  for (size_t i = 0; action.rows && i < action.count; ++i) {
     const dml_manifest_row *r = action.rows + i;
     PyObject *row = Py_BuildValue("(iy#y#K)", (int)r->kind, r->id.bytes, (Py_ssize_t)16,
         r->sha256, (Py_ssize_t)32, (unsigned long long)r->size);
     if (!row) { Py_DECREF(rows); return NULL; }
     PyTuple_SET_ITEM(rows, (Py_ssize_t)i, row);
   }
+  PyObject *packs = PyTuple_New(action.packs ? (Py_ssize_t)action.count : 0);
+  if (!packs) { Py_DECREF(rows); return NULL; }
+  for (size_t i = 0; action.packs && i < action.count; ++i) {
+    PyObject *pack = dml_python_pack_info(action.packs+i);
+    if (!pack) { Py_DECREF(rows); Py_DECREF(packs); return NULL; }
+    PyTuple_SET_ITEM(packs, (Py_ssize_t)i, pack);
+  }
   dml_buffer metadata = {0}, etag = {0};
-  if (action.snapshot) {
+  if (action.snapshot && !action.metadata.len) {
     code = dml_cas_snapshot_metadata(action.snapshot, &metadata, &error);
     if (!code) code = dml_cas_snapshot_etag(action.snapshot, &etag, &error);
   }
   PyObject *data = NULL, *guard = NULL, *out = NULL;
   if (!code) {
-    data = action.snapshot ? PyBytes_FromStringAndSize((const char *)metadata.data, (Py_ssize_t)metadata.len) : Py_NewRef(Py_None);
-    dml_bytes original = action.snapshot ? (dml_bytes){etag.data, etag.len} : action.etag;
+    dml_bytes payload = action.metadata.len ? action.metadata : (dml_bytes){metadata.data, metadata.len};
+    data = (action.snapshot || action.metadata.len) ?
+        PyBytes_FromStringAndSize((const char *)payload.data, (Py_ssize_t)payload.len) : Py_NewRef(Py_None);
+    dml_bytes original = action.etag.len ? action.etag : (dml_bytes){etag.data, etag.len};
     guard = original.len ? PyBytes_FromStringAndSize((const char *)original.data, (Py_ssize_t)original.len) : Py_NewRef(Py_None);
-    if (data && guard) out = Py_BuildValue("{s:s,s:K,s:s,s:O,s:z,s:y#,s:y#,s:O,s:O,s:O,s:O,s:O,s:s,s:s}",
+    if (data && guard) out = Py_BuildValue("{s:s,s:K,s:O,s:O,s:z,s:y#,s:y#,s:O,s:O,s:O,s:O,s:O,s:s,s:s,s:O,s:O,s:K,s:K,s:O}",
         "kind", dml_sync_action_name(action.kind), "sequence", (unsigned long long)action.sequence,
-        "object", action.object == DML_CAS_MANIFEST ? "manifests" : "pieces", "rows", rows,
+        "rows", rows, "packs", packs,
         "path", action.path, "intent", action.intent.data, (Py_ssize_t)action.intent.len,
         "selection", action.selection.data, (Py_ssize_t)action.selection.len,
         "metadata", data, "etag", guard, "push", action.push ? Py_True : Py_False,
         "attempted", action.attempted ? Py_True : Py_False,
         "acknowledged", action.acknowledged ? Py_True : Py_False,
-        "outcome", dml_sync_outcome_name(action.outcome), "failure", dml_service_code_name(action.failure));
+        "outcome", dml_sync_outcome_name(action.outcome), "failure", dml_service_code_name(action.failure),
+        "manifest", action.manifest ? Py_True : Py_False, "ranged", action.ranged ? Py_True : Py_False,
+        "range_start", (unsigned long long)action.range_start, "range_end", (unsigned long long)action.range_end,
+        "recheck", action.recheck ? Py_True : Py_False);
   }
   dml_buffer_free(&metadata); dml_buffer_free(&etag);
-  Py_DECREF(rows); Py_XDECREF(data); Py_XDECREF(guard);
+  Py_DECREF(rows); Py_DECREF(packs); Py_XDECREF(data); Py_XDECREF(guard);
   if (code) return dml_python_raise_service(self, code, &error);
   return out;
 }
 static PyObject *driver_event(PyObject *self, PyObject *args, PyObject *kwargs) {
   static char *keys[] = {"handle", "sequence", "event", "bytes", "etag", "available", "failure",
-      "close_ack", "eof", "exit_ok", "reaped", NULL};
+      "close_ack", "eof", "exit_ok", "reaped", "created", NULL};
   PyObject *capsule, *sequence, *bytes = Py_None, *etag = Py_None, *available = Py_None,
-      *ack = Py_False, *eof = Py_False, *exit_ok = Py_False, *reaped = Py_False;
+      *ack = Py_False, *eof = Py_False, *exit_ok = Py_False, *reaped = Py_False, *created = Py_False;
   const char *name, *failure = "ok";
-  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOs|OOOsOOOO:sync_driver_event", keys,
-      &capsule, &sequence, &name, &bytes, &etag, &available, &failure, &ack, &eof, &exit_ok, &reaped)) return NULL;
+  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOs|OOOsOOOOO:sync_driver_event", keys,
+      &capsule, &sequence, &name, &bytes, &etag, &available, &failure, &ack, &eof, &exit_ok, &reaped, &created)) return NULL;
   if (!PyLong_CheckExact(sequence) || !PyBool_Check(ack) || !PyBool_Check(eof) ||
-      !PyBool_Check(exit_ok) || !PyBool_Check(reaped)) {
+      !PyBool_Check(exit_ok) || !PyBool_Check(reaped) || !PyBool_Check(created)) {
     PyErr_SetString(PyExc_TypeError, "sync event requires integer sequence and bool close flags"); return NULL;
   }
   static const char *const names[] = {"complete", "capabilities", "found", "not_found", "metadata",
@@ -286,9 +318,12 @@ static PyObject *driver_event(PyObject *self, PyObject *args, PyObject *kwargs) 
   event.failure = (dml_service_code)i;
   event.close_ack = ack == Py_True; event.eof = eof == Py_True;
   event.exit_ok = exit_ok == Py_True; event.reaped = reaped == Py_True;
+  event.created = created == Py_True;
   driver_handle *h = get_driver(capsule, false); if (!h) return NULL;
-  dml_service_error error = {0};
+  if (!dml_python_repo_enter(h->repository)) return NULL;
+  dml_service_error error = {0}; h->busy = 1;
   dml_service_code code = dml_sync_accept_event(h->native, &event, &error);
+  h->busy = 0; dml_python_repo_leave(h->repository);
   if (code) return dml_python_raise_service(self, code, &error);
   Py_RETURN_NONE;
 }

@@ -1,6 +1,7 @@
 """Independent DMLK v1 interoperability/adversarial vectors (stdlib zlib only)."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -163,6 +164,42 @@ def run(binary, fault_binary=None, reduced_binary=None, bounds_binary=None):
         require(built.read_bytes() == native, 'exclusive failure preserves unrelated output')
         validate(native, True)
         validate(native, True, index=True)
+        installed = root / 'installed.pack'
+        require(invoke(binary, 'install', built, installed, descriptor, root)[0]['code'] == 'ok', 'verified no-replace pack install')
+        require(installed.read_bytes() == native, 'installed exact whole bytes')
+        require(invoke(binary, 'install', built, installed, descriptor, root)[0]['code'] == 'ok', 'verified existing destination reuse')
+        installed.write_bytes(b'occupied')
+        require(invoke(binary, 'install', built, installed, descriptor, root)[0]['code'] == 'integrity_error', 'occupied malformed destination rejects')
+        require(installed.read_bytes() == b'occupied', 'never overwrite existing destination')
+        installed.unlink()
+        changed_source = root / 'changed-source.pack'
+        changed_source.write_bytes(native[:-1] + bytes([native[-1] ^ 1]))
+        require(invoke(binary, 'install', changed_source, installed, descriptor, root)[0]['code'] == 'integrity_error', 'copied SHA is independently checked')
+        require(not installed.exists() and not list(root.glob('installed.pack.tmp.*')), 'failed install removes only owned temporary')
+        linked = root / 'install-linked.pack'
+        if os.name != 'nt':
+            linked.symlink_to(built)
+            require(invoke(binary, 'install', linked, installed, descriptor, root)[0]['code'] == 'integrity_error', 'no-follow source rejects symlink')
+            linked.unlink()
+            installed.symlink_to(built)
+            require(invoke(binary, 'install', built, installed, descriptor, root)[0]['code'] == 'integrity_error', 'no-follow destination rejects symlink')
+            installed.unlink()
+        os.link(built, linked)
+        require(invoke(binary, 'install', linked, installed, descriptor, root)[0]['code'] == 'integrity_error', 'single-link source required')
+        linked.unlink()
+        os.link(built, installed)
+        require(invoke(binary, 'install', built, installed, descriptor, root)[0]['code'] == 'integrity_error', 'single-link existing destination required')
+        installed.unlink()
+        require(built.read_bytes() == native and not installed.exists(), 'link controls preserve unrelated source bytes')
+        shared = Path('/dev/shm')
+        if shared.is_dir() and shared.stat().st_dev != root.stat().st_dev:
+            with TemporaryDirectory(prefix='dml-pack-cross-fs-', dir=shared) as cross:
+                destination = Path(cross) / 'installed.pack'
+                require(invoke(binary, 'install', built, destination, descriptor, root)[0]['code'] == 'ok', 'cross-filesystem verified install')
+                require(destination.read_bytes() == native, 'cross-filesystem exact bytes')
+            print('Cross-filesystem pack installation: passed')
+        else:
+            print('Cross-filesystem pack installation: not run (no second filesystem)')
 
         # Python -> native: raw/compressed chunks and independently selected index codec.
         for chunk_codec in (False, True):

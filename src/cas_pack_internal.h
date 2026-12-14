@@ -14,4 +14,21 @@ dml_service_code dml_cas_pack_cache_store(const char *repository,
     const char *override, const char *tail_path,
     const dml_cas_pack_info *expected, const char *scratch_parent,
     dml_service_error *error);
+/* Install already validated whole bytes across filesystems: bounded copy,
+ * verify copied SHA, fsync, atomic no-replace. Existing destination is verified,
+ * never overwritten. A post-install durability error may leave complete bytes. */
+dml_service_code dml_cas_pack_install(const char *source, const char *destination,
+    const dml_cas_pack_info *expected, const char *scratch_parent,
+    dml_service_error *error);
+/* Private verified-body readers. complete_descriptor binds the footer to the
+ * metadata descriptor; callers validate the complete body before extraction. */
+dml_service_code dml_cas_pack_complete_descriptor(const char *path,
+    const dml_cas_pack_info *expected, dml_cas_pack_info *out,
+    dml_service_error *error);
+dml_service_code dml_cas_pack_compare(const char *path,
+    const dml_cas_pack_info *expected, const dml_cas_pack_entry *entry,
+    dml_bytes frame, dml_service_error *error);
+dml_service_code dml_cas_pack_extract(const char *path,
+    const dml_cas_pack_info *expected, const dml_cas_pack_entry *entry,
+    dml_buffer *frame, dml_service_error *error);
 #endif

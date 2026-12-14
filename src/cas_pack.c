@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,7 @@
 #define pack_fileno fileno
 #endif
 #include "cas_pack_internal.h"
+#include "fs_identity.h"
 #include "commit_graph.h"
 #include "encoding.h"
 #include "service_internal.h"
@@ -48,6 +50,16 @@
 #pragma GCC diagnostic pop
 #endif
 
+#ifndef DML_CAS_PACK_TEST
+static int pack_install_noreplace(const char *source,const char *destination) {
+#ifdef _WIN32
+  if (MoveFileExA(source,destination,MOVEFILE_WRITE_THROUGH)) return 0;
+  errno=EIO; return -1;
+#else
+  return link(source,destination);
+#endif
+}
+#endif
 /* Compile-time replacements exist only in the separate test subject. */
 #ifdef DML_CAS_PACK_TEST
 #include "../tests/cas_pack_faults.h"
@@ -138,6 +150,67 @@ static char *join(const char *a, const char *b) {
   char *p = malloc(n+m+2);
   if (p) { memcpy(p,a,n); p[n]='/'; memcpy(p+n+1,b,m+1); }
   return p;
+}
+/* Caller-state installation never follows a planted source/destination link.
+ * Convert the independently checked OS handle, not the pathname, into stdio. */
+static dml_service_code checked_file_open(const char *path,bool optional,FILE **out,
+    dml_fs_metadata *metadata,bool *found,dml_service_error *e) {
+  dml_fs_handle directory; dml_fs_init(&directory);
+#ifdef _WIN32
+  dml_fs_file file={INVALID_HANDLE_VALUE};
+#else
+  dml_fs_file file={-1};
+#endif
+  size_t n=strlen(path);char *parent=malloc(n+2);FILE *opened=NULL;
+  dml_service_code s=parent?DML_SERVICE_OK:fail(e,DML_SERVICE_RESOURCE_ERROR,"checked pack path allocation failed");
+  const char *name=path;
+  if (!s) {
+    memcpy(parent,path,n+1);char *slash=strrchr(parent,'/');
+#ifdef _WIN32
+    char *back=strrchr(parent,'\\');if(back&&(!slash||back>slash))slash=back;
+#endif
+    if (slash) { name=path+(slash-parent)+1; if(slash==parent)slash[1]=0;else *slash=0; }
+    else {parent[0]='.';parent[1]=0;}
+    if (!*name) s=fail(e,DML_SERVICE_INVALID_ARGUMENT,"checked pack filename required");
+  }
+  if (!s) s=dml_fs_open(parent,false,&directory,e);
+  bool present=false;dml_fs_metadata info={0};
+  if (!s) {
+    s=dml_fs_stat(&directory,name,&info,e);
+    if(s==DML_SERVICE_NOT_FOUND&&optional) {s=DML_SERVICE_OK;dml_service_error_clear(e);}
+    else if(!s)present=true;
+  }
+  if (!s&&present&&(info.type!=DML_FS_FILE||info.links!=1)) s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"pack must be a private regular single-link file");
+  if (!s&&present) s=dml_fs_file_open(&directory,name,&info,&file,e);
+  if (!s&&present) {
+#ifdef _WIN32
+    int fd=_open_osfhandle((intptr_t)file.native,_O_RDONLY|_O_BINARY);
+    if(fd>=0) {
+      file.native=INVALID_HANDLE_VALUE;opened=_fdopen(fd,"rb");
+      if(!opened) {s=io(e,"converting checked pack handle failed");if(_close(fd))secondary(e,&s,errno,"closing converted pack descriptor failed");}
+    }
+#else
+    opened=fdopen(file.native,"rb");if(opened)file.native=-1;
+#endif
+    if(!opened&&!s)s=io(e,"converting checked pack handle failed");
+  }
+  dml_service_error cleanup={0};dml_service_code closed=dml_fs_file_close_checked(&file,&cleanup);
+  if(closed) {if(!s){s=closed;if(e)*e=cleanup;}else secondary(e,&s,cleanup.native_code,"closing checked pack handle failed");}
+  memset(&cleanup,0,sizeof(cleanup));closed=dml_fs_close_checked(&directory,&cleanup);
+  if(closed) {if(!s){s=closed;if(e)*e=cleanup;}else secondary(e,&s,cleanup.native_code,"closing checked pack parent failed");}
+  if(s)close_file(&opened,&s,e);
+  else {*out=opened;*metadata=info;*found=present;}
+  free(parent);return s;
+}
+static dml_service_code checked_file_same(FILE *file,const dml_fs_metadata *before,dml_service_error *e) {
+#ifdef _WIN32
+  dml_fs_file borrowed={(HANDLE)_get_osfhandle(pack_fileno(file))};
+#else
+  dml_fs_file borrowed={pack_fileno(file)};
+#endif
+  dml_fs_metadata after={0};dml_service_code s=dml_fs_file_info(&borrowed,&after,e);
+  if(!s&&!dml_fs_same(before,&after))s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"pack file identity changed during verification");
+  return s;
 }
 static dml_service_code read_exact(FILE *f, void *p, size_t n, dml_service_error *e) {
   if (fread(p,1,n,f) == n) return DML_SERVICE_OK;
@@ -504,14 +577,14 @@ void dml_cas_pack_index_close(dml_cas_pack_index *p) {
   dml_service_code s=DML_SERVICE_OK; index_destroy(p,&s,NULL);
 }
 
-dml_service_code dml_cas_pack_validate(const char *path,const dml_cas_pack_info *expected,
-    const char *parent,dml_service_error *e) {
+static dml_service_code validate_file(const char *path,const dml_cas_pack_info *expected,
+    const char *parent,FILE *provided,dml_service_error *e) {
   if (common_alias(path,parent,expected,NULL,0,e)) return DML_SERVICE_INVALID_ARGUMENT;
   if (!path || !*path || (parent && !*parent)) return fail(e,DML_SERVICE_INVALID_ARGUMENT,"pack path required");
-  dml_service_code s=descriptor(expected,true,e); FILE *f=NULL; dml_cas_pack_index index={0};
+  dml_service_code s=descriptor(expected,true,e); FILE *f=provided; dml_cas_pack_index index={0};
   uint8_t *buffer=NULL,header[12],digest[32]; uint64_t size=0,position=12,edges=0,total_raw=0;
   uint32_t records=0,chunks=0; bool large=false;
-  if (!s) { f=fopen(path,"rb"); if (!f) s=io(e,"opening pack failed"); }
+  if (!s&&!f) { f=fopen(path,"rb"); if (!f) s=io(e,"opening pack failed"); }
   if (!s) s=file_size(f,&size,e);
   if (!s && size!=expected->size) s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"whole pack size mismatch");
   if (!s) s=hash_span(f,0,size,digest,e);
@@ -558,9 +631,97 @@ dml_service_code dml_cas_pack_validate(const char *path,const dml_cas_pack_info 
   if (!s && (position!=expected->index_offset || records!=expected->records || chunks!=expected->chunks ||
       (large && (records!=1 || chunks!=1)) || (!large && total_raw>SMALL_MAX)))
     s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"body count or pack sizing mismatch");
-  free(buffer); close_file(&f,&s,e); graph_close(&index.graph,&s,e);
+  free(buffer); if(!provided)close_file(&f,&s,e); graph_close(&index.graph,&s,e);
   if (!s) dml_service_error_clear(e);
   return s;
+}
+dml_service_code dml_cas_pack_validate(const char *path,const dml_cas_pack_info *expected,
+    const char *parent,dml_service_error *e) {
+  return validate_file(path,expected,parent,NULL,e);
+}
+
+dml_service_code dml_cas_pack_complete_descriptor(const char *path,
+    const dml_cas_pack_info *expected,dml_cas_pack_info *out,dml_service_error *e) {
+  if (common_alias(path,NULL,expected,out,sizeof(*out),e)) return DML_SERVICE_INVALID_ARGUMENT;
+  if (!path || !*path || !out || !zero(out,sizeof(*out)))
+    return fail(e,DML_SERVICE_INVALID_ARGUMENT,"pack path and zero descriptor required");
+  dml_service_code s=descriptor(expected,false,e); FILE *f=NULL; uint64_t size=0;
+  dml_cas_pack_info actual={0};dml_fs_metadata before={0};bool present=false;
+  if (!s) s=checked_file_open(path,false,&f,&before,&present,e);
+  if(s==DML_SERVICE_NOT_FOUND)s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"expected whole pack file is missing");
+  if (!s) s=file_size(f,&size,e);
+  if (!s && size!=expected->size) s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"pack size differs from descriptor");
+  if (!s) s=read_footer(f,size-32,expected,&actual,e);
+  if (!s) s=checked_file_same(f,&before,e);
+  close_file(&f,&s,e);
+  if (!s) { *out=actual; dml_service_error_clear(e); }
+  return s;
+}
+dml_service_code dml_cas_pack_extract(const char *path,
+    const dml_cas_pack_info *expected,const dml_cas_pack_entry *entry,
+    dml_buffer *out,dml_service_error *e) {
+  if (common_alias(path,NULL,expected,out,sizeof(*out),e) ||
+      overlap(entry,entry?sizeof(*entry):0,out,sizeof(*out)) ||
+      overlap(entry,entry?sizeof(*entry):0,e,sizeof(*e))) return DML_SERVICE_INVALID_ARGUMENT;
+  if (!path || !*path || !entry || !out || out->data || out->len)
+    return fail(e,DML_SERVICE_INVALID_ARGUMENT,"pack, entry and empty frame output required");
+  dml_service_code s=descriptor(expected,true,e); FILE *f=NULL;
+  uint8_t header[12],*chunk=NULL; dml_buffer result={0};
+  if (!s && (entry->chunk_offset<12 || entry->chunk_offset>expected->index_offset-12 ||
+      entry->frame_len<44 || entry->frame_len>FRAME_MAX))
+    s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"extraction entry bounds");
+  if (!s) { f=fopen(path,"rb"); if (!f) s=io(e,"opening verified pack failed"); }
+  if (!s) s=seek_to(f,entry->chunk_offset,e);
+  if (!s) s=read_exact(f,header,12,e);
+  uint32_t stored=s?0:dml_read_u32_le(header),raw=s?0:dml_read_u32_le(header+4);
+  if (!s && (!raw || raw>FRAME_MAX || stored>expected->index_offset-entry->chunk_offset-12 ||
+      entry->offset_in_chunk>raw || entry->frame_len>raw-entry->offset_in_chunk))
+    s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"extraction chunk bounds");
+  if (!s) { chunk=malloc(raw); if (!chunk) s=fail(e,DML_SERVICE_RESOURCE_ERROR,"extraction chunk allocation failed"); }
+  memory_sink sink={chunk,0,raw};
+  if (!s) s=decode(f,stored,raw,dml_read_u32_le(header+8),memory_write,&sink,e);
+  const uint8_t *frame=chunk?chunk+entry->offset_in_chunk:NULL;
+  if (!s && (dml_read_u16_le(frame)!=entry->type || dml_read_u16_le(frame+2) ||
+      dml_read_u32_le(frame+4)!=entry->frame_len-24 || memcmp(frame+8,entry->id.bytes,16)))
+    s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"extracted frame differs from index");
+  if (!s) {
+    result.data=malloc(entry->frame_len);
+    if (!result.data) s=fail(e,DML_SERVICE_RESOURCE_ERROR,"extracted frame allocation failed");
+    else { memcpy(result.data,frame,entry->frame_len); result.len=entry->frame_len; }
+  }
+  free(chunk); close_file(&f,&s,e);
+  if (s) dml_buffer_free(&result); else { *out=result; dml_service_error_clear(e); }
+  return s;
+}
+
+typedef struct { dml_bytes frame; uint64_t position,start; } compare_sink;
+static dml_service_code compare_write(void *context,const uint8_t *bytes,size_t n,dml_service_error *e) {
+  compare_sink *sink=context; uint64_t end=sink->position+n;
+  uint64_t first=sink->position>sink->start?sink->position:sink->start;
+  uint64_t last=end<sink->start+sink->frame.len?end:sink->start+sink->frame.len;
+  if (first<last && memcmp(bytes+(size_t)(first-sink->position),
+      sink->frame.data+(size_t)(first-sink->start),(size_t)(last-first)))
+    return fail(e,DML_SERVICE_INTEGRITY_ERROR,"same typed ID has conflicting native bytes across packs");
+  sink->position=end; return DML_SERVICE_OK;
+}
+dml_service_code dml_cas_pack_compare(const char *path,
+    const dml_cas_pack_info *expected,const dml_cas_pack_entry *entry,
+    dml_bytes frame,dml_service_error *e) {
+  if (!path || !entry || !frame.data || frame.len!=entry->frame_len)
+    return fail(e,DML_SERVICE_INVALID_ARGUMENT,"comparison frame and exact entry required");
+  dml_service_code s=descriptor(expected,true,e); FILE *f=NULL; uint8_t h[12];
+  if (!s && (entry->chunk_offset<12 || entry->chunk_offset>expected->index_offset-12))
+    s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"comparison chunk offset");
+  if (!s) { f=fopen(path,"rb"); if (!f) s=io(e,"opening comparison pack failed"); }
+  if (!s) s=seek_to(f,entry->chunk_offset,e);
+  if (!s) s=read_exact(f,h,12,e);
+  uint32_t stored=s?0:dml_read_u32_le(h),raw=s?0:dml_read_u32_le(h+4);
+  if (!s && (!raw || raw>FRAME_MAX || stored>expected->index_offset-entry->chunk_offset-12 ||
+      entry->offset_in_chunk>raw || frame.len>raw-entry->offset_in_chunk))
+    s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"comparison frame bounds");
+  compare_sink sink={frame,0,entry->offset_in_chunk};
+  if (!s) s=decode(f,stored,raw,dml_read_u32_le(h+8),compare_write,&sink,e);
+  close_file(&f,&s,e); return s;
 }
 
 /* Chunks use a bounded output buffer. A large singleton bypasses compression. */
@@ -695,6 +856,59 @@ dml_service_code dml_cas_pack_build(const char *frames_path,const char *path,
   if (s && owned) remove_owned(path,&s,e);
   free(rawpath); free(zippath); free(frame); free(chunk);
   if (!s) { *out=info; dml_service_error_clear(e); }
+  return s;
+}
+
+dml_service_code dml_cas_pack_install(const char *source,const char *destination,
+    const dml_cas_pack_info *expected,const char *parent,dml_service_error *e) {
+  if (!source||!*source||!destination||!*destination||!strcmp(source,destination))
+    return fail(e,DML_SERVICE_INVALID_ARGUMENT,"distinct pack install paths required");
+  dml_service_code s=descriptor(expected,true,e); FILE *in=NULL,*out=NULL,*existing=NULL;
+  dml_fs_metadata before={0};bool present=false;
+  if (!s) s=checked_file_open(destination,true,&existing,&before,&present,e);
+  if (!s&&present) {
+    s=validate_file(destination,expected,parent,existing,e);
+    if(!s)s=checked_file_same(existing,&before,e);
+    close_file(&existing,&s,e);return s;
+  }
+  char *temporary=NULL; bool owned=false; uint8_t nonce[32];
+  if (!s) {
+    size_t n=strlen(destination); temporary=malloc(n+70);
+    if (!temporary) s=fail(e,DML_SERVICE_RESOURCE_ERROR,"pack install path allocation failed");
+    else {
+      static const char hex[]="0123456789abcdef";
+      memcpy(temporary,destination,n); memcpy(temporary+n,".tmp.",5);
+      dml_sha256((const uint8_t *)source,strlen(source),nonce);
+      for (size_t i=0;i<32;i++) { temporary[n+5+i*2]=hex[nonce[i]>>4]; temporary[n+6+i*2]=hex[nonce[i]&15]; }
+      temporary[n+69]=0;
+    }
+  }
+  if (!s) s=checked_file_open(source,false,&in,&before,&present,e);
+  uint64_t size=0;
+  if (!s) s=file_size(in,&size,e);
+  if (!s&&size!=expected->size) s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"pack install source size changed");
+  if (!s) s=seek_to(in,0,e);
+  if (!s) { out=fopen(temporary,"wb+x"); if (!out) s=io(e,"creating exclusive pack install temporary failed"); else owned=true; }
+  if (!s) s=copy_span(in,out,expected->size,e);
+  if (!s) s=checked_file_same(in,&before,e);
+  if (!s) s=sync_file(out,e);
+  if (!s) s=hash_span(out,0,expected->size,nonce,e);
+  if (!s&&memcmp(nonce,expected->sha256,32)) s=fail(e,DML_SERVICE_INTEGRITY_ERROR,"copied pack SHA256 mismatch");
+  close_file(&in,&s,e); close_file(&out,&s,e);
+  if (!s) {
+    if (pack_install_noreplace(temporary,destination)) s=io(e,"atomic no-replace pack install failed");
+    else {
+#ifdef _WIN32
+      owned=false;
+#else
+      remove_owned(temporary,&s,e); if (!s) owned=false;
+#endif
+    }
+    if (!s) s=sync_parent(destination,e);
+  }
+  if (owned) remove_owned(temporary,&s,e);
+  free(temporary);
+  if (!s) dml_service_error_clear(e);
   return s;
 }
 

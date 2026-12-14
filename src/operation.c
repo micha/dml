@@ -191,8 +191,11 @@ static bool intent(operation *op, yyjson_val *v, yyjson_mut_val *result) {
   if (!FIELDS(v, "profile", "version", "action", "target", "operation_id", "updates", "roots", "pointers", "stream_sha256", "manifest_sha256", "local") ||
       !version(op, v, "dml-sync-operation-v1")) return false;
   bool push = equals(yyjson_obj_get(v, "action"), "push");
+  yyjson_val *stream = yyjson_obj_get(v, "stream_sha256"),
+      *manifest = yyjson_obj_get(v, "manifest_sha256");
+  bool packed = yyjson_is_null(stream) && yyjson_is_null(manifest);
   if ((!push && !equals(yyjson_obj_get(v, "action"), "fetch")) || !name(yyjson_obj_get(v, "operation_id")) ||
-      !hex(yyjson_obj_get(v, "stream_sha256"), 64) || !hex(yyjson_obj_get(v, "manifest_sha256"), 64)) return false;
+      (!packed && (!hex(stream, 64) || !hex(manifest, 64)))) return false;
   dml_buffer target_bytes = {0};
   if (!target(op, yyjson_obj_get(v, "target"), true, &target_bytes)) return false;
   dml_buffer_free(&target_bytes);
@@ -236,7 +239,8 @@ static bool intent(operation *op, yyjson_val *v, yyjson_mut_val *result) {
   qsort(sorted_roots, root_count, sizeof(*sorted_roots), values_compare);
   for (size_t i = 0; i < root_count; i++) if (!same(roots[i], sorted_roots[i])) return false;
   yyjson_val *given_pointers = yyjson_obj_get(v, "pointers");
-  if (!yyjson_is_arr(given_pointers) || yyjson_arr_size(given_pointers) > count) return false;
+  if (!yyjson_is_arr(given_pointers) || yyjson_arr_size(given_pointers) > count ||
+      (packed && yyjson_arr_size(given_pointers))) return false;
   pointer_count = yyjson_arr_size(given_pointers);
   for (size_t i = 0; i < pointer_count; i++) {
     yyjson_val *p = pointers[i] = yyjson_arr_get(given_pointers, i);
@@ -260,7 +264,7 @@ static bool intent(operation *op, yyjson_val *v, yyjson_mut_val *result) {
         (!same(yyjson_obj_get(pointers[i], "stream_sha256"), yyjson_obj_get(v, "stream_sha256")) ||
          !same(yyjson_obj_get(pointers[i], "manifest_sha256"), yyjson_obj_get(v, "manifest_sha256")))) return false;
   }
-  for (size_t j = 0; j < count; j++) {
+  for (size_t j = 0; !packed && j < count; j++) {
     if (yyjson_is_null(yyjson_obj_get(rows[j], "target"))) continue;
     bool found = false;
     for (size_t i = 0; i < pointer_count; i++) if (same(yyjson_obj_get(pointers[i], "ref_kind"), yyjson_obj_get(rows[j], "kind")) &&

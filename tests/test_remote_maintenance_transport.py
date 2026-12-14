@@ -66,7 +66,7 @@ class RemoteMaintenanceTransportTests(unittest.TestCase):
         if fault:
             options["fault"] = fault
         args = SimpleNamespace(map_size=64 << 20, timeout=30, ssh_config=None,
-                               manifest_cache=None, runtime_options=options)
+                               pack_cache=None, runtime_options=options)
         target = ({"backend": "ssh", "host": "cli-fixture"} if backend == "ssh" else
                   {"backend": "testnative", "directory": str(self.remote)})
         with patch.dict(os.environ, {"DML_TEST_CLI_ALLOW_GC": "1" if allowed else "0",
@@ -476,7 +476,7 @@ finally:
         endpoint = ObjectStoreEndpoint.__new__(ObjectStoreEndpoint)
         endpoint.store = SimpleNamespace(head=Mock(), batch_max=256)
         with self.assertRaises(SyncError):
-            endpoint.has_batch("pieces", [("1" * 64, 1)])
+            endpoint.available(({"sha256": "1" * 64, "size": 100},))
         endpoint.store.head.assert_not_called()
 
 

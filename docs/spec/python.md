@@ -71,7 +71,8 @@ aliases. Removed interfaces reject; they are not compatibility shims.
 
 `core.sync_driver_open(intent, directory, state_directory=None, protocol="ssh",
 lookup=False, piece_budget=None, destination_identity=None, manifest_path=None,
-push=False, batch_max=None, selection=None, target=None, verify_source=False)`
+push=False, batch_max=None, selection=None, target=None, verify_source=False,
+repository=None, pack_cache=None, import_map_size=0)`
 returns an owning, creating-thread-bound capsule.
 `intent` is canonical operation bytes; `directory` is immutable staging.
 `state_directory` optionally loads the exact native saved operation.
@@ -80,6 +81,12 @@ protocol rather than an adapter's repository-shaped facade. Identity is bytes or
 `None`. Flags must be actual Booleans; budgets and batch sizes must be exact
 nonnegative integers, not Booleans. Batch size defaults to the native maximum of
 256. Paths accept filesystem-path objects and reject embedded NULs.
+`import_map_size` is an exact non-Boolean `size_t` integer: zero selects the
+64-MiB packed scratch-import default; nonzero must be at least 1 MiB. Negative or
+overflowing values raise `OverflowError`. The option is copied, runtime-only,
+and never automatically grows. CLI/porcelain forwards its explicit `map_size`
+for packed saved-plan closure reconstruction; source/receiving repository maps
+remain separate. Insufficient capacity reports `map_full` before publication.
 
 With `intent=None` and `selection=None`, `manifest_path` and `push` select
 transfer-only operation; it cannot publish or change saved state. Its optional
@@ -90,17 +97,20 @@ native source selection. Full sessions use the sealed intent's direction, roots
 and guards. Runtime credentials/options never enter that intent.
 
 `core.sync_driver_next(handle)` returns a detached dictionary: action-name string
-`kind`, integer `sequence`, `object` (`"manifests"` or `"pieces"`), tuple `rows`,
-optional `path`, optional `intent` bytes, copied `selection`/`metadata`/`etag` bytes
-or `None`, Boolean `push`,
-`attempted` and `acknowledged`, plus `outcome` and `failure` strings. Each row is
-`(record_kind, object_id_bytes, sha256_bytes, size)`. Object and row fields are
-meaningful for the corresponding IO action. Repeating this call does not consume
+`kind`, integer `sequence`, tuple `rows`, tuple `packs`, optional `path`/`intent`,
+copied `selection`/`metadata`/`etag` bytes or `None`, Boolean `manifest`, `ranged`,
+`recheck`, `push`, `attempted`, `acknowledged`, integer `range_start`/`range_end`,
+and `outcome`/`failure` strings. A repository row is
+`(record_kind, object_id_bytes, sha256_bytes, size)`; `manifest` identifies its
+repository immutable family. Packed actions instead carry pack-info mappings;
+rows and packs are never both populated. PUBLISH metadata is the complete native
+candidate, not a host-reconstructed snapshot. Recheck SNAPSHOT is read-only. Repeating this call does not consume
 an action, including after a Python result-allocation failure.
 
 `core.sync_driver_event(handle, sequence, event, bytes=None, etag=None,
 available=None, failure="ok", close_ack=False, eof=False, exit_ok=False,
-reaped=False)` returns `None`. Native events are `complete`, `capabilities`,
+reaped=False, created=False)` returns `None`. `created` is meaningful only for
+packed STAGE COMPLETE; it is an exact bool. Native events are `complete`, `capabilities`,
 `found`, `not_found`, `metadata`, `available`, `attempt`, `closed`, `finish`,
 `failure`, `cancel`, `integrated` and `selected`. `selection` carries the copied
 request during `select` and the copied native result at `local_ready`/`done`.
@@ -289,7 +299,7 @@ write a distinct destination and are allowed from read-only sources.
   `roots` is a sorted unique tuple of non-null targets. No scalar/batch aliases
   remain. IDs/digests/tokens are lowercase hex strings. The token is the exact serialized receipt, **not** a
   SHA-256 scan token. Pruning relinquishes acknowledgement, not live refs or data;
-  native receipts retain no objects, while CAS receipts pin saved put-root closures.
+  native and packed CAS receipts retain acknowledgement metadata, not objects.
   [Expiry semantics](incremental-sync.md#guarded-force-push-and-receipt-expiry)
   own age/TTL effects; automatic expiry remains default-off.
 - `repo.staging` and `origin.staging` expose `.inspect()` (frozen `StagingReport`)
@@ -392,7 +402,8 @@ require the original open Repository and obey native thread/transaction lifetime
 
 `remote.with_options(**options)` returns another handle with the same definition
 pin, never a refreshed endpoint. Allowed keys are `timeout`, `ssh_config`,
-`manifest_cache`, `piece_budget`, `runtime_options`. Options are in-memory only,
+`pack_cache`, `piece_budget`, `runtime_options`. Old manifest-cache aliases are
+not accepted. Options are in-memory only,
 defensively copied on input and on `.options` access, and omitted from repr;
 metadata stores only the canonical descriptor. No defaults are materialized.
 Each supplied key replaces its previous value; `runtime_options` replaces the
@@ -420,6 +431,14 @@ source ref does not refresh the selected snapshot. Head expectation is solely th
 observed same-name local tracking head ID or absence; no manual override exists.
 Tags always require remote absence, even for a fresh same-tip operation. Exact
 historical typed receipt recovery is the only exception.
+
+Executable (`s3`/plugin) head/tag prepare first negotiates capabilities to choose
+repository versus CAS-store payload mode; packed mode requires `get_range`.
+This one capabilities-only child makes zero remote metadata/payload HTTP calls,
+never writes a pack cache and reserves no remote guard. S3 capabilities perform
+local validation/model inspection only. Resume independently uses a second child.
+Filesystem/SSH head preparation remains fully offline.
+
 `force` requires an exact boolean and is heads-only. With `force=True`, an
 existing local tracking head is the sole exact lease; absent tracking rejects
 before capture. It relaxes ancestry only, not structural validation or CAS, and
@@ -1245,8 +1264,8 @@ strict frozen roots/selections and boolean policy flags as `txn_export_file`.
 All PathLike callbacks finish before manifest/transaction handle revalidation.
 Private synchronization adapters preserve historical raw core status diagnostics,
 including `invalid_payload` for incomplete/misordered incoming closures, without
-repeating validation policy. Already-published CAS closure damage remains an
-integrity failure even when native assembly rejects before import. No Python
+repeating validation policy. Native repository closure damage remains an
+integrity failure even when assembly rejects before import. No Python
 implementation of the production DMLM codec remains.
 
 ### Native CAS snapshots, publication, administration and GC
@@ -1256,37 +1275,51 @@ metadata and ETag only when metadata is absent. Target is JSON bytes with an
 explicit backend. The owning capsule delegates metadata, receipt identity and
 bounds to the [native CAS service](cas.md). `cas_snapshot_info(handle)` returns
 detached `metadata`/`target` bytes, original `etag` bytes or `None`, and a
-`pointers` tuple of dictionaries with `ref_kind`, hexadecimal `root`,
-`manifest_sha256` and `stream_sha256`. `cas_snapshot_close(handle)` is idempotent;
+SHA-ordered `packs` tuple. Every pack-info mapping has exactly
+`sha256,index_sha256,size,index_offset,records,chunks`: lowercase hex64 digests
+and exact non-Boolean ints. Snapshot rows have `chunks=0` until footer validation.
+`cas_snapshot_close(handle)` is idempotent;
 use after close raises `RuntimeError`.
 
-`cas_snapshot_validate(handle, fetch, probe, scratch_parent, import_map_size)`
-returns `None` after complete native scratch-import closure validation. `fetch`
-receives `(kind, digest_hex, expected_size, fresh_destination_path)` and must
-write/close that file and return `None`; kind is `"manifests"` or `"pieces"`,
-and expected size is zero only for manifests. Optional `probe` receives
-`(kind, tuple_of_digest_size_pairs)` in batches of at most 256 and returns
-`None` after host availability checks. Callback exceptions propagate unchanged;
+`cas_source_validate(txn, roots, scratch_parent=None)` accepts a caller-owned
+READ transaction and exact tuple of 0..256 unique 16-byte commit IDs. It returns
+None after native bounded selected all-parent validation, never committing,
+mutating, capturing a stream or ending the transaction. Prepare shares this
+READ snapshot with tips, definition and all local tracking guards.
+
+`cas_snapshot_validate(handle, deep, fetch, scratch_parent, import_map_size)`
+returns `None` after index/root validation or independent deep body+closure
+validation. Depth is an exact bool. `fetch(sha256_hex,size,ranged,start,end,
+destination)` writes/closes the fresh file and returns `None` on success or
+exact `False` for definite transport absence. Other values, including `0` and
+`True`, reject. Native code classifies absence of a catalogued index/body as
+integrity damage; ordinary receipt lookup absence is unchanged. Size is always
+whole-pack size, full requests have ranged=false/start=end=0, ranges are inclusive.
+Arbitrary callback exceptions propagate unchanged;
 callbacks cannot close or reenter a busy snapshot. All callback I/O runs without
 a native transaction, and native cleanup owns partial destination files.
 Scratch-parent PathLike conversion precedes handle revalidation. Map size is an
 exact non-boolean integer; it is separate from the fixed native index ceiling.
 `CAS_METADATA_MAX_SIZE` is 1 MiB. Snapshot calls perform no publication or sweep.
 
-`cas_publication_open(snapshot, intent_bytes, now, scratch_parent, import_map_size)`
-creates an independently owning, thread-bound capsule. The snapshot may then be
-closed. Time and map size are exact non-Boolean integers.
-`cas_publication_prepare(handle, fetch, probe)` requires both callbacks and
-validates every retained closure before staging.
-`cas_publication_stage(handle, kind, row, path, union_manifest_path, available,
-attempt, put)` validates captured membership and local bytes before absent-only
-PUT. `row` is `(record_kind, id_bytes, sha256_bytes, size)`; manifest kind/ID are
-zero. `available(kind, digest_size_pairs)` returns an exact list/tuple of bools.
-`attempt()` returns `None`; `put(kind, digest_hex, size, path)` conditionally
-creates the immutable object, checks independent readback and returns `None`.
+`cas_publication_open(snapshot, intent_bytes, repository, directory, pack_cache,
+scratch_parent, import_map_size, now_epoch_s)` creates an owning thread-bound
+capsule, borrowing repository or accepting None. It copies other options; the
+snapshot may close immediately. Historical receipt match precedes directory,
+cache or source work and permits None paths/repository. Time/map size are exact
+non-Boolean integers.
+`cas_publication_prepare(handle, fetch)` performs native guards/index/delta
+planning, not retained-closure preflight.
+`cas_publication_pack_count(handle)` and `cas_publication_pack(handle,index)`
+return an integer and `(pack_info,path_bytes)` in SHA order; path has no trailing
+NUL and no host plan.json reconstruction is needed.
+`cas_publication_stage(handle,pack_info,path,available,attempt,put)` accepts only
+native-planned unchanged pairs. `available(tuple_of_pack_info)` returns an exact
+tuple of bools. `attempt()` returns None; `put(pack_info,path)` returns exact
+bool created. Created=true needs no GET/HEAD; false causes one native HEAD check.
 
-`cas_publication_publish(handle, fetch, probe, attempt, metadata_cas, now)` performs
-final native old/candidate, guard, ancestry and expiry checks. The sole
+`cas_publication_publish(handle, attempt, metadata_cas, now_epoch_s)` builds one
+native refs+receipt+TTL candidate only after all planned packs are staged. The sole
 `metadata_cas(original_etag_bytes_or_None, canonical_metadata_bytes)` callback
 returns a bool; false is terminal conflict without refresh or retry.
 `cas_publication_info(handle)` returns bools `prepared`, `historical`, `attempted`,
@@ -1329,18 +1362,21 @@ sticky unknown. `cas_admin_recheck(plan, latest_snapshot)` permits one
 classification-only reread after a definite rejected CAS and clean close; it
 never retries or adopts a new guard. `cas_admin_close(plan)` is idempotent.
 
-`cas_gc_open(snapshot, scratch_parent, import_map_size)` copies an initialized
-snapshot into an owning, thread-affine GC plan. `cas_gc_inspect(plan, list_page,
-fetch, read_metadata)` returns canonical JSON report bytes. `list_page(cursor,
+`cas_gc_open(snapshot, deep, scratch_parent, import_map_size)` copies an initialized
+snapshot and exact bool depth into an owning thread-affine GC plan.
+`cas_gc_inspect(plan,list_page,fetch,available,read_metadata)` returns canonical
+JSON report bytes. `list_page(cursor,
 limit)` receives a string or `None` and returns bounded JSON **bytes**;
 `read_metadata()` returns `(metadata_bytes_or_None, etag_bytes_or_None)`.
 `fetch` uses the snapshot validation callback shape but must read uncached remote
-bytes. Native code validates pagination, inventory, complete live closures and
-the exact token; see [native GC](cas.md#guarded-gc-planning-and-execution).
+bytes. Default mode validates all indexes, roots, exact HEAD size/SHA and stable
+complete listing; deep independently validates every body and head/tag closure.
+Receipts retain zero packs. Depth belongs to the exact token; see
+[native GC](cas.md#guarded-pack-gc).
 
 `cas_gc_validate(token_bytes, quiescent_bool)` checks local execution operands.
 `cas_gc_collect(plan, token_bytes, quiescent_bool, now, list_page, fetch,
-read_metadata, attempt, metadata_cas, delete_object)` returns canonical success
+available, read_metadata, attempt, metadata_cas, delete_object)` returns canonical success
 JSON bytes; `delete_object(key_string)` returns `None` after one acknowledged
 delete. Callback exceptions remain unchanged. `cas_gc_info(plan)` copies numeric
 `removed`, `removed_bytes` and bool `attempted`, `unknown`, `terminal`, `closed`.
@@ -1353,10 +1389,18 @@ that plan. The thin object-store bridge attaches numeric partial evidence as
 report conversion preserves that evidence across error translation and final
 session-close failure, projecting the shared session's final unknown verdict.
 Evidence flags are copied plan observations, not proof of final process closure.
-Public frozen `GcReport` success schemas are unchanged.
+Public frozen `GcReport` includes copied `target` and `deep` for packed
+inspection; `remote.gc_inspect(deep=False)` and `remote.gc(...,deep=False)` expose
+the depth. Native repository/local GC rejects deep.
 
 Plans are independently owning and thread-bound; callbacks cannot reenter or
-close a busy plan. For metadata administration, in-process endpoint wrappers
+close a busy plan. Repository-backed CAS/sync handles retain a service borrow:
+explicit repo_close rejects until service close, active/cross-thread transactions
+reject native entry, and the repository owner is busy throughout each native
+call including callbacks. Callback txn_begin or owner reuse therefore rejects;
+LOCAL_READY integration between calls remains allowed. Every exit balances
+borrow/busy ownership. Pre-C conversion errors leave native state unchanged.
+Original callback exceptions retain native cleanup diagnostics. For metadata administration, in-process endpoint wrappers
 project an uncertain native plan as `outcome_unknown`, preserving the original
 callback failure as its cause.
 Subprocess wrappers instead preserve framed rejection evidence for the session

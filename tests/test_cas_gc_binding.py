@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from daggerml import core
+from daggerml._sync_files import SyncError
 
 
 def encoded(value):
@@ -27,28 +28,26 @@ class Fixture:
         self.parent = os.fsencode(parent)
         self.target = encoded({"backend": "plugin", "label": "gc"})
         self.etag = b'"original"'
-        self.state = dict(profile="dml-cas-typed-refs-v1", inventory_scope="typed-sha256",
+        self.state = dict(profile="dml-cas-packed-v1", packs={},
                           version=1, heads={}, tags={}, receipts={})
         self.objects = {}
         if live:
-            vectors = run_path(str(Path(__file__).with_name("test_stream_grammar.py")))
-            root, frames = vectors["CHILD"], vectors["FRAMES"]
-            stream, manifest = vectors["vector"]([root], frames)
-            digest = hashlib.sha256(manifest).hexdigest()
-            pointer = dict(ref_kind="head", root=root.hex(), manifest_sha256=digest,
-                           stream_sha256=hashlib.sha256(stream).hexdigest())
+            graph = run_path(str(Path(__file__).with_name("test_cas_binding.py")))["graph"]
+            with TemporaryDirectory(prefix="gc-vector-") as temporary:
+                repo, root, pack, body, state = graph(Path(temporary))
+                core.repo_close(repo)
+            self.state["packs"] = state["packs"]
+            self.state["heads"]["main"] = root.hex()
             self.state["receipts"]["pin"] = dict(created_at=0, intent=dict(
                 profile="dml-sync-operation-v1", version=1, action="push",
                 target=json.loads(self.target), operation_id="pin", roots=[root.hex()],
                 updates=[dict(kind="head", name="old", op="put", expected=None, target=root.hex())],
-                pointers=[pointer], manifest_sha256=digest,
-                stream_sha256=pointer["stream_sha256"], local=None))
-            self.objects["manifests/" + digest] = manifest
-            self.objects.update({"pieces/" + hashlib.sha256(frame).hexdigest(): frame for frame in frames})
+                pointers=[], manifest_sha256=None, stream_sha256=None, local=None))
+            self.objects["packs/" + pack["sha256"]] = body
         self.garbage = []
-        for kind in ("manifests", "pieces"):
-            data = ("unpublished " + kind).encode()
-            key = kind + "/" + hashlib.sha256(data).hexdigest()
+        for suffix in ("first", "second"):
+            data = ("unpublished " + suffix).encode()
+            key = "packs/" + hashlib.sha256(data).hexdigest()
             self.objects[key] = data
             self.garbage.append(key)
         self.deleted = []
@@ -61,10 +60,10 @@ class Fixture:
                                 [dict(key="metadata.json", size=len(self.raw))], key=lambda row: row["key"].encode())
         self.page = encoded(dict(objects=self.inventory, continuation=None))
 
-    def open(self):
+    def open(self, *, deep=False):
         snapshot = core.cas_snapshot_open(self.raw, self.etag, self.target)
         try:
-            return core.cas_gc_open(snapshot, self.parent, 8 << 20)
+            return core.cas_gc_open(snapshot, deep, self.parent, 8 << 20)
         finally:
             core.cas_snapshot_close(snapshot)
 
@@ -75,13 +74,24 @@ class Fixture:
     def read(self):
         return self.raw, self.etag
 
-    def fetch(self, kind, digest, size, path):
-        data = self.objects[kind + "/" + digest]
+    def fetch(self, digest, size, ranged, start, end, path):
+        data = self.objects["packs/" + digest]
+        if ranged:
+            data = data[start:end+1]
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.write(descriptor, data)
         finally:
             os.close(descriptor)
+
+    def available(self, packs):
+        result = []
+        for pack in packs:
+            data = self.objects.get("packs/" + pack["sha256"])
+            if data is not None and (len(data) != pack["size"] or hashlib.sha256(data).hexdigest() != pack["sha256"]):
+                raise SyncError("integrity_error", "HEAD size/checksum mismatch")
+            result.append(data is not None)
+        return tuple(result)
 
     def remove(self, key):
         self.deleted.append(key)
@@ -94,25 +104,25 @@ class Fixture:
         self.refresh()
         return True
 
-    def token(self):
+    def token(self, *, deep=False):
         value = hashlib.sha256(encoded(dict(profile="dml-cas-gc-v1", target=json.loads(self.target),
-                                           metadata_etag=self.etag.decode(), metadata=self.state)))
+                                           metadata_etag=self.etag.decode(), metadata=self.state, deep=deep)))
         for row in self.inventory:
             value.update(encoded(row) + b"\n")
         return value.hexdigest()
 
     def inspect(self, plan, listing=None, fetch=None, read=None):
         return json.loads(core.cas_gc_inspect(plan, listing or self.listing, fetch or self.fetch,
-                                             read or self.read))
+                                             self.available, read or self.read))
 
     def collect(self, plan, token, now=0, remove=None, quiescent=True):
         return json.loads(core.cas_gc_collect(plan, token.encode(), quiescent, now,
-                         self.listing, self.fetch, self.read, lambda: None, self.cas,
+                         self.listing, self.fetch, self.available, self.read, lambda: None, self.cas,
                          remove or self.remove))
 
 
 class CasGcBindingTests(unittest.TestCase):
-    def test_exact_independent_token_receipt_only_all_parent_closure_and_sweep(self):
+    def test_exact_independent_token_catalog_retention_and_sweep(self):
         with TemporaryDirectory(prefix="m28-binding-") as parent:
             parent = Path(parent).resolve(strict=True)
             fixture = Fixture(parent)
@@ -120,7 +130,9 @@ class CasGcBindingTests(unittest.TestCase):
             try:
                 report = fixture.inspect(plan)
                 self.assertEqual(report["token"], fixture.token())
-                self.assertEqual((report["heads"], report["tags"], report["receipts"]), (0, 0, 1))
+                self.assertEqual((report["heads"], report["tags"], report["receipts"]), (1, 0, 1))
+                self.assertFalse(report["deep"])
+                self.assertEqual(report["target"], json.loads(fixture.target))
                 self.assertEqual(report["unreachable"], dict(count=2, bytes=sum(len(fixture.objects[k]) for k in fixture.garbage)))
                 self.assertEqual(json.loads(core.cas_gc_report(plan)), report)
                 result = fixture.collect(plan, report["token"])
@@ -137,6 +149,35 @@ class CasGcBindingTests(unittest.TestCase):
                 core.cas_gc_close(plan)
             self.assertEqual(list(Path(parent).iterdir()), [])
             self.assertEqual(report["profile"], "dml-cas-gc-v1")
+
+    def test_default_verified_tail_does_not_certify_remote_body_and_depth_token(self):
+        with TemporaryDirectory(prefix="packed-depth-") as parent:
+            fixture = Fixture(Path(parent).resolve())
+            default = fixture.open()
+            report = fixture.inspect(default)
+            core.cas_gc_close(default)
+            deep = fixture.open(deep=True)
+            try:
+                audited = fixture.inspect(deep)
+                self.assertTrue(audited["deep"])
+                self.assertEqual(audited["token"], fixture.token(deep=True))
+                self.assertNotEqual(report["token"], audited["token"])
+                with self.assertRaises(core.Error): fixture.collect(deep, report["token"])
+                self.assertEqual(fixture.deleted, [])
+            finally: core.cas_gc_close(deep)
+            key = next(key for key in fixture.objects if key not in fixture.garbage)
+            damaged = bytearray(fixture.objects[key]); damaged[12] ^= 1
+            fixture.objects[key] = bytes(damaged)
+            # Exact HEAD assertions cannot certify actual body bytes. An
+            # independent deep GET must still catch this corrupted chunk.
+            fixture.available = lambda packs: tuple(True for _ in packs)
+            default = fixture.open()
+            try: self.assertFalse(fixture.inspect(default)["deep"])
+            finally: core.cas_gc_close(default)
+            deep = fixture.open(deep=True)
+            try:
+                with self.assertRaises(core.Error): fixture.inspect(deep)
+            finally: core.cas_gc_close(deep)
 
     def test_foreign_findings_and_invalid_page_shapes_order_duplicate_cycles(self):
         with TemporaryDirectory(prefix="m28-pages-") as parent:
@@ -184,13 +225,14 @@ class CasGcBindingTests(unittest.TestCase):
                     token = fixture.token()
                     if mode == "etag": fixture.etag = b'"changed"'
                     if mode == "damaged":
-                        key = next(k for k in fixture.objects if k.startswith("pieces/") and k not in fixture.garbage)
+                        key = next(k for k in fixture.objects if k.startswith("packs/") and k not in fixture.garbage)
                         fixture.objects[key] = b"damaged"
                     if mode == "missing":
-                        key = next(k for k in fixture.objects if k.startswith("pieces/") and k not in fixture.garbage)
+                        key = next(k for k in fixture.objects if k.startswith("packs/") and k not in fixture.garbage)
                         del fixture.objects[key]
-                    with self.assertRaises((core.Error, KeyError)):
+                    with self.assertRaises((core.Error, KeyError, SyncError)) as raised:
                         fixture.collect(plan, "0" * 64 if mode == "token" else token, quiescent=mode != "quiescence")
+                    if mode == "damaged": self.assertEqual(raised.exception.status, "integrity_error")
                     self.assertEqual(fixture.deleted, [])
                 finally:
                     fixture.etag = b'"original"'; fixture.objects = before
@@ -237,7 +279,7 @@ class CasGcBindingTests(unittest.TestCase):
                     fixture.collect(plan, fixture.token(), now=now)
                     self.assertEqual(bool(fixture.cas_calls), expires)
                     self.assertEqual(fixture.state["receipts"] == {}, expires)
-                    self.assertEqual(len(fixture.objects) == 0, expires)
+                    self.assertEqual(len(fixture.objects), 1)  # catalog, not receipt, retains pack
                 finally: core.cas_gc_close(plan)
                 self.assertEqual(list(Path(parent).iterdir()), [])
 
@@ -322,7 +364,7 @@ class CasGcBindingTests(unittest.TestCase):
             try:
                 for token, quiet in ((b"0" * 64, 1), ("0" * 64, True)):
                     with self.assertRaises(TypeError): core.cas_gc_validate(token, quiet)
-                with self.assertRaises(TypeError): core.cas_gc_inspect(plan, None, fixture.fetch, fixture.read)
+                with self.assertRaises(TypeError): core.cas_gc_inspect(plan, None, fixture.fetch, fixture.available, fixture.read)
                 def reentrant(cursor, limit):
                     with self.assertRaises(RuntimeError): core.cas_gc_close(plan)
                     with self.assertRaises(RuntimeError): core.cas_gc_info(plan)
@@ -349,9 +391,9 @@ class CasGcBindingTests(unittest.TestCase):
 def cycle(fixture):
     plan = fixture.open()
     try:
-        core.cas_gc_inspect(plan, fixture.listing, fixture.fetch, fixture.read)
+        core.cas_gc_inspect(plan, fixture.listing, fixture.fetch, fixture.available, fixture.read)
         result = core.cas_gc_collect(plan, fixture.token_bytes, True, 0, fixture.listing,
-                                     fixture.fetch, fixture.read, fixture.noop, fixture.noop,
+                                     fixture.fetch, fixture.available, fixture.read, fixture.noop, fixture.noop,
                                      fixture.noop)
         core.cas_gc_finish(plan, True)
         core.cas_gc_info(plan)

@@ -64,7 +64,7 @@ proof that publication failed. Corrupt/foreign entries always block cleanup.
 
 SSH/repository servers must explicitly grant native GC/staging administration;
 routine endpoints default to neither. CAS GC instead requires its own inspected
-token and quiescence, and retained CAS receipts pin historical data. Native
+token and quiescence. Every catalogued pack remains live; native and packed CAS
 receipts retain acknowledgement metadata, not objects. Prune deliberately; TTL
 is opt-in and defaults off. Partial deletion requires reinspection, never a retry
 with an old token; an invalidated state envelope needs operator investigation.

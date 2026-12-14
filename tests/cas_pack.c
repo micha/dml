@@ -9,6 +9,7 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
+#include <windows.h>
 #define seek_file _fseeki64
 #define sync_file _commit
 #define make_dir(p) _mkdir(p)
@@ -40,6 +41,15 @@ size_t dml_pack_test_fwrite(const void *p,size_t s,size_t n,FILE *f) { return fa
 int dml_pack_test_fflush(FILE *f) { return fail("fflush") ? EOF : fflush(f); }
 int dml_pack_test_fclose(FILE *f) { int result=fclose(f); return fail("fclose") ? EOF : result; }
 int dml_pack_test_rename(const char *a,const char *b) { return fail("rename") ? -1 : rename(a,b); }
+int dml_pack_test_install(const char *a,const char *b) {
+  if(fail("install"))return -1;
+#ifdef _WIN32
+  if(MoveFileExA(a,b,MOVEFILE_WRITE_THROUGH))return 0;
+  errno=EIO;return -1;
+#else
+  return link(a,b);
+#endif
+}
 int dml_pack_test_remove(const char *p) {
   if(cleanup_failure) { errno=EACCES; return -1; }
   return fail("remove") ? -1 : remove(p);
@@ -189,6 +199,38 @@ static void faults(const char *source,const char *pack,const char *tail,const ch
     }
     CHECK(finished);
   }
+  char installed[4096]; path(installed,sizeof(installed),root,"install-fault.pack");
+  const char *install_names[]={"malloc","fopen","fread","fwrite","seek","fflush","fsync","fclose","install","remove"};
+  for(size_t op=0;op<sizeof(install_names)/sizeof(*install_names);op++) {
+    bool finished=false;
+    for(size_t nth=1;nth<10000;nth++) {
+      if(remove(installed))CHECK(errno==ENOENT);
+      dml_service_error error={0};fault_name=install_names[op];fault_n=nth;fault_seen=0;
+      dml_service_code code=dml_cas_pack_install(pack,installed,&info,root,&error);
+      bool reached=fault_seen>=nth;fault_name=NULL;
+      FILE *f=fopen(installed,"rb");
+      if(f) { CHECK(!fclose(f));digest_file(installed,after);CHECK(!memcmp(after,info.sha256,32)); }
+      if(code)rejected++;
+      if(reached)hit++;
+      if(!reached) { CHECK(code==DML_SERVICE_OK);finished=true;break; }
+    }
+    CHECK(finished);
+  }
+  CHECK(!remove(installed));
+#ifndef _WIN32
+  /* A failed owned-temp unlink is visible evidence, not permission to adopt a
+   * two-link saved file on retry. The fixture explicitly cleans its artifacts. */
+  dml_service_error unlink_error={0};cleanup_failure=true;
+  CHECK(dml_cas_pack_install(pack,installed,&info,root,&unlink_error)==DML_SERVICE_RESOURCE_ERROR);
+  cleanup_failure=false;CHECK(unlink_error.cleanup_native_code==EACCES);
+  struct stat linked;CHECK(!stat(installed,&linked)&&linked.st_nlink==2);
+  CHECK(dml_cas_pack_install(pack,installed,&info,root,NULL)==DML_SERVICE_INTEGRITY_ERROR);
+  uint8_t nonce[32];dml_sha256((const uint8_t *)pack,strlen(pack),nonce);
+  char temporary[4200],suffix[65];
+  for(size_t i=0;i<32;i++){suffix[2*i]=digits[nonce[i]>>4];suffix[2*i+1]=digits[nonce[i]&15];}suffix[64]=0;
+  CHECK(snprintf(temporary,sizeof(temporary),"%s.tmp.%s",installed,suffix)>0);
+  CHECK(!remove(temporary)&&!remove(installed));
+#endif
   char output[4096]; path(output,sizeof(output),root,"cleanup-fault.pack");
   dml_cas_pack_info out={0}; dml_service_error error={0};
   fault_name="fwrite"; fault_n=2; fault_seen=0; cleanup_failure=true;
@@ -205,6 +247,7 @@ int main(int argc,char **argv) {
   if(strcmp(argv[1],"emit")==0) { CHECK(argc==6); emit(argv[2],(size_t)strtoull(argv[3],NULL,10),(size_t)strtoull(argv[4],NULL,10),atoi(argv[5])!=0); return 0; }
   if(strcmp(argv[1],"graph")==0||strcmp(argv[1],"bad-error")==0) { CHECK(argc==3); graph(argv[2],strcmp(argv[1],"bad-error")==0); return 0; }
   if(strcmp(argv[1],"build")==0) { CHECK(argc==5); dml_service_code c=dml_cas_pack_build(argv[2],argv[3],argv[4],&info,&error); result(c,&error,&info); return 0; }
+  if(strcmp(argv[1],"install")==0) { CHECK(argc==6);expected_read(argv[4],&info);result(dml_cas_pack_install(argv[2],argv[3],&info,argv[5],&error),&error,NULL);return 0; }
   if(strcmp(argv[1],"validate")==0) { CHECK(argc==5); expected_read(argv[3],&info); result(dml_cas_pack_validate(argv[2],&info,argv[4],&error),&error,NULL); return 0; }
   if(strcmp(argv[1],"index")==0) { CHECK(argc==5); expected_read(argv[3],&info); dml_cas_pack_index *index=NULL; dml_service_code c=dml_cas_pack_index_open(argv[2],&info,argv[4],&index,&error); result(c,&error,NULL); if(index) rows(index); dml_cas_pack_index_close(index); return 0; }
   if(strcmp(argv[1],"cache")==0) {

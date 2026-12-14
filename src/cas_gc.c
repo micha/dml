@@ -47,7 +47,7 @@ struct dml_cas_gc {
   dml_commit_graph index;
   dml_cas_gc_info info;
   dml_sync_outcome *outcome;
-  bool busy;
+  bool busy, deep;
   char *foreign[DML_CAS_GC_LIST_MAX];
   uint64_t foreign_count;
   uint8_t token[32];
@@ -146,7 +146,7 @@ dml_service_code dml_cas_gc_request_validate(dml_bytes expected, bool quiescent,
   if (!quiescent || !unhex(expected, token, 32)) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "exact lowercase token and quiescence required");
   dml_service_error_clear(e); return DML_SERVICE_OK;
 }
-dml_service_code dml_cas_gc_open(const dml_cas_snapshot *s, const char *parent, size_t map_size,
+dml_service_code dml_cas_gc_open(const dml_cas_snapshot *s, bool deep, const char *parent, size_t map_size,
     dml_cas_gc **out, dml_service_error *e) {
   if (dml_cas_snapshot_alias(s, out, sizeof(*out)) || dml_cas_snapshot_alias(s, e, sizeof(*e)) ||
       overlap(out, sizeof(*out), e, sizeof(*e)) || overlap(parent, parent ? strlen(parent)+1 : 0, out, sizeof(*out)) ||
@@ -155,7 +155,7 @@ dml_service_code dml_cas_gc_open(const dml_cas_snapshot *s, const char *parent, 
   if (map_size < 1048576) return fail(e, DML_SERVICE_INVALID_BOUNDS, "explicit import map must be at least 1 MiB");
   dml_cas_gc *p = gc_malloc(sizeof(*p));
   if (!p) return fail(e, DML_SERVICE_RESOURCE_ERROR, "plan allocation failed");
-  *p = (dml_cas_gc){0}; p->map_size = map_size;
+  *p = (dml_cas_gc){0}; p->map_size = map_size; p->deep = deep;
   dml_service_code c = dml_sync_outcome_create(&p->outcome, e);
   if (!c) c = dml_cas_snapshot_metadata(s, &p->metadata, e);
   if (!c) c = dml_cas_snapshot_etag(s, &p->etag, e);
@@ -170,18 +170,14 @@ dml_service_code dml_cas_gc_open(const dml_cas_snapshot *s, const char *parent, 
   if (c) dml_cas_gc_close(p); else { *out = p; dml_service_error_clear(e); }
   return c;
 }
-/* O + kind + SHA256, keeping arbitrary foreign names and 2048-byte cursors out
- * of LMDB keys (which have a much smaller platform-dependent key ceiling). */
+/* O + reserved zero + SHA256; foreign names and cursors are never LMDB keys. */
 static bool object_key(dml_bytes name, uint8_t key[34]) {
-  size_t prefix; key[0] = 'O';
-  if (name.len == 74 && !memcmp(name.data, "manifests/", 10)) { key[1] = DML_CAS_MANIFEST; prefix = 10; }
-  else if (name.len == 71 && !memcmp(name.data, "pieces/", 7)) { key[1] = DML_CAS_PIECE; prefix = 7; }
-  else return false;
-  return unhex((dml_bytes){name.data+prefix, 64}, key+2, 32);
+  key[0] = 'O'; key[1] = 0;
+  return name.len == 70 && !memcmp(name.data, "packs/", 6) &&
+      unhex((dml_bytes){name.data+6, 64}, key+2, 32);
 }
 static size_t object_name(const uint8_t key[34], char out[75]) {
-  const char *prefix = key[1] == DML_CAS_MANIFEST ? "manifests/" : "pieces/";
-  size_t n = strlen(prefix); memcpy(out, prefix, n); hex(key+2, 32, out+n); return n+64;
+  memcpy(out, "packs/", 6); hex(key+2, 32, out+6); return 70;
 }
 static dml_service_code seed_token(dml_cas_gc *p, dml_sha256_context *hash, dml_service_error *e) {
   yyjson_doc *metadata = parse(span(&p->metadata)), *target = parse(span(&p->target));
@@ -192,6 +188,7 @@ static dml_service_code seed_token(dml_cas_gc *p, dml_sha256_context *hash, dml_
   bool ok = target_copy && yyjson_mut_obj_add_str(doc, root, "profile", "dml-cas-gc-v1") &&
       yyjson_mut_obj_add_strn(doc, root, "metadata_etag", (const char *)p->etag.data, p->etag.len) &&
       yyjson_mut_obj_add_val(doc, root, "metadata", metadata_copy) &&
+      yyjson_mut_obj_add_bool(doc, root, "deep", p->deep) &&
       yyjson_mut_obj_add_val(doc, root, "target", target_copy);
   dml_buffer bytes = {0};
   dml_service_code c = ok ? canonical(root, DML_CAS_GC_PAGE_MAX_SIZE*2u, &bytes, e) : fail(e, DML_SERVICE_RESOURCE_ERROR, "token JSON allocation failed");
@@ -254,7 +251,7 @@ static dml_service_code list_namespace(dml_cas_gc *p, dml_cas_gc_list_fn list, d
       if (object_key((dml_bytes){(const uint8_t *)key_name, length}, object)) {
         inventory_row record = {.size = size}; c = dml_graph_put(&p->index, object, sizeof(object), &record, sizeof(record), e);
       } else if (length == 13 && !memcmp(key_name, "metadata.json", 13)) {
-        if (!size || size > DML_CAS_METADATA_MAX_SIZE) c = fail(e, DML_SERVICE_INTEGRITY_ERROR, "invalid listed metadata size");
+        if (size != p->metadata.len) c = fail(e, DML_SERVICE_INTEGRITY_ERROR, "listed metadata size differs from snapshot");
         metadata_seen = true;
       } else {
         if (p->foreign_count < DML_CAS_GC_LIST_MAX) {
@@ -272,22 +269,36 @@ static dml_service_code list_namespace(dml_cas_gc *p, dml_cas_gc_list_fn list, d
   if (!c) { dml_sha256_final(&hash, p->token); c = dml_graph_flush(&p->index, e); }
   return c;
 }
-static dml_service_code checked_fetch(void *ctx, dml_cas_object object, const uint8_t digest[32], uint64_t size, const char *path, dml_service_error *e) {
+static dml_service_code checked_fetch(void *ctx, const uint8_t digest[32], uint64_t size,
+    bool ranged, uint64_t start, uint64_t end, const char *path, dml_service_error *e) {
   dml_cas_gc *p = ctx;
   dml_service_code c = dml_graph_flush(&p->index, e);
-  if (!c) c = p->fetch(p->context, object, digest, size, path, e);
+  if (!c) c = p->fetch(p->context, digest, size, ranged, start, end, path, e);
   return c;
 }
-static dml_service_code mark_live(void *ctx, dml_cas_object object, const dml_manifest_row *rows, size_t count, dml_service_error *e) {
-  dml_cas_gc *p = ctx; dml_service_code c = DML_SERVICE_OK;
-  for (size_t i = 0; !c && i < count; i++) {
-    uint8_t key[34] = {'O', (uint8_t)object}; memcpy(key+2, rows[i].sha256, 32);
-    inventory_row row = {0}; bool found = false;
-    c = dml_graph_get(&p->index, key, sizeof(key), &row, sizeof(row), &found, e);
-    if (!c && (!found || row.size != rows[i].size)) c = fail(e, DML_SERVICE_INTEGRITY_ERROR, "missing/mis-sized live namespace object");
-    if (!c) { row.live = 1; c = dml_graph_put(&p->index, key, sizeof(key), &row, sizeof(row), e); }
+static dml_service_code mark_catalog(dml_cas_gc *p, dml_cas_available_fn available, dml_service_error *e) {
+  dml_service_code c = DML_SERVICE_OK;
+  size_t count = dml_cas_snapshot_pack_count(p->snapshot);
+  for (size_t first = 0; !c && first < count;) {
+    dml_cas_pack_info packs[DML_ENDPOINT_BATCH_MAX] = {0};
+    bool flags[DML_ENDPOINT_BATCH_MAX] = {0};
+    size_t batch = count-first < DML_ENDPOINT_BATCH_MAX ? count-first : DML_ENDPOINT_BATCH_MAX;
+    for (size_t i = 0; !c && i < batch; ++i) {
+      c = dml_cas_snapshot_pack(p->snapshot, first+i, packs+i, e);
+      uint8_t key[34] = {'O', 0}; memcpy(key+2, packs[i].sha256, 32);
+      inventory_row row = {0}; bool found = false;
+      if (!c) c = dml_graph_get(&p->index, key, sizeof(key), &row, sizeof(row), &found, e);
+      if (!c && (!found || row.size != packs[i].size))
+        c = fail(e, DML_SERVICE_INTEGRITY_ERROR, "catalogued pack absent or mis-sized in namespace");
+      if (!c) { row.live = 1; c = dml_graph_put(&p->index, key, sizeof(key), &row, sizeof(row), e); }
+    }
+    /* No inventory transaction may span the exact checksum/size HEAD callback. */
+    if (!c) c = dml_graph_flush(&p->index, e);
+    if (!c) c = available(p->context, packs, batch, flags, e);
+    for (size_t i = 0; !c && i < batch; ++i)
+      if (!flags[i]) c = fail(e, DML_SERVICE_INTEGRITY_ERROR, "catalogued pack unavailable");
+    first += batch;
   }
-  if (!c) c = dml_graph_flush(&p->index, e);
   return c;
 }
 static dml_service_code read_snapshot(dml_cas_gc *p, dml_cas_gc_read_fn read, dml_cas_snapshot **out, dml_buffer *metadata, dml_buffer *etag, dml_service_error *e) {
@@ -312,12 +323,16 @@ static dml_service_code build_report(dml_cas_gc *p, dml_service_error *e) {
   }
   if (!c) c = dml_graph_flush(&p->index, e);
   yyjson_doc *metadata = !c ? parse(span(&p->metadata)) : NULL;
+  yyjson_doc *target = !c ? parse(span(&p->target)) : NULL;
   yyjson_mut_doc *doc = !c ? yyjson_mut_doc_new(&allocator) : NULL;
   yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL, *foreign = doc ? yyjson_mut_arr(doc) : NULL;
-  if (!c && (!metadata || !root || !foreign)) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "report JSON allocation failed");
+  yyjson_mut_val *target_copy = root && target ? yyjson_val_mut_copy(doc, yyjson_doc_get_root(target)) : NULL;
+  if (!c && (!metadata || !target_copy || !foreign)) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "report JSON allocation failed");
   bool ok = !c;
   yyjson_val *state = metadata ? yyjson_doc_get_root(metadata) : NULL;
   if (ok) ok = yyjson_mut_obj_add_str(doc, root, "profile", "dml-cas-gc-v1") &&
+      yyjson_mut_obj_add_val(doc, root, "target", target_copy) &&
+      yyjson_mut_obj_add_bool(doc, root, "deep", p->deep) &&
       yyjson_mut_obj_add_strn(doc, root, "metadata_etag", (const char *)p->etag.data, p->etag.len) &&
       yyjson_mut_obj_add_uint(doc, root, "heads", yyjson_obj_size(yyjson_obj_get(state, "heads"))) &&
       yyjson_mut_obj_add_uint(doc, root, "tags", yyjson_obj_size(yyjson_obj_get(state, "tags"))) &&
@@ -337,16 +352,20 @@ static dml_service_code build_report(dml_cas_gc *p, dml_service_error *e) {
   if (!c && !ok) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "report JSON allocation failed");
   dml_buffer report = {0}; if (!c) c = canonical(root, DML_CAS_GC_PAGE_MAX_SIZE, &report, e);
   if (!c) { dml_buffer_free(&p->report); p->report = report; }
-  yyjson_mut_doc_free(doc); yyjson_doc_free(metadata); return c;
+  yyjson_mut_doc_free(doc); yyjson_doc_free(metadata); yyjson_doc_free(target); return c;
 }
-static dml_service_code inspect(dml_cas_gc *p, dml_cas_gc_list_fn list, dml_cas_fetch_fn fetch, dml_cas_gc_read_fn read, void *ctx, dml_service_error *e) {
+static dml_service_code inspect(dml_cas_gc *p, dml_cas_gc_list_fn list, dml_cas_fetch_fn fetch,
+    dml_cas_available_fn available, dml_cas_gc_read_fn read, void *ctx, dml_service_error *e) {
   dml_service_code c = close_index(p, e);
   for (size_t i = 0; i < DML_CAS_GC_LIST_MAX; i++) { free(p->foreign[i]); p->foreign[i] = NULL; }
   p->foreign_count = 0; p->fetch = fetch; p->context = ctx;
   if (!c) c = dml_graph_open_at(&p->index, p->parent, ".dml-cas-gc-", e);
   if (!c) c = list_namespace(p, list, e);
+  /* Classify catalogued absence/size/hash damage before a cold tail GET can
+   * surface a transport-level not_found instead of stored-state integrity. */
+  if (!c) c = mark_catalog(p, available, e);
   if (!c) {
-    c = dml_cas_snapshot_validate(p->snapshot, checked_fetch, mark_live, p, p->parent, p->map_size, e);
+    c = dml_cas_snapshot_validate(p->snapshot, p->deep, checked_fetch, p, p->parent, p->map_size, e);
     /* Published malformed closure is integrity damage, not a new caller's
      * invalid payload. Keep callback/resource failures and cleanup evidence. */
     if (c == DML_SERVICE_INTEGRITY_ERROR) {
@@ -363,11 +382,12 @@ static dml_service_code output(const dml_cas_gc *p, dml_buffer *out, dml_service
   if (!p || !out || out->data || out->len) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "plan and empty output required");
   return DML_SERVICE_OK;
 }
-dml_service_code dml_cas_gc_inspect(dml_cas_gc *p, dml_cas_gc_list_fn list, dml_cas_fetch_fn fetch, dml_cas_gc_read_fn read, void *ctx, dml_buffer *out, dml_service_error *e) {
+dml_service_code dml_cas_gc_inspect(dml_cas_gc *p, dml_cas_gc_list_fn list, dml_cas_fetch_fn fetch,
+    dml_cas_available_fn available, dml_cas_gc_read_fn read, void *ctx, dml_buffer *out, dml_service_error *e) {
   dml_service_code c = output(p, out, e); if (c) return c;
-  if (p->busy || p->info.terminal || p->info.closed || !list || !fetch || !read) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "active plan and inspection callbacks required");
+  if (p->busy || p->info.terminal || p->info.closed || !list || !fetch || !available || !read) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "active plan and inspection callbacks required");
   dml_service_error_clear(e); p->busy = true;
-  c = inspect(p, list, fetch, read, ctx, e);
+  c = inspect(p, list, fetch, available, read, ctx, e);
   if (!c) c = copy(span(&p->report), out, e);
   p->busy = false; if (!c) dml_service_error_clear(e); return c;
 }
@@ -442,18 +462,19 @@ static dml_service_code result(dml_cas_gc *p, dml_buffer *out, dml_service_error
   yyjson_mut_doc_free(doc); return c;
 }
 dml_service_code dml_cas_gc_collect(dml_cas_gc *p, dml_bytes expected, bool quiescent, uint64_t now,
-    dml_cas_gc_list_fn list, dml_cas_fetch_fn fetch, dml_cas_gc_read_fn read, dml_cas_attempt_fn attempt,
+    dml_cas_gc_list_fn list, dml_cas_fetch_fn fetch, dml_cas_available_fn available,
+    dml_cas_gc_read_fn read, dml_cas_attempt_fn attempt,
     dml_cas_metadata_fn metadata_cas, dml_cas_gc_delete_fn delete_object, void *ctx, dml_buffer *out, dml_service_error *e) {
   dml_service_code c = output(p, out, e); if (c) return c;
   if (alias(p, expected.data, expected.len) || overlap(expected.data, expected.len, out, sizeof(*out)) || overlap(expected.data, expected.len, e, sizeof(*e))) return DML_SERVICE_INVALID_ARGUMENT;
   c = dml_cas_gc_request_validate(expected, quiescent, e); if (c) return c;
-  if (p->busy || p->info.terminal || p->info.closed || !list || !fetch || !read || !attempt || !metadata_cas || !delete_object) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "one-shot plan and collection callbacks required");
+  if (p->busy || p->info.terminal || p->info.closed || !list || !fetch || !available || !read || !attempt || !metadata_cas || !delete_object) return fail(e, DML_SERVICE_INVALID_ARGUMENT, "one-shot plan and collection callbacks required");
   uint8_t token[32]; (void)unhex(expected, token, 32); p->busy = true;
-  c = inspect(p, list, fetch, read, ctx, e);
+  c = inspect(p, list, fetch, available, read, ctx, e);
   if (!c && (p->foreign_count || memcmp(token, p->token, 32))) c = stale(e, "inspection differs; inspect again");
   bool changed = false;
   if (!c) c = expire(p, now, read, attempt, metadata_cas, &changed, e);
-  if (!c && changed) c = inspect(p, list, fetch, read, ctx, e);
+  if (!c && changed) c = inspect(p, list, fetch, available, read, ctx, e);
   if (!c && p->foreign_count) c = stale(e, "foreign namespace after expiry; inspect again");
   if (!c) c = sweep(p, read, attempt, delete_object, e);
   if (!c) c = result(p, out, e);

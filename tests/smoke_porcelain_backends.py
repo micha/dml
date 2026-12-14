@@ -84,8 +84,8 @@ def exercise(work, args, backend):
                 sent = sum(row["bytes"] for row in wire if row["kind"] == "pieces" and row["op"] == "put")
                 received = sum(row["bytes"] for row in wire if row["kind"] == "pieces" and row["op"] == "get")
             else:
-                sent = sum(row["request_body_bytes"] for row in wire if "/pieces/" in row.get("key", ""))
-                received = sum(row["response_body_bytes"] for row in wire if "/pieces/" in row.get("key", ""))
+                sent = sum(row["request_body_bytes"] for row in wire if "/packs/" in row.get("key", ""))
+                received = sum(row["response_body_bytes"] for row in wire if "/packs/" in row.get("key", ""))
             # The SSH relay records payload events; the SDK fixture records all
             # HTTP requests. Never mislabel the SSH count as all control RPCs.
             rows.append({"label": label, "status": status, "piece_body_sent": sent, "piece_body_received": received,

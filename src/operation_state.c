@@ -178,14 +178,19 @@ static dml_service_code local_identity(dml_operation_handle *h, bool allow_missi
   yyjson_val *root = yyjson_doc_get_root(doc), *local = yyjson_obj_get(root, "local");
   dml_service_code code = DML_SERVICE_OK;
   if (!yyjson_is_null(local)) {
-    dml_fs_handle repo; dml_fs_init(&repo);
-    code = dml_fs_open(yyjson_get_str(yyjson_obj_get(local, "repository")), true, &repo, error);
-    /* Offline inspection/receipt lookup needs no local repository. Attaching a
-     * repository for resume separately requires this exact captured identity. */
-    if (allow_missing && code == DML_SERVICE_NOT_FOUND) { code = DML_SERVICE_OK; dml_service_error_clear(error); }
-    else if (!code && !equal(yyjson_obj_get(local, "repository_identity"), repo.identity))
-      code = fail(error, DML_SERVICE_CONFLICT, "copied/replaced local repository");
-    dml_fs_close(&repo);
+    bool deferred_source = allow_missing && h->push &&
+        yyjson_is_null(yyjson_obj_get(root, "stream_sha256")) &&
+        yyjson_is_null(yyjson_obj_get(root, "manifest_sha256"));
+    /* A packed push's source is attached only after receipt absence. Even an
+     * unreadable/replaced source cannot block exact read-only history. */
+    if (!deferred_source) {
+      dml_fs_handle repo; dml_fs_init(&repo);
+      code = dml_fs_open(yyjson_get_str(yyjson_obj_get(local, "repository")), true, &repo, error);
+      if (allow_missing && code == DML_SERVICE_NOT_FOUND) { code = DML_SERVICE_OK; dml_service_error_clear(error); }
+      else if (!code && !equal(yyjson_obj_get(local, "repository_identity"), repo.identity))
+        code = fail(error, DML_SERVICE_CONFLICT, "copied/replaced local repository");
+      dml_fs_close(&repo);
+    }
     yyjson_val *owned = yyjson_obj_get(local, "owned_directory");
     if (!code && !yyjson_is_null(owned) &&
         (!equal(yyjson_obj_get(owned, "path"), h->directory.path) ||
@@ -318,6 +323,9 @@ dml_service_code dml_operation_create(const char *path, dml_bytes input,
   if (code) { dml_operation_destroy(h); return code; }
   *out = h; dml_service_error_clear(error); return DML_SERVICE_OK;
 }
+/* Payload grammar/integrity is deliberately deferred until receipt absence.
+ * Offline administration validates it independently. Loading an identity must
+ * not read damaged/missing saved packs before exact historical lookup. */
 dml_service_code dml_operation_load(const char *path, dml_operation_handle **out, dml_service_error *error) {
   if (output_alias(path, out, error)) return DML_SERVICE_INVALID_ARGUMENT;
   if (!out || *out) return fail(error, DML_SERVICE_INVALID_ARGUMENT, "nonempty/null state output");

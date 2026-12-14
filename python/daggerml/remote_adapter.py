@@ -536,7 +536,7 @@ class SubprocessBlobStore:
 
     def delete_object(self, key):
         require("delete_object" in self.session.caps["features"], "adapter deletion", "unsupported_profile")
-        require(isinstance(key, str) and key.count("/") == 1 and key.split("/")[0] in ("pieces", "manifests"),
+        require(isinstance(key, str) and key.count("/") == 1 and key.split("/")[0] == "packs",
                 "adapter deletion key", "invalid_argument")
         checked_digest(key.split("/")[1])
         with self.session.guard():
@@ -612,13 +612,13 @@ class SubprocessBlobStore:
 
 @contextmanager
 def open_adapter(backend, target, runtime_options=None, timeout=120.0, map_size=None,
-                 cache=None, manifest_cache=None):
+                 cache=None, pack_cache=None):
     from ._object_store import ObjectStoreEndpoint
     from ._sync_files import MAP_SIZE
     with AdapterSession(backend, target, runtime_options, timeout) as session:
         if session.caps["mode"] == "repository":
-            require(manifest_cache is None, "manifest cache requires CAS store", "invalid_argument")
+            require(pack_cache is None, "pack cache requires CAS store", "invalid_argument")
             yield SubprocessRepoEndpoint(session)
         else:
             yield ObjectStoreEndpoint(SubprocessBlobStore(session), {"backend": backend, **target},
-                                      MAP_SIZE if map_size is None else map_size, cache, manifest_cache)
+                                      MAP_SIZE if map_size is None else map_size, cache, pack_cache)

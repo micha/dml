@@ -19,13 +19,19 @@ mixed, scalar-only and predecessor declarations reject before staging.
 Independent optional privileges are not routine-sync requirements. CAS GC is
 only the paired `list_page`/`delete_object` permission; there is no `cas_gc` feature.
 The transport contracts above define the exact fields and numeric bounds.
+`get_range` is a known CAS transport feature and mandatory at packed-driver
+negotiation. Ranged GETs validate exact inclusive two-uint64 bounds and slice
+length. CAS deletion accepts only `packs/<64 lowercase hex>`; metadata, old
+families and other keys reject before transport I/O.
 
 `dml_endpoint_validate_request` checks the allowlisted verb's exact field schema
 and envelope bound. `dml_endpoint_validate_reply` checks the corresponding exact
 success/error envelope, bounded result and request-relative batch/selection
-shape. Receipt inspection validates the complete DMLP token through the native
-receipt view and compares its timestamp, descriptors, roots and digests with the
-projection. `dml_endpoint_validate_result` separately validates the four native
+shape. Repository publication/lookup verbs reject packed null-digest intents
+before staging. Receipt inspection validates complete native DMLP tokens for
+repository projections; packed projections require `stream_sha256:null`, exact
+canonical stored receipt tokens and native descriptor digests. Neither permits
+mixed identity or fabricated stream hashes. `dml_endpoint_validate_result` separately validates the four native
 maintenance result shapes, including consistent integrity/cleanup booleans and
 sorted unique report paths/issues. These pure functions perform no IO.
 

@@ -22,7 +22,7 @@ Global options MUST precede the first subcommand:
 ```text
 dml [-R PATH|--repo PATH] [--map-size BYTES] [--json]
     [--ssh-config FILE] [--timeout SECONDS] [--piece-budget N]
-    [--manifest-cache PATH] [--runtime-option KEY=JSON ...] COMMAND ...
+    [--pack-cache PATH] [--runtime-option KEY=JSON ...] COMMAND ...
 ```
 
 - `--repo` defaults to `.` and selects that exact path. The command MUST NOT search
@@ -35,15 +35,21 @@ dml [-R PATH|--repo PATH] [--map-size BYTES] [--json]
   Coordinate capacities across concurrent writable openers.
 - Names use the native ASCII name profile. IDs accept exactly 32 hexadecimal
   digits and are emitted lowercase. `absent` is permitted only where stated.
-- `--timeout` is finite positive seconds (default 120). Piece budgets are positive
-  integers; exhaustion reports `paused`, exits 1 and retains resumable state.
-- SSH configuration, deadline, piece budget, explicit CAS control-manifest cache
+- `--timeout` is finite positive seconds (default 120). Piece budgets are
+  nonnegative integers; zero pauses before the first missing transfer. Exhaustion
+  reports `paused`, exits 1 and retains resumable state.
+- SSH configuration, deadline, piece budget and native CAS index-tail pack cache
   and repeatable unique `KEY=JSON` adapter options are ephemeral. They MUST NOT be
   stored in LMDB remote definitions or sealed `intent.json`. Options MAY change
   on explicit resume without changing the sealed endpoint or guards. Runtime JSON
   rejects duplicate members and non-finite numbers. Credentials stay external.
-- Manifest cache applies only to CAS-store adapters; filesystem, SSH, repository
-  adapters and `serve` reject it. No hidden home cache is used.
+- Pack cache applies only to CAS-store adapters; filesystem, SSH, repository
+  adapters and serve reject it. Default is `<repo>/.dml-pack-cache`; this option
+  is a runtime override. Every tail is natively verified; read-only tip/list/
+  lookup/receipt calls do not consult or create it. No manifest-cache alias exists.
+- Piece budgets count actually transferred missing packs on packed sessions,
+  missing pieces on repository sessions; index I/O and existing resumed packs
+  do not consume them.
 - Option abbreviations and ambiguous command variants are rejected.
 
 Exit status is **0** on success, **1** on repository, sync, transport or integrity
@@ -242,7 +248,7 @@ dml --json state cleanup PATH --expected TOKEN [--include-unresolved]
 These commands operate offline on one saved `--state` directory or a parent of
 saved-state directories. They do not open the selected `--repo`, contact a remote,
 look up receipts, or retry an operation. Transport runtime options, piece budgets
-and manifest caches reject as usage errors. State and sidecar cleanup are separate;
+and pack caches reject as usage errors. State and sidecar cleanup are separate;
 see the [owning classification and safety contract](python.md#caller-state-inspection-and-cleanup).
 
 `inspect` exits **0** even when entries are corrupt or foreign. JSON contains
@@ -278,7 +284,7 @@ the named native endpoint's `.dml-incremental-sync-v1`, never caller `--state`.
 The sidecar operation does not open LMDB; resolving a named remote and negotiating
 its identity may do so. Remote SSH/repository adapters require `staging_admin`;
 missing grants and CAS stores return `unsupported_profile`. Filesystem self-targets
-reject. `--manifest-cache` and `--piece-budget` are usage errors; `--ssh-config`
+reject. `--pack-cache` and `--piece-budget` are usage errors; `--ssh-config`
 and adapter runtime options are allowed only for remote staging. There is no
 force, age-based or automatic cleanup form. See the authoritative
 [staging scope, closed temporary grammar and containment contract](incremental-sync.md#external-staging-administration).
@@ -314,7 +320,7 @@ Absent staging reports `present:false`, zero counters, empty arrays and a token;
 inspection never creates the sidecar.
 
 `cleanup` requires the exact safe inspection token, a lowercase 64-hex digest,
-and a new full preflight scan. A stale or mismatched token, or unsafe current
+and a new full inspection scan. A stale or mismatched token, or unsafe current
 inventory, returns `sync: invalid_state` (exit **1**) before any deletion. Missing
 `--expected`, missing `--quiescent`, malformed token or extra selectors are usage
 exit **2**. After successful removal, it emits exactly:
@@ -358,7 +364,7 @@ Native collection rejects CAS `--expected` / `--quiescent` guards; CAS collectio
 rejects `--collect`. Bare remote `gc` is a usage error: choose inspection or the
 mode's explicit execution form. Filesystem self-targets reject. Local bare `gc`
 is unchanged. `--ssh-config`, runtime options and timeout are permitted for native
-remotes; manifest cache and piece budget are not. No remote command changes local
+remotes; pack cache and piece budget are not. No remote command changes local
 refs/tracking. Read/close failure is `transport_error`; from the first attempted
 mutation write through clean close it is `outcome_unknown`, with no automatic
 retry or success stdout. See the
@@ -367,20 +373,20 @@ retry or success stdout. See the
 ## Guarded remote CAS garbage collection
 
 ```text
-dml -R REPO --json gc --remote REMOTE --inspect
-dml -R REPO --json gc --remote REMOTE --expected TOKEN --quiescent
+dml -R REPO --json gc --remote REMOTE --inspect [--deep]
+dml -R REPO --json gc --remote REMOTE --expected TOKEN --quiescent [--deep]
 ```
 
 Bare `gc` remains local native collection. This form selects a named CAS-store
 endpoint once; native endpoints use the separate explicit form above. Older CAS
 adapters without both optional collection IO capabilities reject. Neither command changes local
 heads/tracking/remote definitions or caller-owned state. Inspection never deletes,
-initializes metadata or writes a durable manifest cache.
+initializes metadata or writes a durable pack cache.
 
 `--inspect` is mutually exclusive with execution guards. Execution requires both
 an exact lowercase 64-hex `--expected` token from a safe inspection and explicit
 `--quiescent`; missing/malformed guards, mixed forms or remote-only flags without
-`--remote` are usage exit **2** before endpoint access. `--manifest-cache` and
+`--remote` are usage exit **2** before endpoint access. `--pack-cache` and
 `--piece-budget` are rejected for remote GC. Adapter runtime
 options and the session `--timeout` remain available; `--map-size` bounds each
 scratch native closure validation. There is no force, automatic, age-based,
@@ -390,20 +396,25 @@ unconditional or all-remotes form. Stop every namespace user as required by the
 Successful inspection has exactly these fields (values are informative):
 
 ```json
-{"collectible":true,"foreign_count":0,"foreign_keys":[],"foreign_keys_truncated":false,"heads":1,"live":{"bytes":2000,"count":6},"metadata_etag":"\"opaque-etag\"","profile":"dml-cas-gc-v1","receipts":1,"tags":0,"token":"<64 lowercase hex>","unreachable":{"bytes":100,"count":2}}
+{"collectible":true,"deep":false,"foreign_count":0,"foreign_keys":[],"foreign_keys_truncated":false,"heads":1,"live":{"bytes":2000,"count":6},"metadata_etag":"\"opaque-etag\"","profile":"dml-cas-gc-v1","receipts":1,"tags":0,"target":{"backend":"plugin","label":"example"},"token":"<64 lowercase hex>","unreachable":{"bytes":100,"count":2}}
 ```
 
-`live` and `unreachable` count distinct recognized immutable keys and their
-listed logical bytes, excluding metadata and foreign keys. All current heads/tags
-and retained receipts pin complete validated closures. `foreign_count` counts
+`live` and `unreachable` count distinct pack keys and logical bytes, excluding
+metadata/foreign names. Every catalogued pack is live; receipts retain zero packs.
+Default inspection validates indexes, roots, checksum/size HEAD and stable complete
+listing, not complete closure. `--deep` independently checks every body and full
+head/tag closure. Depth is part of the token and collection must match it.
+Native repository/local GC rejects deep. `foreign_count` counts
 all unrecognized/malformed key names; `foreign_keys` is the first at most **128**
 in UTF-8 byte order, with `foreign_keys_truncated` indicating omitted findings.
 A complete foreign-key inspection exits **0**, but `collectible:false` and
 `token:null` prevent execution. The token binds target, metadata ETag/content and
-the full ordered namespace including sizes, not only the reported sample.
+the full ordered namespace including sizes and the requested depth, not only
+the reported sample.
 An initialized empty store has zero counters and a valid token; absent metadata
 is `not_found` (exit **1**, no stdout), never an empty-store report. Invalid
-metadata/live manifests/pieces/closures fail closed. A changing scan or malformed
+metadata, catalogued packs/indexes or roots fail closed; deep also rejects
+broken closure. A changing scan or malformed
 pagination may instead reject without a report.
 
 Execution repeats the entire scan and live validation before deleting anything.
@@ -503,7 +514,9 @@ ID or `--expected`. Durations are strictly positive `<N>s|m|h|d` values.
 `receipt ttl` configures CAS `receipt_ttl_seconds` (or null for `off`); native
 SSH administrators use `serve REPO_PATH --receipt-ttl DURATION`. TTL defaults off.
 See [expiry semantics](incremental-sync.md#guarded-force-push-and-receipt-expiry). CAS deletion shrinks bounded
-metadata and releases that receipt's historical preflight pin, not any live head.
+metadata but releases no pack/object retention; packed and native receipts
+retain zero objects. Packed inspection has `stream_sha256:null` and the native
+descriptor digest, never a manufactured stream hash.
 Native ownership and statuses are defined in
 [receipt metadata](repository.md#push-receipt-inspection-and-guarded-pruning).
 
@@ -632,11 +645,14 @@ CAS adapters retain their separate 1-MiB `metadata.json` bound. See the owning
 
 Prepare captures the explicit immutable local source into a **new** state
 directory and seals the endpoint, selection, destination guard and operation ID.
-Head and filesystem/SSH tag preparation remain offline. Only the newly supported
-executable-tag form first performs read-only capability/bounded-metadata negotiation
-and verified clean close, after local operand/target/absent-only validation and
-before any source capture, state/cache/staging creation or mutation. See the
-[narrow exception and revalidation contract](incremental-sync.md#explicit-native-tag-identity-and-compatibility).
+Filesystem/SSH head and tag preparation remain offline. Executable (`s3`/plugin)
+head and tag prepare first negotiates capabilities to select repository versus
+CAS-store mode; packed mode requires `get_range`. After local operand/target
+validation, its capabilities-only child cleanly closes before source validation
+or state/cache/staging creation. It makes zero metadata/payload HTTP requests;
+S3 capabilities use local validation/model inspection, never S3 HTTP. No guard is
+reserved. Fresh executable push uses one prepare child and one resume child.
+See the [negotiation and revalidation contract](incremental-sync.md#explicit-native-tag-identity-and-compatibility).
 Handshake failures are pre-mutation transport/unsupported errors, not publication
 ambiguity. This is not a reservation or remote acknowledgement; push/resume
 revalidates independently. No lazy-descriptor/ref lookup gains network IO.

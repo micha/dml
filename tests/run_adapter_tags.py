@@ -63,7 +63,7 @@ class Observer:
         if not path.exists():
             return {"heads": [], "tags": [], "receipts": []}
         value = json.loads(path.read_bytes())
-        return {**{kind: [name + "=" + self.aliases.get(pointer["root"], pointer["root"])
+        return {**{kind: [name + "=" + self.aliases.get(pointer, pointer)
                           for name, pointer in sorted(value.get(kind, {}).items())] for kind in ("heads", "tags")},
                 "receipts": [name + ":" + receipt["intent"]["updates"][0]["kind"]
                              for name, receipt in sorted(value.get("receipts", {}).items())]}
@@ -79,10 +79,10 @@ class Observer:
         start = len(self.requests())
         argv = [sys.executable, "-B", "-m", "daggerml", "--json", "--map-size", str(MAP_SIZE),
                 "--timeout", "10", "-R", str(at if at is not None else self.source)]
-        if budget:
+        if budget is not None:
             argv += ["--piece-budget", str(budget)]
         if cache:
-            argv += ["--manifest-cache", str(cache)]
+            argv += ["--pack-cache", str(cache)]
         for key, value in (options or {}).items():
             argv += ["--runtime-option", key + "=" + json.dumps(value)]
         child = subprocess.run([*argv, *map(str, command)], capture_output=True, text=True,
@@ -96,17 +96,18 @@ class Observer:
             output = (value.get("id", "unexpected-keys") if isinstance(value, dict) else
                       "|".join(item["kind"] + "/" + item["name"] + "=" + item["id"] for item in value))
         saved = json.loads((state / "intent.json").read_bytes()) if state and (state / "intent.json").exists() else {}
-        manifest = state / "data" / "manifests" / saved["manifest_sha256"] if saved else None
+        manifest = state / "data" / "manifests" / saved["manifest_sha256"] if saved.get("manifest_sha256") else None
         requests = self.requests()[start:]
-        row = {"label": label, "code": child.returncode, "status": statuses[0] if statuses else "",
+        row = {"label": label, "backend": self.backend, "code": child.returncode, "status": statuses[0] if statuses else "",
                "output": output, "operations": [request["op"] for request in requests],
                "stateExists": bool(state and state.exists()), "cacheExists": bool(cache and cache.exists()),
                "savedKind": saved["updates"][0]["kind"] if saved else "",
-               "manifestRoots": len(Manifest(manifest).roots) if manifest and manifest.exists() else 0,
+               "selectedRoots": (len(saved["roots"]) if self.backend == "testcas" and saved else
+                                 len(Manifest(manifest).roots) if manifest and manifest.exists() else 0),
                "remoteChanged": before != self.durable(), "localChanged": local_before != (self.local / "data.mdb").read_bytes(),
                "remote": self.remote_state(), "local": snapshot(self.local, self.aliases),
                "piecePuts": sum(request["op"] == "put" and request.get("kind") == "pieces" or
-                                request["op"] == "put_immutable" and request.get("key", "").startswith("pieces/") for request in requests)}
+                                request["op"] == "put_immutable" and request.get("key", "").startswith("packs/") for request in requests)}
         self.rows.append(row)
         return row
 
@@ -138,13 +139,13 @@ def run(work, backend, launcher, *, smoke=False):
                          "--expected", "absent", "--operation-id", operation or name, "--state", state], state=state, **extra)
         if backend == "testcas":
             head = work / "initial-head"
-            prepare("head-prepare-offline", head, kind="head", root="base", operation="initial")
+            prepare("head-prepare-negotiated", head, kind="head", root="base", operation="initial")
             o.observe("head-push", ["push", "--state", head], state=head)
         else:
-            prepare("head-prepare-offline", work / "offline-head", kind="head", name="offline")
+            prepare("head-prepare-negotiated", work / "negotiated-head", kind="head", name="offline")
         state = work / "tag"
         prepare("tag-prepare", state)
-        o.observe("tag-paused", ["push", "--state", state], budget=1, state=state)
+        o.observe("tag-paused", ["push", "--state", state], budget=0 if backend == "testcas" else 1, state=state)
         source.rename(work / "retired-source")
         o.source = work / "missing-source"
         o.observe("tag-resume-no-source", ["resume", state], state=state)
@@ -156,7 +157,7 @@ def run(work, backend, launcher, *, smoke=False):
         o.observe("typed-list", ["ls-remote", "--ref-kind", "all", "upstream"], at=local)
         fetched = work / "fetch"
         o.observe("fetch-paused", ["fetch", "--ref-kind", "tag", "upstream", "release", "--source-id", ids["merge"].hex(),
-                  "--expected", "absent", "--state", fetched], at=local, state=fetched, budget=1)
+                  "--expected", "absent", "--state", fetched], at=local, state=fetched, budget=0 if backend == "testcas" else 1)
         o.observe("fetch-resume", ["resume", fetched], at=local, state=fetched)
         if smoke:
             return {"backend": backend, "attempts": o.rows}
@@ -169,18 +170,28 @@ def run(work, backend, launcher, *, smoke=False):
         o.observe("concurrent-push", ["push", "--state", moving], state=moving)
         concurrent = work / "concurrent-fetch"
         o.observe("concurrent-fetch-paused", ["fetch", "--ref-kind", "tag", "upstream", "moving", "--source-id", ids["future"].hex(),
-                  "--expected", "absent", "--state", concurrent], at=local, state=concurrent, budget=1)
+                  "--expected", "absent", "--state", concurrent], at=local, state=concurrent, budget=0 if backend == "testcas" else 1)
         with transaction(local, True) as txn:
             core.txn_tracking_tag_advance_expected(txn, b"upstream", b"moving", ids["side"], None)
         o.observe("concurrent-fetch-stale", ["resume", concurrent], at=local, state=concurrent)
-        # A valid canonical manifest for another root must not match this tag intent.
-        wrong = work / "wrong-manifest"
+        # A sealed native artifact for another selected root cannot be swapped
+        # into a new intent. Repository manifests retain their own root check.
+        wrong = work / "wrong-artifact"
         wrong.mkdir()
-        other_manifest = capture(o.source, ids["base"], Files(wrong / "data"), MAP_SIZE)
         intent = json.loads((state / "intent.json").read_bytes())
         from operation_fixtures import alter_scalar
-        app.save_state(wrong, alter_scalar(intent, operation_id="wrong", ref="wrong", manifest_sha256=other_manifest.digest))
-        o.observe("wrong-root-manifest-rejected", ["resume", wrong], state=wrong)
+        if backend == "testcas":
+            changed = alter_scalar(intent, operation_id="wrong", ref="wrong", root=ids["base"].hex())
+            for guard in changed["local"]["tracking_expected"]: guard["name"] = "wrong"
+            changed["local"]["repository"] = str(o.source)
+            changed["local"]["repository_identity"] = core.operation_path_identity(o.source, True).decode("ascii")
+            changed["local"]["owned_directory"] = None
+            app.save_state(wrong, changed)
+            shutil.copytree(state / "data", wrong / "data", dirs_exist_ok=True)
+        else:
+            other_manifest = capture(o.source, ids["base"], Files(wrong / "data"), MAP_SIZE)
+            app.save_state(wrong, alter_scalar(intent, operation_id="wrong", ref="wrong", manifest_sha256=other_manifest.digest))
+        o.observe("wrong-root-artifact-rejected", ["resume", wrong], state=wrong)
         # Same operation ID and root but opposite kind is not historical recovery.
         collision = work / "collision"
         prepare("collision-prepare", collision, kind="head", name="release", operation="release")
@@ -211,19 +222,32 @@ def run(work, backend, launcher, *, smoke=False):
             original = metadata.read_bytes()
             # Canonical bytes isolate the obsolete schema, not JSON spelling.
             metadata.write_bytes(b'{"heads":{},"inventory_scope":"typed-sha256","profile":"dml-incremental-sync-v1","receipts":{},"version":1}')
-            prepare("old-layout", work / "old", name="old", cache=cache)
+            prepare("old-layout-prepare", work / "old", name="old", cache=cache)
+            o.observe("old-layout", ["resume", work / "old"], state=work / "old", cache=cache)
             metadata.write_bytes(original)  # explicit fixture-owned restore, not protocol repair
         # A paused fetch with all records already local must still verify source.
         corrupt = work / "corrupt-fetch"
         intent = json.loads((fetched / "intent.json").read_bytes())
         corrupt.mkdir()
-        intent = alter_scalar(intent, expected=ids["merge"].hex())
-        intent["local"]["tracking_expected"][0]["expected"] = ids["merge"].hex()
+        if backend == "testcas":
+            # Packed mode skips complete local closures. Select the five new
+            # future records so body verification is actually required.
+            intent = alter_scalar(intent, operation_id="corrupt", ref="moving",
+                                  root=ids["future"].hex(), expected=ids["side"].hex())
+            intent["local"]["tracking_expected"][0].update(name="moving", expected=ids["side"].hex())
+        else:
+            intent = alter_scalar(intent, expected=ids["merge"].hex())
+            intent["local"]["tracking_expected"][0]["expected"] = ids["merge"].hex()
+        intent["local"]["owned_directory"] = None
         app.save_state(corrupt, intent)
         store = remote / (".dml-incremental-sync-v1" if backend == "testnative" else "objects")
-        manifest = Manifest(store / "manifests" / intent["manifest_sha256"])
-        digest, _ = next(manifest.rows())
-        piece = store / "pieces" / digest
+        if backend == "testcas":
+            planned = json.loads((moving / "data/plan.json").read_bytes())["packs"]
+            piece = store / "packs" / planned[0]["sha256"]
+        else:
+            manifest = Manifest(store / "manifests" / intent["manifest_sha256"])
+            digest, _ = next(manifest.rows())
+            piece = store / "pieces" / digest
         original = piece.read_bytes()
         piece.write_bytes(original[:-1])
         o.observe("corrupt-selected-source", ["resume", corrupt], state=corrupt, at=local)

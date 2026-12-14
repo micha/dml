@@ -44,9 +44,11 @@ libdml = static_library(
     'src/service.c',
     'src/sync_outcome.c',
     'src/sync.c',
+    'src/sync_packed.c',
     'src/structured.c',
     'src/operation.c',
     'src/cas_metadata.c',
+    'src/cas_frames.c',
     'src/cas_pack.c',
     'src/cas_publish.c',
     'src/cas_admin.c',
@@ -186,7 +188,7 @@ if get_option('quint_tests')
   )
   test('native-sync-outcome', sync_outcome_test, timeout: 30)
   sync_driver_subject = static_library(
-    'sync_driver_subject', 'src/sync.c', include_directories: dml_inc,
+    'sync_driver_subject', ['src/sync.c', 'src/sync_packed.c'], include_directories: dml_inc,
     dependencies: vendor_headers, c_args: ['-DDML_DRIVER_TEST_ALLOCATOR=1'],
   )
   sync_driver_test = executable(
@@ -204,6 +206,12 @@ if get_option('quint_tests')
            sync_driver_replay.full_path(), files('spec/sync_driver_core_rules.qnt')] + quint_args,
     env: ['PYTHONPATH=' + meson.current_build_dir() / 'python'],
     depends: [public_python_core, sync_driver_replay], timeout: 180)
+  packed_sync_replay = executable('packed_sync_replay',
+    'tests/packed_sync_replay.c', dependencies: dml_dep)
+  test('packed-sync-core-replay', python,
+    args: ['-B', files('tests/run_packed_sync_core.py'), quint.full_path(),
+           packed_sync_replay.full_path(), files('spec/packed_sync_core_rules.qnt')] + quint_args,
+    depends: packed_sync_replay, timeout: 180)
   sync_outcome_replay = executable('sync_outcome_replay',
     'tests/sync_outcome_replay.c', dependencies: dml_dep)
   test('sync-outcome-core-replay', python,
@@ -229,7 +237,7 @@ if get_option('quint_tests')
   )
   test('native-endpoint', python,
     args: ['-B', files('tests/run_endpoint_native.py'), endpoint_test.full_path()],
-    timeout: 180)
+    depends: endpoint_test, timeout: 180)
   admin_subject = static_library(
     'admin_subject', 'src/admin.c', 'src/fs_identity.c',
     include_directories: dml_inc,
@@ -850,7 +858,7 @@ if get_option('quint_tests')
   test('native-operation-state', operation_state_test, timeout: 180)
 
   cas_subject = static_library(
-    'cas_subject', ['src/cas_metadata.c', 'src/cas_publish.c', 'src/cas_admin.c', 'src/cas_gc.c'],
+    'cas_subject', ['src/cas_metadata.c', 'src/cas_frames.c', 'src/cas_publish.c', 'src/cas_admin.c', 'src/cas_gc.c'],
     include_directories: dml_inc,
     dependencies: vendor_headers,
     c_args: ['-DDML_CAS_TEST_ALLOCATOR'],
@@ -876,7 +884,9 @@ if get_option('quint_tests')
               cas_graph_subject.extract_all_objects(recursive: false)],
     dependencies: [dml_dep, lmdb_proj.get_variable('lmdb_dep')],
   )
-  test('native-cas-metadata', cas_test, timeout: 180)
+  test('native-cas-metadata', python,
+    args: ['-B', files('tests/run_sync_driver_native.py'), cas_test.full_path()],
+    depends: cas_test, timeout: 180)
 
   fault_header = meson.current_source_dir() / 'tests/fault_allocators.h'
   force_fault_header = ['-include', fault_header]

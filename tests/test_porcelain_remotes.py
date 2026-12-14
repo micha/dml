@@ -72,7 +72,7 @@ class PorcelainRemoteTests(unittest.TestCase):
                    lambda: dml.PluginRemote("custom", {"x": "\0"}),
                    lambda: dml.PluginRemote("custom", {"x": object()}),
                    lambda: dml.PluginRemote("custom", {"x": "x" * 4096})]
-        for key in ("credentials", "TIMEOUT", "piece_budget", "ssh_config", "manifest_cache", "runtime_options"):
+        for key in ("credentials", "TIMEOUT", "piece_budget", "ssh_config", "pack_cache", "runtime_options"):
             invalid.append(lambda key=key: dml.PluginRemote("custom", {"nested": [{key: marker}]}))
         for action in invalid:
             with self.subTest(action=action), self.assertRaises(dml.InvalidArgumentError) as caught:
@@ -283,7 +283,7 @@ class PorcelainRemoteTests(unittest.TestCase):
         marker = "SECRET-do-not-report"
         supplied = {"credentials": {"token": [marker]}}
         configured = origin.with_options(timeout=4, ssh_config=self.directory / "config",
-                                         manifest_cache="cache", piece_budget=0, runtime_options=supplied)
+                                         pack_cache="cache", piece_budget=0, runtime_options=supplied)
         supplied["credentials"]["token"][0] = "changed"
         self.assertEqual(configured.options["runtime_options"]["credentials"]["token"], [marker])
         returned = configured.options
@@ -314,7 +314,7 @@ class PorcelainRemoteTests(unittest.TestCase):
         bad = [{"unknown": marker}, {"timeout": True}, {"timeout": "1"}, {"timeout": 0},
                {"timeout": 86401}, {"timeout": float("inf")}, {"piece_budget": True},
                {"piece_budget": -1}, {"piece_budget": 1.5}, {"ssh_config": b"bytes"},
-               {"ssh_config": ""}, {"manifest_cache": "\0"}, {"runtime_options": []},
+               {"ssh_config": ""}, {"pack_cache": "\0"}, {"manifest_cache": "old-alias"}, {"runtime_options": []},
                {"runtime_options": {1: marker}}, {"runtime_options": {"x": float("nan")}},
                {"runtime_options": {"x": object()}}, {"runtime_options": {"x": "\ud800"}},
                {"runtime_options": cyclic}, {"runtime_options": {"x": "x" * 4096}}]

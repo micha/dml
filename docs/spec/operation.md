@@ -87,10 +87,24 @@ and Windows reparse points. State paths must be supplied without resolving away
 such components. These trusted-filesystem guards do not promise immunity to
 inode/file-ID reuse or malicious administrators. Local repository and owned-state
 identities require the platform tag; remote backend identities may remain opaque
-64-digit lowercase SHA-256 strings. Inspection rejects an existing replaced local
-repository. A missing local repository is permitted for offline load and receipt
-lookup; explicit resume still requires attachment to a live repository with the
-original native identity.
+64-digit lowercase SHA-256 strings. Repository-mode push and all fetch retain
+captured-local identity checks; missing local repositories remain permitted for
+offline load as specified by those modes.
+
+Packed-CAS **push** has strict receipt-first source deferral: operation load and
+read-only lookup never open or probe captured `local.repository/data.mdb`.
+State-directory identity, seal, binding and saved evidence remain strict. Exact
+historical metadata lookup succeeds even if its source is missing, replaced,
+symlinked or unreadable. After receipt **absence**, resume enforces the captured
+repository identity before new planning, staging or publication: replacement,
+symlinks and unreadability reject without fallback or adopting the current CLI
+repository. Only genuine captured-path absence plus a complete verified saved
+plan bypasses attachment. After successful same-physical-source attachment, the
+existing complete-plan proof may also recover an unavailable selected closure
+(for example after local GC), without repairing or certifying source content.
+Post-ACK tracking separately requires the exact
+captured local identity before exposing its writer; failure preserves remote ACK.
+Envelope load remains payload-free; artifact validation follows receipt absence.
 
 Persistence uses fresh temporary files, file fsync and atomic installation or
 replacement, followed by POSIX directory fsync where supported. Immutable POSIX
@@ -131,14 +145,17 @@ these lifecycle methods. `SyncOperation` retains its capsule across endpoint I/O
   Publication uses the existing native descriptor rules. Fetch uses `put` with
   a present target and the captured tracking expectation, including for tags.
 - `roots` is the sorted unique set of non-null descriptor targets.
-- `pointers` has exactly one `{ref_kind,root,manifest_sha256,stream_sha256}` for
-  every distinct `(kind,target)` put pair. Pointer roots and hashes are explicit.
-  Pointers for the same root across kinds have identical hashes; with one
-  distinct root, those hashes equal the union hashes.
-- Both union digests are always present after capture, including the canonical
-  empty union for a delete-only push. Fetch captures every selected ref before
-  saving; recovery never substitutes a moving tip. An empty all-ref fetch checks
-  its named definition and returns empty maps without creating a saved operation.
+- Payload mode is structural, not selected by backend name. Repository mode has
+  both nonnull hex64 digests and complete pointers: one
+  `{ref_kind,root,manifest_sha256,stream_sha256}` per distinct `(kind,target)` put.
+  Same-root pointers agree across kinds; a sole root agrees with union hashes.
+  Delete-only repository mode still has canonical empty-stream digests.
+- Packed mode has **both digests null and `pointers:[]`**, including delete-only.
+  Mixed null/non-null digests or nonempty pointers with null digests reject.
+  Repository drivers reject packed mode; packed drivers reject repository mode.
+- Fetch fixes every selected target before saving; recovery never substitutes a
+  moving tip. An empty all-ref fetch checks its named definition and creates no
+  saved operation.
 
 `local` is null for a transport-only push. Otherwise it is exactly:
 
@@ -156,7 +173,13 @@ must match the corresponding descriptor; absent-only tag publication can retain
 a different local tracking guard. `owned_directory` is null for caller-owned
 state, otherwise `{path,identity}` for the automatically allocated directory.
 Fetch requires non-null `local` and a valid non-null `remote_name` tracking
-label; guarded porcelain push captures local state as well.
+label; guarded porcelain push captures local state as well. Packed CLI/porcelain
+prepare MUST capture a nonnull source repository/path identity; `remote_name` and
+`definition` may both be null for a low-level CLI operation. Prepare validates
+selected closures, definition and all tracking guards in one caller-owned READ
+snapshot using [native source validation](cas.md#source-backed-prepare), without
+DMLL capture or hidden refs. `local:null` remains valid for direct C push and
+stored historical receipt identity.
 
 There is no `porcelain.json`, `porcelain-seal.json`, head/tag profile split,
 scalar/batch saved version split or persisted pre-capture intent. Older intent
@@ -212,7 +235,9 @@ SSH and executable-repository push/lookup requests likewise project `local:null`
 the sender's saved seal and binding still cover its full local envelope. A
 receiver does not interpret another platform's sender-only repository paths.
 
-The M04 `dml-push-receipt-v1` inspection projection is unchanged. CAS tokens are
+The `dml-push-receipt-v1` inspection field set is unchanged; packed projection
+has `stream_sha256:null` and the native descriptor digest, never a fabricated
+DMLP stream. Packed receipts retain zero packs/objects. CAS tokens are
 lowercase hex of the complete canonical stored receipt JSON, not an invented
 DMLP wrapper or a digest. DMLP v1 remains the sole native repository receipt.
 The [native CAS service](cas.md) owns metadata validation and bounded closure

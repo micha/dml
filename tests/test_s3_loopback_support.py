@@ -72,7 +72,7 @@ class SupportTests(unittest.TestCase):
 
     def test_sigv4_tampering_and_unsigned_condition_or_checksum_reject_out_of_band(self):
         with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
-            path, body = "/dml-full-fixture/repository/pieces/test", b"a signed payload"
+            path, body = "/dml-full-fixture/repository/packs/test", b"a signed payload"
             good = signed_headers(server.server_port, path, body)
             tampered = {**good, "Authorization": good["Authorization"][:-1] + ("0" if good["Authorization"][-1] != "0" else "1")}
             cases = [tampered,
@@ -88,7 +88,7 @@ class SupportTests(unittest.TestCase):
             self.assertNotIn("sigv4_valid", rows[0])
             self.assertTrue(all(row["sigv4_valid"] for row in rows[1:]))
             self.assertEqual(rows[-1]["request_body_bytes"], len(body))
-            self.assertFalse((server.objects / "repository/pieces/test").exists())
+            self.assertFalse((server.objects / "repository/packs/test").exists())
             # These four fixture failures are the asserted negative controls.
             server.failures.clear()
 
@@ -164,7 +164,7 @@ class SupportTests(unittest.TestCase):
     def test_gc_list_prefix_pagination_delete_and_denial(self):
         from xml.etree import ElementTree as XML
         with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
-            orphan = "repository/pieces/" + "a" * 64
+            orphan = "repository/packs/" + "a" * 64
             for key, body in ((orphan, b"orphan"), ("repository/metadata.json", b"{}"),
                               ("repository-neighbor/keep", b"protected")):
                 stored = server.objects / key
@@ -202,8 +202,8 @@ class SupportTests(unittest.TestCase):
     def test_signed_inclusive_range_responses_and_full_get_unchanged(self):
         with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
             data = b"range\n\x00payload" * 20000
-            path = "/dml-full-fixture/repository/pieces/range"
-            stored = server.objects / "repository/pieces/range"
+            path = "/dml-full-fixture/repository/packs/range"
+            stored = server.objects / "repository/packs/range"
             stored.parent.mkdir(parents=True)
             stored.write_bytes(data)
             for bounds in (None, (0, 0), (len(data) - 1, len(data) - 1), (0, len(data) - 1),
@@ -228,8 +228,8 @@ class SupportTests(unittest.TestCase):
 
     def test_unsigned_range_is_out_of_band_fixture_failure(self):
         with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
-            path = "/dml-full-fixture/repository/pieces/range"
-            stored = server.objects / "repository/pieces/range"
+            path = "/dml-full-fixture/repository/packs/range"
+            stored = server.objects / "repository/packs/range"
             stored.parent.mkdir(parents=True)
             stored.write_bytes(b"abcdef")
             headers = signed_headers(server.server_port, path, b"", method="GET",

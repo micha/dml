@@ -35,7 +35,9 @@ typedef struct {
   dml_repo *repo;
   dml_txn *abandoned;
   uint64_t owner_thread;
+  size_t service_borrows;
   bool active;
+  bool service_busy;
 } repo_handle;
 
 typedef struct {
@@ -86,7 +88,54 @@ static void *get_handle(PyObject *owner, const char *name) {
 
 static repo_handle *get_repo(PyObject *owner) {
   repo_handle *handle = get_handle(owner, REPO_CAPSULE);
-  return handle != NULL && on_owner_thread(handle->owner_thread) ? handle : NULL;
+  if (handle == NULL || !on_owner_thread(handle->owner_thread)) return NULL;
+  if (handle->service_busy) {
+    PyErr_SetString(PyExc_RuntimeError, "DML repository is busy in a native service");
+    return NULL;
+  }
+  return handle;
+}
+
+int dml_python_repo_acquire(PyObject *owner, dml_repo **out) {
+  repo_handle *handle = get_repo(owner);
+  if (handle == NULL) return 0;
+  if (handle->repo == NULL || handle->active || handle->abandoned != NULL) {
+    PyErr_SetString(PyExc_RuntimeError, "native service requires an open repository without a transaction");
+    return 0;
+  }
+  if (handle->service_borrows == SIZE_MAX) {
+    PyErr_SetString(PyExc_OverflowError, "repository service borrow count overflow");
+    return 0;
+  }
+  ++handle->service_borrows;
+  Py_INCREF(owner);
+  *out = handle->repo;
+  return 1;
+}
+
+void dml_python_repo_release(PyObject *owner) {
+  if (owner == NULL) return;
+  repo_handle *handle = PyCapsule_GetPointer(owner, REPO_CAPSULE);
+  --handle->service_borrows;
+  Py_DECREF(owner);
+}
+
+int dml_python_repo_enter(PyObject *owner) {
+  if (owner == NULL) return 1;
+  repo_handle *handle = get_repo(owner);
+  if (handle == NULL) return 0;
+  if (handle->repo == NULL || handle->active || handle->abandoned != NULL) {
+    PyErr_SetString(PyExc_RuntimeError, "native service cannot enter a repository with an active transaction");
+    return 0;
+  }
+  handle->service_busy = true;
+  return 1;
+}
+
+void dml_python_repo_leave(PyObject *owner) {
+  if (owner == NULL) return;
+  repo_handle *handle = PyCapsule_GetPointer(owner, REPO_CAPSULE);
+  handle->service_busy = false;
 }
 
 static txn_handle *get_txn(PyObject *owner) {
@@ -299,6 +348,10 @@ static PyObject *repo_open_readonly(PyObject *self, PyObject *path) {
 static PyObject *repo_close(PyObject *self, PyObject *capsule) {
   repo_handle *handle = get_repo(capsule);
   if (handle == NULL) return NULL;
+  if (handle->service_borrows != 0) {
+    PyErr_SetString(PyExc_RuntimeError, "DML repository is borrowed by a native service");
+    return NULL;
+  }
   reap_abandoned(handle);
   dml_error error = {0};
   dml_status status = dml_repo_close(&handle->repo, &error);

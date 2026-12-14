@@ -92,9 +92,10 @@ def scalar(action, target, kind, name, expected, selection, *, operation_id=None
     root = selection["root"]
     row = {"kind": kind, "name": name, "op": "force_put" if force else "put",
            "expected": expected, "target": root}
-    pointer = {"ref_kind": kind, **{key: selection[key] for key in
-                                  ("root", "manifest_sha256", "stream_sha256")}}
-    return make(action, target, [row], {**selection, "pointers": [pointer]},
+    pointers = ([] if selection["stream_sha256"] is None else [
+        {"ref_kind": kind, **{key: selection[key] for key in
+                             ("root", "manifest_sha256", "stream_sha256")}}])
+    return make(action, target, [row], {**selection, "pointers": pointers},
                 operation_id=operation_id, local=local)
 
 

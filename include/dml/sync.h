@@ -98,9 +98,11 @@ void dml_sync_outcome_destroy(dml_sync_outcome *session);
  * options are copied, never persisted in the intent. select_only instead copies
  * a current select_batch request and target, negotiates and captures the pinned
  * source selection. Its canonical result is borrowed in LOCAL_READY.selection.
- * transfer_only uses just a manifest_path and push flag for candidate IO; it
- * cannot publish or modify saved state. directory contains pieces/ and manifests/.
- * budget counts only missing pieces actually transferred, across all roots.
+ * Repository transfer_only uses manifest_path and push for candidate IO; it
+ * cannot publish or modify saved state. Repository data contains pieces/ and
+ * manifests/; packed data contains only the closed plan/packs/downloads grammar.
+ * Budget counts missing pieces (repository) or packs (packed) actually transferred
+ * across all roots; index ranges and already-staged resumed packs consume none.
  * protocol is the underlying current-v1 transport (CAS_STORE for CAS), not the
  * repository-shaped facade capabilities exposed by a host adapter. */
 typedef struct dml_sync dml_sync;
@@ -109,6 +111,10 @@ typedef struct {
   const char *directory;
   const char *state_directory;
   const char *scratch_parent;
+  const char *pack_cache;
+  dml_repo *repository; /* Borrowed; must outlive the driver. */
+  size_t import_map_size; /* Packed scratch import capacity: zero = 64 MiB;
+                            nonzero >= 1 MiB. Copied runtime option; no growth. */
   const char *manifest_path;
   dml_bytes destination_identity;
   dml_endpoint_protocol protocol;
@@ -141,13 +147,19 @@ typedef enum {
   DML_SYNC_ACTION_CLOSE,
   DML_SYNC_ACTION_LOCAL_READY,
   DML_SYNC_ACTION_PAUSED,
-  DML_SYNC_ACTION_SELECT
+  DML_SYNC_ACTION_SELECT,
+  DML_SYNC_ACTION_GET_PACK_INDEX,
+  DML_SYNC_ACTION_GET_PACK
 } dml_sync_action_kind;
 typedef struct {
   dml_sync_action_kind kind;
   uint64_t sequence;
-  dml_cas_object object;
+  bool manifest; /* Repository PROBE/STAGE only. */
   const dml_manifest_row *rows;
+  const dml_cas_pack_info *packs; /* count rows; never combined with rows. */
+  bool ranged, recheck; /* recheck only SNAPSHOT after a false packed CAS. */
+  uint64_t range_start, range_end;
+  dml_bytes metadata; /* Native-built packed PUBLISH candidate. */
   size_t count;
   const char *path;
   dml_bytes intent;
@@ -179,12 +191,13 @@ typedef struct {
   dml_sync_event_kind kind;
   uint64_t sequence; /* Must equal the pending action's sequence. */
   dml_bytes bytes; /* CAPABILITIES or original metadata. */
-  dml_bytes etag; /* METADATA only; copied once, never refreshed. */
+  dml_bytes etag; /* METADATA only; original copied once, recheck is separate. */
   const bool *available;
   size_t count;
   dml_service_code failure; /* FAILURE, or publication NOT_FOUND rejection.
                               Zero publication rejection defaults to conflict. */
   bool close_ack, eof, exit_ok, reaped;
+  bool created; /* Packed STAGE COMPLETE only. */
 } dml_sync_event;
 /* All outputs start NULL/zero, stay unchanged on failure, and must be disjoint
  * from inputs, handle and error storage. Options/identity/intent/path inputs are

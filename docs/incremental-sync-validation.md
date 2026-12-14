@@ -11,6 +11,11 @@ receipt-format cleanup. DMLB/M1 APIs mentioned below have since been removed.
 Receipt profile numbers below describe the original measurements; the current
 native receipt format accepts only [DMLP version 1](spec/repository.md#push-receipt-metadata).
 Current entry points are described in the [as-built map](spec/README.md).
+All CAS measurements/commands below are historical, including the adapter
+follow-up: M04 replaces manifest caches, per-record objects/readback, retained
+receipt closures and all-published HEAD preflight with [packed CAS](spec/cas.md).
+They are not current request budgets or executable reproduction commands.
+See [current installed tests](../tests/README.md#incremental-repository-sync).
 
 ## Scope and independent review
 

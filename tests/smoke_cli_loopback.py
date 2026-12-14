@@ -6,8 +6,8 @@ Run outside the checkout with PYTHONPATH unset and daggerml installed. The S3
 adapter may be installed in a different venv, selected by --s3-adapter.
 """
 import argparse
-from collections import Counter
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -149,7 +149,10 @@ class Client:
         sent = sum(row["request_body_bytes"] for row in wire if "/pieces/" in row.get("key", "")) if self.server else sum(row["bytes"] for row in wire if row["kind"] == "pieces" and row["op"] == "put")
         received = sum(row["response_body_bytes"] for row in wire if "/pieces/" in row.get("key", "")) if self.server else sum(row["bytes"] for row in wire if row["kind"] == "pieces" and row["op"] == "get")
         row = {"label": label, "code": child.returncode, "stdout": child.stdout.strip(), "stderr": child.stderr.strip(),
-               "piece_body_sent": sent, "piece_body_received": received, "wire": wire}
+               "piece_body_sent": sent, "piece_body_received": received, "wire": wire,
+               "pack_body_sent": sum(row["request_body_bytes"] for row in wire if row.get("method") == "PUT" and "/packs/" in row.get("key", "")),
+               "pack_body_received": sum(row["response_body_bytes"] for row in wire if row.get("method") == "GET" and "/packs/" in row.get("key", "") and row.get("range") is None),
+               "index_tail_received": sum(row["response_body_bytes"] for row in wire if row.get("method") == "GET" and "/packs/" in row.get("key", "") and row.get("range") is not None)}
         self.rows.append(row)
         print(json.dumps(row), flush=True)
         if status:
@@ -172,22 +175,9 @@ def assert_id(row, root):
     assert row["result"] == {"id": root.hex()}, row
 
 
-def audit_cas_fetch(selection, continuation, manifest, transferred):
-    """Audit native SELECT validation separately from sealed FETCH transfer."""
-    boundaries = [index for index, row in enumerate(selection)
-                  if row["method"] == "GET" and row["key"].endswith("/manifests/" + manifest.digest)]
-    assert len(boundaries) == 2, boundaries
-    boundary = boundaries[1]
-    def pieces(wire):
-        return Counter((row["key"].rsplit("/", 1)[1], row["response_body_bytes"])
-                       for row in wire if row["method"] == "GET" and "/pieces/" in row["key"])
-    # Exact digest/size multiplicities reject missing, duplicate and retried IO;
-    # neither full closure validation nor actual missing-piece transfer is hidden.
-    assert pieces(selection[:boundary]) == Counter(manifest.rows())
-    assert pieces(selection[boundary:] + continuation) == Counter(transferred)
-
-
 def exercise(work, args, backend, *, endpoint_url=None):
+    if backend == "s3":
+        return exercise_packed_s3(work, args, endpoint_url=endpoint_url)
     work.mkdir()
     source, peer, local = (work / name for name in ("source", "peer", "local"))
     # Repositories are initialized by the installed console script, not the seed helper.
@@ -197,24 +187,14 @@ def exercise(work, args, backend, *, endpoint_url=None):
     selected, commits = full.history(source, 64 << 10)
     expected = {key: (value, 64 << 10) for key, value in commits.items()}
     local_head = full.seed(local, "main", 100, 1024)
-    prefix = "cli-" + uuid4().hex if endpoint_url else "repository"
-
     @contextmanager
     def transport():
-        if backend == "ssh":
-            with ssh_server(work, peer, args.dml, args.sshd) as (config, marker, wire, stranger):
-                yield Client(work, args.dml, config=config, ssh_wire=wire), {"host": "dml-cli-loopback"}, marker, stranger
-        else:
-            with s3_server(work) as server:
-                with s3_adapter_environment(work, server, adapter=args.s3_adapter, endpoint_url=endpoint_url) as env:
-                    yield Client(work, args.dml, env, server=None if endpoint_url else server), {"bucket": "dml-full-fixture", "prefix": prefix, "region": "us-east-1"}, None, None
+        with ssh_server(work, peer, args.dml, args.sshd) as (config, marker, wire, stranger):
+            yield Client(work, args.dml, config=config, ssh_wire=wire), {"host": "dml-cli-loopback"}, marker, stranger
 
     with transport() as (client, target, drop, stranger):
-        server = client.server
-        cache = work / "manifest-cache"
-        cached = ("--manifest-cache", cache) if backend == "s3" else ()
         def call(label, repo, *argv, options=(), status=None):
-            return client.run(label, repo, *argv, options=(*cached, *options), status=status)
+            return client.run(label, repo, *argv, options=options, status=status)
         def prepare(label, root, state, ref="review", expected="absent", operation=None):
             return call(label + "-prepare", source, "prepare", "upstream", ref, "--source-id", root.hex(),
                         "--expected", expected, "--operation-id", operation or label, "--state", state)
@@ -242,16 +222,13 @@ def exercise(work, args, backend, *, endpoint_url=None):
         assert first.total == 24 + 16 * len(first.roots) + piece_bytes
         paused = call("push-paused", source, "push", "--state", state, options=("--piece-budget", "3"), status="paused")
         assert full.head(peer, "review") is None
-        if server:
-            metadata = server.objects / "repository" / "metadata.json"
-            assert not metadata.exists() or "review" not in json.loads(metadata.read_bytes())["heads"]
         source.rename(work / "retired-source")
         source = work / "retired-source"
         resumed = call("push-resumed", work / "missing", "resume", "--state", state)
         assert_id(resumed, selected)
         if not endpoint_url:
             assert paused["piece_body_sent"] + resumed["piece_body_sent"] == piece_bytes
-            assert paused["piece_body_received"] + resumed["piece_body_received"] == (piece_bytes if server else 0)
+            assert paused["piece_body_received"] + resumed["piece_body_received"] == 0
         assert_id(call("tip", local, "tip", "upstream", "review"), selected)
         assert call("ls-remote", local, "ls-remote", "upstream")["result"] == [{"name": "review", "id": selected.hex()}]
         if backend == "ssh":
@@ -262,11 +239,7 @@ def exercise(work, args, backend, *, endpoint_url=None):
         fetch_resumed = call("fetch-resumed", local, "resume", "--state", fetched)
         assert_id(fetch_resumed, selected)
         if not endpoint_url:
-            if server:
-                audit_cas_fetch(fetch_paused["wire"], fetch_resumed["wire"], first, list(first.rows()))
-                assert fetch_paused["piece_body_received"] + fetch_resumed["piece_body_received"] == 2 * piece_bytes
-            else:
-                assert fetch_paused["piece_body_received"] + fetch_resumed["piece_body_received"] == piece_bytes
+            assert fetch_paused["piece_body_received"] + fetch_resumed["piece_body_received"] == piece_bytes
         verify(local, selected, expected)
         assert call("inspect-tracking", local, "inspect", "tracking", "upstream", "review")["result"]["id"] == selected.hex()
         # Endpoint is unavailable while apply runs. There must be no wire traffic.
@@ -297,18 +270,13 @@ def exercise(work, args, backend, *, endpoint_url=None):
         changed_push = call("changed-push", source, "push", "--state", next_state)
         assert_id(changed_push, next_root)
         if not endpoint_url:
-            assert changed_push["piece_body_sent"] == 1452 and changed_push["piece_body_received"] == (1452 if server else 0), changed_push
+            assert changed_push["piece_body_sent"] == 1452 and changed_push["piece_body_received"] == 0, changed_push
         shutil.rmtree(fetched / "data")
         changed_fetch = call("changed-fetch", local, "fetch", "upstream", "review", "--source-id", next_root.hex(),
                              "--expected", selected.hex(), "--state", work / "changed-fetch")
         if not endpoint_url:
             assert changed_fetch["piece_body_sent"] == 0, changed_fetch
-            if server:
-                missing = [(digest, size) for digest, size in second.rows() if digest not in old_hashes]
-                audit_cas_fetch(changed_fetch["wire"], [], second, missing)
-                assert changed_fetch["piece_body_received"] == sum(size for _, size in second.rows()) + 1452
-            else:
-                assert changed_fetch["piece_body_received"] == 1452, changed_fetch
+            assert changed_fetch["piece_body_received"] == 1452, changed_fetch
         verify(local, next_root, expected_next)
         assert full.head(local) == local_head.hex() and full.head(local, "reviewed") == selected.hex()
         merge_pull_checks(call, local, work, selected, next_root, local_head)
@@ -319,17 +287,11 @@ def exercise(work, args, backend, *, endpoint_url=None):
         assert_id(lookup, selected)
         assert lookup["piece_body_sent"] == lookup["piece_body_received"] == 0
         assert (state / "intent.json").read_bytes() == before_intent
-        if server:
-            assert all(row["method"] == "GET" and row["key"].endswith("metadata.json") for row in lookup["wire"])
-            s3_checks(client, call, push, prepare, work, source, local, selected, next_root, old_hashes, cache)
         batch_cli_checks(call, source, work, backend, target, next_root)
-        if backend == "ssh" or server:
+        if backend == "ssh":
             lost = work / "lost-final"
             prepare("lost-final", next_root, lost, "lost-review")
-            if drop:
-                drop.touch()
-            else:
-                server.fault = "lost_ack"
+            drop.touch()
             call("lost-final-reply", source, "push", "--state", lost, status="outcome_unknown")
             shutil.rmtree(lost / "data")
             reply = call("lost-final-lookup", work / "missing", "lookup", "--state", lost)
@@ -341,6 +303,127 @@ def exercise(work, args, backend, *, endpoint_url=None):
         (work / "summary.json").write_text(json.dumps(client.rows, indent=2))
     return {"backend": backend, "external_endpoint": endpoint_url, "commands": len(client.rows),
             "initial_frames": 45, "changed_frames": 6, "changed_piece_bytes": 1452}
+
+
+def pack_http(row, method, *, ranged=False):
+    return [request for request in row["wire"] if request["method"] == method
+            and "/packs/" in request["key"] and (method != "GET" or (request["range"] is not None) == ranged)]
+
+
+def packed_plan(state, records):
+    intent = json.loads((state / "intent.json").read_bytes())
+    assert intent["stream_sha256"] is intent["manifest_sha256"] is None and intent["pointers"] == []
+    plan = json.loads((state / "data" / "plan.json").read_bytes())
+    assert plan["profile"] == "dml-packed-plan-v1" and plan["action"] == "push"
+    pack, = plan["packs"]
+    assert pack["records"] == records
+    payload = (state / "data" / "packs" / pack["sha256"]).read_bytes()
+    assert len(payload) == pack["size"] and sha256(payload).hexdigest() == pack["sha256"]
+    return pack
+
+
+def exercise_packed_s3(work, args, *, endpoint_url=None):
+    """Packed CLI histories; repository DMLL/manifest assertions stay separate."""
+    work.mkdir()
+    source, local = work / "source", work / "local"
+    admin = Client(work, args.dml)
+    for name, path in (("source", source), ("local", local)):
+        admin.run("init-" + name, work / "missing", "init", path)
+    selected, commits = full.history(source, 64 << 10)
+    expected = {key: (value, 64 << 10) for key, value in commits.items()}
+    local_head = full.seed(local, "main", 100, 1024)
+    target = {"bucket": "dml-full-fixture", "prefix": "cli-" + uuid4().hex if endpoint_url else "repository", "region": "us-east-1"}
+    with s3_server(work) as server, s3_adapter_environment(work, server, adapter=args.s3_adapter, endpoint_url=endpoint_url) as env:
+        client = Client(work, args.dml, env, server=None if endpoint_url else server)
+        cache = work / "pack-cache"
+        def call(label, repository, *argv, options=(), status=None):
+            return client.run(label, repository, *argv, options=("--pack-cache", cache, *options), status=status)
+        def prepare(label, root, state, ref="review", expected="absent", operation=None):
+            row = call(label + "-prepare", source, "prepare", "upstream", ref, "--source-id", root.hex(),
+                       "--expected", expected, "--operation-id", operation or label, "--state", state)
+            assert row["wire"] == [], row  # Mode negotiation has no metadata/payload HTTP.
+            assert not (state / "data" / "plan.json").exists()
+            return row
+        def push(label, root, ref="review", expected="absent", options=(), status=None):
+            state = work / (label + "-state")
+            prepare(label, root, state, ref, expected)
+            return call(label, source, "push", "--state", state, options=options, status=status), state
+        for name, repository in (("source", source), ("local", local)):
+            added = call("remote-add-" + name, repository, "remote", "add", "upstream", "--backend", "s3", "--target-json", json.dumps(target))
+            assert added["result"] == {"name": "upstream", "backend": "s3", "target": target}
+            assert call("remote-list-" + name, repository, "remote", "list")["result"] == [added["result"]]
+        state, fetched = work / "push-state", work / "fetch-state"
+        assert_id(prepare("initial", selected, state), selected)
+        paused = call("push-paused", source, "push", "--state", state, options=("--piece-budget", "0"), status="paused")
+        first = packed_plan(state, 45)
+        assert not [row for row in paused["wire"] if row["method"] == "PUT"]
+        source.rename(work / "retired-source")
+        source = work / "retired-source"
+        resumed = call("push-resumed", work / "missing", "resume", "--state", state)
+        assert_id(resumed, selected)
+        if client.server:
+            assert resumed["pack_body_sent"] == first["size"] and resumed["pack_body_received"] == 0
+            puts, heads = pack_http(resumed, "PUT"), pack_http(resumed, "HEAD")
+            assert len(puts) == len(heads) == 1 and resumed["wire"].index(heads[0]) < resumed["wire"].index(puts[0])
+            assert sum(row["method"] == "PUT" and row["key"].endswith("/metadata.json") for row in resumed["wire"]) == 1
+        assert_id(call("tip", local, "tip", "upstream", "review"), selected)
+        assert call("ls-remote", local, "ls-remote", "upstream")["result"] == [{"name": "review", "id": selected.hex()}]
+        fetch_paused = call("fetch-paused", local, "fetch", "upstream", "review", "--source-id", selected.hex(),
+                            "--expected", "absent", "--state", fetched, options=("--piece-budget", "0"), status="paused")
+        assert full.head(local, "review", "upstream") is None and full.head(local) == local_head.hex()
+        fetch_resumed = call("fetch-resumed", local, "resume", "--state", fetched)
+        assert_id(fetch_resumed, selected)
+        if client.server:
+            received = pack_http(fetch_paused, "GET") + pack_http(fetch_resumed, "GET")
+            assert [(row["key"].rsplit("/", 1)[1], row["response_body_bytes"]) for row in received] == [(first["sha256"], first["size"])], received
+        verify(local, selected, expected)
+        assert call("inspect-tracking", local, "inspect", "tracking", "upstream", "review")["result"]["id"] == selected.hex()
+        before, original_env = len(client.wire()), client.env
+        client.env = {**client.env, "PATH": "/nonexistent"}
+        try:
+            result = call("offline-apply", local, "apply", "upstream", "review", "--inspected", selected.hex(), "reviewed", "--expected", "absent")
+            assert result["result"] == {"head": "reviewed", "id": selected.hex()}
+        finally:
+            client.env = original_env
+        assert len(client.wire()) == before
+        changed = full.seed(source, "changed", 10, 1024, selected)
+        root = full.extend_same_tree(source, changed)
+        expected_next = {**expected, changed.hex(): (10, 1024), root.hex(): (10, 1024)}
+        changed_push, next_state = push("changed", root, expected=selected.hex())
+        second = packed_plan(next_state, 6)
+        assert_id(changed_push, root)
+        if client.server:
+            assert changed_push["pack_body_sent"] == second["size"] and changed_push["pack_body_received"] == 0
+            assert len(pack_http(changed_push, "PUT")) == 1 and not pack_http(changed_push, "HEAD")
+        changed_fetch = call("changed-fetch", local, "fetch", "upstream", "review", "--source-id", root.hex(),
+                             "--expected", selected.hex(), "--state", work / "changed-fetch")
+        if client.server:
+            assert [(row["key"].rsplit("/", 1)[1], row["response_body_bytes"]) for row in pack_http(changed_fetch, "GET")] == [(second["sha256"], second["size"])], changed_fetch
+        verify(local, root, expected_next)
+        assert full.head(local) == local_head.hex() and full.head(local, "reviewed") == selected.hex()
+        merge_pull_checks(call, local, work, selected, root, local_head)
+        shutil.rmtree(state / "data")
+        frozen = (state / "intent.json").read_bytes()
+        lookup = call("historical-lookup", work / "missing", "lookup", "--state", state)
+        assert_id(lookup, selected)
+        assert (state / "intent.json").read_bytes() == frozen
+        if client.server:
+            assert all(row["method"] == "GET" and row["key"].endswith("/metadata.json") for row in lookup["wire"])
+            s3_checks(client, call, push, prepare, work, source, local, selected, root, first, cache, expected_next)
+        batch_cli_checks(call, source, work, "s3", target, root)
+        if client.server:
+            lost = work / "lost-final"
+            prepare("lost-final", root, lost, "lost-review")
+            server.fault = "lost_ack"
+            call("lost-final-reply", source, "push", "--state", lost, status="outcome_unknown")
+            shutil.rmtree(lost / "data")
+            recovered = call("lost-final-lookup", work / "missing", "lookup", "--state", lost)
+            assert_id(recovered, root)
+            assert not pack_http(recovered, "GET") and not pack_http(recovered, "PUT")
+        client.rows[0:0] = admin.rows
+        (work / "summary.json").write_text(json.dumps(client.rows, indent=2))
+    return {"backend": "s3", "external_endpoint": endpoint_url, "commands": len(client.rows),
+            "initial_records": 45, "changed_records": 6, "initial_pack_bytes": first["size"], "changed_pack_bytes": second["size"]}
 
 
 def exercise_filesystem(work, args):
@@ -384,7 +467,8 @@ def batch_cli_checks(call, source, work, backend, target, old):
         operands = [word for value in descriptors for word in ("--update", value)]
         return call(label, source, "push-batch", "upstream", *operands,
                     "--operation-id", label, "--state", work / label, options=options, status=status)
-    push("batch-push-paused", update("put", None, root.hex()), options=("--piece-budget", "1"), status="paused")
+    budget = "0" if backend == "s3" else "1"
+    push("batch-push-paused", update("put", None, root.hex()), options=("--piece-budget", budget), status="paused")
     result = call("batch-push-new-process-resume", work / "missing", "resume", "--state", work / "batch-push-paused")["result"]
     assert result == {"heads": dict.fromkeys(names, root.hex()), "tags": {}}, result
     consumer = work / "batch-consumer"
@@ -393,7 +477,7 @@ def batch_cli_checks(call, source, work, backend, target, old):
          "--target-json", json.dumps(target))
     fetched = work / "batch-fetch-state"
     call("batch-fetch-paused", consumer, "fetch", "upstream", "--all", "--state", fetched,
-         options=("--piece-budget", "1"), status="paused")
+         options=("--piece-budget", budget), status="paused")
     result = call("batch-fetch-new-process-resume", consumer, "resume", "--state", fetched)["result"]
     assert all(result["heads"][name] == root.hex() for name in names), result
     result = push("batch-force", update("force_put", root.hex(), old.hex()))["result"]
@@ -442,42 +526,69 @@ def full_parent(local, root):
         return core.object_view_parent(view, 0)
 
 
-def s3_checks(client, call, push, prepare, work, source, local, old, root, old_hashes, cache):
+def s3_checks(client, call, push, prepare, work, source, local, old, root, first, cache, expected):
+    from daggerml.remote_adapter import AdapterSession, SubprocessBlobStore
+    from smoke_porcelain_backends import environment
     server = client.server
     metadata = server.objects / "repository" / "metadata.json"
     cold_state = work / "cold-state"
     prepare("cold", root, cold_state, expected=root.hex())
-    # Remove only this invocation's cache option, preserving all other globals.
     cold = client.run("same-tip-cold", source, "push", "--state", cold_state)
-    assert any(row["method"] == "GET" and "/manifests/" in row["key"] for row in cold["wire"])
+    assert len(pack_http(cold, "GET", ranged=True)) == 2 and not pack_http(cold, "GET"), cold
     warm, _ = push("same-tip-warm", root, expected=root.hex())
-    assert not [row for row in warm["wire"] if row["method"] == "GET" and "/manifests/" in row["key"]]
-    assert warm["piece_body_sent"] == warm["piece_body_received"] == cold["piece_body_sent"] == cold["piece_body_received"] == 0
-    # Observe actual overlapping HTTP HEADs in the installed adapter, not a fake
-    # client. The helper gates piece HEADs (manifest probes remain scalar).
+    assert not pack_http(warm, "GET", ranged=True) and not pack_http(warm, "GET") and not pack_http(warm, "HEAD"), warm
+    assert warm["pack_body_sent"] == cold["pack_body_sent"] == 0
+    # Warm publication deliberately has no HEAD preflight. Exercise the existing
+    # transport's parallel head_batch separately, including repeated legal keys.
+    target = {"bucket": "dml-full-fixture", "prefix": "repository", "region": "us-east-1"}
     for workers in (8, 16, 32, 1):
-        options = () if workers == 8 else ("--runtime-option", f"head_workers={workers}")
-        with head_concurrency(server, workers):
-            result, state = push(f"workers-{workers}", root, expected=root.hex(), options=options)
+        result, state = push(f"workers-{workers}", root, expected=root.hex(), options=("--runtime-option", f"head_workers={workers}"))
+        assert not pack_http(result, "HEAD") and "head_workers" not in (state / "intent.json").read_text()
+        with environment(client.env), head_concurrency(server, workers):
+            with AdapterSession("s3", target, {"head_workers": workers}, timeout=60) as session:
+                heads = SubprocessBlobStore(session).head_batch(["packs/" + first["sha256"]] * workers)
+                assert all(row == {"size": first["size"], "sha256": first["sha256"]} for row in heads), heads
         assert server.head_peak == workers
-        assert "head_workers" not in (state / "intent.json").read_text()
         with full.txn(source) as txn:
-            backend, target = core.txn_remote_get(txn, b"upstream")
-            assert backend == b"s3" and json.loads(target) == {"bucket": "dml-full-fixture", "prefix": "repository", "region": "us-east-1"}
+            backend, stored = core.txn_remote_get(txn, b"upstream")
+            assert backend == b"s3" and json.loads(stored) == target
         print(json.dumps({"label": f"head-concurrency-{workers}", "peak": server.head_peak}), flush=True)
-    victim = server.objects / "repository" / "pieces" / next(iter(old_hashes))
-    saved, frozen = victim.read_bytes(), metadata.read_bytes()
-    no_repair = work / "no-repair-state"
-    prepare("no-repair", root, no_repair, expected=root.hex())
-    for label, content in (("missing", None), ("corrupt", saved[:-1])):
+    victim = server.objects / "repository" / "packs" / first["sha256"]
+    saved = victim.read_bytes()
+    for label, content in (("missing", None), ("corrupt", saved[:-1] + bytes([saved[-1] ^ 1]))):
         if content is None:
             victim.unlink()
         else:
             victim.write_bytes(content)
-        rejected = call("old-piece-" + label, source, "push", "--state", no_repair, status="integrity_error")
-        assert not [row for row in rejected["wire"] if row["method"] == "PUT"] and metadata.read_bytes() == frozen
+        catalog = json.loads(metadata.read_bytes())["packs"]
+        accepted, _ = push("old-pack-hot-" + label, root, expected=root.hex())
+        assert not pack_http(accepted, "HEAD") and not pack_http(accepted, "GET") and not pack_http(accepted, "PUT"), accepted
+        assert json.loads(metadata.read_bytes())["packs"] == catalog
+        complete = call("complete-local-" + label, local, "fetch", "upstream", "review", "--source-id", root.hex(),
+                        "--expected", root.hex(), "--state", work / ("complete-local-" + label))
+        assert_id(complete, root)
+        assert not pack_http(complete, "GET"), complete
+        # A genuinely empty receiver must read the damaged pack and fail before
+        # opening its integration writer; already-local closures above skip it.
+        receiver = work / ("damaged-receiver-" + label)
+        call("damaged-init-" + label, work / "missing", "init", receiver)
+        call("damaged-remote-" + label, receiver, "remote", "add", "upstream", "--backend", "s3", "--target-json", json.dumps(target))
+        before = (receiver / "data.mdb").read_bytes()
+        rejected = call("required-body-" + label, receiver, "fetch", "upstream", "review", "--source-id", root.hex(),
+                        "--expected", "absent", "--state", work / ("required-body-" + label), status="integrity_error")
+        assert (receiver / "data.mdb").read_bytes() == before
+        assert not [row for row in rejected["wire"] if row["method"] == "PUT"]
+        pending = work / ("cold-damage-" + label)
+        prepare("cold-damage-" + label, root, pending, expected=root.hex())
+        rejected = client.run("required-index-" + label, source, "push", "--state", pending,
+                              options=("--pack-cache", work / ("fresh-cache-" + label)), status="integrity_error")
+        assert not [row for row in rejected["wire"] if row["method"] == "PUT"]
         assert victim.read_bytes() == content if content is not None else not victim.exists()
-    victim.write_bytes(saved)
+        victim.write_bytes(saved)
+        retried = call("required-body-retry-" + label, receiver, "resume", "--state", work / ("required-body-" + label))
+        assert_id(retried, root)
+        assert [(row["key"].rsplit("/", 1)[1], row["response_body_bytes"]) for row in pack_http(retried, "GET")] == [(first["sha256"], first["size"])], retried
+        verify(receiver, root, expected)
     stale, _ = push("stale", root, expected=old.hex(), status="invalid_state")
     assert not [row for row in stale["wire"] if row["method"] == "PUT"]
     raced = work / "raced-state"

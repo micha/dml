@@ -1,30 +1,27 @@
-// Independent action ordering/closure expectations; observations are not verdicts.
+// Repository-mode action expectations; packed modes have their separate replay.
+// Observations are not verdicts.
 module sync_driver_core_rules {
   type Attempt = { op: str, status: str, kind: str, sequence: int, count: int,
     attempted: bool, acknowledged: bool, failure: str }
   type Observation = { name: str, implementation: str, attempts: List[Attempt] }
-  pure val receipts = Set("receipt_repo", "receipt_cas")
-  pure val cancellations = Set("cancel_repo", "cancel_cas")
-  pure val wrongModes = Set("wrong_mode_repo", "wrong_mode_cas")
-  pure val names = receipts.union(cancellations).union(wrongModes).union(Set("original_snapshot", "select_repo", "select_cas"))
+  pure val receipts = Set("receipt_repo")
+  pure val cancellations = Set("cancel_repo")
+  pure val wrongModes = Set("wrong_mode_repo")
+  pure val names = receipts.union(cancellations).union(wrongModes).union(Set("select_repo"))
   pure def kinds(name: str): List[str] =
     if (receipts.contains(name)) List("negotiate", "lookup", "close", "local_ready", "done")
     else if (cancellations.contains(name)) List("negotiate", "close", "done")
     else if (wrongModes.contains(name)) List("negotiate", "lookup", "close", "local_ready")
-    else if (name == "original_snapshot") List("negotiate", "lookup", "snapshot", "preflight", "validate_retained", "close", "done")
-    else if (name == "select_repo") List("negotiate", "select", "close", "local_ready", "done")
-    else List("negotiate", "snapshot", "select", "close", "local_ready", "done")
+    else List("negotiate", "select", "close", "local_ready", "done")
   pure def status(name: str, index: int): str =
     if (receipts.contains(name) and Set(6,7).contains(index)) "invalid_argument"
     else if (wrongModes.contains(name) and index == 2) "unsupported_profile"
     else if (wrongModes.contains(name) and index == 3) "invalid_argument"
-    else if (name == "original_snapshot" and index == 8) "invalid_argument"
     else "ok"
   pure def accepted(o: Observation, index: int): bool = {
     val a = o.attempts[index]
     val closes = Set("close", "done").contains(a.kind)
-    val failure = if (closes and cancellations.contains(o.name)) "cancelled"
-      else if (closes and o.name == "original_snapshot") "transport_error" else "ok"
+    val failure = if (closes and cancellations.contains(o.name)) "cancelled" else "ok"
     all {
       a.status == status(o.name, index), not(a.attempted), a.count == 0,
       if (a.op == "next") all {

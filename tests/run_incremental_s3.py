@@ -1,7 +1,7 @@
-"""Observe incremental S3 preflight, complete validation and guarded publication.
+"""Observe native packed sync through a counted conditional SDK transport fixture.
 
-Disk conditional/checksum transport fixture only; Quint owns behavior verdicts.
-Installed SDK/SigV4 and real subprocess evidence are a separate consumer check.
+No host publication planner or manifest bridge. Independent Quint rules own
+outcomes, exact request budgets, immutable reuse and receive atomicity.
 """
 import argparse
 from base64 import b64encode
@@ -10,386 +10,269 @@ import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
+import struct
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+import zlib
 
-from daggerml import core, _incremental_sync as app
-from native_stream_helpers import export_commit, import_expected
-from daggerml._incremental_files import capture
-from daggerml._sync_files import Files, SyncError, encoded, file_hash, repository
+from daggerml import core, remotes, _incremental_sync as app
+from daggerml._sync_files import SyncError, encoded, file_hash, repository
 from incremental_s3_bridge import S3Endpoint
+from native_stream_helpers import export_commit, import_expected
+from operation_fixtures import scalar, receipt
 from sync_test_helpers import seed
 from run_histories import add_quint_arguments, check_verdicts, evaluate, quint_command
 from s3_fixture import BUCKET, METADATA, PREFIX, REGION, ServiceError, Store
 
-LATE_MODES = tuple(f"publish-{closure}-{fault}" for closure in ("candidate", "old")
-                   for fault in ("missing", "corrupt", "wrong-size", "missing-checksum"))
-MODES = ("changed-shared", "same-tip", "missing-old", "corrupt-old", "missing-other-head", "missing-historical-manifest", "stale",
-         "wrong-head-hash", "missing-head-checksum", "wrong-head-size", "metadata-race", "lost-ack",
-         "fetch-missing-source", "fetch-corrupt-source", *LATE_MODES)
+MODES = ("changed-shared", "same-tip", "cold-index", "missing-old-hot", "corrupt-old-hot",
+         "missing-other-head-hot", "historical-unretained", "missing-old-cold", "corrupt-index-cold",
+         "wrong-index-hash-cold", "stale", "created-false", "created-false-corrupt-body",
+         "created-false-missing-body", "created-false-wrong-head-hash",
+         "created-false-missing-head-checksum", "created-false-wrong-head-size",
+         "created-true-no-readback", "old-missing-after-new", "old-corrupt-after-new",
+         "immutable-timeout", "metadata-race", "lost-ack", "fetch-warm", "fetch-cold",
+         "fetch-missing-source", "fetch-corrupt-source", "fetch-complete-local", "fetch-complete-local-missing")
+
+
+def frame_keys(data, offset=0):
+    rows = []
+    while offset < len(data):
+        kind, reserved, length, identity = struct.unpack_from("<HHI16s", data, offset)
+        if reserved or offset+24+length > len(data): raise ValueError("fixture frame extent")
+        rows.append(f"{kind}:{identity.hex()}"); offset += 24+length
+    return sorted(rows)
+
+
+def stream_keys(data):
+    roots, = struct.unpack_from("<I", data, 8)
+    return frame_keys(data, 24+16*roots)
+
+
+def pack_keys(data):
+    index_offset, = struct.unpack_from("<Q", data, len(data)-24)
+    offset, rows = 12, []
+    while offset < index_offset:
+        length, decoded, codec = struct.unpack_from("<III", data, offset)
+        offset += 12; payload = data[offset:offset+length]; offset += length
+        raw = zlib.decompress(payload) if codec == 1 else payload
+        if codec not in (0, 1) or len(raw) != decoded: raise ValueError("fixture chunk extent")
+        rows.extend(frame_keys(raw))
+    if offset != index_offset: raise ValueError("fixture pack body boundary")
+    return sorted(rows)
 
 
 class CountedBody(BytesIO):
-    def __init__(self, body, store, family, key):
-        super().__init__(body)
-        self.store, self.family, self.key = store, family, key
-
+    def __init__(self, body, store, family):
+        super().__init__(body); self.store, self.family = store, family
     def read(self, size=-1):
-        data = super().read(size)
-        self.store.bodies[self.family] += len(data)
-        if self.family == "manifest_get":
-            self.store.manifest_reads[self.key] = self.store.manifest_reads.get(self.key, 0) + len(data)
-        return data
+        data = super().read(size); self.store.bodies[self.family] += len(data); return data
 
 
 class IncrementalStore(Store):
     def __init__(self, directory):
         super().__init__(directory)
-        self.bodies = {name: 0 for name in ("piece_get", "piece_put", "manifest_get", "manifest_put", "meta_get", "meta_put")}
-        self.head_faults = {}
-        self.phase = "transfer"
-        self.preflight_sequence = 0
-        self.head_requests = []
-        self.manifest_reads = {}
-        self.batch_requests = []
-        self.scalar_piece_requests = []
-        self.injected = False
-        self.injected_key = ""
-        self.injected_snapshot = {}
-        self.injected_bodies = {}
-        self.injected_requests = 0
-        self.cached_rows = []
-        self.publish_payload_bytes = 0
+        self.events, self.head_faults, self.uploaded = [], {}, []
+        self.bodies = dict.fromkeys(("pack_get", "pack_put", "meta_get", "meta_put"), 0)
+        self.mode, self.old_key, self.injected, self.upload_size = "", "", False, 0
 
     def path(self, key):
-        if key == METADATA:
-            return self.directory / "metadata.json"
-        pieces = key.split("/")
-        if len(pieces) != 4 or "/".join(pieces[:2]) != PREFIX or pieces[2] not in ("pieces", "manifests"):
-            raise ValueError("unexpected incremental fixture key")
-        return self.directory / (pieces[2] + "-" + pieces[3])
-
-    @staticmethod
-    def family(key):
-        return "meta" if key == METADATA else "piece" if "/pieces/" in key else "manifest"
+        if key == METADATA: return self.directory / "metadata.json"
+        prefix = PREFIX+"/packs/"
+        if not key.startswith(prefix) or len(key.removeprefix(prefix)) != 64:
+            raise ValueError("unexpected packed fixture key")
+        return self.directory / ("packs-"+key.removeprefix(prefix))
 
     def get_object(self, **kwargs):
+        family = "meta" if kwargs["Key"] == METADATA else "pack"
+        self.events.append({"op": "get", "family": family, "key": kwargs["Key"], "range": kwargs.get("Range", "")})
         result = super().get_object(**kwargs)
-        body = result["Body"].read()
-        result["Body"] = CountedBody(body, self, self.family(kwargs["Key"]) + "_get", kwargs["Key"])
+        result["Body"] = CountedBody(result["Body"].read(), self, family+"_get")
         return result
 
     def head_object(self, *, Bucket, Key, ChecksumMode):
-        if Bucket != BUCKET or ChecksumMode != "ENABLED":
-            raise ValueError("unexpected HEAD operands")
-        self.requests.append("head")
-        self.head_requests.append((self.phase, Key))
+        if Bucket != BUCKET or ChecksumMode != "ENABLED": raise ValueError("HEAD operands")
+        self.events.append({"op": "head", "family": "pack", "key": Key, "range": ""})
         path = self.path(Key)
-        if not path.is_file():
-            raise ServiceError("NoSuchKey", 404)
+        if not path.is_file(): raise ServiceError("NoSuchKey", 404)
         body = path.read_bytes()
         result = {"ContentLength": len(body), "ChecksumType": "FULL_OBJECT",
                   "ChecksumSHA256": b64encode(hashlib.sha256(body).digest()).decode("ascii"),
                   "ResponseMetadata": {"HTTPStatusCode": 200}}
         fault = self.head_faults.get(Key)
-        if fault == "wrong-head-hash":
-            result["ChecksumSHA256"] = b64encode(bytes(32)).decode("ascii")
-        elif fault == "missing-head-checksum":
-            del result["ChecksumSHA256"]
-        elif fault == "wrong-head-size":
-            result["ContentLength"] += 1
+        if fault == "wrong-head-hash": result["ChecksumSHA256"] = b64encode(bytes(32)).decode("ascii")
+        elif fault == "missing-head-checksum": del result["ChecksumSHA256"]
+        elif fault == "wrong-head-size": result["ContentLength"] += 1
         return result
 
     def put_object(self, *, Body, Key, **kwargs):
-        length = kwargs.pop("ContentLength", None)
         body = Body.read() if hasattr(Body, "read") else Body
-        if length is not None and length != len(body):
-            raise ValueError("fixture PUT ContentLength differs")
-        self.bodies[self.family(Key) + "_put"] += len(body)
+        length = kwargs.pop("ContentLength", None)
+        if length is not None and length != len(body): raise ValueError("PUT ContentLength")
+        family = "meta" if Key == METADATA else "pack"
+        self.events.append({"op": "put", "family": family, "key": Key, "range": ""})
+        self.bodies[family+"_put"] += len(body)
+        if family == "pack":
+            self.uploaded.extend(pack_keys(body)); self.upload_size = len(body)
+            # External fixture races conditional creation; no publication plan
+            # is constructed here. The real native plan chose these bytes.
+            if self.mode.startswith("created-false"):
+                self.injected = True
+                if self.mode == "created-false-missing-body": raise ServiceError("PreconditionFailed", 412)
+                existing = body[:-1]+bytes([body[-1]^1]) if self.mode == "created-false-corrupt-body" else body
+                self.replace(Key, existing)
+                if self.mode.startswith("created-false-") and "head" in self.mode:
+                    self.head_faults[Key] = self.mode.removeprefix("created-false-")
+            result = super().put_object(Body=body, Key=Key, **kwargs)
+            if self.mode in ("old-missing-after-new", "old-corrupt-after-new"):
+                self.injected = True; old = self.path(self.old_key)
+                if self.mode == "old-missing-after-new": old.unlink()
+                else:
+                    data = old.read_bytes(); old.write_bytes(data[:-1]+bytes([data[-1]^1]))
+            return result
         return super().put_object(Body=body, Key=Key, **kwargs)
 
 
+def invoke(call):
+    try: return "ok", call()
+    except SyncError as error: return error.status, ""
+    except core.Error as error: return error.args[0], ""
+
+
 def observe(mode, directory):
-    source = directory / "source"
-    ids, _ = seed(source)
+    source = directory / "source"; ids, base = seed(source)
     store = IncrementalStore(directory / "objects")
     target = {"backend": "s3", "bucket": BUCKET, "prefix": PREFIX, "region": REGION}
-    args = SimpleNamespace(map_size=app.MAP_SIZE, piece_budget=None)
-
+    args = SimpleNamespace(map_size=app.MAP_SIZE, piece_budget=None, timeout=10,
+                           runtime_options={}, pack_cache=directory / "pack-cache")
     @contextmanager
-    def endpoint(_target, _args, cache=None):
-        remote = S3Endpoint(BUCKET, PREFIX, REGION, app.MAP_SIZE, cache, _client=store,
-                            manifest_cache=directory / "manifest-cache")
-        # Deliberately use multiple full groups and a short old-manifest tail.
+    def endpoint(*_args, **_kwargs):
+        remote = S3Endpoint(BUCKET, PREFIX, REGION, app.MAP_SIZE, _client=store, pack_cache=args.pack_cache)
         remote.store.batch_max = 3
-        from daggerml import _sync_driver as driver
-        original_validate, original_publish = driver._validate_retained, remote.publish
-        original_preflight = remote._driver_preflight
-        original_has, original_head, original_batch = remote.has, remote.store.head, remote.store.head_batch
-        publishing, manifest_probes, batch_depth = None, 0, 0
-
-        def preflight(*values):
-            store.preflight_sequence += 1
-            before, store.phase = store.phase, f"preflight-{store.preflight_sequence}"
-            try:
-                return original_preflight(*values)
-            finally:
-                store.phase = before
-
-        def validate_retained(selected_remote, *values):
-            if selected_remote is not remote or values[0]["push"]:
-                return original_validate(selected_remote, *values)
-            store.preflight_sequence += 1
-            before, store.phase = store.phase, f"preflight-{store.preflight_sequence}"
-            try:
-                return original_validate(remote, *values)
-            finally:
-                store.phase = before
-
-        def publish(intent):
-            nonlocal publishing, manifest_probes
-            publishing, manifest_probes = intent, 0
-            before, store.phase = store.phase, "publish-load"
-            payload_before = sum(value for key, value in store.bodies.items() if not key.startswith("meta_"))
-            try:
-                return original_publish(intent)
-            finally:
-                if intent["operation_id"] == "changed":
-                    store.publish_payload_bytes = sum(value for key, value in store.bodies.items()
-                                                     if not key.startswith("meta_")) - payload_before
-                publishing, store.phase = None, before
-
-        def has(kind, digest, size=None):
-            nonlocal manifest_probes
-            if publishing is not None and kind == "manifests":
-                manifest_probes += 1
-                closure = "candidate" if digest == publishing["manifest_sha256"] else "old"
-                store.phase = f"publish-{publishing['operation_id']}-{closure}"
-                if publishing["operation_id"] == "changed" and mode.startswith(f"publish-{closure}-"):
-                    # Native scratch validation has checked old and candidate
-                    # closures from warm bytes. Final old availability follows
-                    # candidate checks; faults must never reach metadata CAS.
-                    rows = list(manifest.rows()) if closure == "candidate" else list(old_manifest.rows())
-                    old_rows = dict(old_manifest.rows())
-                    fault_digest, _ = next(row for row in reversed(rows)
-                                           if closure == "old" or row[0] not in old_rows)
-                    key = f"{PREFIX}/pieces/{fault_digest}"
-                    fault = mode.removeprefix(f"publish-{closure}-")
-                    store.cached_rows = [piece for piece, length in manifest.rows()
-                                         if cache.has("pieces", piece, length)]
-                    if fault == "missing":
-                        store.path(key).unlink()
-                    elif fault == "corrupt":
-                        body = store.path(key).read_bytes()
-                        store.path(key).write_bytes(body[:-1] + bytes([body[-1] ^ 1]))
-                    else:
-                        store.head_faults[key] = {"wrong-size": "wrong-head-size",
-                                                  "missing-checksum": "missing-head-checksum"}[fault]
-                    store.injected, store.injected_key = True, key
-                    store.injected_snapshot = store.snapshot()
-                    store.injected_bodies = store.bodies.copy()
-                    store.injected_requests = len(store.requests)
-            return original_has(kind, digest, size)
-
-        def head(key):
-            if (publishing is not None and publishing["operation_id"] == "changed"
-                    and key.startswith("pieces/") and batch_depth == 0):
-                store.scalar_piece_requests.append(store.phase)
-            return original_head(key)
-
-        def head_batch(keys):
-            nonlocal batch_depth
-            store.batch_requests.append((store.phase, list(keys)))
-            batch_depth += 1
-            try:
-                return original_batch(keys)
-            finally:
-                batch_depth -= 1
-
-        remote.publish, remote.has, remote._driver_preflight = publish, has, preflight
-        remote.store.head, remote.store.head_batch = head, head_batch
-        before_endpoint, store.phase = store.phase, "transfer"
-        try:
-            with patch.object(driver, "_validate_retained", validate_retained):
-                yield remote
-        finally:
-            store.phase = before_endpoint
-
-    from operation_fixtures import scalar, selection
-
-    def state(name, selected, expected, operation, ref="review"):
-        path = directory / name
-        path.mkdir()
-        files = Files(path / "data")
-        manifest = capture(source, ids[selected], files, app.MAP_SIZE)
-        intent = scalar("push", target, "head", ref, ids[expected].hex() if expected else None,
-                        selection(manifest), operation_id=operation)
-        app.save_state(path, intent)
-        return path, manifest
-
-    def invoke(call):
-        try:
-            return "ok", call()
-        except core.Error as error:
-            return error.args[0], ""
-        except SyncError as error:
-            return error.status, ""
-
-    with patch.object(app, "endpoint", endpoint):
-        initial, old_manifest = state("initial", "base", None, "initial")
-        setup_status, _ = invoke(lambda: app.resume(initial, args))
-        # Distinct protocol publications create two heads and three retained
-        # receipts sharing one complete manifest/closure before the measured run.
-        other, _ = state("other", "base", None, "other", "other")
-        extra, _ = state("extra", "base", "base", "extra")
-        for saved in (other, extra):
-            extra_status, _ = invoke(lambda: app.resume(saved, args))
-            if extra_status != "ok":
-                setup_status = extra_status
-        if mode == "missing-historical-manifest":
-            middle, _ = state("middle", "merge", "base", "middle")
-            middle_status, _ = invoke(lambda: app.resume(middle, args))
-            if middle_status != "ok":
-                setup_status = middle_status
-            store.path(f"{PREFIX}/manifests/{old_manifest.digest}").unlink()
-        fetching = mode.startswith("fetch-")
-        changed, manifest = state("changed", "base" if mode == "same-tip" or fetching else "merge",
-                                  "side" if mode == "stale" else "merge" if mode == "missing-historical-manifest"
-                                  else None if mode == "missing-other-head" else "base", "changed",
-                                  "fresh" if mode == "missing-other-head" else "review")
-        shared_digest, _ = next(old_manifest.rows())
-        shared_key = f"{PREFIX}/pieces/{shared_digest}"
-        if mode in ("missing-old", "missing-other-head", "fetch-missing-source"):
-            store.path(shared_key).unlink()
-        elif mode in ("corrupt-old", "fetch-corrupt-source"):
-            original = store.path(shared_key).read_bytes()
-            store.path(shared_key).write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
-        elif mode in ("wrong-head-hash", "missing-head-checksum", "wrong-head-size"):
-            store.head_faults[shared_key] = mode
-        local, native_before, tracking = None, "", "unobserved"
-        if fetching:
-            local = directory / "local"
-            with repository(source, app.MAP_SIZE) as handle:
-                base = export_commit(handle, ids["base"])
-            with repository(local, app.MAP_SIZE, create=True) as handle:
-                import_expected(handle, base, b"private", None)
-            native_before = file_hash(local / "data.mdb", 1 << 40)[0]
-            changed = directory / "fresh-fetch"
-            changed.mkdir()
-            app.save_state(changed, scalar("fetch", target, "head", "review", None,
-                                          selection(old_manifest), repository=local))
-        nested_status = ""
-        if mode == "metadata-race":
-            racer, _ = state("racer", "base", None, "racer", "unrelated")
-            def race():
-                nonlocal nested_status
-                nested_status, _ = invoke(lambda: app.resume(racer, args))
-            store.before_publish = race
-        elif mode == "lost-ack":
-            store.publish_fault = "lost_ack"
-        before = store.snapshot()
-        store.requests.clear()
-        store.head_requests.clear()
-        store.batch_requests.clear()
-        store.scalar_piece_requests.clear()
-        store.manifest_reads.clear()
-        store.publish_payload_bytes = 0
-        store.bodies = dict.fromkeys(store.bodies, 0)
-        status, root = invoke(lambda: app.resume(changed, args))
-        native_unchanged = True
-        if fetching:
-            with repository(local, app.MAP_SIZE) as handle:
-                txn = core.txn_begin(handle, core.TXN_READ)
-                try:
-                    try:
-                        tracking = core.txn_tracking_ref_get(txn, b"upstream", b"review").hex()
-                    except core.Error as error:
-                        tracking = error.args[0]
-                finally:
-                    core.txn_abort(txn)
-            native_unchanged = native_before == file_hash(local / "data.mdb", 1 << 40)[0]
-        after = store.snapshot()
-        body_counts, requests = store.bodies.copy(), store.requests.copy()
-        preflights = {}
-        for phase, key in store.head_requests:
-            if phase.startswith("preflight-"):
-                preflights.setdefault(phase, []).append(key)
-        preflight_duplicates = sum(len(keys) - len(set(keys)) for keys in preflights.values())
-        preflight_heads = sum(len(keys) for keys in preflights.values())
-        candidate_batches = [keys for phase, keys in store.batch_requests if phase == "publish-changed-candidate"]
-        old_batches = [keys for phase, keys in store.batch_requests if phase == "publish-changed-old"]
-        post_injection = requests[store.injected_requests:] if store.injected else []
+        yield remote
+    with repository(source, app.MAP_SIZE) as source_handle, patch.object(app, "endpoint", endpoint):
+        golden_base = stream_keys(base)
+        golden_merge = stream_keys(export_commit(source_handle, ids["merge"]))
+        def saved(name, root="base", expected=None, ref="review"):
+            tx = core.txn_begin(source_handle, core.TXN_READ)
+            try: core.cas_source_validate(tx, (ids[root],))
+            finally: core.txn_abort(tx)
+            selected = {"root": ids[root].hex(), "stream_sha256": None, "manifest_sha256": None}
+            intent = scalar("push", target, "head", ref, ids[expected].hex() if expected else None,
+                            selected, operation_id=name, repository=source, label=None)
+            path = directory / name; path.mkdir(); app.save_state(path, intent); return path
+        setup = []
+        for name, expected, ref in (("initial", None, "review"), ("other", None, "other"), ("extra", "base", "review")):
+            path = saved(name, expected=expected, ref=ref)
+            setup.append(invoke(lambda: app.resume(path, args, local_handle=source_handle))[0])
         metadata = json.loads(store.path(METADATA).read_bytes())
-        pointer = metadata["heads"]["review"]["root"]
-        lookup_status, lookup_payload = "", 0
-        if mode == "lost-ack":
-            # Historical lookup must not consult payload, even after fixture-
-            # owned content is removed. This is not a remote-GC API.
-            for path in store.directory.glob("pieces-*"):
-                path.unlink()
-            for path in (changed / "data").glob("pieces/*"):
-                path.unlink()
-            old_bodies = sum(store.bodies.values())
-            old_metadata = store.bodies["meta_get"]
-            lookup_status, _ = invoke(lambda: app.resume(changed, args, lookup=True))
-            lookup_payload = sum(store.bodies.values()) - old_bodies - (store.bodies["meta_get"] - old_metadata)
-        return {"mode": mode, "setup": setup_status, "status": status,
-                "root": "base" if root == ids["base"].hex() else "merge" if root == ids["merge"].hex() else root,
-                "head": "base" if pointer == ids["base"].hex() else "merge" if pointer == ids["merge"].hex() else pointer,
-                "changedReceipt": "changed" in metadata["receipts"], "initialReceipt": "initial" in metadata["receipts"],
-                "racerReceipt": "racer" in metadata["receipts"], "other": metadata["heads"].get("unrelated", {}).get("root") == ids["base"].hex(),
-                "originalOther": metadata["heads"].get("other", {}).get("root") == ids["base"].hex(),
-                "metadataChanged": before.get("metadata.json") != after.get("metadata.json"),
-                "sharedUnchanged": before.get("pieces-" + shared_digest) == after.get("pieces-" + shared_digest),
-                "puts": sum("_put_" in request for request in requests),
-                "metadataPuts": sum(request.startswith("meta_put_") for request in requests),
-                "piecePutBytes": body_counts["piece_put"], "pieceGetBytes": body_counts["piece_get"],
-                "manifestPutBytes": body_counts["manifest_put"], "manifestGetBytes": body_counts["manifest_get"],
-                "oldManifestGetBytes": store.manifest_reads.get(f"{PREFIX}/manifests/{old_manifest.digest}", 0),
-                "heads": requests.count("head"), "preflightHeads": preflight_heads, "preflightDuplicates": preflight_duplicates,
-                "oldFrames": old_manifest.count, "newFrames": manifest.count,
-                "nestedStatus": nested_status, "lookupStatus": lookup_status, "lookupPayload": lookup_payload,
-                "tracking": tracking, "nativeUnchanged": native_unchanged,
-                "candidateRows": [digest for digest, _ in manifest.rows()],
-                "oldRows": [digest for digest, _ in old_manifest.rows()],
-                "candidateBatches": [len(keys) for keys in candidate_batches],
-                "oldBatches": [len(keys) for keys in old_batches],
-                "candidateProbes": [key.rsplit("/", 1)[1] for keys in candidate_batches for key in keys],
-                "oldProbes": [key.rsplit("/", 1)[1] for keys in old_batches for key in keys],
-                "publishScalarPieces": len(store.scalar_piece_requests),
-                "publishPayloadBytes": store.publish_payload_bytes,
-                "injected": store.injected, "injectedDigest": store.injected_key.rsplit("/", 1)[-1],
-                "cachedRows": store.cached_rows,
-                "damagedUnchanged": not store.injected or store.injected_snapshot.get(store.path(store.injected_key).name)
-                                    == after.get(store.path(store.injected_key).name),
-                "postInjectionPuts": sum("_put_" in request for request in post_injection),
-                "postInjectionPayloadBytes": sum(body_counts[key] - store.injected_bodies[key]
-                                                 for key in body_counts if not key.startswith("meta_")) if store.injected else 0}
+        digest, descriptor = next(iter(metadata["packs"].items()))
+        store.old_key = PREFIX+"/packs/"+digest
+        old_size, old_tail = descriptor["size"], descriptor["size"]-descriptor["index_offset"]
+        if mode == "historical-unretained":
+            absent = {"root": "1"*32, "stream_sha256": None, "manifest_sha256": None}
+            metadata["receipts"]["historical"] = receipt(scalar("push", target, "head", "gone", None, absent,
+                                                               operation_id="historical"), 1)
+            store.replace(METADATA, encoded(metadata))
+        cold = mode in ("cold-index", "missing-old-cold", "corrupt-index-cold", "wrong-index-hash-cold", "fetch-cold")
+        if cold: shutil.rmtree(args.pack_cache)
+        if mode in ("missing-old-hot", "missing-other-head-hot", "missing-old-cold", "fetch-missing-source", "fetch-complete-local-missing"):
+            store.path(store.old_key).unlink()
+        elif mode in ("corrupt-old-hot", "corrupt-index-cold", "fetch-corrupt-source"):
+            body = store.path(store.old_key).read_bytes(); store.path(store.old_key).write_bytes(body[:-1]+bytes([body[-1]^1]))
+        elif mode == "wrong-index-hash-cold":
+            metadata["packs"][digest]["index_sha256"] = "0"*64; store.replace(METADATA, encoded(metadata))
+        fetching = mode.startswith("fetch-")
+        changed = saved("changed", "base" if mode == "same-tip" or fetching else "merge",
+                        "side" if mode == "stale" else None if mode == "missing-other-head-hot" else "base",
+                        "fresh" if mode == "missing-other-head-hot" else "review")
+        receiver = None; native_before = ""; tracking = "unobserved"
+        if fetching:
+            receiver = directory / "local"
+            with repository(receiver, app.MAP_SIZE, create=True) as handle:
+                if mode.startswith("fetch-complete-local"): import_expected(handle, base, b"private", None)
+                remotes.add_remote(handle, b"upstream", b"s3", {key: value for key, value in target.items() if key != "backend"})
+            native_before = file_hash(receiver / "data.mdb", 1 << 40)[0]
+            changed = directory / "fetch"; changed.mkdir()
+            value = scalar("fetch", target, "head", "review", None,
+                           {"root": ids["base"].hex(), "stream_sha256": None, "manifest_sha256": None},
+                           operation_id="fetch", repository=receiver)
+            value["local"]["definition"] = {"backend": "s3", "target": {key: val for key, val in target.items() if key != "backend"}}
+            app.save_state(changed, value)
+        nested = ""
+        if mode == "metadata-race":
+            racer = saved("racer", ref="unrelated")
+            def race():
+                nonlocal nested
+                nested, _ = invoke(lambda: app.resume(racer, args, local_handle=source_handle))
+            store.before_publish = race
+        elif mode == "lost-ack": store.publish_fault = "lost_ack"
+        elif mode == "immutable-timeout": store.upload_fault = "lost_ack"
+        before = store.snapshot(); store.events.clear(); store.requests.clear(); store.uploaded.clear()
+        store.bodies = dict.fromkeys(store.bodies, 0); store.mode = mode; store.upload_size = 0
+        if fetching:
+            with repository(receiver, app.MAP_SIZE) as handle:
+                status, root = invoke(lambda: app.resume(changed, args, local_handle=handle))
+                tx = core.txn_begin(handle, core.TXN_READ)
+                try:
+                    try: tracking = core.txn_tracking_ref_get(tx, b"upstream", b"review").hex()
+                    except core.Error as error: tracking = error.args[0]
+                    stats = core.txn_stats(tx)
+                    local_objects = sum(stats[name] for name in ("datums", "nodes", "dags", "trees", "commits"))
+                finally: core.txn_abort(tx)
+        else:
+            status, root = invoke(lambda: app.resume(changed, args, local_handle=source_handle)); local_objects = 0
+        native_unchanged = not fetching or native_before == file_hash(receiver / "data.mdb", 1 << 40)[0]
+        after = store.snapshot(); metadata = json.loads(store.path(METADATA).read_bytes())
+        events, body_counts, uploaded = list(store.events), store.bodies.copy(), sorted(store.uploaded)
+        old_after = after.get(store.path(store.old_key).name)
+        old_before = before.get(store.path(store.old_key).name)
+    lookup, lookup_payload, lookup_metadata = "", 0, 0
+    if mode == "lost-ack":
+        for path in store.directory.glob("packs-*"): path.unlink()
+        shutil.rmtree(changed / "data"); shutil.rmtree(source)
+        store.events.clear(); old_bodies = store.bodies.copy()
+        with patch.object(app, "endpoint", endpoint): lookup, _ = invoke(lambda: app.resume(changed, args, lookup=True))
+        lookup_payload = store.bodies["pack_get"]-old_bodies["pack_get"]+store.bodies["pack_put"]-old_bodies["pack_put"]
+        lookup_metadata = sum(row["op"] == "get" and row["family"] == "meta" for row in store.events)
+    aliases = {value.hex(): label for label, value in ids.items()}
+    return {"mode": mode, "setup": setup, "status": status, "root": aliases.get(root, root),
+            "head": aliases.get(metadata["heads"]["review"], "other"),
+            "initialReceipt": "initial" in metadata["receipts"], "changedReceipt": "changed" in metadata["receipts"],
+            "racerReceipt": "racer" in metadata["receipts"], "historicalReceipt": "historical" in metadata["receipts"],
+            "other": metadata["heads"].get("other") == ids["base"].hex(),
+            "fresh": metadata["heads"].get("fresh") == ids["merge"].hex(),
+            "racer": metadata["heads"].get("unrelated") == ids["base"].hex(),
+            "metadataChanged": before.get("metadata.json") != after.get("metadata.json"),
+            "oldUnchanged": old_before == old_after, "oldSize": old_size, "oldTail": old_tail,
+            "packPutBytes": body_counts["pack_put"], "packGetBytes": body_counts["pack_get"],
+            "uploadSize": store.upload_size, "uploaded": uploaded,
+            "goldenBase": golden_base, "goldenMerge": golden_merge,
+            "packPuts": sum(row["op"] == "put" and row["family"] == "pack" for row in events),
+            "metadataPuts": sum(row["op"] == "put" and row["family"] == "meta" for row in events),
+            "metadataGets": sum(row["op"] == "get" and row["family"] == "meta" for row in events),
+            "rangeGets": sum(row["op"] == "get" and row["family"] == "pack" and bool(row["range"]) for row in events),
+            "fullGets": sum(row["op"] == "get" and row["family"] == "pack" and not row["range"] for row in events),
+            "heads": sum(row["op"] == "head" for row in events),
+            "postPutGets": sum(row["op"] == "get" and row["family"] == "pack" for row in events[next((i+1 for i,row in enumerate(events) if row["op"] == "put" and row["family"] == "pack"), len(events)):]),
+            "nested": nested, "lookup": lookup, "lookupPayload": lookup_payload, "lookupMetadata": lookup_metadata,
+            "tracking": aliases.get(tracking, tracking), "nativeUnchanged": native_unchanged, "localObjects": local_objects,
+            "injected": store.injected}
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    add_quint_arguments(parser)
-    parser.add_argument("rules", type=Path)
-    parser.add_argument("--evidence", type=Path)
-    args = parser.parse_args()
-    with TemporaryDirectory(prefix="dml-incremental-s3-") as tmp:
-        directory = Path(tmp).resolve(strict=True)
-        rows = []
+    parser = argparse.ArgumentParser(description=__doc__); add_quint_arguments(parser)
+    parser.add_argument("rules", type=Path); parser.add_argument("--evidence", type=Path); args = parser.parse_args()
+    with TemporaryDirectory(prefix="dml-packed-s3-") as tmp:
+        directory = Path(tmp).resolve(); rows = []
         for mode in MODES:
-            work = directory / mode
-            work.mkdir()
-            rows.append(observe(mode, work))
+            work = directory / mode; work.mkdir(); rows.append(observe(mode, work))
         observations = [{"attempts": rows}]
-        if args.evidence is not None:
-            args.evidence.write_text(json.dumps(observations, indent=2) + "\n")
-        verdict_dir = directory / "verdicts"
-        verdict_dir.mkdir()
-        verdicts = evaluate(quint_command(args), args.rules.absolute(), verdict_dir, observations)
+        if args.evidence: args.evidence.write_text(json.dumps(observations, indent=2)+"\n")
+        verdicts = evaluate(quint_command(args), args.rules.absolute(), directory, observations)
         check_verdicts([[{"op": mode, "args": []} for mode in MODES]], observations, verdicts)
-    print("incremental S3 preflight, payload accounting and CAS accepted by Quint")
+    print(f"packed S3: {len(rows)} native SDK-fixture histories accepted by independent Quint")
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__": main()

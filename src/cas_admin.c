@@ -155,18 +155,14 @@ static dml_service_code projection(dml_bytes id, dml_bytes bytes, yyjson_val *re
       unhex(string(yyjson_obj_get(row, "target")), targets[i].bytes, 16); u->target = &targets[i];
     }
   }
-  uint8_t stream[32]; unhex(string(yyjson_obj_get(intent, "stream_sha256")), stream, 32);
-  dml_buffer packed = {0}; dml_push_receipt_view *view = NULL; dml_push_receipt_info info = {0};
+  uint8_t updates_digest[32];
   dml_error core_error = {0};
-  dml_status status = dml_push_receipt_encode(descriptors, count, (dml_bytes){stream, 32},
-      number(yyjson_obj_get(receipt, "created_at")), &packed, &core_error);
-  if (!status) status = dml_push_receipt_view_open(span(&packed), &view, &core_error);
-  if (!status) status = dml_push_receipt_view_info(view, &info, &core_error);
+  dml_status status = dml_ref_updates_digest(descriptors, count, updates_digest, &core_error);
   dml_service_code c = status ? dml_service_fail(e, status == DML_OUT_OF_MEMORY ?
       DML_SERVICE_RESOURCE_ERROR : DML_SERVICE_CORE_ERROR, status, core_error.native_code, "cas.admin", core_error.detail) : DML_SERVICE_OK;
   yyjson_mut_doc *doc = !c ? yyjson_mut_doc_new(&allocator) : NULL;
   yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
-  char digest[65]; hex(info.updates_sha256, 32, digest);
+  char digest[65]; hex(updates_digest, 32, digest);
   char *token = !c ? admin_malloc(bytes.len * 2 + 1) : NULL;
   if (!c && token) hex(bytes.data, bytes.len, token);
   yyjson_mut_val *updates_copy = root && token ? yyjson_val_mut_copy(doc, updates) : NULL;
@@ -174,7 +170,7 @@ static dml_service_code projection(dml_bytes id, dml_bytes bytes, yyjson_val *re
   yyjson_mut_val *stream_copy = roots_copy ? yyjson_val_mut_copy(doc, yyjson_obj_get(intent, "stream_sha256")) : NULL;
   bool ok = stream_copy && yyjson_mut_obj_add_str(doc, root, "profile", "dml-push-receipt-v1") &&
       yyjson_mut_obj_add_strncpy(doc, root, "operation_id", (const char *)id.data, id.len) &&
-      yyjson_mut_obj_add_uint(doc, root, "created_at", info.created_at) &&
+      yyjson_mut_obj_add_uint(doc, root, "created_at", number(yyjson_obj_get(receipt, "created_at"))) &&
       yyjson_mut_obj_add_val(doc, root, "updates", updates_copy) &&
       yyjson_mut_obj_add_strcpy(doc, root, "updates_sha256", digest) &&
       yyjson_mut_obj_add_val(doc, root, "roots", roots_copy) &&
@@ -182,7 +178,7 @@ static dml_service_code projection(dml_bytes id, dml_bytes bytes, yyjson_val *re
       yyjson_mut_obj_add_strcpy(doc, root, "token", token);
   if (!c && !ok) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "receipt projection allocation failed");
   if (!c) c = canonical_mut(root, DML_CAS_RECEIPT_LIST_MAX_SIZE, out, e);
-  free(token); yyjson_mut_doc_free(doc); dml_push_receipt_view_close(&view); dml_buffer_free(&packed);
+  free(token); yyjson_mut_doc_free(doc);
   return c;
 }
 dml_service_code dml_cas_receipt_inspect_value(dml_bytes id, dml_bytes receipt,
@@ -268,6 +264,9 @@ static dml_service_code lookup_input(dml_bytes input, dml_bytes selector,
   if (!c) { intent = parse(span(&checked)); if (!intent) c = fail(e, DML_SERVICE_RESOURCE_ERROR, "intent allocation failed"); }
   yyjson_val *root = intent ? yyjson_doc_get_root(intent) : NULL;
   if (!c && !equals(yyjson_obj_get(root, "action"), "push")) c = fail(e, DML_SERVICE_INVALID_ARGUMENT, "push intent required");
+  if (!c && (!yyjson_is_null(yyjson_obj_get(root, "stream_sha256")) ||
+      !yyjson_is_null(yyjson_obj_get(root, "manifest_sha256"))))
+    c = fail(e, DML_SERVICE_UNSUPPORTED_PROFILE, "packed payload mode required");
   if (!c) c = canonical_value(yyjson_obj_get(root, "target"), &target, e);
   if (!c && !same(selector, span(&target))) c = fail(e, DML_SERVICE_INVALID_ARGUMENT, "lookup target differs");
   if (!c) c = receipt_intent(root, wanted, e);
@@ -417,7 +416,7 @@ dml_service_code dml_cas_admin_open(const dml_cas_snapshot *snapshot, const dml_
     yyjson_val *pointer = yyjson_obj_getn(yyjson_obj_get(yyjson_doc_get_root(state), ns), (const char *)r->name.data, r->name.len);
     uint8_t actual[16] = {0};
     if (!pointer) c = fail(e, DML_SERVICE_NOT_FOUND, "ref absent in original metadata");
-    if (!c) unhex(string(yyjson_obj_get(pointer, "root")), actual, 16);
+    if (!c) unhex(string(pointer), actual, 16);
     if (!c && memcmp(actual, r->expected.bytes, 16)) c = stale(e, "ref differs from expected ID");
     if (!c) { yyjson_mut_obj_remove_keyn(yyjson_mut_obj_get(body, ns), (const char *)r->name.data, r->name.len); p->info.changed = true; p->info.removed = 1; }
   }
@@ -496,7 +495,7 @@ dml_service_code dml_cas_admin_recheck(dml_cas_admin *p, const dml_cas_snapshot 
     yyjson_val *pointer = yyjson_obj_getn(yyjson_obj_get(yyjson_doc_get_root(state), ns), (const char *)p->name.data, p->name.len);
     uint8_t id[16] = {0};
     if (!pointer) c = fail(e, DML_SERVICE_NOT_FOUND, "ref absent in conflicting metadata");
-    if (!c) unhex(string(yyjson_obj_get(pointer, "root")), id, 16);
+    if (!c) unhex(string(pointer), id, 16);
     if (!c && memcmp(id, p->expected.bytes, 16)) c = stale(e, "ref differs in conflicting metadata");
   }
   dml_buffer_free(&etag); dml_buffer_free(&target); dml_buffer_free(&actual); yyjson_doc_free(state);

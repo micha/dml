@@ -16,6 +16,10 @@
 #endif
 #include "dml/cas.h"
 #include "cas_internal.h"
+#include "cas_pack_internal.h"
+#include "fs_identity.h"
+#include "admin_internal.h"
+#include "sha256.h"
 #include "dml/operation.h"
 #include "commit_graph.h"
 #include "service_internal.h"
@@ -52,7 +56,6 @@ static const yyjson_alc allocator = {allocate, resize, release, NULL};
 
 struct dml_cas_snapshot {
   dml_buffer metadata, etag, target;
-  dml_cas_pointer pointers[DML_REF_BATCH_MAX];
   size_t count;
   bool busy;
 };
@@ -61,10 +64,6 @@ static dml_service_code fail(dml_service_error *e, dml_service_code code, const 
       code == DML_SERVICE_RESOURCE_ERROR ? DML_OUT_OF_MEMORY :
       code == DML_SERVICE_INTEGRITY_ERROR ? DML_INTEGRITY_ERROR : DML_OK,
       0, "cas.metadata", detail);
-}
-static dml_service_code io(dml_service_error *e, const char *detail) {
-  return dml_service_fail(e, DML_SERVICE_RESOURCE_ERROR, DML_STORAGE_ERROR,
-      errno, "cas.scratch", detail);
 }
 static bool overlaps(const void *a, size_t an, const void *b, size_t bn) {
   if (!a || !b || !an || !bn) return false;
@@ -171,34 +170,19 @@ static dml_service_code target(dml_bytes input, dml_buffer *out, dml_service_err
   if (code) dml_buffer_free(&canonical); else *out = canonical;
   return code;
 }
-static int pointer_compare(const void *a, const void *b) {
-  const dml_cas_pointer *x = a, *y = b;
-  int c = (x->ref_kind > y->ref_kind) - (x->ref_kind < y->ref_kind);
-  if (!c) c = memcmp(x->root.bytes, y->root.bytes, 16);
-  if (!c) c = memcmp(x->manifest_sha256, y->manifest_sha256, 32);
-  return c ? c : memcmp(x->stream_sha256, y->stream_sha256, 32);
-}
-static dml_service_code add_pointer(dml_cas_snapshot *s, yyjson_val *v,
-    int expected, dml_service_error *e) {
-  dml_cas_pointer pointer = {0};
-  yyjson_val *kind = yyjson_obj_get(v, "ref_kind");
-  if (equals(kind, "head")) pointer.ref_kind = DML_REF_HEAD;
-  else if (equals(kind, "tag")) pointer.ref_kind = DML_REF_TAG;
-  else return fail(e, DML_SERVICE_INTEGRITY_ERROR, "explicit pointer kind required");
-  if (!FIELDS(v, "ref_kind", "root", "manifest_sha256", "stream_sha256") ||
-      (expected >= 0 && pointer.ref_kind != (dml_ref_kind)expected) ||
-      !hex_decode(yyjson_obj_get(v, "root"), pointer.root.bytes, 16) ||
-      !hex_decode(yyjson_obj_get(v, "manifest_sha256"), pointer.manifest_sha256, 32) ||
-      !hex_decode(yyjson_obj_get(v, "stream_sha256"), pointer.stream_sha256, 32))
-    return fail(e, DML_SERVICE_INTEGRITY_ERROR, "invalid typed publication pointer");
-  for (size_t i = 0; i < s->count; i++) {
-    const dml_cas_pointer *p = &s->pointers[i];
-    if (!pointer_compare(p, &pointer)) return DML_SERVICE_OK;
-  }
-  if (s->count == DML_REF_BATCH_MAX)
-    return fail(e, DML_SERVICE_INVALID_BOUNDS, "publication root plan exceeds 256 pointers");
-  s->pointers[s->count++] = pointer;
-  return DML_SERVICE_OK;
+static bool pack_descriptor(yyjson_val *key, yyjson_val *v, dml_cas_pack_info *p) {
+  uint64_t records = 0;
+  if (!FIELDS(v, "index_offset", "index_sha256", "records", "size") ||
+      !hex_decode(key, p->sha256, 32) ||
+      !hex_decode(yyjson_obj_get(v, "index_sha256"), p->index_sha256, 32) ||
+      !uint64_value(yyjson_obj_get(v, "index_offset"), &p->index_offset) ||
+      !uint64_value(yyjson_obj_get(v, "size"), &p->size) ||
+      !uint64_value(yyjson_obj_get(v, "records"), &records)) return false;
+  if (p->size <= 56 || p->size > (UINT64_C(1)<<31) || p->index_offset < 12 ||
+      p->index_offset > p->size-44 || p->size-p->index_offset > (UINT64_C(64)<<20) ||
+      !records || records > DML_GRAPH_MAX_COUNT || records > (UINT64_C(64)<<20)/36) return false;
+  p->records = (uint32_t)records;
+  return true;
 }
 static dml_service_code parse(dml_cas_snapshot *s, dml_service_error *e) {
   yyjson_doc *doc = yyjson_read_opts((char *)s->metadata.data, s->metadata.len,
@@ -207,25 +191,31 @@ static dml_service_code parse(dml_cas_snapshot *s, dml_service_error *e) {
   yyjson_val *root = yyjson_doc_get_root(doc);
   uint64_t version = 0, ttl = 0;
   dml_service_code code = DML_SERVICE_OK;
-  if (!equals(yyjson_obj_get(root, "profile"), "dml-cas-typed-refs-v1") ||
-      !equals(yyjson_obj_get(root, "inventory_scope"), "typed-sha256") ||
+  if (!equals(yyjson_obj_get(root, "profile"), "dml-cas-packed-v1") ||
       !uint64_value(yyjson_obj_get(root, "version"), &version) || version != 1)
     code = fail(e, DML_SERVICE_UNSUPPORTED_PROFILE, "unsupported CAS metadata profile/version");
   bool has_ttl = yyjson_obj_get(root, "receipt_ttl_seconds") != NULL;
-  if (!code && !(has_ttl ? FIELDS(root, "profile", "inventory_scope", "version", "heads", "tags", "receipts", "receipt_ttl_seconds") :
-      FIELDS(root, "profile", "inventory_scope", "version", "heads", "tags", "receipts")))
+  if (!code && !(has_ttl ? FIELDS(root, "profile", "version", "heads", "tags", "receipts", "packs", "receipt_ttl_seconds") :
+      FIELDS(root, "profile", "version", "heads", "tags", "receipts", "packs")))
     code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "unknown/missing metadata fields");
-  if (!code && has_ttl && (!uint64_value(yyjson_obj_get(root, "receipt_ttl_seconds"), &ttl) || !ttl))
+  if (!code && has_ttl && !yyjson_is_null(yyjson_obj_get(root, "receipt_ttl_seconds")) &&
+      (!uint64_value(yyjson_obj_get(root, "receipt_ttl_seconds"), &ttl) || !ttl))
     code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "invalid receipt TTL");
-  const char *namespaces[] = {"heads", "tags", "receipts"};
-  for (size_t k = 0; !code && k < 3; k++) {
+  const char *namespaces[] = {"heads", "tags", "receipts", "packs"};
+  for (size_t k = 0; !code && k < 4; k++) {
     yyjson_val *map = yyjson_obj_get(root, namespaces[k]);
     if (!yyjson_is_obj(map)) { code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "metadata maps required"); break; }
     size_t i, maximum; yyjson_val *key, *value;
     yyjson_obj_foreach(map, i, maximum, key, value) {
-      if (!name(key)) { code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "invalid metadata name"); break; }
-      if (k < 2) code = add_pointer(s, value, k ? DML_REF_TAG : DML_REF_HEAD, e);
-      else {
+      if (k != 3 && !name(key)) { code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "invalid metadata name"); break; }
+      if (k < 2) {
+        uint8_t id[16];
+        if (!hex_decode(value, id, sizeof(id))) code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "raw commit ID required");
+      } else if (k == 3) {
+        dml_cas_pack_info pack = {0};
+        if (!pack_descriptor(key, value, &pack)) code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "invalid pack descriptor");
+        else ++s->count;
+      } else {
         dml_buffer bytes = {0}, checked = {0}, receipt_target = {0};
         code = value_bytes(value, &bytes, e);
         if (!code) code = dml_operation_canonicalize(DML_OPERATION_RECEIPT,
@@ -240,18 +230,15 @@ static dml_service_code parse(dml_cas_snapshot *s, dml_service_error *e) {
         dml_buffer_free(&bytes); dml_buffer_free(&checked); dml_buffer_free(&receipt_target);
         if (code && code != DML_SERVICE_RESOURCE_ERROR && code != DML_SERVICE_INVALID_BOUNDS)
           code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "damaged stored receipt");
-        yyjson_val *pointers = yyjson_obj_get(intent, "pointers"), *pointer;
-        size_t j, n;
-        if (!code) yyjson_arr_foreach(pointers, j, n, pointer) {
-          code = add_pointer(s, pointer, -1, e);
-          if (code) break;
-        }
+        if (!code && (!yyjson_is_null(yyjson_obj_get(intent, "stream_sha256")) ||
+            !yyjson_is_null(yyjson_obj_get(intent, "manifest_sha256")) ||
+            yyjson_arr_size(yyjson_obj_get(intent, "pointers"))))
+          code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "packed receipt payload mode required");
       }
       if (code) break;
     }
   }
   yyjson_doc_free(doc);
-  if (!code) qsort(s->pointers, s->count, sizeof(*s->pointers), pointer_compare);
   return code;
 }
 void dml_cas_snapshot_close(dml_cas_snapshot *s) {
@@ -280,7 +267,7 @@ dml_service_code dml_cas_snapshot_open(dml_bytes metadata, dml_bytes etag,
   if (!s) return fail(e, DML_SERVICE_RESOURCE_ERROR, "snapshot allocation failed");
   *s = (dml_cas_snapshot){0};
   dml_service_code code = target(selector, &s->target, e);
-  static const char initial[] = "{\"heads\":{},\"inventory_scope\":\"typed-sha256\",\"profile\":\"dml-cas-typed-refs-v1\",\"receipts\":{},\"tags\":{},\"version\":1}";
+  static const char initial[] = "{\"heads\":{},\"packs\":{},\"profile\":\"dml-cas-packed-v1\",\"receipts\":{},\"tags\":{},\"version\":1}";
   if (!code && !metadata.data) code = copy((dml_bytes){(const uint8_t *)initial, sizeof(initial)-1}, &s->metadata, e);
   else if (!code) {
     dml_structured_options options = {DML_CAS_METADATA_MAX_SIZE, DML_CAS_METADATA_MAX_SIZE, false};
@@ -320,13 +307,21 @@ dml_service_code name(const dml_cas_snapshot *s, dml_buffer *out, dml_service_er
 COPY_ACCESSOR(dml_cas_snapshot_metadata, metadata)
 COPY_ACCESSOR(dml_cas_snapshot_etag, etag)
 COPY_ACCESSOR(dml_cas_snapshot_target, target)
-size_t dml_cas_snapshot_pointer_count(const dml_cas_snapshot *s) { return s ? s->count : 0; }
-dml_service_code dml_cas_snapshot_pointer(const dml_cas_snapshot *s, size_t i,
-    dml_cas_pointer *out, dml_service_error *e) {
+size_t dml_cas_snapshot_pack_count(const dml_cas_snapshot *s) { return s ? s->count : 0; }
+dml_service_code dml_cas_snapshot_pack(const dml_cas_snapshot *s, size_t i,
+    dml_cas_pack_info *out, dml_service_error *e) {
   dml_service_code code = output(s, out, sizeof(*out), e);
   if (code) return code;
-  if (i >= s->count) return fail(e, DML_SERVICE_INVALID_BOUNDS, "pointer index outside plan");
-  *out = s->pointers[i]; dml_service_error_clear(e); return DML_SERVICE_OK;
+  if (i >= s->count) return fail(e, DML_SERVICE_INVALID_BOUNDS, "pack index outside catalog");
+  yyjson_doc *doc = yyjson_read_opts((char *)s->metadata.data, s->metadata.len,
+      YYJSON_READ_NUMBER_AS_RAW, &allocator, NULL);
+  if (!doc) return fail(e, DML_SERVICE_RESOURCE_ERROR, "metadata allocation failed");
+  yyjson_val *map = yyjson_obj_get(yyjson_doc_get_root(doc), "packs"), *key, *value;
+  size_t index, maximum; dml_cas_pack_info pack = {0};
+  yyjson_obj_foreach(map, index, maximum, key, value) {
+    if (index == i) { (void)pack_descriptor(key, value, &pack); break; }
+  }
+  yyjson_doc_free(doc); *out = pack; dml_service_error_clear(e); return DML_SERVICE_OK;
 }
 
 static char *join(const char *a, const char *b) {
@@ -348,11 +343,6 @@ static char *object_path(const char *directory, const uint8_t digest[32]) {
 static bool wide(const char *p, wchar_t w[32768]) {
   return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, w, 32768) != 0;
 }
-static int make_dir(const char *p) {
-  wchar_t w[32768];
-  if (wide(p, w) && CreateDirectoryW(w, NULL)) return 0;
-  errno = EIO; return -1;
-}
 static int remove_file(const char *p) {
   wchar_t w[32768];
   if (wide(p, w) && DeleteFileW(w)) return 0;
@@ -366,7 +356,6 @@ static int remove_dir(const char *p) {
   return -1;
 }
 #else
-static int make_dir(const char *p) { return mkdir(p, 0700); }
 #define remove_file remove
 #define remove_dir rmdir
 #endif
@@ -429,163 +418,277 @@ static void clean_objects(const char *p, dml_service_code *code, dml_service_err
 #endif
   remove_owned(p, true, code, e);
 }
-static dml_service_code core(dml_status status, const dml_error *cause, dml_service_error *e) {
-  if (status == DML_OK) return DML_SERVICE_OK;
-  if (status == DML_OUT_OF_MEMORY || status == DML_MAP_FULL || status == DML_STORAGE_ERROR)
-    return dml_service_fail(e, DML_SERVICE_RESOURCE_ERROR, status, cause->native_code,
-        "cas.import", cause->detail);
-  return dml_service_fail(e, DML_SERVICE_INTEGRITY_ERROR, status, cause->native_code,
-      "cas.import", cause->detail);
-}
-static dml_service_code collect_manifest(dml_commit_graph *g, const dml_cas_pointer *p,
-    const char *manifests, dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, void *ctx,
-    uint64_t *piece_count, uint64_t *piece_bytes, dml_service_error *e) {
-  char *path = object_path(manifests, p->manifest_sha256);
-  if (!path) return fail(e, DML_SERVICE_RESOURCE_ERROR, "path allocation failed");
-  dml_service_code code = dml_graph_flush(g, e);
-  if (!code) code = fetch(ctx, DML_CAS_MANIFEST, p->manifest_sha256, 0, path, e);
-  dml_manifest *m = NULL; dml_manifest_info info = {0};
-  if (!code) code = dml_manifest_open(path, p->manifest_sha256, &m, e);
-  if (!code) code = dml_manifest_get_info(m, &info, e);
-  if (!code && (info.root_count != 1 || memcmp(info.roots[0].bytes, p->root.bytes, 16) ||
-      memcmp(info.stream_sha256, p->stream_sha256, 32)))
-    code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "published manifest pointer mismatch");
-  if (!code && probe) {
-    dml_manifest_row row = {.size = info.manifest_bytes};
-    memcpy(row.sha256, p->manifest_sha256, 32);
-    code = probe(ctx, DML_CAS_MANIFEST, &row, 1, e);
-  }
-  for (uint64_t i = 0; !code && i < info.record_count; i++) {
-    bool has = false, found = false; dml_manifest_row row = {0}, previous = {0};
-    code = dml_manifest_next(m, &has, &row, e);
-    if (!code && !has) code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "manifest rows disappeared");
-    uint8_t key[33] = {'P'}; memcpy(key+1, row.sha256, 32);
-    if (!code) code = dml_graph_get(g, key, sizeof(key), &previous, sizeof(previous), &found, e);
-    if (!code && found && (previous.kind != row.kind || previous.size != row.size ||
-        memcmp(previous.id.bytes, row.id.bytes, 16)))
-      code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "conflicting published typed piece");
-    if (!code && !found && *piece_count == DML_GRAPH_MAX_COUNT)
-      code = fail(e, DML_SERVICE_INVALID_BOUNDS, "piece plan exceeds record bound");
-    if (!code && !found && (row.size > CAS_BYTE_LIMIT || *piece_bytes > CAS_BYTE_LIMIT-row.size))
-      code = fail(e, DML_SERVICE_INVALID_BOUNDS, "distinct piece plan exceeds 1 TiB");
-    if (!code && !found) {
-      code = dml_graph_put(g, key, sizeof(key), &row, sizeof(row), e);
-      if (!code) { ++*piece_count; *piece_bytes += row.size; }
-    }
-  }
-  dml_manifest_close(m); free(path); return code;
-}
-static dml_service_code fetch_pieces(dml_commit_graph *g, const char *pieces,
-    dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, void *ctx, dml_service_error *e) {
-  uint8_t key[33] = {0}; size_t keylen = 0; bool eof = false;
-  dml_service_code code = DML_SERVICE_OK;
-  while (!code && !eof) {
-    dml_manifest_row rows[DML_REF_BATCH_MAX]; size_t count = 0;
-    while (!code && count < DML_REF_BATCH_MAX) {
-      bool found = false;
-      code = dml_graph_scan(g, 'P', key, &keylen, sizeof(key), &rows[count], sizeof(rows[count]), &found, e);
-      if (code || !found) { eof = !found; break; }
-      count++;
-    }
-    if (!code) code = dml_graph_flush(g, e);
-    if (!code && count && probe) code = probe(ctx, DML_CAS_PIECE, rows, count, e);
-    for (size_t i = 0; !code && i < count; i++) {
-      char *path = object_path(pieces, rows[i].sha256);
-      if (!path) code = fail(e, DML_SERVICE_RESOURCE_ERROR, "path allocation failed");
-      if (!code) code = fetch(ctx, DML_CAS_PIECE, rows[i].sha256, rows[i].size, path, e);
-      if (!code) code = dml_manifest_check_piece(path, &rows[i], e);
-      free(path);
-    }
-  }
+dml_service_code dml_cas_catalog_open(dml_cas_catalog *c,
+    const dml_cas_snapshot *s, const char *repository, const char *cache,
+    const char *parent, dml_service_error *e) {
+  if (!c || !empty(c,sizeof(*c)) || !s) return fail(e,DML_SERVICE_INVALID_ARGUMENT,"fresh catalog and snapshot required");
+  dml_service_code code=dml_graph_open_at(&c->graph,parent,".dml-cas-catalog-",e);
+  if (!code) { c->snapshot=s; c->cache_repository=repository; c->cache_override=cache; c->parent=parent; }
   return code;
 }
-dml_service_code dml_cas_validate_then(dml_cas_snapshot *s, dml_cas_fetch_fn fetch,
-    dml_cas_probe_fn probe, void *ctx, const char *parent, size_t map_size,
-    dml_cas_checked_fn checked, void *checked_ctx, dml_service_error *e) {
-  dml_service_error local = {0};
-  if (!e) e = &local;
-  if (overlaps(e, sizeof(*e), s, s ? sizeof(*s) : 0) ||
-      overlaps(e, sizeof(*e), parent, parent ? strlen(parent)+1 : 0)) return DML_SERVICE_INVALID_ARGUMENT;
+static void member_key(uint8_t key[18],dml_record_type type,const dml_object_id *id) {
+  key[0]='i'; key[1]=(uint8_t)type; memcpy(key+2,id->bytes,16);
+}
+dml_service_code dml_cas_catalog_member(dml_cas_catalog *c,
+    dml_record_type type,const dml_object_id *id,dml_cas_member *member,
+    bool *found,dml_service_error *e) {
+  uint8_t key[18]; member_key(key,type,id);
+  return dml_graph_get(&c->graph,key,sizeof(key),member,sizeof(*member),found,e);
+}
+dml_service_code dml_cas_catalog_index(dml_cas_catalog *c,
+    const dml_cas_pack_info *pack,dml_cas_pack_index *index,dml_service_error *e) {
+  uint64_t position=0; bool found=false; uint8_t indexed[33]={'k'},present=0;
+  memcpy(indexed+1,pack->sha256,32);
+  dml_service_code code=dml_graph_get(&c->graph,indexed,sizeof(indexed),&present,1,&found,e);
+  if (code || found) return code;
+  while (!code) {
+    dml_cas_pack_entry entry={0};
+    code=dml_cas_pack_index_next(index,&position,&entry,&found,e);
+    if (code || !found) break;
+    dml_cas_member old={0},row={.pack=*pack,.entry=entry}; bool present=false;
+    code=dml_cas_catalog_member(c,entry.type,&entry.id,&old,&present,e);
+    if (!code && c->entries==DML_GRAPH_MAX_COUNT)
+      code=fail(e,DML_SERVICE_INVALID_BOUNDS,"catalog entry limit");
+    if (!code) {
+      uint8_t alternate[50]; member_key(alternate,entry.type,&entry.id);
+      alternate[0]='d'; memcpy(alternate+18,pack->sha256,32);
+      code=dml_graph_put(&c->graph,alternate,sizeof(alternate),&row,sizeof(row),e);
+      if (!code) c->entries++;
+    }
+    if (!code && (!present || memcmp(pack->sha256,old.pack.sha256,32)<0)) {
+      uint8_t key[18]; member_key(key,entry.type,&entry.id);
+      code=dml_graph_put(&c->graph,key,sizeof(key),&row,sizeof(row),e);
+    }
+  }
+  if (!code) { present=1; code=dml_graph_put(&c->graph,indexed,sizeof(indexed),&present,1,e); }
+  return code;
+}
+dml_service_code dml_cas_catalog_load(dml_cas_catalog *c,
+    dml_cas_fetch_fn fetch,void *ctx,dml_service_error *e) {
+  if (!c || !c->snapshot || !fetch) return fail(e,DML_SERVICE_INVALID_ARGUMENT,"catalog and fetch required");
+  dml_service_code code=DML_SERVICE_OK;
+  for (size_t i=0; !code && i<dml_cas_snapshot_pack_count(c->snapshot); i++) {
+    dml_cas_pack_info pack={0}; dml_cas_pack_index *index=NULL; bool hit=false;
+    code=dml_cas_snapshot_pack(c->snapshot,i,&pack,e);
+    if (!code) code=dml_graph_flush(&c->graph,e);
+    if (!code) code=dml_cas_pack_cache_open(c->cache_repository,c->cache_override,&pack,c->parent,&index,&hit,e);
+    char *path=NULL;
+    if (!code && !hit) {
+      path=object_path(c->graph.directory,pack.sha256);
+      if (!path) code=fail(e,DML_SERVICE_RESOURCE_ERROR,"index path allocation failed");
+      if (!code) {
+        code=fetch(ctx,pack.sha256,pack.size,true,pack.index_offset,pack.size-1,path,e);
+        if (code==DML_SERVICE_NOT_FOUND) code=fail(e,DML_SERVICE_INTEGRITY_ERROR,"catalogued pack index is missing");
+      }
+      if (!code) code=dml_cas_pack_index_open(path,&pack,c->parent,&index,e);
+      if (!code) code=dml_cas_pack_cache_store(c->cache_repository,c->cache_override,path,&pack,c->parent,e);
+    }
+    if (!code) code=dml_cas_catalog_index(c,&pack,index,e);
+    dml_cas_pack_index_close(index); remove_owned(path,false,&code,e); free(path);
+  }
+  if (!code) code=dml_graph_flush(&c->graph,e);
+  return code;
+}
+dml_service_code dml_cas_catalog_roots(dml_cas_catalog *c,dml_service_error *e) {
+  yyjson_doc *doc=yyjson_read_opts((char *)c->snapshot->metadata.data,c->snapshot->metadata.len,
+      YYJSON_READ_NUMBER_AS_RAW,&allocator,NULL);
+  if (!doc) return fail(e,DML_SERVICE_RESOURCE_ERROR,"root metadata allocation failed");
+  dml_service_code code=DML_SERVICE_OK;
+  const char *namespaces[]={"heads","tags"};
+  for (size_t k=0; !code && k<2; k++) {
+    yyjson_val *map=yyjson_obj_get(yyjson_doc_get_root(doc),namespaces[k]),*key,*value;
+    size_t i,n;
+    yyjson_obj_foreach(map,i,n,key,value) {
+      (void)key; dml_object_id id={0}; (void)hex_decode(value,id.bytes,16);
+      dml_cas_member member={0}; bool found=false;
+      code=dml_cas_catalog_member(c,DML_REC_COMMIT,&id,&member,&found,e);
+      if (!code && !found) code=fail(e,DML_SERVICE_INTEGRITY_ERROR,"live ref root absent from catalog");
+      if (code) break;
+    }
+  }
+  yyjson_doc_free(doc); return code;
+}
+static bool body_name(const char *name) {
+  if (strlen(name)!=69 || strcmp(name+64,".pack")) return false;
+  for (size_t i=0;i<64;i++) if (!((name[i]>='0'&&name[i]<='9')||(name[i]>='a'&&name[i]<='f'))) return false;
+  return true;
+}
+static void clean_bodies(const char *directory,dml_service_code *code,dml_service_error *e) {
+  if (!directory) return;
+#ifdef _WIN32
+  char pattern[65536]; wchar_t w[32768];
+  int n=snprintf(pattern,sizeof(pattern),"%s/*",directory);
+  if (n<0||(size_t)n>=sizeof(pattern)) { cleanup_failure(e,code,ENAMETOOLONG); return; }
+  WIN32_FIND_DATAW entry; HANDLE find=wide(pattern,w)?FindFirstFileW(w,&entry):INVALID_HANDLE_VALUE;
+  if (find==INVALID_HANDLE_VALUE) return;
+  do {
+    char name[1024];
+    if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,entry.cFileName,-1,name,sizeof(name),NULL,NULL)) { cleanup_failure(e,code,EIO); continue; }
+    if (!body_name(name)) continue;
+    char path[65536]; n=snprintf(path,sizeof(path),"%s/%s",directory,name);
+    if (n<0||(size_t)n>=sizeof(path)) cleanup_failure(e,code,ENAMETOOLONG);
+    else remove_owned(path,false,code,e);
+  } while (FindNextFileW(find,&entry));
+  DWORD end=GetLastError(); FindClose(find); if (end!=ERROR_NO_MORE_FILES) cleanup_failure(e,code,EIO);
+#else
+  DIR *dir=opendir(directory); if (!dir) { if (errno!=ENOENT) cleanup_failure(e,code,errno); return; }
+  struct dirent *entry; errno=0;
+  while ((entry=readdir(dir))) {
+    if (body_name(entry->d_name)) {
+      char path[65536]; int n=snprintf(path,sizeof(path),"%s/%s",directory,entry->d_name);
+      if (n<0||(size_t)n>=sizeof(path)) cleanup_failure(e,code,ENAMETOOLONG);
+      else remove_owned(path,false,code,e);
+    }
+    errno=0;
+  }
+  int failure=errno; if (closedir(dir)&&!failure) failure=errno;
+  if (failure) cleanup_failure(e,code,failure);
+#endif
+}
+int dml_cas_catalog_close(dml_cas_catalog *c,dml_service_error *e) {
+  dml_service_code code=DML_SERVICE_OK; dml_service_error cleanup={0};
+  if (c->graph.owned) clean_bodies(c->graph.directory,&code,&cleanup);
+  int result=dml_graph_close(&c->graph,&cleanup);
+  if (!result && code) result=cleanup.native_code?cleanup.native_code:EIO;
+  if (result&&e) {
+    if (!e->code) *e=cleanup;
+    else if (!e->cleanup_native_code) {
+      e->cleanup_native_code=cleanup.cleanup_native_code?cleanup.cleanup_native_code:result;
+      snprintf(e->cleanup_detail,sizeof(e->cleanup_detail),"%s",cleanup.cleanup_detail[0]?cleanup.cleanup_detail:"owned catalog cleanup failed");
+    }
+  }
+  memset(c,0,sizeof(*c)); return result;
+}
+dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *s,bool deep,
+    dml_cas_fetch_fn fetch,void *ctx,const char *parent,size_t map_size,dml_service_error *e) {
+  if (dml_cas_snapshot_alias(s,e,sizeof(*e)) || overlaps(e,sizeof(*e),parent,parent?strlen(parent)+1:0))
+    return DML_SERVICE_INVALID_ARGUMENT;
   if (!s || s->busy || !fetch || (parent && !*parent))
-    return fail(e, DML_SERVICE_INVALID_ARGUMENT, "snapshot, fetch and scratch parent required");
-  if (map_size < 1048576) return fail(e, DML_SERVICE_INVALID_BOUNDS, "explicit import map must be at least 1 MiB");
-  dml_service_error_clear(e);
-  /* Metadata-only administration can release dangling refs. Cross-pointer
-   * closure claims belong to planning, not pointer grammar at snapshot open. */
-  for (size_t i = 0; i < s->count; i++)
-    for (size_t j = 0; j < i; j++) {
-      const dml_cas_pointer *a = &s->pointers[i], *b = &s->pointers[j];
-      if (!memcmp(a->manifest_sha256, b->manifest_sha256, 32) &&
-          (memcmp(a->root.bytes, b->root.bytes, 16) || memcmp(a->stream_sha256, b->stream_sha256, 32)))
-        return fail(e, DML_SERVICE_INTEGRITY_ERROR, "conflicting manifest identity");
-    }
-  s->busy = true;
-  dml_commit_graph g = {0};
-  dml_service_code code = dml_graph_open_at(&g, parent, ".dml-cas-", e);
-  char *pieces = NULL, *manifests = NULL, *stream = NULL, *repository = NULL, *scratch = NULL;
-  if (!code) {
-    pieces = join(g.directory, "pieces"); manifests = join(g.directory, "manifests");
-    stream = join(g.directory, "stream"); repository = join(g.directory, "repository");
-    scratch = join(g.directory, "import-index");
-    if (!pieces || !manifests || !stream || !repository || !scratch)
-      code = fail(e, DML_SERVICE_RESOURCE_ERROR, "scratch path allocation failed");
-  }
-  bool pieces_owned = false, manifests_owned = false;
-  if (!code) { if (make_dir(pieces)) code = io(e, "pieces directory create failed"); else pieces_owned = true; }
-  if (!code) { if (make_dir(manifests)) code = io(e, "manifest directory create failed"); else manifests_owned = true; }
-  size_t unique[DML_REF_BATCH_MAX], count = 0; uint64_t piece_count = 0, piece_bytes = 0;
-  for (size_t i = 0; !code && i < s->count; i++) {
-    bool seen = false;
-    for (size_t j = 0; j < count; j++) if (!memcmp(s->pointers[i].manifest_sha256, s->pointers[unique[j]].manifest_sha256, 32)) seen = true;
-    if (seen) continue;
-    unique[count++] = i;
-    code = collect_manifest(&g, &s->pointers[i], manifests, fetch, probe, ctx, &piece_count, &piece_bytes, e);
-  }
-  if (!code) code = fetch_pieces(&g, pieces, fetch, probe, ctx, e);
-  if (!code) code = dml_graph_flush(&g, e);
-  dml_repo *repo = NULL; dml_error cause = {0}; bool repo_owned = false;
-  if (!code && (count || checked)) {
-    dml_repo_options options = {.create = true, .map_size = map_size};
-    /* A fresh private path only. Even partially failed initialization is ours. */
-    repo_owned = true;
-    code = core(dml_repo_open(repository, &options, &repo, &cause), &cause, e);
-  }
-  for (size_t i = 0; !code && i < count; i++) {
-    const dml_cas_pointer *p = &s->pointers[unique[i]];
-    char *path = object_path(manifests, p->manifest_sha256);
-    dml_manifest *m = NULL;
-    if (!path) code = fail(e, DML_SERVICE_RESOURCE_ERROR, "path allocation failed");
-    if (!code) code = dml_manifest_open(path, p->manifest_sha256, &m, e);
-    if (!code) code = dml_manifest_assemble(m, g.directory, stream, parent, e);
-    dml_manifest_close(m); free(path);
-    dml_object_id root = {0};
-    if (!code) code = core(dml_repo_import_file(repo, stream, scratch, &root, &cause), &cause, e);
-    if (!code && memcmp(root.bytes, p->root.bytes, 16))
-      code = fail(e, DML_SERVICE_INTEGRITY_ERROR, "scratch imported root mismatch");
-    remove_owned(stream, false, &code, e);
-  }
-  if (!code && checked) code = checked(repo, g.directory, checked_ctx, e);
-  if (repo) {
-    dml_status status = dml_repo_close(&repo, &cause);
-    if (status != DML_OK) {
-      if (!code) code = core(status, &cause, e);
-      else cleanup_failure(e, &code, cause.native_code ? cause.native_code : EIO);
-    }
-  }
-  if (repo_owned) clean_objects(repository, &code, e);
-  remove_owned(stream, false, &code, e);
-  if (pieces_owned) clean_objects(pieces, &code, e);
-  if (manifests_owned) clean_objects(manifests, &code, e);
-  free(pieces); free(manifests); free(stream); free(repository); free(scratch);
-  int cleanup = dml_graph_close(&g, e);
-  if (cleanup) cleanup_failure(e, &code, cleanup);
-  s->busy = false;
+    return fail(e,DML_SERVICE_INVALID_ARGUMENT,"snapshot, fetch and scratch parent required");
+  if (map_size<1048576) return fail(e,DML_SERVICE_INVALID_BOUNDS,"import map must be at least 1 MiB");
+  s->busy=true; dml_cas_catalog catalog={0};
+  dml_service_code code=dml_cas_catalog_open(&catalog,s,NULL,NULL,parent,e);
+  if (!code) code=dml_cas_catalog_load(&catalog,fetch,ctx,e);
+  if (!code) code=dml_cas_catalog_roots(&catalog,e);
+  if (!code && deep) code=dml_cas_catalog_validate_deep(&catalog,fetch,ctx,map_size,e);
+  int cleanup=dml_cas_catalog_close(&catalog,e);
+  if (cleanup) cleanup_failure(e,&code,cleanup);
+  s->busy=false;
   if (!code) dml_service_error_clear(e);
   return code;
 }
-dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *s, dml_cas_fetch_fn fetch,
-    dml_cas_probe_fn probe, void *ctx, const char *parent, size_t map_size, dml_service_error *e) {
-  return dml_cas_validate_then(s, fetch, probe, ctx, parent, map_size, NULL, NULL, e);
+static bool saved_descriptor(yyjson_val *v,dml_cas_pack_info *p) {
+  uint64_t records=0;
+  return FIELDS(v,"sha256","size","index_offset","index_sha256","records") &&
+      hex_decode(yyjson_obj_get(v,"sha256"),p->sha256,32) &&
+      hex_decode(yyjson_obj_get(v,"index_sha256"),p->index_sha256,32) &&
+      uint64_value(yyjson_obj_get(v,"size"),&p->size) &&
+      uint64_value(yyjson_obj_get(v,"index_offset"),&p->index_offset) &&
+      uint64_value(yyjson_obj_get(v,"records"),&records) &&
+      p->size>56 && p->size<=(UINT64_C(1)<<31) && p->index_offset>=12 &&
+      p->index_offset<=p->size-44 && p->size-p->index_offset<=(UINT64_C(64)<<20) &&
+      records && records<=DML_GRAPH_MAX_COUNT && records<=(UINT64_C(64)<<20)/36 &&
+      (p->records=(uint32_t)records,true);
+}
+dml_service_code dml_cas_plan_load(const char *directory,dml_bytes intent,bool push,
+    const char *parent,dml_commit_graph *rows,uint8_t prefix,bool *found,bool *complete,dml_service_error *e) {
+  dml_fs_handle data,artifacts; dml_fs_init(&data); dml_fs_init(&artifacts);
+  dml_buffer raw={0},canonical={0}; yyjson_doc *doc=NULL;
+  dml_service_code code=dml_admin_packed_data_validate(directory,intent,e);
+  if (!code) code=dml_fs_open(directory,false,&data,e);
+  if (!code) code=dml_fs_read(&data,"plan.json",DML_CAS_METADATA_MAX_SIZE,true,&raw,e);
+  bool exists=raw.data!=NULL,all=true;
+  if (!code && exists) {
+    dml_structured_options options={DML_CAS_METADATA_MAX_SIZE,DML_CAS_METADATA_MAX_SIZE,false};
+    code=dml_structured_canonicalize((dml_bytes){raw.data,raw.len},&options,&canonical,e);
+    if (!code && (raw.len!=canonical.len || memcmp(raw.data,canonical.data,raw.len))) code=fail(e,DML_SERVICE_INTEGRITY_ERROR,"noncanonical saved packed plan");
+    if (!code) { doc=yyjson_read_opts((char *)raw.data,raw.len,YYJSON_READ_NUMBER_AS_RAW,&allocator,NULL); if (!doc) code=fail(e,DML_SERVICE_RESOURCE_ERROR,"saved plan allocation failed"); }
+  }
+  yyjson_val *root=doc?yyjson_doc_get_root(doc):NULL,*packs=yyjson_obj_get(root,"packs");
+  if (!code && exists) {
+    uint64_t version=0; uint8_t wanted[32],actual[32],metadata[32];
+    code=dml_operation_digest(intent,wanted,e);
+    if (!code && (!FIELDS(root,"profile","version","action","intent_sha256","metadata_sha256","packs") ||
+        !equals(yyjson_obj_get(root,"profile"),"dml-packed-plan-v1") ||
+        !uint64_value(yyjson_obj_get(root,"version"),&version) || version!=1 ||
+        !equals(yyjson_obj_get(root,"action"),push?"push":"fetch") ||
+        !hex_decode(yyjson_obj_get(root,"intent_sha256"),actual,32) || memcmp(wanted,actual,32) ||
+        !hex_decode(yyjson_obj_get(root,"metadata_sha256"),metadata,32) || !yyjson_is_arr(packs)))
+      code=fail(e,DML_SERVICE_INTEGRITY_ERROR,"saved plan identity or grammar differs");
+    uint8_t previous[32]={0}; size_t i,n; yyjson_val *row;
+    yyjson_arr_foreach(packs,i,n,row) {
+      if (code) break;
+      dml_cas_pack_info pack={0};
+      if (!saved_descriptor(row,&pack) || (i&&memcmp(previous,pack.sha256,32)>=0)) code=fail(e,DML_SERVICE_INTEGRITY_ERROR,"invalid or unsorted saved pack descriptor");
+      memcpy(previous,pack.sha256,32);
+    }
+  }
+  char *subdirectory=exists&&!code?join(directory,push?"packs":"downloads"):NULL;
+  bool has_directory=false;
+  if (exists && !code && !subdirectory) code=fail(e,DML_SERVICE_RESOURCE_ERROR,"saved artifact path allocation failed");
+  if (!code && exists) {
+    code=dml_fs_open(subdirectory,false,&artifacts,e);
+    if (code==DML_SERVICE_NOT_FOUND) { code=DML_SERVICE_OK; dml_service_error_clear(e); }
+    else if (!code) has_directory=true;
+  }
+  size_t i,n; yyjson_val *row;
+  yyjson_arr_foreach(packs,i,n,row) {
+    if (code) break;
+    dml_cas_pack_info pack={0}; (void)saved_descriptor(row,&pack); char digest[65]; digest_hex(pack.sha256,digest);
+    dml_fs_metadata before={0},after={0};
+    if (!has_directory) { all=false; continue; }
+    code=dml_fs_stat(&artifacts,digest,&before,e);
+    if (code==DML_SERVICE_NOT_FOUND) { code=DML_SERVICE_OK; all=false; dml_service_error_clear(e); continue; }
+    if (!code && (before.type!=DML_FS_FILE || before.links!=1 || before.size!=pack.size)) code=fail(e,DML_SERVICE_INTEGRITY_ERROR,"saved pack is not an exact private regular file");
+    char *path=!code?join(subdirectory,digest):NULL;
+    if (!code&&!path) code=fail(e,DML_SERVICE_RESOURCE_ERROR,"saved pack path allocation failed");
+    dml_cas_pack_info verified={0};
+    if (!code) code=dml_cas_pack_complete_descriptor(path,&pack,&verified,e);
+    if (!code) code=dml_cas_pack_validate(path,&verified,parent,e);
+    if (!code) code=dml_fs_stat(&artifacts,digest,&after,e);
+    if (!code&&!dml_fs_same(&before,&after)) code=fail(e,DML_SERVICE_INTEGRITY_ERROR,"saved pack changed during verification");
+    if (!code) { uint8_t key[33]; key[0]=prefix; memcpy(key+1,pack.sha256,32); code=dml_graph_put(rows,key,sizeof(key),&verified,sizeof(verified),e); }
+    free(path);
+  }
+  if (!code && exists) code=dml_graph_flush(rows,e);
+  dml_fs_close(&artifacts); dml_fs_close(&data); free(subdirectory); yyjson_doc_free(doc); dml_buffer_free(&raw); dml_buffer_free(&canonical);
+  if (!code) { *found=exists; *complete=all; dml_service_error_clear(e); }
+  return code;
+}
+dml_service_code dml_cas_plan_save(const char *directory,dml_bytes intent,dml_bytes metadata,
+    bool push,dml_commit_graph *rows,uint8_t prefix,dml_service_error *e) {
+  yyjson_mut_doc *doc=yyjson_mut_doc_new(&allocator);
+  yyjson_mut_val *root=doc?yyjson_mut_obj(doc):NULL,*packs=doc?yyjson_mut_arr(doc):NULL;
+  uint8_t digest[32]; char intent_hash[65],metadata_hash[65];
+  dml_service_code code=dml_operation_digest(intent,digest,e);
+  if (!code) digest_hex(digest,intent_hash);
+  dml_sha256(metadata.data,metadata.len,digest); digest_hex(digest,metadata_hash);
+  bool ok=!code&&root&&packs&&yyjson_mut_obj_add_str(doc,root,"profile","dml-packed-plan-v1")&&
+      yyjson_mut_obj_add_uint(doc,root,"version",1)&&yyjson_mut_obj_add_str(doc,root,"action",push?"push":"fetch")&&
+      yyjson_mut_obj_add_strcpy(doc,root,"intent_sha256",intent_hash)&&yyjson_mut_obj_add_strcpy(doc,root,"metadata_sha256",metadata_hash)&&yyjson_mut_obj_add_val(doc,root,"packs",packs);
+  if (!code&&!ok) code=fail(e,DML_SERVICE_RESOURCE_ERROR,"saved plan allocation failed");
+  uint8_t key[33]={0}; size_t keylen=0;
+  while (!code) {
+    dml_cas_pack_info pack={0}; bool has=false;
+    code=dml_graph_scan(rows,prefix,key,&keylen,sizeof(key),&pack,sizeof(pack),&has,e);
+    if (code||!has) break;
+    char sha[65],index[65]; digest_hex(pack.sha256,sha); digest_hex(pack.index_sha256,index);
+    yyjson_mut_val *row=yyjson_mut_obj(doc);
+    if (!row || !yyjson_mut_obj_add_strcpy(doc,row,"sha256",sha) || !yyjson_mut_obj_add_strcpy(doc,row,"index_sha256",index) ||
+        !yyjson_mut_obj_add_uint(doc,row,"size",pack.size) || !yyjson_mut_obj_add_uint(doc,row,"index_offset",pack.index_offset) ||
+        !yyjson_mut_obj_add_uint(doc,row,"records",pack.records) || !yyjson_mut_arr_append(packs,row)) code=fail(e,DML_SERVICE_RESOURCE_ERROR,"saved descriptor allocation failed");
+  }
+  size_t size=0; char *bytes=!code?yyjson_mut_val_write_opts(root,0,&allocator,&size,NULL):NULL;
+  if (!code&&!bytes) code=fail(e,DML_SERVICE_RESOURCE_ERROR,"saved plan JSON allocation failed");
+  dml_buffer encoded={0};
+  if (!code) { dml_structured_options options={DML_CAS_METADATA_MAX_SIZE,DML_CAS_METADATA_MAX_SIZE,false}; code=dml_structured_canonicalize((dml_bytes){(uint8_t *)bytes,size},&options,&encoded,e); }
+  dml_fs_handle data; dml_fs_init(&data);
+  if (!code) code=dml_fs_open(directory,false,&data,e);
+  if (!code) code=dml_fs_write(&data,"plan.json",(dml_bytes){encoded.data,encoded.len},true,e);
+  dml_fs_close(&data); dml_buffer_free(&encoded); free(bytes); yyjson_mut_doc_free(doc); return code;
+}
+void dml_cas_private_clean(const char *path,dml_service_code *code,dml_service_error *e) {
+  clean_objects(path,code,e);
 }
 char *dml_cas_private_join(const char *parent, const char *name) { return join(parent, name); }
 char *dml_cas_private_object_path(const char *directory, const uint8_t digest[32]) { return object_path(directory, digest); }

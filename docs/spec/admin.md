@@ -24,7 +24,7 @@ Inspection MUST NOT open an LMDB environment, read/hash/write `data.mdb`, inspec
 `lock.mdb`, contact an endpoint, perform receipt lookup, retry publication or
 cancel an operation. It reads only recognized ordinary files. Access-time
 updates from ordinary OS reads are not a no-atime guarantee. Caller state,
-explicit manifest caches and CAS objects are outside staging selection.
+explicit pack caches and CAS objects are outside staging selection.
 
 The owning inspection handle retains opened directories, exact identities,
 classified entries, the deletion plan, token and report. No repository,
@@ -94,7 +94,9 @@ but their complete content hashes and OS identities enter the token.
 
 Recognized metadata is exactly `identity.json`, `intent.json`, `seal.json`,
 `binding.json`, `attempt.json`, `acknowledged.json`, `completed.json` and
-`lifecycle.json`, plus the optional `data` directory using the staging grammar.
+`lifecycle.json`, plus optional `data`. Repository payload mode uses the staging
+grammar above. Packed payload mode uses only the closed grammar below; it has
+no manifest bridge or recursive temporary-directory exception.
 The mandatory directory identity rejects copied/replaced paths. Canonical intent,
 seal, binding and marker validation delegates to the saved-operation v1 codec
 and pure classifier; no historical operation family or DMLM version is accepted.
@@ -103,6 +105,33 @@ saved-operation load, an existing captured local repository's `data.mdb` handle
 identity must still match; a missing repository is allowed for offline inspection.
 That no-follow identity probe does not read the file or open LMDB. Endpoint paths
 are never contacted.
+
+### Closed packed data grammar
+
+Packed `data/` contains only `plan.json`, `packs/<hex64>` and
+`downloads/<hex64>` with their directories. Push plan rows name `packs/`; fetch
+rows name `downloads/`. Only complete declared payload files may be present;
+missing declared files are resumable. Out-of-plan and unknown entries are never
+read or automatically deleted. Interrupted temporary installs block cleanup.
+All ancestor/entry no-follow, reparse, hardlink, identity and stale-token rules
+above apply.
+
+`plan.json` is canonical JSON, at most **1 MiB**, not the 4096-byte marker limit:
+
+```text
+{action:"push"|"fetch",intent_sha256,metadata_sha256,
+ packs:[{sha256,size,index_offset,index_sha256,records},...],
+ profile:"dml-packed-plan-v1",version:1}
+```
+
+Rows sort uniquely by whole SHA. Intent digest/action must match the complete
+saved intent; hashes are lowercase hex64 and descriptors obey
+[DMLK bounds](cas.md#dmlk-v1-codec). Inspection streams full-file and exact-tail
+hashes and checks descriptor/file/index-header/footer agreement. It does not
+inflate packs, open LMDB or certify record closure. A metadata hash is a freshness
+trigger, not a keyed seal; [native resume](cas.md#saved-pack-plans-and-explicit-resume)
+owns current-catalog/guard/closure revalidation. Envelope load and exact receipt
+lookup do not scan payloads; artifact validation follows receipt absence.
 
 Classification is:
 

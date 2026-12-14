@@ -134,8 +134,3 @@ def cas_lookup(endpoint, intent):
     native_manifest(core.cas_receipt_lookup_validate, raw, encoded(endpoint.target))
     endpoint._receipt_read(core.cas_receipt_lookup, raw)
     return result_for(intent["updates"])
-
-
-def cas_publish(endpoint, intent):
-    # Single, batch, delete-only and historical retries share native authority.
-    return endpoint._publish_native(intent)

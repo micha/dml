@@ -6,7 +6,7 @@
 #define DML_CAS_METADATA_MAX_SIZE (1024u * 1024u)
 #define DML_CAS_ETAG_MAX_SIZE 256u
 
-/* Native DMLK v1 codec; independent of the current remote CAS layout.
+/* Native DMLK v1 codec for the packed remote CAS layout.
  * Outputs start zero/NULL and remain unchanged on failure. Inputs, outputs and
  * optional error storage must be disjoint. Files/scratch never mutate a repo. */
 typedef struct {
@@ -42,28 +42,24 @@ dml_service_code dml_cas_pack_index_next(dml_cas_pack_index *index,
     dml_service_error *error);
 void dml_cas_pack_index_close(dml_cas_pack_index *index);
 
-typedef struct dml_cas_snapshot dml_cas_snapshot;
-typedef struct {
-  dml_ref_kind ref_kind;
-  dml_object_id root;
-  uint8_t manifest_sha256[32], stream_sha256[32];
-} dml_cas_pointer;
-typedef enum {
-  DML_CAS_MANIFEST = 0,
-  DML_CAS_PIECE = 1
-} dml_cas_object;
+/* Validate selected all-parent closures in the caller's existing READ snapshot.
+ * No mutation, hidden refs, DMLL/DMLF capture or transaction ownership transfer.
+ * roots contains 0..256 unique commit IDs; zero is valid after operand checks. */
+dml_service_code dml_cas_source_validate(dml_txn *txn,
+    const dml_object_id *roots, size_t root_count, const char *scratch_parent,
+    dml_service_error *error);
 
-/* Parse the sole canonical metadata v1 (<=1 MiB), retaining copied original
- * ETag, canonical target selector and complete metadata. target is JSON with
- * an explicit backend selector, validated by the current target codec. Stored
- * receipts must be current push receipts for exactly that target and map key.
- * Absent metadata is {NULL,0} with absent ETag, yielding the current empty state.
- * Present metadata requires the original quoted ASCII ETag (2..256 bytes).
- * Unknown fields, unsupported versions, implicit ref kinds, noncanonical JSON
- * and incomplete/foreign receipt pointers reject. Distinct typed pointer plans
- * are bounded to 256, including retained receipt-only roots. Inputs are borrowed
- * only during this call. *out starts NULL and stays unchanged on failure; input,
- * output and error storage must be disjoint. No repository or network IO. */
+typedef struct dml_cas_snapshot dml_cas_snapshot;
+
+
+/* Parse canonical dml-cas-packed-v1 metadata (<=1 MiB), copying the original
+ * quoted ETag, canonical explicit target and complete state. Refs are raw commit
+ * IDs; the pack catalog contains bounded descriptors. Receipts are complete
+ * packed push intents with local=null, bound to this target and operation ID.
+ * Absent metadata plus absent ETag yields the empty packed state. Unknown or
+ * duplicate fields, old profiles and noncanonical bytes reject. No repository,
+ * payload, cache or network IO. *out starts NULL and is unchanged on failure;
+ * inputs, output and optional error storage must be disjoint. */
 dml_service_code dml_cas_snapshot_open(dml_bytes metadata, dml_bytes etag,
     dml_bytes target, dml_cas_snapshot **out, dml_service_error *error);
 void dml_cas_snapshot_close(dml_cas_snapshot *snapshot);
@@ -76,43 +72,30 @@ dml_service_code dml_cas_snapshot_etag(const dml_cas_snapshot *snapshot,
     dml_buffer *out, dml_service_error *error);
 dml_service_code dml_cas_snapshot_target(const dml_cas_snapshot *snapshot,
     dml_buffer *out, dml_service_error *error);
-size_t dml_cas_snapshot_pointer_count(const dml_cas_snapshot *snapshot);
-/* Copies one pointer in deterministic (kind,root,manifest,stream) order. out
- * starts zero initialized and remains unchanged on failure. */
-dml_service_code dml_cas_snapshot_pointer(const dml_cas_snapshot *snapshot,
-    size_t index, dml_cas_pointer *out, dml_service_error *error);
+size_t dml_cas_snapshot_pack_count(const dml_cas_snapshot *snapshot);
+/* Copies one metadata descriptor in ascending SHA order, with chunks=0. */
+dml_service_code dml_cas_snapshot_pack(const dml_cas_snapshot *snapshot,
+    size_t index, dml_cas_pack_info *out, dml_service_error *error);
 
-/* Read-only host transport bridge: stream the requested immutable object into
- * the fresh destination path and close it before returning. Native owns that
- * path and removes it on success/failure, including a partially written failure.
- * expected_size is zero for a manifest (bounded by 2 GiB), exact for a piece.
- * Inputs borrow this callback only. Do not reenter this snapshot; callbacks may
- * fail with a service error. No repository or scratch transaction spans a call.
- * SDKs, credentials, remote availability checks and byte transport stay in host
- * code; it must not stage, publish or repair the remote as part of this fetch. */
-typedef dml_service_code (*dml_cas_fetch_fn)(void *context, dml_cas_object object,
-    const uint8_t sha256[32], uint64_t expected_size, const char *destination,
+/* Host byte transport only: fully write and close the fresh native-owned
+ * destination. size is always the exact whole-pack size. Full requests have
+ * ranged=false,start=end=0; ranges are inclusive. Native verifies actual bytes
+ * and removes owned partial outputs. Inputs borrow the callback only. No user
+ * or scratch transaction spans a callback; callbacks cannot reenter handles. */
+typedef dml_service_code (*dml_cas_fetch_fn)(void *context,
+    const uint8_t sha256[32], uint64_t size, bool ranged,
+    uint64_t start, uint64_t end, const char *destination,
     dml_service_error *error);
 
-/* Optional availability probe for distinct immutable objects, in groups of at
- * most 256. Rows contain digest/size; piece rows also contain native typed IDs.
- * Manifest kind/ID are zero. A cache must not hide absent remote objects. */
-typedef dml_service_code (*dml_cas_probe_fn)(void *context, dml_cas_object object,
-    const dml_manifest_row *rows, size_t count, dml_service_error *error);
-
-/* Validate every retained publication closure, including receipt-only roots
- * and all parents, through native manifest/piece checks, full typed assembly
- * and scratch import. Hashes alone are not a closure verdict. Cross-pointer
- * manifest identity conflicts reject before scratch creation or callbacks;
- * metadata-only parsing permits exact raw deletion without dereferencing them.
- * Uses private bounded LMDB indexes (8 GiB 64-bit POSIX; 256 MiB Windows/32-bit), no growth
- * or fallback; scratch_parent NULL selects system temp. import_map_size is an
- * explicit separate repository map size (>=1 MiB). Limits otherwise match
- * manifest/transfer. No user repository mutation, PUT, list or delete callback.
- * Only owned temporary files/directories are removed; cleanup diagnostics do
- * not replace the first failure. Snapshot/ETag never refresh or change. */
+/* Default validates every descriptor-bound index and head/tag root presence.
+ * deep additionally fetches every catalogued body and proves complete live
+ * all-parent closure by native DMLF scratch import. Receipts retain no objects.
+ * Scratch membership maps are fixed (8 GiB 64-bit POSIX; 256 MiB Windows/32-bit),
+ * never grown or replaced by RAM indexes. import_map_size >=1 MiB is a separate
+ * import capacity. NULL scratch_parent selects system temporary storage. No
+ * user-repository mutation, PUT/list/delete, ETag refresh or hidden retry. */
 dml_service_code dml_cas_snapshot_validate(dml_cas_snapshot *snapshot,
-    dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, void *context, const char *scratch_parent,
+    bool deep, dml_cas_fetch_fn fetch, void *context, const char *scratch_parent,
     size_t import_map_size, dml_service_error *error);
 
 /* Original-snapshot staging/publication authority. The copied plan owns no
@@ -125,49 +108,58 @@ typedef struct {
   bool prepared, historical, attempted, published, unknown, terminal;
 } dml_cas_publication_info;
 typedef dml_service_code (*dml_cas_available_fn)(void *context,
-    dml_cas_object object, const dml_manifest_row *rows, size_t count,
+    const dml_cas_pack_info *packs, size_t count,
     bool *available, dml_service_error *error);
 typedef dml_service_code (*dml_cas_attempt_fn)(void *context,
     dml_service_error *error);
-typedef dml_service_code (*dml_cas_put_fn)(void *context, dml_cas_object object,
-    const uint8_t sha256[32], uint64_t size, const char *path,
+typedef dml_service_code (*dml_cas_put_fn)(void *context,
+    const dml_cas_pack_info *pack, const char *path, bool *created,
     dml_service_error *error);
 typedef dml_service_code (*dml_cas_metadata_fn)(void *context, dml_bytes etag,
     dml_bytes metadata, bool *published, dml_service_error *error);
 
-/* Inputs are copied; snapshot may subsequently be closed. now_epoch_s controls
- * strict TTL pruning in this original snapshot. Preparation validates every
- * remaining retained closure before any stage callback can execute a PUT.
- * Both fetch and independent exact-availability probe callbacks are mandatory
- * for prepare/publish, so caches cannot hide missing remote objects.
- * scratch/map limits are exactly those of snapshot_validate. */
+/* Copies snapshot, intent and runtime paths; repository is borrowed until
+ * close. An exact retained receipt is historical success before any source,
+ * data/cache, ref or payload work and permits directory=NULL. Otherwise directory
+ * is existing trusted caller data; source or a complete verified plan is needed.
+ * Prepare validates guards/ancestry, indexes, local bytes and bounded delta;
+ * it never runs an all-old-payload availability preflight or repairs old packs. */
+typedef struct {
+  dml_repo *repository;
+  const char *directory, *pack_cache, *scratch_parent;
+  size_t import_map_size;
+  uint64_t now_epoch_s;
+} dml_cas_publication_options;
 dml_service_code dml_cas_publication_open(const dml_cas_snapshot *snapshot,
-    dml_bytes intent, uint64_t now_epoch_s, const char *scratch_parent,
-    size_t import_map_size, dml_cas_publication **out, dml_service_error *error);
+    dml_bytes intent, const dml_cas_publication_options *options,
+    dml_cas_publication **out, dml_service_error *error);
 dml_service_code dml_cas_publication_prepare(dml_cas_publication *publication,
-    dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, void *context,
+    dml_cas_fetch_fn fetch, void *context, dml_service_error *error);
+/* NULL/unprepared/historical yields zero. pack copies one ascending-SHA row
+ * and an owned path byte buffer without trailing NUL; free with dml_buffer_free.
+ * Caller appends its private NUL before passing that path to stage. Unprepared
+ * is CORE_ERROR/INVALID_STATE; out-of-range is INVALID_BOUNDS. Both outputs start
+ * zero/empty and remain unchanged on failure. */
+size_t dml_cas_publication_pack_count(const dml_cas_publication *publication);
+dml_service_code dml_cas_publication_pack(const dml_cas_publication *publication,
+    size_t index, dml_cas_pack_info *out, dml_buffer *path,
     dml_service_error *error);
-/* manifest_path is the captured union manifest. Native builds a private bounded
- * disk membership index once, checks exact typed piece membership and permits
- * only captured union/per-root manifests. Caller keeps union bytes unchanged.
- * Native validates local immutable bytes, probes exact availability and invokes
- * attempt immediately before put, only when absent. No transaction spans IO.
- * A failed write is terminal and uncertain, never permission to retry. */
+/* Only native-planned exact descriptor/path pairs may stage. Fresh staging
+ * goes directly to PUT after attempt; created=true needs no readback or HEAD.
+ * created=false requires exactly one independent availability verification.
+ * Resumed plans may first probe already-staged packs and skip their PUT. */
 dml_service_code dml_cas_publication_stage(dml_cas_publication *publication,
-    dml_cas_object object, const dml_manifest_row *row, const char *path,
-    const char *manifest_path, dml_cas_available_fn available, dml_cas_attempt_fn attempt,
+    const dml_cas_pack_info *pack, const char *path,
+    dml_cas_available_fn available, dml_cas_attempt_fn attempt,
     dml_cas_put_fn put, void *context, dml_service_error *error);
-/* Revalidates old closures independently before candidate insertion, verifies
- * exact union/per-root closures and target-specific native batch rules, then
- * atomically publishes refs+receipt+TTL with the ORIGINAL ETag exactly once.
- * attempt is mandatory immediately before metadata_cas. A false CAS is a
- * terminal conflict; callback errors after attempt are terminal unknown. An
- * exact retained receipt is historical success and never refreshes guards.
- * The host separately establishes clean transport close/EOF/exit. */
+/* Requires all planned packs staged/verified, preserves untouched metadata,
+ * and publishes refs+TTL+receipt in one bounded candidate using ONE ORIGINAL-
+ * ETag CAS. attempt immediately precedes metadata_cas. False is conflict; a
+ * callback failure after attempt is terminal unknown, never an automatic retry.
+ * No post-candidate traversal. Host separately establishes clean final close. */
 dml_service_code dml_cas_publication_publish(dml_cas_publication *publication,
-    dml_cas_fetch_fn fetch, dml_cas_probe_fn probe, dml_cas_attempt_fn attempt,
-    dml_cas_metadata_fn metadata_cas, void *context, uint64_t now_epoch_s,
-    dml_service_error *error);
+    dml_cas_attempt_fn attempt, dml_cas_metadata_fn metadata_cas,
+    void *context, uint64_t now_epoch_s, dml_service_error *error);
 dml_service_code dml_cas_publication_inspect(const dml_cas_publication *publication,
     dml_cas_publication_info *out, dml_service_error *error);
 void dml_cas_publication_close(dml_cas_publication *publication);
@@ -289,16 +281,17 @@ dml_service_code dml_cas_gc_request_validate(dml_bytes expected, bool quiescent,
  * entries/pages/tokens are bounded to 16,777,216 and listed bytes to 1 TiB.
  * Outputs start NULL/empty/zero and remain unchanged on failure. All input,
  * output, handle and error storage must be disjoint. No callback at open. */
-dml_service_code dml_cas_gc_open(const dml_cas_snapshot *snapshot,
+dml_service_code dml_cas_gc_open(const dml_cas_snapshot *snapshot, bool deep,
     const char *scratch_parent, size_t import_map_size, dml_cas_gc **out,
     dml_service_error *error);
-/* Full read-only inspection: every head/tag/receipt closure is independently
- * fetched (never hidden by a cache), checked against the namespace and imported
- * through the native validator. Foreign names are bounded report findings and
- * block collection, not inspection. Token bytes exactly preserve dml-cas-gc-v1.
- * Report is owned canonical JSON, released with dml_buffer_free. */
+/* Read-only namespace/index/root audit and exact HEAD checks for all catalogued
+ * packs; deep also independently verifies all bodies and complete live closure.
+ * Receipts retain zero objects. Old families/foreign keys are bounded findings
+ * blocking collection. Depth is part of the token. Report is owned canonical
+ * JSON, released with dml_buffer_free. */
 dml_service_code dml_cas_gc_inspect(dml_cas_gc *plan, dml_cas_gc_list_fn list,
-    dml_cas_fetch_fn fetch, dml_cas_gc_read_fn read_metadata, void *context,
+    dml_cas_fetch_fn fetch, dml_cas_available_fn available,
+    dml_cas_gc_read_fn read_metadata, void *context,
     dml_buffer *report, dml_service_error *error);
 /* Repeats complete inspection, checks the exact expected token, optionally
  * expires receipts with created_at < now-ttl in ONE original-ETag CAS, then
@@ -309,7 +302,8 @@ dml_service_code dml_cas_gc_inspect(dml_cas_gc *plan, dml_cas_gc_list_fn list,
  * precedes each write. One-shot, no retry/guard refresh after failure. */
 dml_service_code dml_cas_gc_collect(dml_cas_gc *plan, dml_bytes expected,
     bool quiescent, uint64_t now_epoch_s, dml_cas_gc_list_fn list,
-    dml_cas_fetch_fn fetch, dml_cas_gc_read_fn read_metadata,
+    dml_cas_fetch_fn fetch, dml_cas_available_fn available,
+    dml_cas_gc_read_fn read_metadata,
     dml_cas_attempt_fn attempt, dml_cas_metadata_fn metadata_cas,
     dml_cas_gc_delete_fn delete_object, void *context, dml_buffer *result,
     dml_service_error *error);

@@ -274,7 +274,7 @@ def main():
                     rejected("unsupported_profile")
                     continue
                 if (request.keys() != {"op", "key"} or not isinstance(key, str)
-                        or key.count("/") != 1 or key.split("/")[0] not in ("pieces", "manifests")
+                        or key.count("/") != 1 or key.split("/")[0] != "packs"
                         or len(key.split("/")[1]) != 64
                         or any(char not in "0123456789abcdef" for char in key.split("/")[1])):
                     rejected("invalid_argument")
@@ -380,11 +380,11 @@ def main():
                         receipt["intent"]["operation_id"] = "concurrent"
                         concurrent["receipts"]["concurrent"] = receipt
                     elif fault == "cas-concurrent-head":
-                        concurrent["heads"]["review"]["root"] = "2" * 32
+                        concurrent["heads"]["review"] = "2" * 32
                     elif fault == "cas-concurrent-delete-head":
                         del concurrent["heads"]["review"]
                     elif fault == "cas-concurrent-tag":
-                        concurrent["tags"]["review"]["root"] = "2" * 32
+                        concurrent["tags"]["review"] = "2" * 32
                     elif fault == "cas-concurrent-delete-tag":
                         del concurrent["tags"]["review"]
                     else:

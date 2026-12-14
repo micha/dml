@@ -380,7 +380,28 @@ before payload I/O. This is not a parse/load requirement and never blocks exact
 historical receipt recovery after source/payload loss. It never adopts the
 current CLI -R as a new source. Later local GC can remove its source; resume then
 fails before remote mutation unless a complete verified saved pack plan covers
-it. Lookup requires neither source nor saved payload.
+it. Packed-push operation load and read-only lookup MUST NOT open/probe captured
+source `local.repository/data.mdb`: state-directory identity, seal, binding and
+saved evidence remain strict, but exact historical metadata succeeds even with
+a missing, replaced, symlinked or unreadable source. After receipt ABSENCE,
+enforce captured `repository_identity` before new planning/staging/publication;
+replacement, symlink and unreadability reject without fallback/adopting runtime
+`-R`. Only genuine captured-path absence plus a complete verified saved plan
+bypasses attachment. After successful same-physical-source attachment, existing
+complete-plan proof can also recover an unavailable selected closure (including
+local-GC loss), without repairing/certifying intrinsic source-record health.
+Post-ACK named-definition tracking still requires exact local
+identity: persist clean remote ACK first, then guard identity before LOCAL_READY;
+failure stays terminal/acknowledged without a local writer. Repository push and
+all fetch identity rules are unchanged. Lookup requires no source or payload.
+
+Executable (`s3`/plugin) head and tag prepare first negotiate capabilities to
+select repository versus CAS-store payload mode; packed mode requires
+`get_range`. This is one capabilities-only subprocess, with zero remote
+metadata/payload HTTP requests, no pack-cache writes and no guard reservation.
+S3 capabilities perform local validation/model inspection only, never S3 HTTP.
+Resume independently negotiates in its own subprocess. Filesystem/SSH head
+prepare remains fully offline.
 
 ### Closed caller-state grammar
 
@@ -405,6 +426,23 @@ resumable, not corruption. A fetch plan is a progress cache, never authority ove
 a new metadata snapshot; selected intent roots stay fixed. Native resume verifies
 whole pack and plan/intent binding before reuse; snapshot-dependent delta may be
 recomputed against a new explicit attempt without changing semantic identity.
+
+M04 implementation clarification approved by the orchestrator: keep this exact
+plan schema, with no additional saved file. Strictly validate canonical
+schema/profile/version, action, `intent_sha256 == dml_operation_digest(intent)`,
+lowercase-hex `metadata_sha256`, sorted unique descriptors and every present
+saved pack's size/whole SHA/index SHA+offset/full DMLK structure **before** any
+replacement or new payload work. Structural, intent, descriptor and payload-byte
+alterations reject; missing declared files remain resumable. A metadata hash
+mismatch is a freshness trigger, not a keyed/tamper-proof seal against a
+metadata-hash-only edit. Preserve every original ref guard and fully revalidate
+selected all-parent closure and fast-forward ancestry against current catalog
+plus verified saved packs. With an attached source, revalidate/replan against
+current membership so concurrent catalog changes cannot drop a dependency.
+Without source, reuse only if those verified inputs prove complete selected
+closures and required ancestry; otherwise reject. Atomically rewrite the plan's
+metadata binding only after successful revalidation. Exact historical receipt
+lookup still bypasses source, directory, cache and payload work.
 Admin hashes complete files and index tails against the plan and validates
 plan/descriptor/header/footer without inflating/opening LMDB; unknown entries
 block cleanup. Existing no-follow handle
@@ -414,7 +452,26 @@ identity/token, include-unresolved, partial deletion and reinspection rules appl
 ## 6. Exact native service and driver cutover
 
 M04 retains snapshot open/close/metadata/etag/target signatures and receipt/admin
-functions from `include/dml/cas.h`. Remove `dml_cas_pointer`, pointer accessors,
+functions from `include/dml/cas.h`.
+
+M04 implementation clarification approved by the orchestrator: source-backed
+prepare uses a public validate-only entry point, with no transfer capture:
+
+```c
+dml_service_code dml_cas_source_validate(dml_txn *txn,
+    const dml_object_id *roots, size_t root_count, const char *scratch_parent,
+    dml_service_error *error);
+```
+
+The caller owns one live READ transaction spanning selected ref tips, all local
+tracking guards, the pinned remote definition and complete all-parent typed
+closure validation. The service never ends that transaction, mutates state,
+creates hidden refs or captures DMLL/manifests. Roots are 0..256 unique commit
+IDs; zero is a no-op only after validating the transaction and operands. All
+traversal/membership uses bounded private LMDB scratch. The exact thin binding is
+`core.cas_source_validate(txn, roots, scratch_parent=None) -> None`, with a tuple
+of 16-byte IDs and the existing filesystem converter. Installed C and wheel
+audits cover this intentionally public addition. Remove `dml_cas_pointer`, pointer accessors,
 `dml_cas_object`, `dml_cas_probe_fn` and other manifest/piece-based CAS callbacks. Replace transport types
 with the following exact proposed signatures (existing names deliberately cut
 over, no compatibility overload):
@@ -516,9 +573,14 @@ No post-candidate object traversal or automatic second CAS.
 ### Driver actions/events (`include/dml/sync.h`)
 
 Keep `dml_sync_create/next_action/accept_event/destroy` signatures and all
-repository-mode actions. Add copied runtime `const char *pack_cache` and borrowed
-`dml_repo *repository` to `dml_sync_options`; `piece_budget` remains the API name
-and counts actually transferred missing **packs** on packed paths. Add
+repository-mode actions. Add copied runtime `const char *pack_cache`, borrowed
+`dml_repo *repository`, and `size_t import_map_size` to `dml_sync_options`.
+`import_map_size=0` selects the existing 64-MiB scratch-import default; nonzero
+must be at least 1 MiB and forwards to every packed scratch reconstruction/import
+path. CLI/porcelain forwards its explicit `map_size`. The capacity is copied,
+never persisted or automatically grown; insufficient space returns `map_full`
+before publication. `piece_budget` remains the API name and counts actually
+transferred missing **packs** on packed paths. Add
 `DML_SYNC_ACTION_GET_PACK_INDEX`, `DML_SYNC_ACTION_GET_PACK`; existing PROBE/STAGE
 handle packs with the following action additions:
 
@@ -576,6 +638,8 @@ shapes are:
 core.cas_snapshot_validate(snapshot, deep, fetch, scratch_parent, map_size)
 core.cas_publication_open(snapshot, intent, repository, directory, pack_cache,
                           scratch_parent, map_size, now_epoch_s)
+# fetch returns None on success or exact False for definite transport absence;
+# native code classifies catalogued absence. Arbitrary exceptions are preserved.
 core.cas_publication_prepare(plan, fetch)
 core.cas_publication_pack_count(plan) -> int
 core.cas_publication_pack(plan, index) -> (pack_info, path_bytes)

@@ -131,7 +131,7 @@ static bool st_string(st_writer *w, const char *s, size_t len, bool key) {
 static bool st_reserved(const char *s, size_t len) {
   static const char *const names[] = {
     "backend", "runtime_options", "credentials", "credential", "ssh_config", "timeout",
-    "manifest_cache", "piece_budget", "cache_directory", "cache_dir", "profile", "aws_profile",
+    "pack_cache", "piece_budget", "cache_directory", "cache_dir", "profile", "aws_profile",
     "access_key", "access_key_id", "secret_key", "secret_access_key", "session_token",
     "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "password",
     "private_key", "tls", "tls_verify", "tls_ca", "endpoint_url"
@@ -161,7 +161,7 @@ static bool st_float(st_writer *w, const char *raw, size_t len) {
   char *token = st_malloc(len + 1);
   if (!token) { w->code = DML_SERVICE_RESOURCE_ERROR; return false; }
   memcpy(token, raw, len); token[len] = 0;
-  yyjson_val val; yyjson_read_err err;
+  yyjson_val val; yyjson_read_err err = {0};
   const char *end = yyjson_read_number(token, &val, 0, &st_allocator, &err);
   double value = end ? yyjson_get_num(&val) : 0;
   bool valid = end == token + len && isfinite(value);

@@ -73,7 +73,7 @@ class ReceiptInfo:
     updates: tuple[ReceiptUpdate, ...]
     updates_sha256: str
     roots: tuple[str, ...]
-    stream_sha256: str
+    stream_sha256: str | None
     token: str
 
     @classmethod
@@ -143,6 +143,8 @@ class GcReport:
     stats: RepoStats | None = None
     profile: str | None = None
     metadata_etag: str | None = None
+    target: dict | None = None
+    deep: bool | None = None
     heads: int | None = None
     tags: int | None = None
     receipts: int | None = None
@@ -256,6 +258,8 @@ def _endpoint(remote, *, write=False):
         if write:
             repo._ensure_writable()
         _, options = _configuration(remote, {})
+        if options.pack_cache is not None or options.piece_budget is not None:
+            raise InvalidArgumentError("maintenance rejects pack_cache and piece_budget")
         target = _target(remote)
         _self_target(repo, target)
         with repo._transaction() as tx:
@@ -265,25 +269,30 @@ def _endpoint(remote, *, write=False):
             yield receiver
 
 
-def remote_gc_inspect(remote):
+def remote_gc_inspect(remote, *, deep=False):
     from ._object_store import ObjectStoreEndpoint
+    if type(deep) is not bool:
+        raise InvalidArgumentError("deep must be bool")
     with _endpoint(remote) as receiver:
-        return GcReport._from_dict(receiver.gc_inspect(), cas=isinstance(receiver, ObjectStoreEndpoint))
+        cas = isinstance(receiver, ObjectStoreEndpoint)
+        if deep and not cas:
+            raise InvalidArgumentError("deep requires a packed CAS endpoint")
+        return GcReport._from_dict(receiver.gc_inspect(deep=deep) if cas else receiver.gc_inspect(), cas=cas)
 
 
-def remote_gc(remote, *, expected=None, quiescent=False):
+def remote_gc(remote, *, expected=None, quiescent=False, deep=False):
     from ._object_store import ObjectStoreEndpoint
     remote._repo._ensure_writable()
-    if type(quiescent) is not bool:
-        raise InvalidArgumentError("quiescent must be bool")
+    if type(quiescent) is not bool or type(deep) is not bool:
+        raise InvalidArgumentError("quiescent and deep must be bool")
     receiver = None
     try:
         with _endpoint(remote, write=True) as receiver:
             cas = isinstance(receiver, ObjectStoreEndpoint)
             if cas:
-                result = receiver.gc_collect(expected, quiescent)
+                result = receiver.gc_collect(expected, quiescent, deep=deep)
             else:
-                if expected is not None or quiescent:
+                if expected is not None or quiescent or deep:
                     raise InvalidArgumentError("native GC does not accept CAS token/quiescence guards")
                 result = receiver.gc_collect()
             return GcReport._from_dict(result, cas=cas)

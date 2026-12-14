@@ -45,7 +45,7 @@ class BatchSyncOperation(SyncOperation):
             return {kind: {name: bytes.fromhex(identifier) for name, identifier in values.items()} for kind, values in result.items()}
 
 
-def _rows(remote, push, force, delete):
+def _rows(remote, push, force, delete, *, packed=False):
     rows = []
     for values, operation in ((push, "put"), (force, "force_put"), (delete, "delete")):
         if type(values) not in (list, tuple):
@@ -80,6 +80,8 @@ def _rows(remote, push, force, delete):
             expected = _tracking(tx, remote.name, row["kind"], row["name"])
             guards.append({"kind": row["kind"], "name": row["name"], "expected": expected})
             row["expected"] = None if row["kind"] == "tag" and row["op"] == "put" else expected
+        if packed:
+            core.cas_source_validate(tx, tuple(bytes.fromhex(root) for root in batch.roots_for(rows)))
     batch.validate_updates(rows)
     return rows, guards
 
@@ -95,14 +97,21 @@ def prepare(remote, *, push=(), force=(), delete=(), state=None, operation_id=No
         _self_target(remote._repo, target)
         with sync.endpoint(target, args) as endpoint:
             batch.check_endpoint(endpoint)
+            packed = hasattr(endpoint, "store")
             if force and "force_push" not in endpoint.features:
                 raise sync.SyncError("unsupported_profile", "remote lacks guarded force support")
             for row in rows:
                 if row["op"] == "delete" and row["kind"] + "_delete" not in endpoint.features:
                     raise sync.SyncError("unsupported_profile", "remote lacks typed deletion support")
+        if packed:
+            # The captured definition, ALL tracking guards and source closures
+            # come from this one final READ snapshot, before state allocation.
+            rows, guards = _rows(remote, push, force, delete, packed=True)
         path, owned = _allocate(state)
         try:
-            selection = batch.capture_batch(remote._repo._path, rows, Files(path / "data"), args.map_size, repo_handle=remote._repo._handle)
+            selection = ({"pointers": [], "stream_sha256": None, "manifest_sha256": None} if packed else
+                batch.capture_batch(remote._repo._path, rows, Files(path / "data"), args.map_size,
+                                    repo_handle=remote._repo._handle))
             envelope = _envelope(remote._repo, remote, {"updates": rows, "target": target}, guards, operation_id, owned, path)
             intent = codec.make("push", target, rows, selection, operation_id=operation_id, local=envelope)
             sync.save_state(path, intent)

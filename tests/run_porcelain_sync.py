@@ -35,7 +35,7 @@ def wait(path):
     deadline = time.monotonic() + 10
     while not path.exists():
         if time.monotonic() >= deadline:
-            raise TimeoutError("test-only ordering barrier")
+            raise TimeoutError(f"test-only ordering barrier: {path}")
         time.sleep(.005)
 
 
@@ -61,9 +61,13 @@ def worker(config):
         if "race" in mode:
             import daggerml._sync_driver as driver
             selected = driver
-            needle = "importer(repo, stream," if mode.startswith("fetch") else "tx = core.txn_begin(repo, core.TXN_WRITE)"
+            packed_fetch = mode.startswith("fetch") and config["backend"] == "testcas"
+            needle = "importer(repo, stream," if mode.startswith("fetch") and not packed_fetch else "tx = core.txn_begin(repo, core.TXN_WRITE)"
             lines, start = inspect.getsourcelines(selected)
-            line_number = next(index + max(start, 1) for index, line in enumerate(lines) if line.strip().startswith(needle))
+            matches = [index + max(start, 1) for index, line in enumerate(lines) if line.strip().startswith(needle)]
+            # Pause before acquiring the receiving writer, not inside it: the
+            # rival must commit before the single guard-before-import writer.
+            line_number = matches[-1] if packed_fetch else matches[0]
             assert Path(selected.__file__).read_text().splitlines()[line_number - 1].strip().startswith(needle)
             fired = False
             def trace(frame, event, arg):
@@ -88,8 +92,9 @@ def worker(config):
                 result = operation.resume()
             else:
                 source = local.refs.tags["same"] if mode in ("tag", "same-tag") else local.refs.heads["same"]
-                operation = remote.prepare(source, state=config["state"], operation_id="operation")
-                result = operation.resume(piece_budget=0 if mode == "paused" else None)
+                preparing = remote.with_options(runtime_options=None) if mode == "close" else remote
+                operation = preparing.prepare(source, state=config["state"], operation_id="operation")
+                result = operation.resume(piece_budget=0 if mode == "paused" else None, **config["options"])
             status = "ok"
         except dml.DmlError as error:
             status = error.status
@@ -201,7 +206,7 @@ def observe(work, args, backend, mode):
             elif backend != "filesystem":
                 options["runtime_options"] = {"fault": "crash-after-publish" if mode == "lost" else "close-nonzero"}
         before = raw(args.scanner, source)
-        config = {"mode": mode, "local": str(source), "state": str(state_path), "options": options,
+        config = {"mode": mode, "backend": backend, "local": str(source), "state": str(state_path), "options": options,
                   "barrier": str(work / "barrier"), "release": str(work / "release")}
         command = [sys.executable, "-B", str(Path(__file__).resolve()), "--worker", json.dumps(config)]
         env = {**os.environ, **changes}
@@ -229,7 +234,7 @@ def observe(work, args, backend, mode):
         if backend == "testcas":
             metadata_path = remote_path / "objects" / "metadata.json"
             metadata = json.loads(metadata_path.read_bytes()) if metadata_path.exists() else {"heads": {}, "tags": {}, "receipts": {}}
-            remote_state = {kind: [name + "=" + pointer["root"] for name, pointer in sorted(metadata[kind].items())]
+            remote_state = {kind: [name + "=" + pointer for name, pointer in sorted(metadata[kind].items())]
                             for kind in ("heads", "tags")}
             remote_state["receipts"] = len(metadata["receipts"])
             trace_path = remote_path / "trace.jsonl"

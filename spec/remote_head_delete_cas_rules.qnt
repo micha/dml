@@ -21,7 +21,8 @@ module remote_head_delete_cas_rules {
     "publish-transport-error", "publish-protocol-error", "close-noise", "close-nonzero", "close-error")
   pure def status(label: str): str =
     if (invalid.contains(label)) "invalid_argument"
-    else if (Set("missing", "cas-concurrent-delete-head", "deleted-receipt-pin", "surviving-head-pin").contains(label)) "not_found"
+    else if (Set("missing", "cas-concurrent-delete-head").contains(label)) "not_found"
+    else if (label == "surviving-head-pin") "integrity_error"
     else if (Set("mismatch", "cas-concurrent-head").contains(label)) "invalid_state"
     else if (conflict.contains(label)) "conflict"
     else if (lost.contains(label)) "outcome_unknown"
@@ -35,7 +36,6 @@ module remote_head_delete_cas_rules {
     else if (Set("missing", "mismatch").contains(label)) List("capabilities", "get_metadata", "close")
     else List("capabilities", "get_metadata", "cas_metadata")
       .concat(if (conflict.contains(label) or Set("cas-concurrent-head", "cas-concurrent-delete-head", "conflict-close-nonzero", "deleted-receipt-pin", "deleted-released-pin", "surviving-head-pin").contains(label)) List("get_metadata") else List())
-      .concat(if (Set("deleted-receipt-pin", "surviving-head-pin").contains(label)) List("get") else List())
       .concat(if (Set("crash-before-publish", "crash-after-publish", "bad-publish-reply", "publish-transport-error", "publish-protocol-error").contains(label)) List() else List("close"))
   pure val sentinel = List("sentinel:97e99d0af4a5861a99215f69f276557ddbcff245a4799986a6531454f5c3ae4a")
   pure def verdict(row: Attempt): str = if (all {
@@ -55,14 +55,16 @@ module remote_head_delete_cas_rules {
     receipts: List("first", "neighbor"), receiptValuesChanged: List(), profilePreserved: true,
     immutablePreserved: true, immutableBefore: sentinel, immutableAfter: sentinel,
     operations: List("capabilities", "get_metadata", "cas_metadata", "close"), reaped: true }
-  pure val pinControl: Attempt = { ...control, label: "deleted-receipt-pin", status: "not_found", heads: List(),
-    operations: List("capabilities", "get_metadata", "cas_metadata", "get_metadata", "get", "close") }
+  // Receipts retain nothing. A remaining uncatalogued live head is integrity
+  // damage, but an historical receipt alone requires no body or index GET.
+  pure val pinControl: Attempt = { ...control, label: "deleted-receipt-pin", status: "ok", heads: List(),
+    operations: List("capabilities", "get_metadata", "cas_metadata", "get_metadata", "close") }
   pure val controlsPass = all {
     verdict(control) == "pass",
     verdict(pinControl) == "pass",
-    verdict({ ...pinControl, status: "ok" }) != "pass",
+    verdict({ ...pinControl, status: "integrity_error" }) != "pass",
     verdict({ ...pinControl, operations: List("capabilities", "get_metadata", "cas_metadata", "close") }) != "pass",
-    verdict({ ...pinControl, label: "surviving-head-pin", receipts: List(), heads: List("other:other") }) == "pass",
+    verdict({ ...pinControl, label: "surviving-head-pin", receipts: List(), heads: List("other:other"), status: "integrity_error" }) == "pass",
     verdict({ ...pinControl, label: "surviving-head-pin", receipts: List(), heads: List("other:other"), status: "ok" }) != "pass",
     verdict({ ...control, heads: List() }) != "pass",
     verdict({ ...control, receipts: List("neighbor") }) != "pass",

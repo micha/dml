@@ -1,4 +1,5 @@
 #include "endpoint_json.h"
+#include "dml/cas.h"
 
 static const char *const repo_features[] = {
     "has_batch",  "list_heads",     "push_receipts",      "atomic_batch",
@@ -134,7 +135,7 @@ static bool maintenance(const char *op, yyjson_val *v) {
                             "broken_unreachable_edges",
                             "broken_unreachable_objects"};
     bool clean = true;
-    uint64_t n;
+    uint64_t n = 0;
     for (size_t i = 0; i < 6; ++i) {
       ep_uint(GET(r, damage[i]), &n);
       if (n)
@@ -311,10 +312,8 @@ static bool cas_key(yyjson_val *v, bool deletion) {
     return true;
   const char *s = yyjson_get_str(v);
   size_t n = yyjson_get_len(v), prefix = 0;
-  if (n == 71 && !memcmp(s, "pieces/", 7))
-    prefix = 7;
-  else if (n == 74 && !memcmp(s, "manifests/", 10))
-    prefix = 10;
+  if (n == 70 && !memcmp(s, "packs/", 6))
+    prefix = 6;
   else
     return false;
   for (size_t i = prefix; i < n; ++i)
@@ -450,7 +449,8 @@ static bool request_shape(dml_endpoint_protocol protocol, yyjson_val *v) {
     yyjson_val *value = GET(v, "intent"), *rows = GET(value, "updates");
     bool scalar = ep_eq(op, "publish") || ep_eq(op, "lookup");
     return EF(v, "op", "intent") && ep_eq(GET(value, "action"), "push") &&
-           intent(value) &&
+           ep_hex(GET(value, "stream_sha256"), 64) &&
+           ep_hex(GET(value, "manifest_sha256"), 64) && intent(value) &&
            (!scalar || (yyjson_arr_size(rows) == 1 &&
                         ep_hex(GET(yyjson_arr_get(rows, 0), "target"), 32)));
   }
@@ -572,7 +572,7 @@ static bool cas_reply(yyjson_val *req, yyjson_val *v) {
     return yyjson_is_null(v);
   if (ep_eq(op, "list_page")) {
     yyjson_val *rows = GET(v, "objects"), *next = GET(v, "continuation");
-    uint64_t limit;
+    uint64_t limit = 0;
     ep_uint(GET(req, "limit"), &limit);
     if (!EF(v, "objects", "continuation") || !yyjson_is_arr(rows) ||
         yyjson_arr_size(rows) > limit || !cursor(next) ||
@@ -701,6 +701,19 @@ static bool receipt_reply(yyjson_val *v) {
   if (!bytes)
     return false;
   ep_unhex(token, bytes);
+  if (yyjson_is_null(GET(v, "stream_sha256"))) {
+    dml_buffer projection = {0}; dml_service_error error = {0};
+    yyjson_val *id = GET(v, "operation_id");
+    dml_service_code code = dml_cas_receipt_inspect_value(
+        (dml_bytes){(const uint8_t *)yyjson_get_str(id), yyjson_get_len(id)},
+        (dml_bytes){bytes, length / 2}, &projection, &error);
+    yyjson_doc *doc = !code ? yyjson_read_opts((char *)projection.data, projection.len,
+        YYJSON_READ_NUMBER_AS_RAW, &ep_allocator, NULL) : NULL;
+    if (code == DML_SERVICE_RESOURCE_ERROR || (!code && !doc)) ep_allocation_failed = true;
+    bool valid = doc && yyjson_equals(v, yyjson_doc_get_root(doc));
+    yyjson_doc_free(doc); dml_buffer_free(&projection); free(bytes);
+    return valid;
+  }
   dml_push_receipt_view *view = NULL;
   dml_status status =
       dml_push_receipt_view_open((dml_bytes){bytes, length / 2}, &view, NULL);

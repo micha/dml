@@ -380,8 +380,28 @@ static int driver(int argc, char **argv) {
     r.removed_states, r.removed_files, r.removed_directories, r.removed_bytes, (int)plan.len, plan.data);
   dml_buffer_free(&plan); return 0;
 }
+static void packed_faults(const char *path) {
+  dml_admin_handle *h=NULL;dml_service_error error={0};reset();
+  assert(dml_admin_inspect(path,DML_ADMIN_CALLER_STATE,&h,&error)==DML_SERVICE_OK);
+  size_t allocations=allocation_count;dml_admin_destroy(h);
+  for(size_t i=1;i<=allocations;i++) {
+    reset();fail_allocation=i;h=NULL;
+    assert(dml_admin_inspect(path,DML_ADMIN_CALLER_STATE,&h,&error)==DML_SERVICE_RESOURCE_ERROR&&!h);
+  }
+  reset();fault_stage="file-read";h=NULL;
+  assert(dml_admin_inspect(path,DML_ADMIN_CALLER_STATE,&h,&error)==DML_SERVICE_OK);
+  size_t reads=fault_count;assert(reads);dml_admin_destroy(h);
+  for(size_t i=1;i<=reads;i++) {
+    reset();fault_stage="file-read";fail_fault=i;h=NULL;
+    assert(dml_admin_inspect(path,DML_ADMIN_CALLER_STATE,&h,&error)==DML_SERVICE_RESOURCE_ERROR&&!h&&error.cause==DML_STORAGE_ERROR);
+  }
+  reset();printf("packed admin: %zu allocator + %zu streaming-read faults checked\n",allocations,reads);
+}
+#define PACKED_ADMIN_FAULTS(path) packed_faults(path)
+#include "packed_admin_cases.h"
 int main(int argc, char **argv) {
   if (argc > 1) { int result = driver(argc, argv); return result < 0 ? 2 : result; }
+  char packed_root[128];state_directory(packed_root);packed_admin_contract(packed_root);assert(!remove_directory(packed_root));
   state_classes(); state_foreign_and_stale(); staging_positive(); staging_unknown_and_links(); copied_state(); partial_failure();
   low_level_faults(); renamed_mutation(); caller_partial_failure(); resource_bounds(); captured_repository_identity();
   invalid_outputs(); allocation_failures(); cleanup_allocation_failures(); plan_allocation_failures();

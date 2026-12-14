@@ -89,8 +89,10 @@ static void caller(const char *root, unsigned classification) {
   assert(removed.removed_states == 1 && removed.removed_files >= 3 && removed.removed_bytes);
   dml_admin_destroy(handle); free(path);
 }
+#include "packed_admin_cases.h"
 int main(int argc, char **argv) {
   assert(argc == 2 && !make_directory(argv[1]));
+  packed_admin_contract(argv[1]);
   staging(argv[1]);
   for (unsigned i = 0; i < 4; ++i) caller(argv[1], i);
   assert(!remove_directory(argv[1]));

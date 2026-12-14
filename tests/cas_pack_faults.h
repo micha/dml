@@ -14,6 +14,7 @@ size_t dml_pack_test_fwrite(const void *, size_t, size_t, FILE *);
 int dml_pack_test_fflush(FILE *);
 int dml_pack_test_fclose(FILE *);
 int dml_pack_test_rename(const char *, const char *);
+int dml_pack_test_install(const char *, const char *);
 int dml_pack_test_remove(const char *);
 int dml_pack_test_mdb_put(MDB_txn *, MDB_dbi, MDB_val *, MDB_val *, unsigned);
 #ifdef _WIN32
@@ -36,6 +37,7 @@ int dml_pack_test_fsync(int);
 #define fflush dml_pack_test_fflush
 #define fclose dml_pack_test_fclose
 #define rename dml_pack_test_rename
+#define pack_install_noreplace dml_pack_test_install
 #define remove dml_pack_test_remove
 #define mdb_put dml_pack_test_mdb_put
 #endif

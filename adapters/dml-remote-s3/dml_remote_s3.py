@@ -302,7 +302,7 @@ class S3Store:
 
     def delete_object(self, key):
         # IO-only defence in depth: metadata and foreign keys are NEVER deletable.
-        require(isinstance(key, str) and re.fullmatch(r"(?:pieces|manifests)/[0-9a-f]{64}", key),
+        require(isinstance(key, str) and re.fullmatch(r"packs/[0-9a-f]{64}", key),
                 "invalid_argument")
         absolute = self.key(key)
         try:

@@ -75,6 +75,26 @@ class OperationBindingTests(unittest.TestCase):
         value["local"]["owned_directory"] = {"path": os.path.abspath("owned"), "identity": "posix:" + HASH}
         self.assertEqual(self.canonical("intent", value), encoded(value))
 
+    def test_unified_packed_mode_and_mixed_payload_rejection(self):
+        vectors = [intent(), intent([row("tag")]), intent([row(op="force_put", expected=OTHER)]),
+                   intent([row(op="delete", expected=ID, target=None)]),
+                   intent(action="fetch"), intent([row("head", "a"), row("tag", "b")], local=True)]
+        for value in vectors:
+            value.update(stream_sha256=None, manifest_sha256=None, pointers=[])
+            self.assertEqual(self.canonical("intent", value), encoded(value))
+            if value["action"] == "push":
+                stored = {"created_at": 1, "intent": {**value, "local": None}}
+                self.assertEqual(self.canonical("receipt", stored), encoded(stored))
+        for stream, manifest in ((None, HASH), (HASH, None)):
+            value = intent(); value.update(stream_sha256=stream, manifest_sha256=manifest)
+            self.rejected(value)
+        value = intent(); value.update(stream_sha256=None, manifest_sha256=None)
+        self.rejected(value)  # nonempty pointers never belong to packed mode
+        value["pointers"] = []
+        for op in ("publish", "lookup", "publish_batch", "lookup_batch"):
+            with self.subTest(op=op), self.assertRaises(core.Error):
+                core.endpoint_validate_request("ssh", encoded({"op": op, "intent": value}))
+
     def test_installed_c_digest_vector(self):
         value = intent()
         root = "0123456789abcdef" * 2

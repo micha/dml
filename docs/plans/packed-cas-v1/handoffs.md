@@ -191,7 +191,15 @@ one identity/consumer switch, not permission for transitional readers.
 
 **Primary files:** `include/dml/cas.h`, `src/cas_metadata.c`, `src/cas_publish.c`,
 `src/cas_admin.c`, `src/cas_gc.c`, `src/cas_internal.h`,
-`include/dml/sync.h`, `src/sync.c`, `src/operation.c`, `src/admin.c`,
+**new** `src/cas_frames.c` (private bounded catalog-backed reachable traversal,
+DMLF extraction and independent deep scratch-import validation; no public API),
+`include/dml/sync.h`, `src/sync.c`, **new** `src/sync_packed.c` and
+**new** `src/sync_packed_internal.h` (private packed action machine, dispatched
+by the existing public sync wrapper; repository actions remain separate),
+`src/operation.c`, `src/admin.c`, **new** `src/admin_internal.h`
+(private no-inflate closed packed data-directory validation shared by admin and
+native CAS planning), `src/operation_state.c`,
+`src/fs_identity.c` (private faultable streaming-read boundary only),
 `src/endpoint.c`, `python/core_cas.c`, `python/core_sync.c`,
 `python/core_endpoint.c` (conversion only if needed), `python/core_internal.h`,
 `python/dml_core.c` (private repository acquire/release/enter/leave,
@@ -210,12 +218,31 @@ service-borrow close guard, repository-owner busy guard and registration).
 its depicted implemented boundary/storage claims change (no new repo schema).
 
 **Exact boundary:** section 5 replaces CAS metadata and accepts exactly both
-unified-intent payload modes, rejecting mixed forms. Section 6 supplies exact
+unified-intent payload modes, rejecting mixed forms. The orchestrator-approved
+M04 clarification in architecture section 6 adds public
+`dml_cas_source_validate(txn,roots,count,scratch_parent,error)` and thin
+`core.cas_source_validate(txn,roots,scratch_parent=None)` for prepare's one
+caller-owned READ snapshot, without DMLL capture or mutation; include it in
+installed-C, binding, lifetime/argument and packaging inventories. Section 6 supplies exact
 replacement fetch/available/put callbacks, publication options/signatures,
 kept versus removed snapshot/admin APIs, bounded native
 `dml_cas_snapshot_pack_count/pack` and `dml_cas_publication_pack_count/pack`
 enumeration (no host metadata/plan.json reconstruction),
-and exact driver field/action/event extensions. Section 8 changes GC open with
+and exact driver field/action/event extensions. The approved runtime
+`size_t import_map_size` driver option copies an explicit packed scratch-import
+capacity (zero = existing 64 MiB default, nonzero >=1 MiB), forwarded from Python/
+CLI `map_size` without persistence or auto-growth. Fetch callbacks project exact
+Python `False` to native typed absence; native code alone classifies catalogued
+absence as integrity, preserving arbitrary Python exceptions. Executable head/tag
+prepare uses one capabilities-only child with zero metadata/payload HTTP calls,
+no pack-cache writes or guard reservation; resume uses another negotiated child.
+Packed-push operation load/read-only lookup never probes captured source, even
+when replaced/symlinked/unreadable; state identity/seal/binding remain strict.
+Source identity is enforced after receipt absence, before planning/staging/
+publication; only genuine absence plus a complete verified plan permits fallback.
+Named post-ACK tracking rechecks exact local identity after ACK persistence and
+before LOCAL_READY. Repository push/all fetch rules stay unchanged.
+Section 8 changes GC open with
 `bool deep` and adds the exact
 `dml_cas_available_fn available` callback to GC inspect/collect for HEAD checks,
 with inspection/token/depth semantics. Update core_cas binding arities and
@@ -227,7 +254,9 @@ session or new service outcome enum.
 `tests/cas_gc_replay.c`, `tests/sync_driver_replay.c`,
 `tests/installed_cas.c`, `tests/installed_sync_driver.c`,
 `tests/installed_operation.c`, `tests/installed_admin.c`,
-`tests/installed_endpoint.c`, `tests/operation.c`, `tests/operation_state.c`,
+`tests/installed_endpoint.c`, **new** `tests/packed_admin_cases.h`
+(shared public-only packed caller-state grammar checks),
+`tests/operation.c`, `tests/operation_state.c`,
 `tests/operation_fixtures.py`, `tests/admin.c`, `tests/admin_bounds.c`,
 `tests/admin_faults.h`, `tests/test_{cas,cas_gc,sync_driver,operation,admin,endpoint}_binding.py`,
 `tests/remote_adapter_fixture.py`, `tests/remote_adapter_native_fixture.py`,
@@ -238,14 +267,18 @@ session or new service outcome enum.
 `tests/run_{incremental_s3,remote_adapter,adapter_tags,atomic_sync,cas_tags,
 cas_gc_core,cas_gc_workflow,cas_receipt_expiry,remote_head_delete_cas,
 remote_tag_delete_cas,force_receipt_expiry,incremental_protocol}.py`,
-`tests/smoke_{cli_loopback,incremental_sync,remote_maintenance}.py`,
+`tests/smoke_{cli_loopback,incremental_sync,remote_maintenance,porcelain_backends}.py`,
+`tests/incremental_consumer.py`, **new** `tests/packed_incremental_smoke.py`
+(independent installed SDK pack decoding/request accounting, not a planner),
 `tests/test_porcelain_remotes.py`, `tests/test_remote_maintenance_transport.py`,
 `tests/public_sync_driver_smoke.py`; corresponding current Quint rules
 `spec/{sync_driver_core,cas_gc_core,cas_gc_workflow,cas_tags,
 remote_head_delete_cas,remote_tag_delete_cas,force_receipt_expiry_workflow,
 atomic_sync_workflow,remote_adapter}_rules.qnt`. Add **new**
-`tests/packed_sync_cases.h` and **new** `spec/packed_sync_core_rules.qnt` for
-packed-specific observations rather than overloading repository replay.
+`tests/packed_sync_cases.h`, **new** `tests/packed_sync_replay.c`,
+**new** `tests/run_packed_sync_core.py` and **new**
+`spec/packed_sync_core_rules.qnt` for packed-specific one-public-C-call
+observations rather than overloading repository replay.
 
 **Evidence:**
 
