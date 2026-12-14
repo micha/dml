@@ -62,8 +62,13 @@ class Client:
         if kwargs["Key"] not in self.objects:
             raise ServiceError(404, "NoSuchKey")
         data = self.objects[kwargs["Key"]]
+        total, extra, status = len(data), {}, 200
+        if "Range" in kwargs:
+            start, end = map(int, kwargs["Range"].removeprefix("bytes=").split("-"))
+            data = data[start:end + 1]
+            extra, status = {"ContentRange": f"bytes {start}-{end}/{total}"}, 206
         return {"ContentLength": len(data), "Body": BoundedBody(data), "ETag": '"opaque-etag"',
-                "ResponseMetadata": {"HTTPStatusCode": 200}}
+                "ResponseMetadata": {"HTTPStatusCode": status}, **extra}
 
     def list_objects_v2(self, **kwargs):
         self.calls.append(("list", kwargs))
@@ -126,7 +131,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(set(caps), {"protocol", "mode", "identity", "checksum", "limits", "features"})
         self.assertEqual((caps["protocol"], caps["mode"], caps["checksum"]),
                          ("dml-remote-adapter-v1", "cas-store", "sha256"))
-        self.assertEqual(caps["features"], ["head_batch", "list_page", "delete_object"])
+        self.assertEqual(caps["features"], ["head_batch", "get_range", "list_page", "delete_object"])
         self.assertEqual(caps["limits"], {
             "object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256})
         for options in ({"endpoint_url": "https://evil"}, {"head_workers": 33}, {"head_workers": True}):
@@ -250,7 +255,7 @@ class AdapterTests(unittest.TestCase):
             "objects": [{"key": "metadata.json", "size": 1}, {"key": "pieces/" + "a" * 64, "size": 1}],
             "continuation": None})
         self.assertEqual(self.client.calls[-1][1]["ContinuationToken"], "2")
-        self.assertEqual(set(self.remote.capabilities()["features"]), {"head_batch", "list_page", "delete_object"})
+        self.assertEqual(set(self.remote.capabilities()["features"]), {"head_batch", "get_range", "list_page", "delete_object"})
         for limit in (0, 129, True):
             self.assert_status("invalid_bounds", lambda: self.remote.list_page(limit=limit))
         for cursor in ("", "a b", "a\n", "x" * 2049, 1):
@@ -344,6 +349,197 @@ class AdapterTests(unittest.TestCase):
             self.assert_status("integrity_error", lambda: self.remote.get("pieces/a", output))
             self.assertEqual(output.getvalue(), b"")
             self.assertTrue(self.client.response["Body"].closed)
+
+    def test_get_range_exact_sdk_request_and_slice_digest(self):
+        data = b"range\n\x00payload" * 20000
+        self.client.objects["test/project/pieces/a"] = data
+        for start, end in ((0, 0), (len(data) - 1, len(data) - 1), (0, len(data) - 1),
+                           (app.BLOCK - 1, app.BLOCK * 2 + 3)):
+            with self.subTest(start=start, end=end):
+                output = BytesIO()
+                self.remote.get("pieces/a", output, byte_range=[start, end])
+                header, body = output.getvalue().split(b"\n", 1)
+                expected = data[start:end + 1]
+                self.assertEqual(json.loads(header), {"ok": {
+                    "size": len(expected), "sha256": sha256(expected).hexdigest()}})
+                self.assertEqual(body, expected)
+                self.assertEqual(self.client.calls[-1], ("get", {"Bucket": TARGET["bucket"],
+                    "Key": "test/project/pieces/a", "Range": f"bytes={start}-{end}"}))
+
+    def test_get_range_invalid_request_never_calls_sdk(self):
+        for value in (True, [], [0], [0, 1, 2], [False, 1], [0, True], [-1, 0],
+                      [0, -1], [2, 1], [0, 1 << 64], [1 << 64, 1 << 64],
+                      [0, app.OBJECT_MAX], "0-1", [0.0, 1]):
+            with self.subTest(value=value):
+                self.assert_status("invalid_bounds", lambda: self.remote.get("pieces/a", BytesIO(), byte_range=value))
+        self.assert_status("protocol_error", lambda: self.remote.get("metadata.json", BytesIO(), True, [0, 0]))
+        self.assertEqual(self.client.calls, [])
+
+    def test_get_range_wire_shapes_and_null_rejection(self):
+        self.client.objects["test/project/pieces/a"] = b"abcdef"
+        handshake = {"op": "capabilities", "protocol": app.PROTOCOL, "backend": "s3",
+                     "target": TARGET, "runtime_options": {}}
+        get = {"op": "get", "key": "pieces/a", "range": [1, 3]}
+        output = BytesIO()
+        source = BytesIO(b"".join(app.encoded(row) + b"\n" for row in (handshake, get, {"op": "close"})))
+        self.assertEqual(app.serve(source, output, lambda region: self.client), 0)
+        stream = BytesIO(output.getvalue())
+        stream.readline()
+        self.assertEqual(json.loads(stream.readline()), {"ok": {"size": 3, "sha256": sha256(b"bcd").hexdigest()}})
+        self.assertEqual(stream.read(3), b"bcd")
+        self.assertEqual(json.loads(stream.readline()), {"ok": None})
+        for request, status in (({**get, "range": None}, "invalid_bounds"),
+                                ({**get, "extra": True}, "protocol_error"),
+                                ({"op": "get_metadata", "range": [0, 0]}, "protocol_error")):
+            before = len(self.client.calls)
+            output = BytesIO()
+            source = BytesIO(b"".join(app.encoded(row) + b"\n" for row in (handshake, request, {"op": "close"})))
+            self.assertEqual(app.serve(source, output, lambda region: self.client), 0)
+            self.assertEqual([json.loads(row) for row in output.getvalue().splitlines()][1:],
+                             [{"error": status}, {"ok": None}])
+            self.assertEqual(len(self.client.calls), before)
+
+    def test_get_range_response_corruption_never_announces_success(self):
+        base = {"ContentLength": 3, "ContentRange": "bytes 1-3/6", "ResponseMetadata": {"HTTPStatusCode": 206}}
+        for change in ({"ResponseMetadata": {"HTTPStatusCode": 200}}, {"ContentRange": None},
+                       {"ContentRange": "bytes 1-3/*"}, {"ContentRange": "bytes 01-3/6"},
+                       {"ContentRange": "bytes 2-3/6"}, {"ContentRange": "bytes 1-4/6"},
+                       {"ContentRange": "bytes 1-3/3"}, {"ContentRange": "bytes 1-3/2147483649"},
+                       {"ContentLength": 0}, {"ContentLength": True}, {"ContentLength": 4},
+                       {"ContentLength": app.OBJECT_MAX + 1},
+                       {"ContentRange": "bytes 1-3/" + "9" * 4100}):
+            with self.subTest(change=change):
+                self.client.response = {**base, **change, "Body": BoundedBody(b"bcd")}
+                output = BytesIO()
+                self.assert_status("integrity_error", lambda: self.remote.get("pieces/a", output, byte_range=[1, 3]))
+                self.assertEqual(output.getvalue(), b"")
+                self.assertTrue(self.client.response["Body"].closed)
+        for data in (b"bc", b"bcde"):
+            self.client.response = {**base, "Body": BoundedBody(data)}
+            output = BytesIO()
+            self.assert_status("integrity_error", lambda: self.remote.get("pieces/a", output, byte_range=[1, 3]))
+            self.assertEqual(output.getvalue(), b"")
+        self.client.response = {"ContentLength": 3, "Body": BoundedBody(b"abc"),
+                                "ResponseMetadata": {"HTTPStatusCode": 206}}
+        self.assert_status("integrity_error", lambda: self.remote.get("pieces/a", BytesIO()))
+
+    def test_get_body_close_and_spool_faults_before_success(self):
+        class Body(BoundedBody):
+            def __init__(self, fault):
+                super().__init__(b"abc")
+                self.fault = fault
+            def read(self, size=-1):
+                if self.fault == "read":
+                    raise TimeoutError("SDK read timed out")
+                return super().read(size)
+            def close(self):
+                super().close()
+                if self.fault == "close":
+                    raise OSError("SDK close failed")
+        original_spool = app.TemporaryFile
+        class Spool:
+            def __init__(self, fault):
+                self.file, self.fault = original_spool(), fault
+            def __getattr__(self, name):
+                return getattr(self.file, name)
+            def write(self, data):
+                if self.fault == "write":
+                    raise OSError("spool write failed")
+                if self.fault == "short-write":
+                    return self.file.write(data[:1])
+                return self.file.write(data)
+            def flush(self):
+                if self.fault == "flush":
+                    raise OSError("spool flush failed")
+                return self.file.flush()
+            def seek(self, position):
+                if self.fault == "seek":
+                    raise OSError("spool seek failed")
+                return self.file.seek(position)
+        for fault in ("read", "close", "open", "write", "short-write", "flush", "seek"):
+            with self.subTest(fault=fault):
+                body, output = Body(fault), BytesIO()
+                self.client.response = {"Body": body, "ContentLength": 3,
+                    "ContentRange": "bytes 0-2/3", "ResponseMetadata": {"HTTPStatusCode": 206}}
+                def spool():
+                    if fault == "open":
+                        raise OSError("spool open failed")
+                    return Spool(fault)
+                with patch.object(app, "TemporaryFile", spool):
+                    self.assert_status("transport_error", lambda: self.remote.get("pieces/a", output, byte_range=[0, 2]))
+                self.assertEqual(output.getvalue(), b"")
+                self.assertTrue(body.closed)
+        body = Body("close")
+        self.client.response = {"Body": body, "ContentLength": 4,
+            "ContentRange": "bytes 0-2/3", "ResponseMetadata": {"HTTPStatusCode": 206}}
+        with self.assertRaises(app.AdapterError) as caught:
+            self.remote.get("pieces/a", BytesIO(), byte_range=[0, 2])
+        self.assertEqual(caught.exception.status, "integrity_error")
+        self.assertIsInstance(caught.exception.cleanup_error, OSError)
+
+    def test_get_late_spool_read_and_close_failures_reject_provisional_session(self):
+        original = app.TemporaryFile
+        class Spool:
+            def __init__(self, fault):
+                self.file, self.fault = original(), fault
+            def __getattr__(self, name):
+                return getattr(self.file, name)
+            def read(self, size):
+                if self.fault == "read":
+                    raise OSError("late spool read failed")
+                return self.file.read(size)
+            def close(self):
+                self.file.close()
+                if self.fault == "close":
+                    raise OSError("late spool close failed")
+        self.client.objects["test/project/pieces/a"] = b"abc"
+        handshake = {"op": "capabilities", "protocol": app.PROTOCOL, "backend": "s3",
+                     "target": TARGET, "runtime_options": {}}
+        for fault in ("read", "close"):
+            with self.subTest(fault=fault):
+                output, spools = BytesIO(), []
+                source = BytesIO(b"".join(app.encoded(row) + b"\n" for row in (handshake,
+                    {"op": "get", "key": "pieces/a", "range": [0, 2]}, {"op": "close"})))
+                def spool():
+                    result = Spool(fault)
+                    spools.append(result)
+                    return result
+                with patch.object(app, "TemporaryFile", spool):
+                    self.assertEqual(app.serve(source, output, lambda region: self.client), 0)
+                stream = BytesIO(output.getvalue())
+                stream.readline()  # capabilities
+                self.assertEqual(json.loads(stream.readline()), {"ok": {"size": 3, "sha256": sha256(b"abc").hexdigest()}})
+                if fault == "close":
+                    self.assertEqual(stream.read(3), b"abc")
+                self.assertEqual(json.loads(stream.readline()), {"error": "transport_error"})
+                self.assertEqual(json.loads(stream.readline()), {"ok": None})
+                # This error is inside the declared payload (read failure), or
+                # unexpected output ahead of close (close failure), never a clean
+                # successful GET session at the host's framing boundary.
+                self.assertTrue(all(spool.file.closed for spool in spools))
+
+    def test_get_spool_is_disk_backed_and_body_closes_before_header(self):
+        data = b"z" * (app.BLOCK * 20 + 7)
+        body = BoundedBody(data)
+        self.client.response = {"Body": body, "ContentLength": len(data),
+            "ContentRange": f"bytes 0-{len(data) - 1}/{len(data)}", "ResponseMetadata": {"HTTPStatusCode": 206}}
+        class Output(BytesIO):
+            def write(self, value):
+                self_test.assertTrue(body.closed)
+                return super().write(value)
+        self_test, original = self, app.TemporaryFile
+        spools = []
+        def spool():
+            stream = original()
+            self.assertGreaterEqual(stream.fileno(), 0)
+            spools.append(stream)
+            return stream
+        output = Output()
+        with patch.object(app, "TemporaryFile", spool):
+            self.remote.get("pieces/a", output, byte_range=[0, len(data) - 1])
+        self.assertEqual(output.getvalue().split(b"\n", 1)[1], data)
+        self.assertEqual(len(spools), 1)
+        self.assertTrue(spools[0].closed)
 
     def test_path_and_target_safety(self):
         for key in ("/absolute", "../escape", "a//b", "s3://evil", "a/..", "a/./b", "a?b"):

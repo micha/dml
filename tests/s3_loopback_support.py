@@ -118,7 +118,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "HEAD" and not self.head_finished:
                 self.server.head_active -= 1
                 self.head_finished = True
-            self.wire["status"] = status
+            self.wire.update(status=status, content_range=headers.get("Content_Range"),
+                             content_length=len(data) if length is None else length)
         self.send_response(status)
         self.send_header("Content-Length", str(len(data) if length is None else length))
         self.send_header("Connection", "close")
@@ -144,7 +145,8 @@ class Handler(BaseHTTPRequestHandler):
                      "if_none": self.headers.get("If-None-Match"),
                      "authorization": self.headers.get("Authorization", ""),
                      "checksum_mode": self.headers.get("x-amz-checksum-mode"),
-                     "checksum_sha256": self.headers.get("x-amz-checksum-sha256")}
+                     "checksum_sha256": self.headers.get("x-amz-checksum-sha256"),
+                     "range": self.headers.get("Range")}
         head = self.command == "HEAD"
         self.head_finished = False
         with self.server.lock:
@@ -159,6 +161,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.head_gate_remaining and "/pieces/" in self.wire["key"]:
                     self.server.head_gate_remaining -= 1
                     gate = self.server.head_gate
+            elif self.command == "GET" and self.wire["range"] is not None and self.server.range_gate_remaining:
+                self.server.range_gate_remaining -= 1
+                gate = self.server.range_gate
         try:
             if gate is not None:
                 gate.wait(timeout=15)
@@ -254,10 +259,61 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command == "HEAD":
                     headers.update(x_amz_checksum_sha256=b64encode(bytes.fromhex(digest)).decode(),
                                    x_amz_checksum_type="FULL_OBJECT")
-                self.reply(200, length=size, **headers)
+                start, end, status = 0, size - 1, 200
+                byte_range = self.wire["range"]
+                if byte_range is not None:
+                    assert self.command == "GET" and "range" in signed, "Range must be signed"
+                    match = re.fullmatch(r"bytes=([0-9]+)-([0-9]+)", byte_range)
+                    assert match, "only explicit inclusive ranges are supported"
+                    start, end = map(int, match.groups())
+                    if not 0 <= start <= end < size:
+                        self.reply(416, b"<Error><Code>InvalidRange</Code></Error>")
+                        return
+                    status = 206
+                    headers["Content_Range"] = f"bytes {start}-{end}/{size}"
+                length = end - start + 1
+                send_length, extra = length, b""
+                if byte_range is not None:
+                    if self.consume_fault("range-ignore"):
+                        status, start, send_length, length = 200, 0, size, size
+                        headers.pop("Content_Range")
+                    elif self.consume_fault("range-status"):
+                        status = 200
+                    elif self.consume_fault("range-missing"):
+                        headers.pop("Content_Range")
+                    elif self.consume_fault("range-malformed"):
+                        headers["Content_Range"] = f"bytes {start}-{end}/*"
+                    elif self.consume_fault("range-start"):
+                        headers["Content_Range"] = f"bytes {start + 1}-{end}/{size}"
+                    elif self.consume_fault("range-end"):
+                        headers["Content_Range"] = f"bytes {start}-{end + 1}/{size}"
+                    elif self.consume_fault("range-total"):
+                        headers["Content_Range"] = f"bytes {start}-{end}/{end}"
+                    elif self.consume_fault("range-large-total"):
+                        headers["Content_Range"] = f"bytes {start}-{end}/{(2 << 30) + 1}"
+                    elif self.consume_fault("range-truncated"):
+                        send_length -= 1
+                    elif self.consume_fault("range-extra"):
+                        length += 1
+                        extra = b"!"
+                    elif self.consume_fault("range-zero"):
+                        length = send_length = 0
+                    elif self.consume_fault("range-oversized"):
+                        length = (2 << 30) + 1
+                elif self.command == "GET" and self.consume_fault("full-partial"):
+                    status = 206
+                    headers["Content_Range"] = f"bytes 0-{end}/{size}"
+                self.reply(status, length=length, **headers)
                 if self.command == "GET":
-                    stream.seek(0)
-                    shutil.copyfileobj(stream, self.wfile, BLOCK)
+                    stream.seek(start)
+                    remaining = send_length
+                    while remaining:
+                        data = stream.read(min(BLOCK, remaining))
+                        assert data
+                        self.wfile.write(data)
+                        remaining -= len(data)
+                    if extra:
+                        self.wfile.write(extra)
             return
         assert self.command == "PUT"
         checksum = self.wire["checksum_sha256"]
@@ -356,7 +412,8 @@ def s3_server(work):
         server.condition = Condition(server.lock)
         server.active = 0
         server.head_active = server.head_peak = server.head_gate_remaining = 0
-        server.head_gate = server.put_gate = None
+        server.head_gate = server.put_gate = server.range_gate = None
+        server.range_gate_remaining = 0
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -388,6 +445,25 @@ def head_concurrency(server, workers):
             server.head_gate.abort()
             server.head_gate_remaining = 0
             server.head_gate = None
+
+
+@contextmanager
+def range_concurrency(server, sessions):
+    """Require independent adapter sessions to overlap their first ranged GET."""
+    with server.lock:
+        assert not server.range_gate_remaining and server.range_gate is None
+        server.range_gate_remaining = sessions
+        server.range_gate = Barrier(sessions)
+    try:
+        yield
+        wire_snapshot(server)
+        with server.lock:
+            assert server.range_gate_remaining == 0, "ranged sessions did not overlap"
+    finally:
+        with server.lock:
+            server.range_gate.abort()
+            server.range_gate_remaining = 0
+            server.range_gate = None
 
 
 def adapter_python(executable):

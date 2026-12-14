@@ -288,10 +288,12 @@ Capabilities:
 ```text
 {protocol, mode: cas-store, identity, checksum: sha256,
  limits: {object_max, metadata_max, batch_max},
- features: [head_batch, list_page?, delete_object?]}
+ features: [head_batch, get_range?, list_page?, delete_object?]}
 ```
 
-`head_batch` and all immutable/metadata verbs below are mandatory.
+`head_batch` and all immutable/metadata verbs below are mandatory. `get_range`
+is optional and authorizes inclusive ranged immutable GETs; existing per-record
+synchronization does not require it. Repository-mode declarations are unchanged.
 `list_page` and `delete_object` MUST be advertised together or both omitted;
 they remain optional CAS GC permission, not a repository-mode feature.
 Keys are relative to the selected target; metadata verbs always address
@@ -301,7 +303,7 @@ Keys are relative to the selected target; metadata verbs always address
 | --- | --- | --- |
 | `head` | `key` | `{exists:false}` or `{exists:true,size,sha256}` |
 | `head_batch` | `keys` | ordered list of `head` values |
-| `get` | `key` | `{size,sha256}`, then bytes; absent is `not_found` |
+| `get` | `key`, optional `range:[start,end]` | `{size,sha256}`, then bytes; absent is `not_found` |
 | `put_immutable` | `key,size,sha256`, then bytes | `{created:bool}` |
 | `get_metadata` | none | `{exists:false}` or `{exists:true,etag,size}`, then bytes |
 | `cas_metadata` | `expected_etag,size`, then bytes | `{published:bool}` |
@@ -310,13 +312,29 @@ Keys are relative to the selected target; metadata verbs always address
 
 Immutable puts MUST be create-only (`If-None-Match:*`), never replacement.
 `created:false` requires independent exact full GET readback, just like creation.
-All checksum claims MUST describe full-object SHA-256, not multipart/composite
-checksums or opaque ETags. Batch bounds/order match repository mode; missing
+HEAD, full GET and PUT checksum claims MUST describe full-object SHA-256, not
+multipart/composite checksums or opaque ETags. Ranged GET uses the slice SHA-256. Batch bounds/order match repository mode; missing
 batch support rejects rather than falling back to scalar HEAD. Metadata GET returns one consistent body/ETag pair. The ETag is opaque,
 quoted printable ASCII, at most 256 bytes; null expectation means required
 absence. CAS MUST perform exactly one conditional write against the original
 ETag. `published:false` is a definite conditional conflict; `write_rejected` is a
 definite unretried recognized 4xx. Ambiguous writes report `outcome_unknown`.
+
+### Optional ranged reads
+
+A full GET request is exactly `{op:"get",key}`. With advertised `get_range`, it
+MAY instead be exactly `{op:"get",key,range:[start,end]}`. Both bounds MUST be
+uint64 integers, not booleans, with `0 <= start <= end` and
+`end-start+1 <= 2147483648`. Null, reversed, suffix, open-ended and partial
+ranges reject. Metadata GET never accepts a range; unknown fields reject.
+The success envelope remains `{ok:{size,sha256}}`, followed by exactly `size`
+bytes, but size and digest describe only the requested slice. The host verifies
+that size equals `end-start+1` and hashes the complete payload.
+
+The host API is `SubprocessBlobStore.get(key,stream,limit,*,range=None)`;
+`None` retains full GET and a two-element list or tuple selects a range. Missing
+`get_range` rejects before sending a ranged request. These additive transport
+operations do not change the active per-record CAS layout or PUT readback policy.
 
 ### Optional collection IO
 
@@ -465,9 +483,21 @@ prefix bound. Runtime option `head_workers` is an integer 1–32 (default 8).
 Credentials use Boto3's ordinary provider chain, external to target/state.
 
 The adapter uses bounded ordered `ThreadPoolExecutor` HEAD batches, seekable disk
-spools for exact streaming PUT/GET, full-object SHA-256, conditional IfNoneMatch /
+spools for exact streaming PUT/GET, full-object or ranged-slice SHA-256, conditional IfNoneMatch /
 IfMatch, a single SDK attempt, 10-second connect and 120-second read timeouts.
 Configured endpoint URL overrides are ignored; region/HTTP redirects are rejected.
+S3 advertises exactly `[head_batch,get_range,list_page,delete_object]`. Its
+`S3Store.get(key,output,metadata=False,byte_range=None)` sends SDK
+`Range="bytes=start-end"` for a ranged immutable read. Full GET requires HTTP
+200 without ContentRange. Ranged GET requires HTTP 206 and exact
+`ContentRange="bytes start-end/total"`, with `end < total <= 2147483648`, exact
+slice ContentLength and no truncated or extra body bytes. The adapter hashes
+and disk-spools the complete response in at most 64-KiB blocks, closes the SDK
+body, then flushes and rewinds the spool before emitting a success header.
+SDK read/close, response validation and spool setup/write/flush/rewind failures
+therefore emit no success header. Later spool/output transfer or cleanup errors
+invalidate the provisional frame through failed session closure. Range never
+applies to metadata.
 Only definite `NoSuchKey` denotes GET absence; checksum HEAD additionally accepts
 S3's ordinary HTTP 404 / `404` code. On conditional `IfMatch` metadata CAS
 writes, unretried HTTP 404 `NoSuchKey` also denotes a definite conditional

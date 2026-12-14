@@ -21,6 +21,7 @@ def main():
         cases += [("testnative", args.testnative_exe, separate, False, {}) for separate in (False, True)]
         cases += [("testrepo", args.testrepo_exe, True, True, {})]
         cases += [("testcas", args.testcas_exe, False, False, {"gc": False}),
+                  ("testcas", args.testcas_exe, False, False, {"get_range": False}),
                   ("testnative", args.testnative_exe, False, False,
                    {"head_delete": False, "tag_delete": False, "force_push": False,
                     "receipt_expiry": False, "reachable_recovery": False})]
