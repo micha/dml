@@ -78,7 +78,7 @@ class FixtureTests(unittest.TestCase):
             result = self.exchange(directory, "testcas", operations)
             replies = [json.loads(line) for line in result.stdout.splitlines()]
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(set(replies[0]["ok"]["features"]), {"head_batch", "list_page", "delete_object"})
+            self.assertEqual(set(replies[0]["ok"]["features"]), {"head_batch", "get_range", "list_page", "delete_object"})
             self.assertEqual(replies[1:4], [{"ok": {"objects": [{"key": "foreign", "size": 9}], "continuation": "1"}},
                                           {"ok": {"objects": [{"key": "metadata.json", "size": 2}], "continuation": "2"}},
                                           {"ok": {"objects": [{"key": key, "size": 6}], "continuation": None}}])
@@ -97,7 +97,7 @@ class FixtureTests(unittest.TestCase):
                                    ({"op": "delete_object", "key": "pieces/" + "a" * 64}, b""), ({"op": "close"}, b"")],
                                    handshake=handshake)
             replies = [json.loads(line) for line in result.stdout.splitlines()]
-            self.assertEqual(replies[0]["ok"]["features"], ["head_batch"])
+            self.assertEqual(replies[0]["ok"]["features"], ["head_batch", "get_range"])
             self.assertEqual(replies[1:], [{"error": "unsupported_profile"}] * 2 + [{"ok": None}])
             directory = Path(temporary) / "partial"
             (directory / "objects/pieces").mkdir(parents=True)
@@ -111,6 +111,38 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(replies[1:], [{"ok": None}, {"error": "write_rejected"}, {"ok": None}])
             self.assertFalse((directory / "objects" / keys[0]).exists())
             self.assertTrue((directory / "objects" / keys[1]).exists())
+
+    def test_cas_ranges_slice_sha_and_invalid_forms_are_closeable(self):
+        from io import BytesIO
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "remote"
+            objects = directory / "objects"
+            objects.mkdir(parents=True)
+            data = b"first\x00\nlast"
+            (objects / "key").write_bytes(data)
+            bounds = ([0, 0], [len(data) - 1] * 2, [0, len(data) - 1])
+            invalid = (None, True, [], [0], [0, 1, 2], [True, 0], [-1, 0], [1, 0], [0, 1 << 64], [0, 2 << 30])
+            operations = [({"op": "get", "key": "key", "range": value}, b"") for value in (*bounds, *invalid)]
+            operations += [({"op": "get_metadata", "range": [0, 0]}, b""), ({"op": "close"}, b"")]
+            result = self.exchange(directory, "testcas", operations)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = BytesIO(result.stdout)
+            self.assertIn("get_range", json.loads(output.readline())["ok"]["features"])
+            for start, end in bounds:
+                expected = data[start:end + 1]
+                self.assertEqual(json.loads(output.readline()), {"ok": {"size": len(expected), "sha256": sha256(expected).hexdigest()}})
+                self.assertEqual(output.read(len(expected)), expected)
+            for _ in invalid:
+                self.assertEqual(json.loads(output.readline()), {"error": "invalid_bounds"})
+            self.assertEqual(json.loads(output.readline()), {"error": "protocol_error"})
+            self.assertEqual(json.loads(output.readline()), {"ok": None})
+            self.assertFalse(output.read())
+            handshake = {"op": "capabilities", "protocol": PROTOCOL, "backend": "testcas",
+                         "target": {"directory": str(directory)}, "runtime_options": {"get_range": False}}
+            result = self.exchange(directory, "testcas", [({"op": "get", "key": "key", "range": [0, 0]}, b""),
+                                                           ({"op": "close"}, b"")], handshake=handshake)
+            self.assertEqual([json.loads(line) for line in result.stdout.splitlines()][1:],
+                             [{"error": "unsupported_profile"}, {"ok": None}])
 
     def test_repository_bad_put_never_replaces_completed_object(self):
         with TemporaryDirectory() as temporary:

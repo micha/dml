@@ -31,6 +31,7 @@ def capability_feature_controls():
            "features": ["head_batch"], "checksum": "sha256"}
     checker.capabilities(cas, "cas-store")
     checker.capabilities({**cas, "features": ["head_batch", "list_page", "delete_object"]}, "cas-store")
+    checker.capabilities({**cas, "features": ["head_batch", "get_range"]}, "cas-store")
     invalid = [{**repository, "features": mandatory + ["tag_delete", "tag_delete"]},
                {**repository, "features": mandatory + ["blind_tag_delete"]},
                {**repository, "features": "tag_delete"},
@@ -40,7 +41,9 @@ def capability_feature_controls():
                {**cas, "features": ["head_batch", "tag_delete"]},
                {**cas, "features": []},
                {**cas, "features": ["head_batch", "list_page"]},
-               {**cas, "features": ["head_batch", "delete_object"]}]
+               {**cas, "features": ["head_batch", "delete_object"]},
+               {**cas, "features": ["head_batch", "get_range", "get_range"]},
+               {**cas, "features": ["head_batch", "get_range", "list_page"]}]
     invalid += [{**repository, "features": [item for item in mandatory if item != missing]}
                 for missing in mandatory]
     invalid += [{**caps, "limits": {**caps["limits"], "batch_max": value}}
@@ -198,7 +201,14 @@ def main():
                 "gc-list-duplicate": "listing page bound",
                 "gc-list-empty-truncated": "listing continuation",
                 "gc-list-cross-page-duplicate": "listing order/progress",
-                "gc-delete-denied": "write_rejected"}
+                "gc-delete-denied": "write_rejected",
+                "range-ignored": "range slice checksum header",
+                "range-sha": "range slice checksum header",
+                "range-shift": "range slice checksum header",
+                "range-truncate": "truncated payload",
+                "range-extra": "JSONDecodeError",
+                "range-zero": "range slice checksum header",
+                "range-oversized": "range slice checksum header"}
     with TemporaryDirectory(prefix="dml-conformance-controls-") as temporary:
         env = dict(os.environ, DML_TEST_ADAPTER_PYTHON=sys.executable,
                    DML_TEST_ADAPTER_FIXTURE=str(Path(__file__).with_name("remote_adapter_fixture.py").absolute()))

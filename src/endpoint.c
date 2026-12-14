@@ -6,9 +6,9 @@ static const char *const repo_features[] = {
     "tag_delete", "native_gc",      "staging_admin"};
 static bool feature_set(yyjson_val *v, bool cas) {
   const char *const cas_features[] = {"head_batch", "list_page",
-                                      "delete_object"};
+                                      "delete_object", "get_range"};
   const char *const *known = cas ? cas_features : repo_features;
-  size_t count = cas ? 3 : sizeof(repo_features) / sizeof(*repo_features);
+  size_t count = cas ? 4 : sizeof(repo_features) / sizeof(*repo_features);
   if (!yyjson_is_arr(v))
     return false;
   unsigned bits = 0;
@@ -322,6 +322,17 @@ static bool cas_key(yyjson_val *v, bool deletion) {
       return false;
   return true;
 }
+static bool cas_range(yyjson_val *v, uint64_t *length) {
+  uint64_t start, end;
+  if (!yyjson_is_arr(v) || yyjson_arr_size(v) != 2 ||
+      !ep_uint(yyjson_arr_get(v, 0), &start) ||
+      !ep_uint(yyjson_arr_get(v, 1), &end) || end < start ||
+      end - start >= (UINT64_C(2) << 30))
+    return false;
+  if (length)
+    *length = end - start + 1;
+  return true;
+}
 static bool cursor(yyjson_val *v);
 static bool request_shape(dml_endpoint_protocol protocol, yyjson_val *v) {
   yyjson_val *op = GET(v, "op");
@@ -350,7 +361,11 @@ static bool request_shape(dml_endpoint_protocol protocol, yyjson_val *v) {
           return false;
       return true;
     }
-    if (ep_eq(op, "head") || ep_eq(op, "get") || ep_eq(op, "delete_object"))
+    if (ep_eq(op, "get"))
+      return cas_key(GET(v, "key"), false) &&
+             (EF(v, "op", "key") ||
+              (EF(v, "op", "key", "range") && cas_range(GET(v, "range"), NULL)));
+    if (ep_eq(op, "head") || ep_eq(op, "delete_object"))
       return EF(v, "op", "key") &&
              cas_key(GET(v, "key"), ep_eq(op, "delete_object"));
     if (ep_eq(op, "get_metadata"))
@@ -535,10 +550,15 @@ static bool cas_reply(yyjson_val *req, yyjson_val *v) {
         return false;
     return true;
   }
-  if (ep_eq(op, "get"))
+  if (ep_eq(op, "get")) {
+    uint64_t length;
     return EF(v, "size", "sha256") &&
            bounded_positive(GET(v, "size"), UINT64_C(2) << 30) &&
-           ep_hex(GET(v, "sha256"), 64);
+           ep_hex(GET(v, "sha256"), 64) &&
+           (!GET(req, "range") ||
+            (cas_range(GET(req, "range"), &length) &&
+             ep_number(GET(v, "size"), length)));
+  }
   if (ep_eq(op, "get_metadata"))
     return (EF(v, "exists") && yyjson_is_false(GET(v, "exists"))) ||
            (EF(v, "exists", "etag", "size") &&

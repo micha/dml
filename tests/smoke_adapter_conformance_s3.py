@@ -6,6 +6,7 @@ unmodified. An optional external loopback service must already contain the
 fixture bucket. This supplements, not replaces, real AWS/IAM/TLS validation.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 import os
@@ -13,12 +14,107 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from uuid import uuid4
 
-from s3_loopback_support import (BUCKET, REGION, s3_adapter_environment, s3_server,
-                                 wire_snapshot)
+from s3_loopback_support import (BLOCK, BUCKET, REGION, hash_stream, range_concurrency,
+                                 s3_adapter_environment, s3_server, wire_snapshot)
 from operation_fixtures import scalar, receipt
+
+
+def range_worker(request):
+    """Installed host -> native wire validation -> installed adapter -> real SDK."""
+    from daggerml.remote_adapter import AdapterSession, SubprocessBlobStore
+    from daggerml._sync_files import SyncError
+    rows, session, written, status = [], None, 0, "ok"
+    try:
+        with AdapterSession("s3", request["target"], {}, timeout=60) as session:
+            assert session.caps["features"] == ["head_batch", "get_range", "list_page", "delete_object"]
+            store = SubprocessBlobStore(session)
+            for bounds in request["ranges"]:
+                with TemporaryFile() as output:
+                    try:
+                        result = store.get(request["key"], output, 2 << 30, range=bounds)
+                    finally:
+                        written = output.tell()
+                    output.seek(0)
+                    digest, size = hash_stream(output)
+                    assert result == {"size": size, "sha256": digest}, result
+                    rows.append({"range": bounds, **result, "disk_spooled": output.fileno() >= 0})
+    except SyncError as error:
+        status = error.status
+    return {"status": status, "rows": rows, "bytes_before_failure": written if status != "ok" else 0,
+            "adapter_pid": session.process.pid if session is not None else None,
+            "reaped": session is not None and session.closed and session.process.poll() is not None}
+
+
+def range_io(work, server, environment):
+    """Signed 206 slices, bounded large transfer, overlapping sessions and faults."""
+    target = {"bucket": BUCKET, "region": REGION, "prefix": "ranges/" + uuid4().hex}
+    key = "pieces/" + sha256(b"range fixture key").hexdigest()
+    path = server.objects / target["prefix"] / key
+    path.parent.mkdir(parents=True)
+    block = bytes(range(256)) * (BLOCK // 256)
+    with path.open("wb") as output:
+        for _ in range(128):
+            output.write(block)
+        output.write(b"final-range-boundary")
+    size = path.stat().st_size
+    ranges = [[0, 0], [size - 1, size - 1], [0, size - 1], [BLOCK - 1, BLOCK * 2 + 7], None]
+    expected = []
+    for bounds in ranges:
+        with path.open("rb") as source:
+            start, end = bounds if bounds is not None else (0, size - 1)
+            source.seek(start)
+            digest, remaining = sha256(), end - start + 1
+            while remaining:
+                data = source.read(min(BLOCK, remaining))
+                assert data
+                digest.update(data)
+                remaining -= len(data)
+            expected.append({"range": bounds, "size": end - start + 1, "sha256": digest.hexdigest(),
+                             "disk_spooled": True})
+    def worker(bounds):
+        request = {"target": target, "key": key, "ranges": bounds}
+        command = [sys.executable, "-EB", str(Path(__file__).resolve()), "--_range-worker",
+                   json.dumps(request, sort_keys=True, separators=(",", ":"))]
+        checked = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=90)
+        assert checked.returncode == 0, checked.stderr
+        return json.loads(checked.stdout)
+    start = len(wire_snapshot(server))
+    with range_concurrency(server, 2), ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(worker, ranges) for _ in range(2)]
+        observations = [future.result() for future in futures]
+    assert len({row["adapter_pid"] for row in observations}) == 2, observations
+    assert all(row["status"] == "ok" and row["reaped"] and row["rows"] == expected for row in observations), observations
+    wire = wire_snapshot(server, start)
+    assert len(wire) == 2 * len(ranges), wire
+    for row in wire:
+        assert row["method"] == "GET" and row["key"] == target["prefix"] + "/" + key and row["sigv4_valid"], row
+        if row["range"] is None:
+            assert row["status"] == 200 and row["content_range"] is None and row["response_body_bytes"] == size, row
+        else:
+            first, last = map(int, row["range"].removeprefix("bytes=").split("-"))
+            assert row["status"] == 206 and row["content_range"] == f"bytes {first}-{last}/{size}", row
+            assert row["content_length"] == row["response_body_bytes"] == last - first + 1, row
+            signed = row["authorization"].split("SignedHeaders=", 1)[1].split(",", 1)[0].split(";")
+            assert "range" in signed, row
+    faults = []
+    for fault in ("range-ignore", "range-status", "range-missing", "range-malformed", "range-start",
+                  "range-end", "range-total", "range-large-total", "range-truncated", "range-extra",
+                  "range-zero", "range-oversized", "full-partial"):
+        start = len(wire_snapshot(server))
+        with server.lock:
+            server.fault = fault
+        observed = worker([None if fault == "full-partial" else [1, 3]])
+        assert observed["status"] == ("transport_error" if fault == "range-truncated" else "integrity_error"), (fault, observed)
+        assert observed["reaped"] and observed["rows"] == [] and observed["bytes_before_failure"] == 0, (fault, observed)
+        failed_wire = wire_snapshot(server, start)
+        assert len(failed_wire) == 1 and failed_wire[0]["sigv4_valid"], failed_wire
+        assert server.fault is None, (fault, failed_wire)
+        faults.append({"fault": fault, **observed, "wire": failed_wire})
+    (work / "range-io.json").write_text(json.dumps({"sessions": observations, "wire": wire, "faults": faults}, indent=2) + "\n")
+    print("S3 ranges: signed byte0/final/full-span/large streamed GET, overlapping sessions and 13 rejection controls passed", flush=True)
 
 
 def head_delete_faults(work, server, environment, runner):
@@ -167,6 +263,7 @@ def exercise(work, adapter, *, server=None, endpoint_url=None):
             if checks.get("client.guarded-cas-gc") != "passed" or checks.get("wire.cas.explicit-gc-io") != "passed":
                 failures.append(f"S3 {label}: guarded GC not exercised")
         if server is not None:
+            range_io(work, server, env)
             public = Path(__file__).with_name("public_sync_driver_smoke.py").resolve()
             target = {"bucket": BUCKET, "region": REGION, "prefix": "m23-public/" + uuid4().hex}
             start = len(wire_snapshot(server))
@@ -205,6 +302,9 @@ def exercise(work, adapter, *, server=None, endpoint_url=None):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--_range-worker":
+        print(json.dumps(range_worker(json.loads(sys.argv[2])), sort_keys=True))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--s3-adapter", type=Path, help="installed dml-remote-s3 console script")
     parser.add_argument("--s3-endpoint-url", help="also check external loopback HTTP service (e.g. Floci)")

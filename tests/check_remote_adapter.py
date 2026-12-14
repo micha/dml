@@ -227,7 +227,7 @@ def capabilities(value, mode):
     check(isinstance(value["identity"], str) and re.fullmatch(r"(?:(?:posix|windows):)?[0-9a-f]{64}", value["identity"]),
           "capability identity")
     features = value["features"]
-    known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if actual == "repository" else {"head_batch", "list_page", "delete_object"}
+    known = {"has_batch", "list_heads", "push_receipts", "head_delete", "tag_delete", "force_push", "receipt_expiry", "atomic_batch", "reachable_recovery", "native_gc", "staging_admin"} if actual == "repository" else {"head_batch", "get_range", "list_page", "delete_object"}
     mandatory = {"has_batch", "list_heads", "push_receipts", "atomic_batch"} if actual == "repository" else {"head_batch"}
     check(isinstance(features, list) and all(isinstance(item, str) for item in features)
           and len(set(features)) == len(features) and mandatory <= set(features) <= known,
@@ -347,6 +347,32 @@ class Runner:
             with self.wire() as wire:
                 equal(wire.call("head", key=missing), {"exists": False}, "bad digest did not create")
         self.case("wire.cas.binary-checksum-immutable", immutable)
+        if "get_range" in self.caps["features"]:
+            def ranges():
+                with self.wire() as wire:
+                    for start, end in ((0, 0), (len(BINARY) - 1, len(BINARY) - 1), (0, len(BINARY) - 1), (7, 32)):
+                        expected = BINARY[start:end + 1]
+                        equal(wire.call("get", key=key, range=[start, end]),
+                              {"size": len(expected), "sha256": sha256(expected).hexdigest()}, "range slice checksum header")
+                        equal(wire.payload(len(expected)).hex(), expected.hex(), "range slice payload")
+                    read(wire)  # Ranges must not change full GET or its framing.
+                invalid = (None, True, [], [0], [0, 1, 2], [True, 1], [-1, 1],
+                           [1, 0], [0, 1 << 64], [0, 2 << 30])
+                for bounds in invalid:
+                    with self.wire() as wire:
+                        wire.error(("invalid_argument", "invalid_bounds", "protocol_error"), "get", key=key, range=bounds)
+                with self.wire() as wire:
+                    wire.error(("invalid_bounds", "transport_error"), "get", key=key, range=[len(BINARY), len(BINARY)])
+                with self.wire() as wire:
+                    wire.error("protocol_error", "get_metadata", range=[0, 0])
+                with self.wire() as wire:
+                    wire.error("protocol_error", "get", key=key, range=[0, 0], unknown=None)
+            self.case("wire.cas.get-range", ranges)
+        else:
+            def absent_range():
+                with self.wire() as wire:
+                    wire.error("unsupported_profile", "get", key=key, range=[0, 0])
+            self.case("wire.cas.get-range-not-advertised", absent_range)
         if "head_batch" in self.caps["features"]:
             def batching():
                 with self.wire() as wire:

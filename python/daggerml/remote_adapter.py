@@ -146,6 +146,8 @@ class AdapterSession:
             # Capability request fields are shared by both executable modes;
             # the peer's mode is unknown until its validated first reply.
             kind = "repository" if operation == "capabilities" else self.caps["mode"]
+            if kind == "cas-store" and operation == "get" and "range" in fields:
+                require("get_range" in self.caps["features"], "adapter ranged GET", "unsupported_profile")
             core.endpoint_validate_request(kind, data)
         except core.Error as error:
             raise SyncError("protocol_error", "adapter request") from error
@@ -563,8 +565,18 @@ class SubprocessBlobStore:
             require(isinstance(result, list) and len(result) == len(keys), "adapter HEAD batch shape", "protocol_error")
             return [self._head(value) for value in result]
 
-    def get(self, key, stream, limit):
-        return self.session.download("get", stream, limit, key=key)
+    def get(self, key, stream, limit, *, range=None):
+        fields = {"key": key}
+        length = None
+        if range is not None:
+            require("get_range" in self.session.caps["features"], "adapter ranged GET", "unsupported_profile")
+            require(isinstance(range, (list, tuple)) and len(range) == 2
+                    and all(type(value) is int and 0 <= value < (1 << 64) for value in range)
+                    and range[0] <= range[1] and range[1] - range[0] < MANIFEST_MAX,
+                    "adapter byte range", "invalid_bounds")
+            fields["range"] = list(range)
+            length = range[1] - range[0] + 1
+        return self.session.download("get", stream, limit, expected_size=length, **fields)
 
     def put_immutable(self, key, size, digest, stream):
         with self.session.guard():

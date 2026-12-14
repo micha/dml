@@ -72,6 +72,41 @@ static void allocation_checks(void) {
   CHECK(reached > 2);
 }
 #endif
+static void range_checks(void) {
+  char caps[1024];
+  const char *features[] = {"\"head_batch\",\"get_range\"",
+                           "\"get_range\",\"head_batch\",\"list_page\",\"delete_object\""};
+  for (size_t i = 0; i < sizeof(features) / sizeof(*features); ++i) {
+    snprintf(caps, sizeof(caps),
+             "{\"checksum\":\"sha256\",\"features\":[%s],\"identity\":\"%064d\","
+             "\"limits\":{\"batch_max\":256,\"metadata_max\":1048576,\"object_max\":2147483648},"
+             "\"mode\":\"cas-store\",\"protocol\":\"dml-remote-adapter-v1\"}", features[i], 1);
+    SERVICE(dml_endpoint_validate_capabilities(DML_ENDPOINT_CAS_STORE, BYTES(caps), NULL));
+  }
+  const char *valid[] = {"[0,0]", "[7,9]", "[0,2147483647]",
+                         "[18446744073709551615,18446744073709551615]"};
+  const char *invalid[] = {"null", "true", "[]", "[0]", "[0,1,2]", "[true,1]",
+                           "[-1,0]", "[1,0]", "[0,2147483648]",
+                           "[0,18446744073709551615]", "[0,18446744073709551616]"};
+  char req[256];
+  for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i) {
+    snprintf(req, sizeof(req), "{\"key\":\"x\",\"op\":\"get\",\"range\":%s}", valid[i]);
+    SERVICE(dml_endpoint_validate_request(DML_ENDPOINT_CAS_STORE, BYTES(req), NULL));
+  }
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+    snprintf(req, sizeof(req), "{\"key\":\"x\",\"op\":\"get\",\"range\":%s}", invalid[i]);
+    CHECK(dml_endpoint_validate_request(DML_ENDPOINT_CAS_STORE, BYTES(req), NULL) == DML_SERVICE_PROTOCOL_ERROR);
+  }
+  strcpy(req, "{\"key\":\"x\",\"op\":\"get\",\"range\":[7,9]}");
+  char reply[160];
+  snprintf(reply, sizeof(reply), "{\"ok\":{\"sha256\":\"%064d\",\"size\":3}}", 1);
+  SERVICE(dml_endpoint_validate_reply(DML_ENDPOINT_CAS_STORE, BYTES(req), BYTES(reply), NULL));
+  snprintf(reply, sizeof(reply), "{\"ok\":{\"sha256\":\"%064d\",\"size\":4}}", 1);
+  CHECK(dml_endpoint_validate_reply(DML_ENDPOINT_CAS_STORE, BYTES(req), BYTES(reply), NULL) == DML_SERVICE_PROTOCOL_ERROR);
+  CHECK(dml_endpoint_validate_request(DML_ENDPOINT_CAS_STORE,
+      BYTES("{\"op\":\"get_metadata\",\"range\":[0,0]}"), NULL) == DML_SERVICE_PROTOCOL_ERROR);
+  CHECK(dml_endpoint_validate_request(DML_ENDPOINT_REPOSITORY, BYTES(req), NULL) == DML_SERVICE_PROTOCOL_ERROR);
+}
 static dml_object_id put(dml_txn *tx, dml_object_input input) {
   dml_buffer bytes = {0};
   dml_object_id id;
@@ -124,6 +159,7 @@ static void rejected_request(dml_endpoint *h, const char *json,
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   CHECK(mkdir_private(argv[1]) == 0);
+  range_checks();
   SERVICE(dml_endpoint_validate_capabilities(DML_ENDPOINT_REPOSITORY,
                                              BYTES(repository_caps), NULL));
   SERVICE(dml_endpoint_validate_capabilities(DML_ENDPOINT_CAS_STORE,

@@ -2,7 +2,7 @@
 
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import contextmanager
 import hashlib
 import json
 import re
@@ -13,8 +13,9 @@ PROTOCOL = "dml-remote-adapter-v1"
 OBJECT_MAX = 2 << 30
 METADATA_MAX = 1 << 20
 BATCH_MAX = 256
-# Current v1 always supports batch probes; listing/deletion are a paired grant.
+# Range support is additive; listing/deletion remain an independent paired grant.
 MANDATORY_FEATURES = ("head_batch",)
+RANGE_FEATURES = ("get_range",)
 GC_FEATURES = ("list_page", "delete_object")
 JSON_MAX = 4096
 BATCH_JSON_MAX = 64 << 10
@@ -118,6 +119,31 @@ def checked_size(value, limit):
     return value
 
 
+def checked_range(value):
+    require(isinstance(value, list) and len(value) == 2
+            and all(type(item) is int and 0 <= item <= (1 << 64) - 1 for item in value)
+            and value[0] <= value[1] and value[1] - value[0] + 1 <= OBJECT_MAX,
+            "invalid_bounds")
+    return value
+
+
+@contextmanager
+def closed_stream(stream):
+    # A failed cleanup must not replace an earlier body/spool validation error.
+    try:
+        yield stream
+    except BaseException as primary:
+        try:
+            stream.close()
+        except Exception as cleanup:
+            primary.cleanup_error = cleanup
+            if hasattr(primary, "add_note"):
+                primary.add_note("stream close failed: " + repr(cleanup))
+        raise
+    else:
+        stream.close()
+
+
 def checked_etag(value):
     require(_matches(ETAG, value) and len(value) <= 256, "integrity_error")
     return value
@@ -126,10 +152,12 @@ def checked_etag(value):
 def copy_bytes(source, output, size, digest=None):
     remaining = size
     while remaining:
-        data = source.read(min(BLOCK, remaining))
-        require(isinstance(data, bytes) and 0 < len(data) <= remaining, "integrity_error")
+        bound = min(BLOCK, remaining)
+        data = source.read(bound)
+        require(isinstance(data, bytes) and 0 < len(data) <= bound, "integrity_error")
         if output is not None:
-            output.write(data)
+            written = output.write(data)
+            require(type(written) is int and written == len(data), "transport_error")
         if digest is not None:
             digest.update(data)
         remaining -= len(data)
@@ -184,7 +212,7 @@ class S3Store:
         return {"protocol": PROTOCOL, "mode": "cas-store", "checksum": "sha256",
                 "identity": hashlib.sha256(encoded({"backend": "s3", **self.target})).hexdigest(),
                 "limits": {"object_max": OBJECT_MAX, "metadata_max": METADATA_MAX, "batch_max": BATCH_MAX},
-                "features": [*MANDATORY_FEATURES, *GC_FEATURES]}
+                "features": [*MANDATORY_FEATURES, *RANGE_FEATURES, *GC_FEATURES]}
 
     def key(self, key):
         # Keys are opaque relative paths, never URLs or filesystem traversal.
@@ -285,10 +313,15 @@ class S3Store:
                 and _field(result, "ResponseMetadata", "RetryAttempts") in (None, 0), "outcome_unknown")
         return None
 
-    def get(self, key, output, metadata=False):
+    def get(self, key, output, metadata=False, byte_range=None):
         key = self.key(key)
+        options = {}
+        if byte_range is not None:
+            require(not metadata)
+            start, end = checked_range(byte_range)
+            options["Range"] = f"bytes={start}-{end}"
         try:
-            result = self.client.get_object(Bucket=self.target["bucket"], Key=key)
+            result = self.client.get_object(Bucket=self.target["bucket"], Key=key, **options)
         except Exception as error:
             response = getattr(error, "response", {})
             if (_field(response, "ResponseMetadata", "HTTPStatusCode") == 404
@@ -300,24 +333,41 @@ class S3Store:
         body = result.get("Body")
         require(body is not None, "integrity_error")
         try:
-            with closing(body):
-                size = result.get("ContentLength")
-                require(_field(result, "ResponseMetadata", "HTTPStatusCode") == 200
-                        and "ContentRange" not in result, "integrity_error")
-                checked_size(size, METADATA_MAX if metadata else OBJECT_MAX)
-                # Disk-spool before announcing bytes: bounded memory and no
-                # success header for a truncated SDK response.
-                with TemporaryFile() as spool:
+            try:
+                spool = TemporaryFile()
+            except BaseException:
+                with closed_stream(body):
+                    raise
+            # Disk-spool and close the SDK body before announcing any success.
+            # Only fixed-size transfer buffers are held in memory.
+            with closed_stream(spool):
+                with closed_stream(body):
+                    size = result.get("ContentLength")
+                    require(type(size) is int and 0 < size <= (METADATA_MAX if metadata else OBJECT_MAX),
+                            "integrity_error")
+                    status = _field(result, "ResponseMetadata", "HTTPStatusCode")
+                    if byte_range is None:
+                        require(status == 200 and "ContentRange" not in result, "integrity_error")
+                    else:
+                        content_range = result.get("ContentRange")
+                        match = (re.fullmatch(r"bytes (0|[1-9][0-9]{0,9})-(0|[1-9][0-9]{0,9})/([1-9][0-9]{0,9})",
+                                             content_range) if isinstance(content_range, str) else None)
+                        require(status == 206 and match is not None, "integrity_error")
+                        actual_start, actual_end, total = map(int, match.groups())
+                        require((actual_start, actual_end) == (start, end)
+                                and end < total <= OBJECT_MAX and size == end - start + 1,
+                                "integrity_error")
                     digest = hashlib.sha256()
                     copy_bytes(body, spool, size, digest)
-                    require(not body.read(1), "integrity_error")
+                    require(body.read(1) == b"", "integrity_error")
                     header = ({"exists": True, "etag": checked_etag(result.get("ETag")), "size": size}
                               if metadata else {"size": size, "sha256": digest.hexdigest()})
-                    write_message(output, {"ok": header})
-                    spool.seek(0)
-                    copy_bytes(spool, output, size)
-                    output.flush()
-                    return None
+                spool.flush()
+                spool.seek(0)
+                write_message(output, {"ok": header})
+                copy_bytes(spool, output, size)
+                output.flush()
+                return None
         except AdapterError:
             raise
         except Exception as error:
@@ -398,9 +448,14 @@ def serve(source, output, client_factory=aws_client):
                     fields(request, "key")
                     result = remote.delete_object(request["key"])
                 elif operation in ("get", "get_metadata"):
-                    fields(request, *( ("key",) if operation == "get" else () ))
+                    if operation == "get":
+                        fields(request, "key", *(("range",) if "range" in request else ()))
+                        byte_range = checked_range(request["range"]) if "range" in request else None
+                    else:
+                        fields(request)
+                        byte_range = None
                     result = remote.get(request["key"] if operation == "get" else "metadata.json", output,
-                                        metadata=operation == "get_metadata")
+                                        metadata=operation == "get_metadata", byte_range=byte_range)
                     if result is None:
                         continue
                 elif operation == "put_immutable":

@@ -9,6 +9,9 @@ import struct
 from tempfile import TemporaryDirectory
 import threading
 import unittest
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from daggerml import core
 
@@ -210,6 +213,55 @@ class EndpointBindingTests(unittest.TestCase):
             for size in (0, maximum + 1, True, -1):
                 with self.subTest(kind=kind, size=size), self.assertRaises(core.Error):
                     core.endpoint_validate_request("ssh", encoded({**request, "size": size}))
+
+    def test_additive_cas_range_capabilities_requests_and_exact_reply_size(self):
+        caps = dict(protocol="dml-remote-adapter-v1", mode="cas-store", identity="1" * 64,
+                    checksum="sha256", limits=dict(object_max=2 << 30, metadata_max=1 << 20, batch_max=256))
+        for features in (["head_batch"], ["head_batch", "get_range"],
+                         ["head_batch", "get_range", "list_page", "delete_object"]):
+            self.assertIsNone(core.endpoint_validate_capabilities("cas-store", encoded({**caps, "features": features})))
+        for features in (["get_range"], ["head_batch", "get_range", "get_range"],
+                         ["head_batch", "get_range", "list_page"], ["head_batch", "unknown"]):
+            with self.subTest(features=features), self.assertRaises(core.Error):
+                core.endpoint_validate_capabilities("cas-store", encoded({**caps, "features": features}))
+        request = dict(op="get", key="opaque/key")
+        for bounds in ([0, 0], [7, 9], [0, (2 << 30) - 1], [(1 << 64) - 1] * 2):
+            ranged = encoded({**request, "range": bounds})
+            self.assertIsNone(core.endpoint_validate_request("cas-store", ranged))
+            reply = dict(size=bounds[1] - bounds[0] + 1, sha256="a" * 64)
+            self.assertIsNone(core.endpoint_validate_reply("cas-store", ranged, encoded({"ok": reply})))
+            with self.assertRaises(core.Error):
+                core.endpoint_validate_reply("cas-store", ranged, encoded({"ok": {**reply, "size": reply["size"] + 1}}))
+        for bounds in (None, True, [], [0], [0, 1, 2], [-1, 0], [False, 0], [0, True], [1, 0],
+                       [0, 2 << 30], [0, 1 << 64], [0.0, 1], ["0", 1]):
+            with self.subTest(bounds=bounds), self.assertRaises(core.Error):
+                core.endpoint_validate_request("cas-store", encoded({**request, "range": bounds}))
+        for request in (dict(op="get_metadata", range=[0, 0]),
+                        dict(op="get", key="x", range=[0, 0], unknown=None)):
+            with self.assertRaises(core.Error):
+                core.endpoint_validate_request("cas-store", encoded(request))
+
+    def test_blob_store_range_is_optional_bounded_and_feature_gated_before_io(self):
+        from daggerml.remote_adapter import SubprocessBlobStore
+        from daggerml._sync_files import SyncError
+        session = SimpleNamespace(caps=dict(mode="cas-store", identity="1" * 64,
+                                            features=["head_batch"], limits=dict(batch_max=256)),
+                                  download=Mock(return_value={"size": 1, "sha256": "a" * 64}))
+        store, output = SubprocessBlobStore(session), BytesIO()
+        store.get("x", output, 100)
+        session.download.assert_called_once_with("get", output, 100, expected_size=None, key="x")
+        session.download.reset_mock()
+        with self.assertRaises(SyncError) as error:
+            store.get("x", output, 100, range=[0, 0])
+        self.assertEqual(error.exception.status, "unsupported_profile")
+        session.download.assert_not_called()
+        session.caps["features"].append("get_range")
+        for bounds in (True, [], [0], [0, 1, 2], [-1, 0], [True, 1], [1, 0], [0, 2 << 30], [0, 1 << 64]):
+            with self.subTest(bounds=bounds), self.assertRaises(SyncError):
+                store.get("x", output, 100, range=bounds)
+        session.download.assert_not_called()
+        store.get("x", output, 100, range=(7, 9))
+        session.download.assert_called_once_with("get", output, 100, expected_size=3, key="x", range=[7, 9])
 
     def test_reply_status_families_do_not_mix_service_or_adapter_errors_into_ssh(self):
         request = encoded(dict(op="tip", ref="main"))

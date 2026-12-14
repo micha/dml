@@ -492,7 +492,7 @@ def protocol(checks, executable):
     caps = {"protocol": "dml-remote-adapter-v1", "mode": "cas-store", "checksum": "sha256",
             "identity": sha256(canonical({"backend": "s3", **target})).hexdigest(),
             "limits": {"object_max": 2 << 30, "metadata_max": 1 << 20, "batch_max": 256},
-            "features": ["head_batch", "list_page", "delete_object"]}
+            "features": ["head_batch", "get_range", "list_page", "delete_object"]}
     require(result.stdout == canonical({"ok": caps}) + b"\n" + b'{"ok":null}\n',
             "adapter capabilities: expected canonical capabilities, close, then EOF")
     for label, malformed in (("omitted-runtime", {key: value for key, value in request.items() if key != "runtime_options"}),
@@ -725,7 +725,7 @@ def installed_checks(checks, args, wheels):
     finally:
         if evidence.exists():
             shutil.copytree(evidence, checks.logs / "s3-evidence", dirs_exist_ok=True)
-    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=29)
+    counts = {label: report_ok(evidence / "loopback" / (label + ".json"), count=30)
               for label in ("two-target", "single-target")}
     cli_evidence = checks.work / "cli-s3-evidence"
     try:

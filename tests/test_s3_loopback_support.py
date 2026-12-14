@@ -199,6 +199,51 @@ class SupportTests(unittest.TestCase):
             self.assertEqual(request("GET", path)[0], 403)
             self.assertTrue(all(row["sigv4_valid"] for row in fixture.wire_snapshot(server)))
 
+    def test_signed_inclusive_range_responses_and_full_get_unchanged(self):
+        with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
+            data = b"range\n\x00payload" * 20000
+            path = "/dml-full-fixture/repository/pieces/range"
+            stored = server.objects / "repository/pieces/range"
+            stored.parent.mkdir(parents=True)
+            stored.write_bytes(data)
+            for bounds in (None, (0, 0), (len(data) - 1, len(data) - 1), (0, len(data) - 1),
+                           (fixture.BLOCK - 1, fixture.BLOCK + 3)):
+                with self.subTest(bounds=bounds):
+                    changes = {"Range": f"bytes={bounds[0]}-{bounds[1]}"} if bounds else {}
+                    headers = signed_headers(server.server_port, path, b"", method="GET", changes=changes)
+                    with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=20)) as connection:
+                        connection.request("GET", path, b"", headers)
+                        reply = connection.getresponse()
+                        expected = data[bounds[0]:bounds[1] + 1] if bounds else data
+                        self.assertEqual(reply.status, 206 if bounds else 200)
+                        self.assertEqual(reply.getheader("Content-Range"),
+                                         f"bytes {bounds[0]}-{bounds[1]}/{len(data)}" if bounds else None)
+                        self.assertEqual(reply.getheader("Content-Length"), str(len(expected)))
+                        self.assertEqual(reply.read(), expected)
+                    row = fixture.wire_snapshot(server)[-1]
+                    self.assertTrue(row["sigv4_valid"])
+                    self.assertEqual(row["range"], changes.get("Range"))
+                    self.assertEqual(row["request_body_bytes"], 0)
+                    self.assertEqual(row["response_body_bytes"], len(expected))
+
+    def test_unsigned_range_is_out_of_band_fixture_failure(self):
+        with TemporaryDirectory() as tmp, fixture.s3_server(Path(tmp)) as server:
+            path = "/dml-full-fixture/repository/pieces/range"
+            stored = server.objects / "repository/pieces/range"
+            stored.parent.mkdir(parents=True)
+            stored.write_bytes(b"abcdef")
+            headers = signed_headers(server.server_port, path, b"", method="GET",
+                                     changes={"Range": "bytes=1-3"}, omit=("range",))
+            with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=20)) as connection:
+                connection.request("GET", path, b"", headers)
+                reply = connection.getresponse()
+                self.assertEqual(reply.status, 500)
+                reply.read()
+            self.assertTrue(fixture.wire_snapshot(server)[0]["sigv4_valid"])
+            self.assertEqual(len(server.failures), 1)
+            self.assertIn("Range must be signed", server.failures[0])
+            server.failures.clear()  # The fixture rejection is the negative control.
+
     def test_wrapper_egress_violation_survives_caught_adapter_error(self):
         with TemporaryDirectory() as tmp:
             work = Path(tmp)

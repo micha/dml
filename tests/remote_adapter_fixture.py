@@ -141,10 +141,12 @@ def main():
 
     identity = sha256(encoded({"backend": backend, **request["target"],
                               **({"options": options} if fault == "runtime-identity" else {})})).hexdigest()
-    features = (["head_batch", "list_page", "delete_object"] if mode == "cas-store" else
+    features = (["head_batch", "get_range", "list_page", "delete_object"] if mode == "cas-store" else
                 ["has_batch", "list_heads", "push_receipts", "atomic_batch", "head_delete"])
     if options.get("gc") is False:
         features = [feature for feature in features if feature not in ("list_page", "delete_object")]
+    if options.get("get_range") is False:
+        features = [feature for feature in features if feature != "get_range"]
     if options.get("batch") is False:
         features = [feature for feature in features if not feature.endswith("batch")]
     if options.get("list_heads") is False:
@@ -300,6 +302,20 @@ def main():
                 reply(result[:-1] if fault == "short-batch" else result)
             elif op in ("get", "get_metadata"):
                 is_metadata = op == "get_metadata"
+                ranged = "range" in request
+                if request.keys() != ({"op"} if is_metadata else {"op", "key"} | ({"range"} if ranged else set())):
+                    rejected("protocol_error")
+                    continue
+                if ranged:
+                    if "get_range" not in features:
+                        rejected("unsupported_profile")
+                        continue
+                    bounds = request["range"]
+                    if (not isinstance(bounds, list) or len(bounds) != 2
+                            or any(type(value) is not int or not 0 <= value < (1 << 64) for value in bounds)
+                            or bounds[0] > bounds[1] or bounds[1] - bounds[0] >= MANIFEST_MAX):
+                        rejected("invalid_bounds")
+                        continue
                 file = path("metadata.json" if is_metadata else request["key"])
                 if not file.exists():
                     if is_metadata:
@@ -308,12 +324,26 @@ def main():
                         rejected("not_found")
                     continue
                 data = file.read_bytes()
+                if ranged:
+                    start, end = bounds
+                    if end >= len(data):
+                        rejected("invalid_bounds")
+                        continue
+                    if fault != "range-ignored":
+                        data = data[start:end + 1]
+                    if fault == "range-shift":
+                        data = bytes(value ^ 1 for value in data)
                 header = ({"exists": True, "etag": metadata()[0], "size": len(data)} if is_metadata else
-                          {"size": len(data), "sha256": "0" * 64 if fault == "lying-get" else sha256(data).hexdigest()})
+                          {"size": len(data), "sha256": "0" * 64 if fault == "lying-get" or (ranged and fault == "range-sha") else sha256(data).hexdigest()})
+                if ranged and fault in ("range-zero", "range-oversized"):
+                    header["size"] = 0 if fault == "range-zero" else MANIFEST_MAX + 1
                 reply(header)
-                sys.stdout.buffer.write(data[:-1] if fault == "truncate" else data)
+                truncated = fault == "truncate" or (ranged and fault == "range-truncate")
+                sys.stdout.buffer.write(data[:-1] if truncated else data)
+                if ranged and fault == "range-extra":
+                    sys.stdout.buffer.write(b"x")
                 sys.stdout.buffer.flush()
-                if fault == "truncate":
+                if truncated:
                     return 0
             elif op in ("put_immutable", "cas_metadata"):
                 is_metadata = op == "cas_metadata"
