@@ -622,6 +622,13 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'cli-help', python,
+    args: ['-B', files('tests/test_cli_help.py')],
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'cli-workflow', python,
     args: ['-B', files('tests/run_cli_workflow.py'), quint.full_path(), lmdb_inventory,
            files('spec/cli_workflow_histories.qnt', 'spec/cli_workflow_rules.qnt'),

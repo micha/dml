@@ -1,4 +1,4 @@
-"""Explicit repository administration and named-remote incremental sync."""
+"""Manage DaggerML repositories and synchronize with named remotes."""
 
 import argparse
 from contextlib import contextmanager
@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import textwrap
 
 from . import core, _incremental_sync as sync, _operation as operation, _merge, remotes
 from ._porcelain_errors import DmlError
@@ -30,8 +31,40 @@ class UsageError(ValueError):
     pass
 
 
+class _HelpFormatter(argparse.RawDescriptionHelpFormatter):
+    def __init__(self, prog):
+        super().__init__(prog, width=80, max_help_position=28)
+
+    def _split_lines(self, text, width):
+        # Keep option names and default paths copyable across wrapped help lines.
+        return textwrap.wrap(' '.join(text.split()), width,
+                             break_on_hyphens=False, break_long_words=False)
+
+    def _format_action(self, action):
+        if not isinstance(action, argparse._SubParsersAction):
+            return super()._format_action(action)
+        # Render parser choices with shared summaries, not a long brace list.
+        groups = getattr(action, 'help_groups', ((None, tuple(action.choices)),))
+        rows = []
+        for heading, names in groups:
+            indent = self._current_indent
+            if heading:
+                rows.append(' ' * indent + heading + ':\n')
+                indent += 2
+            for name in names:
+                summary = action.choices[name]._help_summary
+                prefix = ' ' * indent + name.ljust(13)
+                lines = self._split_lines(summary, self._width - len(prefix))
+                rows.append(prefix + lines[0] + '\n')
+                rows.extend(' ' * len(prefix) + line + '\n' for line in lines[1:])
+            if heading:
+                rows.append('\n')
+        return ''.join(rows).rstrip() + '\n'
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs):
+        kwargs.setdefault('formatter_class', _HelpFormatter)
         super().__init__(*args, allow_abbrev=False, **kwargs)
 
     def error(self, message):
@@ -723,10 +756,10 @@ def _execute(args):
 
 def _parser():
     parser = _ArgumentParser(prog='dml', description=__doc__)
-    parser.add_argument('-R', '--repo', default='.', metavar='PATH', help='exact local repository path (no parent search)')
-    parser.add_argument('--map-size', type=_positive, default=DEFAULT_MAP_SIZE, metavar='BYTES', help='explicit LMDB capacity; no auto-growth')
-    parser.add_argument('--json', action='store_true', help='deterministic JSON stdout')
-    parser.add_argument('--ssh-config', help='ephemeral trusted OpenSSH configuration')
+    parser.add_argument('-R', '--repo', default='.', metavar='PATH')
+    parser.add_argument('--map-size', type=_positive, default=DEFAULT_MAP_SIZE, metavar='BYTES')
+    parser.add_argument('--json', action='store_true')
+    parser.add_argument('--ssh-config')
     parser.add_argument('--timeout', type=_timeout, default=120.0)
     parser.add_argument('--piece-budget', type=_nonnegative)
     parser.add_argument('--pack-cache', metavar='PATH')
@@ -734,25 +767,24 @@ def _parser():
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('version', 'schema', 'stats', 'heads'):
         commands.add_parser(name)
-    repack = commands.add_parser('repack', help='online native packed CAS consolidation; never deletes objects')
-    repack.add_argument('--remote', type=_name, required=True, help='named packed CAS endpoint')
-    gc = commands.add_parser('gc', help='explicit local, native remote, or guarded CAS collection')
-    gc.add_argument('--remote', type=_name, help='named native repository or CAS endpoint')
-    gc.add_argument('--inspect', action='store_true', help='read-only native integrity/stats or CAS inventory/token')
-    gc.add_argument('--collect', action='store_true', help='explicit native remote collection (requires server privilege)')
-    gc.add_argument('--expected', type=_gc_token, metavar='TOKEN', help='exact CAS GC token from inspection')
-    gc.add_argument('--quiescent', action='store_true', help='assert ALL endpoint users stopped; NOT a lock')
-    gc.add_argument('--deep', action='store_true', help='independent packed body and full-closure audit; part of the token')
-    commands.add_parser('compact', help='create a validated compact copy; never replace the source').add_argument(
-        'destination', metavar='DEST', help='new or empty local destination directory')
+    repack = commands.add_parser('repack')
+    repack.add_argument('--remote', type=_name, required=True)
+    gc = commands.add_parser('gc')
+    gc.add_argument('--remote', type=_name)
+    gc.add_argument('--inspect', action='store_true')
+    gc.add_argument('--collect', action='store_true')
+    gc.add_argument('--expected', type=_gc_token, metavar='TOKEN')
+    gc.add_argument('--quiescent', action='store_true')
+    gc.add_argument('--deep', action='store_true')
+    commands.add_parser('compact').add_argument('destination', metavar='DEST')
     commands.add_parser('init').add_argument('path', metavar='PATH')
     serve = commands.add_parser('serve')
     serve.add_argument('path', metavar='REPO_PATH')
-    serve.add_argument('--receipt-ttl', type=_duration, default=0, metavar='DURATION', help='opt-in native receipt expiry; default off')
-    serve.add_argument('--allow-gc', action='store_true', help='opt in to native GC inspection and collection; default off')
-    serve.add_argument('--allow-staging-cleanup', action='store_true', help='opt in to staging inspection and guarded cleanup; default off')
+    serve.add_argument('--receipt-ttl', type=_duration, default=0, metavar='DURATION')
+    serve.add_argument('--allow-gc', action='store_true')
+    serve.add_argument('--allow-staging-cleanup', action='store_true')
     commands.add_parser('check').add_argument('--unreachable', action='store_true')
-    state = commands.add_parser('state', help='offline inspection and guarded caller-state cleanup; never retries sync')
+    state = commands.add_parser('state')
     states = state.add_subparsers(dest='state_command', required=True)
     state_inspect = states.add_parser('inspect')
     state_inspect.add_argument('path')
@@ -761,30 +793,27 @@ def _parser():
     state_cleanup.add_argument('--expected', type=_staging_token, required=True, metavar='TOKEN')
     state_cleanup.add_argument('--include-unresolved', action='store_true')
 
-    staging = commands.add_parser('staging', help='local or privilege-gated native remote external sidecar; never caller --state')
+    staging = commands.add_parser('staging')
     stages = staging.add_subparsers(dest='staging_command', required=True)
-    inspection = stages.add_parser('inspect', help='read-only inventory, issues and exact cleanup token; no LMDB open')
-    inspection.add_argument('--remote', type=_name, help='named native endpoint; CAS staging is unsupported')
-    cleanup = stages.add_parser('cleanup', help='remove recognized sidecar files only after stopping every staging user')
-    cleanup.add_argument('--remote', type=_name, help='named native endpoint; CAS staging is unsupported')
+    inspection = stages.add_parser('inspect')
+    inspection.add_argument('--remote', type=_name)
+    cleanup = stages.add_parser('cleanup')
+    cleanup.add_argument('--remote', type=_name)
     cleanup.add_argument('--expected', type=_staging_token, required=True, metavar='TOKEN')
-    cleanup.add_argument('--quiescent', action='store_true', required=True,
-                         help='assert all sync users are stopped and paths remain trusted/stable; NOT a process lock')
-    receipts = commands.add_parser('receipt', help='inspect or explicitly relinquish historical push acknowledgements')
+    cleanup.add_argument('--quiescent', action='store_true', required=True)
+    receipts = commands.add_parser('receipt')
     receipt = receipts.add_subparsers(dest='receipt_command', required=True)
-    ttl = receipt.add_parser('ttl', help='configure CAS receipt TTL; default off')
+    ttl = receipt.add_parser('ttl')
     ttl.add_argument('--remote', type=_name)
     ttl.add_argument('policy', type=lambda text: None if text == 'off' else _duration(text))
     for name in ('list', 'inspect', 'prune'):
-        command = receipt.add_parser(name, help=('guarded deletion; NOT cancellation; never reuse operation IDs'
-                                                if name == 'prune' else None))
-        command.add_argument('--remote', type=_name, help='named endpoint (default: exact local repository)')
+        command = receipt.add_parser(name)
+        command.add_argument('--remote', type=_name)
         if name != 'list':
             command.add_argument('operation_id', type=_name, **({'nargs': '?'} if name == 'prune' else {}))
         if name == 'prune':
-            command.add_argument('--expected', type=_receipt_token, metavar='TOKEN',
-                                 help='exact token returned by receipt inspection; no blind deletion')
-            command.add_argument('--older-than', type=_duration, metavar='DURATION', help='explicit inclusive age pruning')
+            command.add_argument('--expected', type=_receipt_token, metavar='TOKEN')
+            command.add_argument('--older-than', type=_duration, metavar='DURATION')
     ref = commands.add_parser('ref').add_subparsers(dest='ref_command', required=True)
     for name in ('get', 'create', 'update', 'delete'):
         command = ref.add_parser(name)
@@ -792,7 +821,7 @@ def _parser():
         if name in ('create', 'update'):
             command.add_argument('id', type=_id, metavar='COMMIT_ID')
         if name == 'delete':
-            command.add_argument('--remote', type=_name, help='delete only this named endpoint ref; never local tracking')
+            command.add_argument('--remote', type=_name)
             command.add_argument('--ref-kind', choices=('head', 'tag'), default='head')
         if name in ('update', 'delete'):
             command.add_argument('--expected', type=_delete_expected if name == 'delete' else _id,
@@ -811,7 +840,7 @@ def _parser():
     apply.add_argument('--inspected', type=_id, required=True)
     apply.add_argument('head', type=_name)
     apply.add_argument('--expected', type=_expected, required=True)
-    merge = commands.add_parser('merge', help='guarded local merge using the shared native merge service')
+    merge = commands.add_parser('merge')
     merge.add_argument('head', type=_name)
     source = merge.add_mutually_exclusive_group(required=True)
     source.add_argument('source', nargs='?', type=_name, metavar='SOURCE_HEAD')
@@ -822,7 +851,7 @@ def _parser():
     policy.add_argument('--ff-only', action='store_true')
     policy.add_argument('--strict', action='store_true')
     merge.add_argument('--expected', type=_id, metavar='ID')
-    pull = commands.add_parser('pull', help='tracking-only fetch followed by a guarded merge; ff-only by default')
+    pull = commands.add_parser('pull')
     pull.add_argument('remote', type=_name)
     pull.add_argument('ref', type=_name)
     pull.add_argument('--into', type=_name, metavar='HEAD')
@@ -858,17 +887,17 @@ def _parser():
             command.add_argument('--prune-tracking', action='append', default=[], metavar='REF=COMMIT_ID')
             command.add_argument('--expected-backend', type=_name)
             command.add_argument('--expected-target-json', metavar='JSON')
-    atomic = commands.add_parser('push-batch', help='one atomic typed push/delete batch')
+    atomic = commands.add_parser('push-batch')
     atomic.add_argument('remote', type=_name)
     plans = atomic.add_mutually_exclusive_group(required=True)
-    plans.add_argument('--plan', metavar='JSON_FILE', help='JSON array of typed update descriptors')
-    plans.add_argument('--update', action='append', metavar='JSON_DESCRIPTOR', help='repeat for each typed update')
+    plans.add_argument('--plan', metavar='JSON_FILE')
+    plans.add_argument('--update', action='append', metavar='JSON_DESCRIPTOR')
     atomic.add_argument('--operation-id', type=_name, required=True)
     atomic.add_argument('--state', required=True, metavar='DIR')
     for name in ('tip', 'ls-remote', 'prepare', 'push', 'fetch'):
         command = commands.add_parser(name)
         command.add_argument('--ref-kind', choices=('head', 'tag', 'all') if name == 'ls-remote' else ('head', 'tag'),
-                             default=None if name in ('push', 'fetch') else 'head', help='explicit ref kind; executable tags require negotiated support')
+                             default=None if name in ('push', 'fetch') else 'head')
         command.add_argument('remote', type=_name, **({'nargs': '?'} if name == 'push' else {}))
         if name != 'ls-remote':
             command.add_argument('ref', type=_name, **({'nargs': '?'} if name in ('push', 'fetch') else {}))
@@ -876,16 +905,595 @@ def _parser():
             command.add_argument('--source-id', type=_id, required=name == 'prepare')
             command.add_argument('--expected', type=_expected, required=name == 'prepare', default=_UNSET)
             if name == 'fetch':
-                command.add_argument('--all', action='store_true', help='atomically receive all heads and tags')
+                command.add_argument('--all', action='store_true')
             if name != 'fetch':
-                command.add_argument('--force', action='store_true', help='heads only; requires an exact expected lease')
+                command.add_argument('--force', action='store_true')
                 command.add_argument('--operation-id', type=_name, required=name != 'push')
             command.add_argument('--state', required=True, metavar='DIR')
     for name in ('resume', 'lookup'):
         command = commands.add_parser(name)
         command.add_argument('state_positional', nargs='?', metavar='DIR')
         command.add_argument('--state', metavar='DIR')
+    _configure_help(parser)
     return parser
+
+
+# Help is presentation only: selectors and their validation remain in _parser
+# and _validate. Shared notes keep related command pages from drifting apart.
+_NAME_HELP = ('Names are 1-128 ASCII characters: start with a letter or digit, then\n'
+              'letters, digits, dot, underscore or hyphen. IDs are exactly 32 hex\n'
+              'digits (output is lowercase); absent is allowed only where shown.')
+_PUSH_GUARDS = ('--source-id is the local commit to send; --expected guards the remote\n'
+                'destination, not the source. Use absent to create a missing ref.\n'
+                'Heads normally require fast-forward ancestry. --force relaxes ancestry\n'
+                'only: an exact non-absent lease is still required. Tags are create-only\n'
+                '(--expected absent); --force never applies to tags.')
+_PUSH_SOURCE = ('For repository endpoints, state captures payload. Packed CAS plans instead\n'
+                'bind the original source repository identity, not a payload copy. Keep that\n'
+                'repository and selected data for push/resume; -R cannot redirect the source.')
+_REMOTE_TARGETS = ('Target selectors (choose the exact set for the backend, or JSON):\n'
+                   '  filesystem: --repository PATH\n'
+                   '  ssh:        --host ALIAS\n'
+                   '  s3:         --bucket BUCKET --prefix PREFIX --region REGION\n'
+                   '  any backend, including plugins: --target-json JSON\n'
+                   'JSON is a target object without a backend member; do not mix it with\n'
+                   'the other selectors. Filesystem selectors become absolute paths;\n'
+                   'filesystem JSON must already contain an absolute repository path.\n'
+                   'Keep credentials and runtime options outside the definition.')
+_REMOTE_GUARDS = ('Definition guards must be paired: --expected-backend BACKEND and\n'
+                  '--expected-target-json JSON, or neither. If omitted, the current\n'
+                  'definition is checked inside the write transaction. Explicitly list\n'
+                  'EVERY tracking head with repeatable --prune-tracking NAME=COMMIT_ID;\n'
+                  'unlisted or stale refs block the whole change. Tracking tags must be\n'
+                  'pruned separately through the native/Python APIs first. No endpoint\n'
+                  'is contacted and no blind pruning or automatic retry occurs.')
+_RECEIPT_SAFETY = ('Receipts are historical acknowledgements, not current ref or retention\n'
+                   'queries. A missing receipt is not proof that a push failed.')
+_STAGING_SCOPE = ('Staging is the repository external transfer sidecar, NOT caller --state.\n'
+                  'Local sidecar administration does not open LMDB. Resolving a named\n'
+                  'remote and negotiating its identity may open repositories. Remote\n'
+                  'administration requires a native endpoint. SSH/repository adapters\n'
+                  'require server privilege; plain filesystem administration does not.\n'
+                  'CAS staging is unsupported.')
+
+# Each entry supplies a short command-list summary and useful leaf/group prose.
+_HELP = {
+    '': (__doc__,
+         'Global options must precede COMMAND. Use dml COMMAND --help for details.\n'
+         'For command groups, use dml GROUP COMMAND --help.\n\n' + _NAME_HELP),
+    'init': ('Create or open a repository at an exact path.',
+             'Create PATH if needed; do not search parents or replace an unrelated\n'
+             'directory. Parent directories must already exist.'),
+    'schema': ('Report the repository schema version.',
+               'Read the schema of the exact local repository selected by -R.'),
+    'stats': ('Report repository counts and capacity.',
+              'Read one snapshot. Counts are not an integrity verdict or a prediction\n'
+              'of reclaimable space; use check for integrity. The source is opened\n'
+              'read-only at its persisted capacity; --map-size does not resize it.'),
+    'compact': ('Create a validated compact repository copy.',
+                'Write a separate copy into a new or empty destination; never replace\n'
+                'the source. This does not run gc, remove intact unreachable objects,\n'
+                'copy external sync state or contact a remote. Ordinary source commits\n'
+                'may continue; replacement is a separate offline operator procedure.'),
+    'heads': ('List local head names and commit IDs.',
+              'List stored local heads in name order, not remote or tracking refs.\n'
+              'Listing raw tips does not validate their targets; use check for that.'),
+    'ref': ('Read, create, update or delete individual refs.',
+            'Get/create/update select local heads only. Delete explicitly selects a\n'
+            'local or named-remote head/tag; tracking refs have separate commands.\n'
+            'Use dml ref COMMAND --help for guards and effects.'),
+    'ref get': ('Read and validate a local head tip.',
+                'Resolve NAME to a commit ID in the exact local repository. No remote\n'
+                'is contacted; this does not read a tracking head or tag.'),
+    'ref create': ('Create a local head without overwriting one.',
+                   'Point a new local head at COMMIT_ID. An existing head rejects;\n'
+                   'there is no implicit fetch or remote publication.'),
+    'ref update': ('Update a local head under an exact ID guard.',
+                   'Compare the current tip with --expected and update atomically.\n'
+                   'A mismatch changes nothing; the guard is not automatically refreshed.\n'
+                   'This is a local ref update, not a remote push or ancestry check.'),
+    'ref delete': ('Delete one local or remote ref under an exact ID guard.',
+                   'Delete only the selected head/tag (default head). Without --remote,\n'
+                   'delete locally; with it, delete only at that named endpoint. Neither\n'
+                   'form removes local tracking, collects objects or cancels a push.\n'
+                   '--expected must be exactly 32 LOWERCASE hexadecimal digits: neither\n'
+                   'uppercase nor absent is accepted. A changed tip rejects; never\n'
+                   'replace the guard and blindly retry an unknown remote outcome.'),
+    'tracking': ('Read or delete local tracking heads.',
+                 'Tracking heads record fetched remote snapshots, not live remote\n'
+                 'observations or local heads. These commands are head-only; tracking\n'
+                 'tags use the native/Python APIs. No endpoint is contacted.'),
+    'tracking list': ('List local tracking heads, optionally for one remote.',
+                      'Omit REMOTE to list all tracking heads in remote/name order.\n'
+                      'Raw tip listing does not validate objects or contact endpoints.'),
+    'tracking get': ('Read and validate a local tracking head.',
+                     'Resolve the stored REMOTE/NAME head snapshot to its commit ID.\n'
+                     'This does not query the remote or move a local head.'),
+    'tracking delete': ('Delete a local tracking head under an exact ID guard.',
+                        'Compare --expected and delete only REMOTE/NAME locally.\n'
+                        'The remote ref, local heads and stored objects are unchanged.'),
+    'apply': ('Fast-forward a local head from inspected tracking state.',
+              'Offline guarded apply: check both the inspected tracking commit and\n'
+              'the expected local HEAD in one transaction, then require fast-forward\n'
+              'ancestry. Use --expected absent to create a missing local head.\n'
+              'REMOTE names a local tracking namespace, not an endpoint to contact.\n'
+              'No endpoint is contacted and no guard is automatically refreshed.\n'
+              'See dml fetch --help for a fetch/inspect/apply example.'),
+    'merge': ('Merge one local snapshot into a guarded destination head.',
+              'Select exactly ONE source: SOURCE_HEAD, --commit, --tag or --tracking.\n'
+              'No endpoint is contacted. Default divergent merges favor the\n'
+              'destination (ours) on conflicts. For divergence, --strict requires\n'
+              'exactly one merge base and rejects conflicting changes.\n'
+              '--ff-only rejects divergence and cannot be combined with --strict.\n'
+              '--expected guards the destination, defaulting to its inspected tip.\n'
+              'A stale guard or rejected merge leaves the destination unchanged.'),
+    'pull': ('Fetch a remote head, then merge into a local head.',
+             '--into defaults to REF and must name an existing local head. Default\n'
+             'policy is fast-forward-only. --merge allows divergence and favors the\n'
+             'destination on conflicts. --strict, alone or with --merge, instead\n'
+             'allows divergence only with exactly one merge base and no conflicting\n'
+             'changes. --ff-only cannot be combined with --strict.\n'
+             '--expected guards the local destination (default: its tip pinned before\n'
+             'fetching). A failed merge may leave tracking updated while the local\n'
+             'head remains unchanged. --state retains the fetch in a fresh DIR;\n'
+             'otherwise the command owns temporary state. A paused/unknown fetch is\n'
+             'never merged; its retained state path is printed on stderr.\n'
+             'Resume completes only that fetch, NOT the merge. Inspect tracking and\n'
+             'the destination, then use dml merge with --expected and the original\n'
+             'policy: --ff-only for the default, --strict for strict merging, or\n'
+             'neither flag ONLY if destination-wins merging was intended.\n\n'
+             'Recovery example (default policy, after the fetch completes):\n'
+             '  dml inspect tracking origin main   # record the commit ID as ID\n'
+             '  dml inspect head main              # record the local head ID as OLD\n'
+             '  dml merge main --commit "$ID" --ff-only --expected "$OLD"'),
+    'log': ('Show history from exactly one local commit selection.',
+            'Choose exactly ONE of HEAD, --tracking REMOTE NAME or --commit COMMIT_ID.\n'
+            'Walk first parents by default, selected commit first, up to 100\n'
+            'commits. --all-parents walks depth-first in stored parent order, shared\n'
+            'ancestors once. Every row still shows all ordered parents.\n'
+            '--max-count accepts 0 (no traversal), up to 16777216, or\n'
+            '18446744073709551615 for unbounded traversal. No endpoint is contacted.'),
+    'inspect': ('Decode local objects or stored head/tracking snapshots.',
+                'Select a type explicitly; IDs never imply a type or ref name.\n'
+                'Inspection does not execute nodes, fetch URIs, contact a remote or\n'
+                'recursively expand composite datums. Use dml inspect TYPE --help.'),
+    'inspect commit': ('Decode a local commit and its ordered parents.',
+                       'Read COMMIT_ID and report its tree and all ordered parent IDs.\n'
+                       'This does not traverse history; use log for that.'),
+    'inspect tree': ('Decode local tree entries.',
+                     'Read ID and report its ordered name-to-DAG entries.'),
+    'inspect dag': ('Decode a local DAG root and bindings.',
+                    'Read ID and report its root node and named node bindings.\n'
+                    'No nodes are executed.'),
+    'inspect node': ('Decode a local node and its referenced value.',
+                     'Read ID and report its kind and referenced datum or DAG ID.\n'
+                     'No nodes are executed and no URIs are fetched.'),
+    'inspect datum': ('Decode a local datum without recursive expansion.',
+                      'Read ID and report its kind, payload bytes and decoded value.\n'
+                      'Composite members remain IDs; URIs are not fetched.'),
+    'inspect head': ('Decode the commit selected by a local head.',
+                     'Resolve NAME locally and report the selected commit fields.\n'
+                     'This is not a remote or tracking-head query.'),
+    'inspect tracking': ('Decode a commit from a stored tracking head.',
+                         'Resolve the local REMOTE/NAME tracking head, not a live remote.\n'
+                         'Inspection never applies the snapshot to a local head.'),
+    'remote': ('Manage named endpoint definitions and tracking guards.',
+               'Definitions are local metadata; these commands do not contact or\n'
+               'authenticate endpoints. Sync commands require a named remote.\n'
+               'Use dml remote COMMAND --help for backend selectors and guards.'),
+    'remote add': ('Add a named filesystem, SSH, S3 or plugin endpoint.',
+                   _REMOTE_TARGETS + '\n\nExamples:\n'
+                   '  dml remote add origin --backend filesystem --repository /srv/dml\n'
+                   '  dml remote add ssh-origin --backend ssh --host dml-host\n'
+                   '  dml remote add cloud --backend s3 --bucket example-bucket \\\n'
+                   '      --prefix project --region eu-west-1\n'
+                   '  dml remote add plugin --backend example \\\n'
+                   '      --target-json \'{"project":"demo"}\'\n'
+                   '  dml remote add json-origin --backend filesystem \\\n'
+                   '      --target-json \'{"repository":"/srv/dml"}\'\n'
+                   'Plugin sync requires a trusted dml-remote-BACKEND executable. The\n'
+                   'example backend above requires dml-remote-example; it is illustrative.'),
+    'remote list': ('List stored named endpoint definitions.',
+                    'Read definitions in name order without contacting any endpoint.'),
+    'remote show': ('Show one definition and its local tracking heads.',
+                    'Read the definition and tracking heads in one local snapshot.\n'
+                    'This does not query or authenticate the remote endpoint.'),
+    'remote remove': ('Remove a definition with explicit tracking pruning.',
+                      _REMOTE_GUARDS),
+    'remote retarget': ('Replace a definition with explicit tracking pruning.',
+                        _REMOTE_TARGETS + '\n\n' + _REMOTE_GUARDS + '\n'
+                        'Pruning and replacement are atomic; failed guards change nothing.'),
+    'tip': ('Read one current remote head or tag ID.',
+            'Query the named endpoint, without staging or publishing. Default kind\n'
+            'is head. This observation is not a lease or reservation; use its exact\n'
+            'ID as a destination guard for a later update if appropriate.'),
+    'ls-remote': ('List current remote heads, tags or both.',
+                  'Query the named endpoint without staging or publishing. Default\n'
+                  '--ref-kind is head; all includes an explicit kind on each row.\n'
+                  'This does not update local tracking, heads or tags.'),
+    'prepare': ('Save a guarded push plan without publishing it.',
+                'Seal the endpoint, source, destination guard and unique operation ID\n'
+                'in a NEW state directory. No remote ref is reserved or published.\n'
+                'Executable adapters negotiate capabilities; --force also negotiates\n'
+                'with filesystem/SSH endpoints. No remote payload or ref metadata is\n'
+                'requested. Use push --state DIR or resume DIR to execute the plan.\n\n' +
+                _PUSH_SOURCE + '\n\n' + _PUSH_GUARDS),
+    'push': ('Publish a saved plan or prepare and send one guarded ref.',
+             'Modes:\n'
+             '  Saved: push --state DIR (existing push state; no other selectors).\n'
+             '  One-shot: supply REMOTE REF and all required options shown in usage;\n'
+             '            --state must name a NEW directory, retained for recovery.\n'
+             'Saved execution uses the sealed endpoint, kind and guards; it cannot\n'
+             'override them. Neither form automatically retries an unknown outcome.\n'
+             'Plans made by prepare or explicit one-shot push leave local tracking\n'
+             'unchanged. Saved Python porcelain plans can integrate tracking after\n'
+             'remote acknowledgement. Operation IDs must never be reused.\n\n' +
+             _PUSH_SOURCE + '\n\n' + _PUSH_GUARDS + '\n\n'
+             'Examples (NEW and OLD are shell variables holding 32-hex commit IDs):\n'
+             '  dml push origin main --source-id "$NEW" --expected absent \\\n'
+             '      --operation-id create-main-1 --state /tmp/push-create\n'
+             '  dml push origin main --source-id "$NEW" --expected "$OLD" \\\n'
+             '      --operation-id update-main-2 --state /tmp/push-update'),
+    'push-batch': ('Publish one atomic batch of guarded ref updates/deletes.',
+                   'Use a JSON array in --plan, or repeat --update for 1-256 unique typed\n'
+                   'destinations. Each descriptor has exactly kind, name, op, expected,\n'
+                   'target. Kinds: head/tag; operations: put/force_put/delete. IDs must\n'
+                   'be lowercase. For puts, expected:null requires absence; tag puts\n'
+                   'are create-only. force_put requires an exact head lease. A delete\n'
+                   'of either kind requires an exact expected ID and target:null.\n'
+                   'All updates publish or none; local tracking is unchanged. Use fresh\n'
+                   'state and a permanently unique operation ID.\n\n'
+                   'Example (the target must exist locally):\n'
+                   '  dml push-batch origin --operation-id batch-1 --state /tmp/batch-1 \\\n'
+                   '      --update \'{"kind":"head","name":"main","op":"put",\n'
+                   '        "expected":null,"target":"0123456789abcdef0123456789abcdef"}\''),
+    'fetch': ('Receive remote snapshots into guarded local tracking refs.',
+              'Modes:\n'
+              '  Single: REMOTE REF --source-id COMMIT_ID --expected ID|absent.\n'
+              '  All: REMOTE --all (no per-ref selectors, source IDs or guards).\n'
+              'Both require a NEW --state DIR, retained for recovery. --source-id\n'
+              'pins the remote source; --expected guards the same-kind LOCAL tracking\n'
+              'ref, not the remote or a local head. absent requires no tracking ref.\n'
+              'Single defaults to head; --ref-kind tag receives a tracking tag.\n'
+              '--all atomically receives up to 256 heads/tags under captured tracking\n'
+              'guards and does not prune missing refs. Larger selections reject; an\n'
+              'empty selection creates no transfer operation or state directory.\n'
+              'Neither mode moves local heads/tags.\n\n'
+              'Example (ID is a 32-hex ID observed with dml tip origin main;\n'
+              'OLD is the current local head ID; origin/main tracking is absent):\n'
+              '  dml fetch origin main --source-id "$ID" --expected absent \\\n'
+              '      --state /tmp/fetch-main\n'
+              '  dml inspect tracking origin main\n'
+              '  dml apply origin main --inspected "$ID" main --expected "$OLD"'),
+    'resume': ('Explicitly continue one saved push or fetch operation.',
+               'Supply exactly ONE state directory: DIR or --state DIR. Reuse the\n'
+               'sealed endpoint, source and original guards; never redirect or refresh\n'
+               'them. This can transfer data and publish the saved guarded result.\n'
+               'Packed CAS pushes may need the original source repository and selected\n'
+               'data; -R cannot redirect that source. A complete verified pack plan\n'
+               'may allow recovery without the source. Saved Python porcelain pushes\n'
+               'can integrate local tracking after remote acknowledgement.\n'
+               'A saved pull operation resumes its fetch ONLY, not the later merge;\n'
+               'see dml pull --help for guarded integration with the original policy.\n'
+               'No automatic retry of an ambiguous publication occurs.\n\n'
+               'Examples (independent actions, not a required sequence):\n'
+               '  dml lookup /tmp/push-update   # read-only; does not retry\n'
+               '  # Only when you intend to continue the saved operation:\n'
+               '  dml resume /tmp/push-update   # may transfer/publish or update tracking'),
+    'lookup': ('Look up a saved push acknowledgement without retrying it.',
+               'Supply exactly ONE state directory: DIR or --state DIR. Saved state\n'
+               'must describe a push, including a batch. Query historical receipt\n'
+               'metadata without opening the source repository, loading its payload,\n'
+               'changing saved state or publishing. Useful after outcome_unknown,\n'
+               'even if the remote ref later advanced or payload was removed.\n' +
+               _RECEIPT_SAFETY + '\n\n'
+               'Examples (independent actions, not a required sequence):\n'
+               '  dml lookup --state /tmp/push-update   # read acknowledgement only\n'
+               '  # Only when you intend to continue the saved operation:\n'
+               '  dml resume --state /tmp/push-update   # may transfer or publish'),
+    'check': ('Check local integrity and reachability without collecting.',
+              'Scan one read snapshot and report integrity counters. Damage exits 1;\n'
+              'intact unreachable objects alone are not damage. --unreachable also\n'
+              'lists each intact unreachable object by type and ID. No objects are\n'
+              'removed; gc is a separate explicit operation.'),
+    'gc': ('Remove unreachable objects or uncatalogued remote packs.',
+           'Bare gc removes unreachable local objects; it does NOT shrink the\n'
+           'database file, compact it or remove external files. Use compact for a\n'
+           'separate compact copy. Native remote --inspect is read-only; --collect\n'
+           'removes unreachable objects. Server privilege is required where applicable;\n'
+           'native GC rejects CAS guards/depth.\n'
+           'CAS collection deletes uncatalogued packs, not unreachable records within\n'
+           'catalogued packs. Repack rewrites the catalog online without deleting old\n'
+           'packs; gc is the separate physical-deletion step.\n'
+           'CAS collection requires the exact safe inspection token AND all endpoint\n'
+           'users stopped. --quiescent is your assertion, NOT a lock. --deep audits\n'
+           'pack bodies and full head/tag closure; default inspection checks indexes,\n'
+           'roots and pack sizes/checksums. Collection must match inspection depth.\n'
+           'Mixed inspection/execution flags reject. After partial or unknown deletion,\n'
+           'reinspect while quiescent; never blindly reuse a token.\n\n'
+           'Examples (collection deletes data; inspect before deciding):\n'
+           '  # CAS: STOP ALL cloud endpoint users before inspection/collection.\n'
+           '  dml --json gc --remote cloud --inspect --deep   # read-only CAS audit\n'
+           '  # Only if safe: use TOKEN from that inspection, at the same depth.\n'
+           '  dml gc --remote cloud --expected "$TOKEN" --quiescent --deep\n'
+           '  # Separate native repository example: explicitly delete garbage.\n'
+           '  dml gc --remote origin --collect'),
+    'repack': ('Consolidate remote CAS packs online without deleting objects.',
+               'Select a named packed CAS endpoint. Repack updates only its pack\n'
+               'catalog under the original version guard; it never deletes physical\n'
+               'objects or changes local refs. No quiescence is needed; existing\n'
+               'readers survive. A stale guard fails without an automatic retry.'),
+    'state': ('Inspect or clean saved caller operation directories offline.',
+              'Operate on one --state directory or a parent of such directories.\n'
+              'Do not open repositories, contact remotes, query receipts or retry sync.\n'
+              'Caller state is distinct from repository staging; use staging for that.\n'
+              'Use dml state COMMAND --help for cleanup safety.'),
+    'state inspect': ('Classify saved operation state and obtain a cleanup token.',
+                      'Inspect one saved-state DIR or a parent of saved directories\n'
+                      'offline, without opening LMDB or contacting endpoints. Completed,\n'
+                      'failed-before-mutation, paused and unknown states are distinguished.\n'
+                      'Corrupt/foreign entries block cleanup; inspection may still exit 0.\n'
+                      'This does not resolve unknown outcomes or inspect staging.'),
+    'state cleanup': ('Delete inspected caller state under an exact token guard.',
+                      'STOP ALL STATE USERS FIRST. Supply the exact inspection token;\n'
+                      'the full identity/content is rescanned before deletion. By default\n'
+                      'only completed or proven pre-mutation-failed states are removable.\n'
+                      '--include-unresolved relinquishes paused/unknown recovery evidence:\n'
+                      'it is NOT cancellation or proof of failure. Corrupt/foreign entries\n'
+                      'block cleanup. Partial OS failure may leave a subset; reinspect\n'
+                      'rather than retry an old token. No repository/staging cleanup,\n'
+                      'receipt lookup, endpoint access or sync retry occurs.'),
+    'staging': ('Inspect or clean external repository transfer staging.',
+                _STAGING_SCOPE + '\nUse dml staging COMMAND --help for cleanup safety.'),
+    'staging inspect': ('Inventory external staging and obtain a cleanup token.',
+                        _STAGING_SCOPE + '\n'
+                        'Read recognized files and report issues without deleting or\n'
+                        'creating staging. Issues may exit 0 but block cleanup/token use.'),
+    'staging cleanup': ('Delete recognized staging under a token/quiescence guard.',
+                        _STAGING_SCOPE + '\n'
+                        'STOP ALL STAGING USERS FIRST, including SSH/adapter sessions.\n'
+                        '--quiescent asserts this and trusted/stable paths; it is NOT a\n'
+                        'lock or active-process detector. The exact inspection token is\n'
+                        'rescanned before deletion. Unrecognized/unsafe files block cleanup.\n'
+                        'Partial deletion may occur on OS failure: reinspect before retry.\n'
+                        'Receipts and caller recovery state are not deleted; keep saved\n'
+                        'state until unknown outcomes are resolved.'),
+    'receipt': ('Inspect or relinquish historical push acknowledgements.',
+                _RECEIPT_SAFETY + '\n'
+                'List/inspect/prune default to the exact local repository, or select\n'
+                'a named endpoint with --remote. TTL configuration is named-CAS-only.\n'
+                'Use dml receipt COMMAND --help for pruning guards and safety.'),
+    'receipt list': ('List historical push receipts in operation-ID order.',
+                     _RECEIPT_SAFETY + '\n'
+                     'Read the exact local repository unless --remote selects an\n'
+                     'endpoint. No payload is staged or published.'),
+    'receipt inspect': ('Inspect one historical receipt and its exact prune token.',
+                        _RECEIPT_SAFETY + '\n'
+                        'Read the exact local repository unless --remote selects an\n'
+                        'endpoint. The returned token is endpoint-specific, not an ID\n'
+                        'or root hash; use it unchanged for exact guarded pruning.'),
+    'receipt prune': ('Permanently remove explicitly selected acknowledgements.',
+                      'Choose ONE mode: OPERATION_ID --expected TOKEN for one exact\n'
+                      'inspected receipt, OR --older-than DURATION for inclusive age\n'
+                      'pruning (at or before now minus duration). Do not mix the modes.\n'
+                      'Durations are positive integers followed by s, m, h or d.\n'
+                      'Pruning loses historical acknowledgement; it is NOT cancellation\n'
+                      'and does not change refs, objects or staging. Recover and stop\n'
+                      'ambiguous/in-flight pushes first. NEVER reuse operation IDs, even\n'
+                      'after pruning. A missing receipt is not proof of push failure.'),
+    'receipt ttl': ('Configure expiry for a named CAS remote, default off.',
+                    'Working form requires --remote naming a CAS-store endpoint. Local\n'
+                    'and native repository TTL configuration is unsupported; native SSH\n'
+                    'administrators instead configure serve --receipt-ttl DURATION.\n'
+                    'Use a positive integer followed by s, m, h or d, or off. Expiry\n'
+                    'relinquishes historical acknowledgement, not object retention.\n'
+                    'Operation IDs must never be reused, including after expiry.'),
+    'serve': ('Serve one fixed repository through restricted SSH.',
+              'Binary protocol endpoint, not ordinary text/JSON CLI output. Requires\n'
+              'SSH_ORIGINAL_COMMAND to equal dml-incremental-sync-v1 exactly. Install\n'
+              'only as a restricted SSH forced command; no remote path selection or\n'
+              'shell command execution is provided. --json and --pack-cache reject.\n'
+              'GC and staging inspection/mutation grants default off and are separate.\n'
+              'Receipt expiry defaults off; DURATION is a positive integer plus\n'
+              's, m, h or d. Operation IDs must never be reused after expiry.'),
+    'version': ('Report library and package versions without repository access.', None),
+}
+
+_USAGE = {
+    '': '%(prog)s [GLOBAL OPTIONS] COMMAND ...',
+    'push': ('%(prog)s --state DIR\n'
+             '       %(prog)s REMOTE REF --source-id COMMIT_ID\n'
+             '           --expected ID|absent --operation-id OPERATION_ID --state DIR\n'
+             '           [--ref-kind {head,tag}] [--force]'),
+    'fetch': ('%(prog)s REMOTE REF --source-id COMMIT_ID\n'
+              '           --expected ID|absent --state DIR [--ref-kind {head,tag}]\n'
+              '       %(prog)s REMOTE --all --state DIR'),
+    'resume': '%(prog)s (DIR | --state DIR)',
+    'lookup': '%(prog)s (DIR | --state DIR)',
+    'merge': ('%(prog)s HEAD\n'
+              '           (SOURCE_HEAD | --commit COMMIT_ID | --tag NAME |\n'
+              '            --tracking REMOTE NAME) [--ff-only | --strict]\n'
+              '           [--expected COMMIT_ID]'),
+    'log': ('%(prog)s (HEAD | --tracking REMOTE NAME | --commit COMMIT_ID)\n'
+            '           [--all-parents] [--max-count N]'),
+    'pull': ('%(prog)s REMOTE REF [--into HEAD]\n'
+             '           [--ff-only | --merge [--strict] | --strict]\n'
+             '           [--expected COMMIT_ID] [--state DIR]'),
+    'gc': ('%(prog)s\n'
+           '       %(prog)s --remote REMOTE --inspect [--deep]\n'
+           '       %(prog)s --remote REMOTE --collect\n'
+           '       %(prog)s --remote REMOTE --expected TOKEN --quiescent [--deep]'),
+    'receipt prune': ('%(prog)s OPERATION_ID --expected TOKEN [--remote REMOTE]\n'
+                      '       %(prog)s --older-than DURATION [--remote REMOTE]'),
+    'receipt ttl': '%(prog)s --remote REMOTE DURATION|off',
+    'remote add': '%(prog)s REMOTE --backend BACKEND TARGET',
+    'remote retarget': '%(prog)s REMOTE --backend BACKEND TARGET [GUARDS]',
+    'remote remove': '%(prog)s REMOTE [GUARDS]',
+}
+
+_ARGUMENT_HELP = {
+    'help': 'show this help message and exit',
+    'repo': "exact local repository path; default '.' (no parent search)",
+    'map_size': 'LMDB capacity: default 67108864 (64 MiB), minimum 1048576 bytes; no auto-growth',
+    'json': 'emit deterministic JSON on stdout; diagnostics stay on stderr',
+    'ssh_config': 'trusted OpenSSH configuration file; runtime-only, not saved',
+    'timeout': 'finite positive session timeout in seconds; default 120',
+    'piece_budget': 'missing pieces/packs to transfer; 0 pauses before the first; default unlimited',
+    'pack_cache': 'CAS-only verified index cache; default <repo>/.dml-pack-cache',
+    'runtime_option': 'repeatable adapter option; unique keys, finite JSON values; runtime-only',
+    'destination': 'new or empty local destination directory',
+    'path': 'exact filesystem path',
+    'remote': 'named remote endpoint',
+    'name': 'explicit ASCII name',
+    'id': 'explicit local object/commit ID (32 hexadecimal digits)',
+    'ref': 'explicit remote ref name',
+    'ref_kind': 'select head or tag explicitly; default head',
+    'inspect': 'read-only remote native integrity/stats or CAS inventory and token',
+    'collect': 'explicit native remote collection; requires server privilege where applicable',
+    'expected': 'exact expected destination ID or inspection token; mismatch rejects',
+    'quiescent': 'assert every endpoint user stopped and paths stable; NOT a lock',
+    'deep': 'CAS-only body/full-closure audit; collection must match inspection depth',
+    'receipt_ttl': 'opt-in native receipt expiry: positive integer plus s/m/h/d; default off',
+    'allow_gc': 'grant native GC inspection and collection; default off',
+    'allow_staging_cleanup': 'grant staging inspection and cleanup; default off',
+    'unreachable': 'also list intact unreachable objects by type and ID',
+    'include_unresolved': 'relinquish paused/unknown recovery evidence; NOT cancellation',
+    'policy': 'positive integer plus s/m/h/d, or off (default expiry policy)',
+    'operation_id': 'permanently unique ASCII operation name; never reuse it',
+    'older_than': 'inclusive age pruning: positive integer plus s, m, h or d',
+    'tracking_ref': 'stored local tracking head name',
+    'inspected': 'exact commit ID inspected in the selected tracking head',
+    'head': 'local destination head name',
+    'source': 'local source head; choose exactly one source selector',
+    'commit': 'explicit local source commit ID',
+    'tag': 'local source tag name',
+    'tracking': 'local tracking head selection (not a live endpoint query)',
+    'ff_only': 'reject divergent history',
+    'strict': 'allow divergence with exactly one merge base; reject conflicting changes',
+    'merge': 'allow divergent merging; --strict overrides destination-wins resolution',
+    'into': 'existing local destination head; default REF',
+    'state': 'caller operation state directory (separate from repository staging)',
+    'state_positional': 'existing saved operation directory; alternative to --state DIR',
+    'all_parents': 'depth-first traversal of all ordered parents, shared ancestors once',
+    'max_count': 'maximum commits; default 100; 0 skips traversal (see limits below)',
+    'backend': 'filesystem, ssh, s3, or a trusted plugin backend name',
+    'repository': 'filesystem target path (converted to absolute)',
+    'host': 'trusted SSH host alias',
+    'bucket': 'S3 bucket name; requires --prefix and --region',
+    'prefix': 'S3 key prefix; requires --bucket and --region',
+    'region': 'S3 region; requires --bucket and --prefix',
+    'target_json': 'target JSON object without backend; excludes all other target selectors',
+    'prune_tracking': 'repeat for EVERY tracking head, with its exact current commit ID',
+    'expected_backend': 'guard old definition; requires --expected-target-json too',
+    'expected_target_json': 'guard old target object; requires --expected-backend too',
+    'plan': 'file containing a JSON array of typed guarded update descriptors',
+    'update': 'repeatable typed JSON descriptor; mutually exclusive with --plan',
+    'source_id': 'explicit source commit ID (local for push, remote for fetch)',
+    'force': 'heads only: relax ancestry, NEVER the exact non-absent expected lease',
+    'all': 'atomically fetch all heads/tags; excludes per-ref selectors and guards',
+}
+
+_METAVARS = {
+    'repo': 'PATH', 'map_size': 'BYTES', 'ssh_config': 'FILE',
+    'timeout': 'SECONDS', 'piece_budget': 'N', 'pack_cache': 'PATH',
+    'runtime_option': 'KEY=JSON', 'destination': 'DEST', 'path': 'DIR',
+    'remote': 'REMOTE', 'name': 'NAME', 'id': 'COMMIT_ID', 'ref': 'REF',
+    'expected': 'ID', 'receipt_ttl': 'DURATION', 'policy': 'DURATION|off',
+    'operation_id': 'OPERATION_ID', 'older_than': 'DURATION',
+    'tracking_ref': 'NAME', 'inspected': 'COMMIT_ID', 'head': 'HEAD',
+    'source': 'SOURCE_HEAD', 'commit': 'COMMIT_ID', 'tag': 'NAME',
+    'tracking': ('REMOTE', 'NAME'), 'into': 'HEAD', 'state': 'DIR',
+    'state_positional': 'DIR', 'max_count': 'N', 'backend': 'BACKEND',
+    'repository': 'PATH', 'host': 'ALIAS', 'bucket': 'BUCKET',
+    'prefix': 'PREFIX', 'region': 'REGION', 'target_json': 'JSON',
+    'prune_tracking': 'NAME=COMMIT_ID', 'expected_backend': 'BACKEND',
+    'expected_target_json': 'JSON', 'plan': 'JSON_FILE',
+    'update': 'JSON_DESCRIPTOR', 'source_id': 'COMMIT_ID',
+}
+
+
+def _configure_help(parser, path=''):
+    summary, notes = _HELP[path]
+    parser._help_summary = summary
+    parser.description = summary
+    parser.epilog = notes
+    if path in _USAGE:
+        parser.usage = _USAGE[path]
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            action.metavar = 'COMMAND'
+            parser._positionals.title = 'Commands'
+            if not path:
+                action.help_groups = (
+                    ('Repository', ('init', 'schema', 'stats', 'compact')),
+                    ('References and history', ('heads', 'ref', 'tracking', 'apply',
+                                                'merge', 'log', 'inspect')),
+                    ('Remotes and synchronization', ('remote', 'tip', 'ls-remote',
+                                                     'prepare', 'push', 'push-batch',
+                                                     'fetch', 'pull')),
+                    ('Recovery and maintenance', ('resume', 'lookup', 'check', 'gc',
+                                                  'repack', 'state', 'staging', 'receipt')),
+                    ('Other', ('serve', 'version')),
+                )
+            for name, child in action.choices.items():
+                _configure_help(child, (path + ' ' + name).strip())
+            continue
+        action.help = _ARGUMENT_HELP[action.dest]
+        if action.dest in _METAVARS:
+            action.metavar = _METAVARS[action.dest]
+        if action.dest == 'expected':
+            if path in ('gc', 'state cleanup', 'staging cleanup', 'receipt prune'):
+                action.metavar = 'TOKEN'
+                action.help = 'exact inspection token; rescan/compare before guarded deletion'
+            elif path in ('prepare', 'push'):
+                action.metavar = 'ID|absent'
+                action.help = 'expected REMOTE destination tip; absent creates; exact lease for --force'
+            elif path == 'fetch':
+                action.metavar = 'ID|absent'
+                action.help = 'expected LOCAL tracking tip; absent requires no tracking ref'
+            elif path == 'apply':
+                action.metavar = 'ID|absent'
+                action.help = 'expected local destination head tip; absent creates a missing head'
+            elif path == 'ref delete':
+                action.help = 'exact current tip: 32 lowercase hex digits; absent is invalid'
+            elif path in ('merge', 'pull'):
+                action.metavar = 'COMMIT_ID'
+                action.help = ('guard local destination; default its tip pinned before fetching'
+                               if path == 'pull' else
+                               'guard local destination; default its inspected tip')
+            else:
+                action.help = 'exact current local tip ID; a mismatch changes nothing'
+        if action.dest == 'ref_kind' and path == 'ls-remote':
+            action.help = 'select head, tag or all; default head'
+        elif action.dest == 'source_id' and path in ('prepare', 'push'):
+            action.help = 'explicit local source commit ID to publish'
+        elif action.dest == 'source_id' and path == 'fetch':
+            action.help = 'exact observed remote source commit ID to receive'
+        elif action.dest == 'remote' and path in ('receipt list', 'receipt inspect',
+                                               'receipt prune'):
+            action.help = 'named endpoint; omitted selects the exact local repository'
+        elif action.dest == 'remote' and (path.startswith('tracking ') or
+                                          path in ('apply', 'inspect tracking')):
+            action.help = 'local tracking namespace; no endpoint is contacted'
+        elif action.dest == 'remote' and path.startswith('staging '):
+            action.help = 'named native endpoint; SSH/adapters need privilege; default local sidecar'
+        elif action.dest == 'name' and path.startswith('remote '):
+            action.metavar = 'REMOTE'
+            action.help = 'local name for the endpoint definition'
+        elif action.dest == 'path' and path == 'init':
+            action.metavar = 'PATH'
+            action.help = 'exact repository path to create or open'
+        elif action.dest == 'path' and path == 'serve':
+            action.metavar = 'REPO_PATH'
+            action.help = 'fixed server repository path'
+        elif action.dest == 'path' and path.startswith('state '):
+            action.help = 'one saved operation directory or a parent of saved directories'
+        elif action.dest == 'id' and path.startswith('inspect ') and path != 'inspect commit':
+            action.metavar = 'ID'
+        elif action.dest == 'head' and path == 'log':
+            action.help = 'local history root head; choose exactly one root selector'
+        elif action.dest == 'state' and path in ('prepare', 'push-batch', 'fetch'):
+            action.help = 'NEW caller state directory, retained for recovery; never overwritten'
 
 
 def _duration(text):
