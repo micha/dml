@@ -1,18 +1,32 @@
 # Epic: native packed CAS remotes v1
 
-Status: M00 design freeze; **not implemented**. Planning baseline: `afa0e03`.
-This is a post-M30 successor to [native-core-v1](native-core-v1.md), not a
-revision of that epic's completed per-record CAS assignments.
+Status: **Completed delivery record, M00–M06**. Planning baseline: `afa0e03`.
+This post-M30 successor to [native-core-v1](native-core-v1.md) replaces that
+epic's completed per-record CAS baseline. Acceptance evidence is reported against
+its actual tested commit, not implied by this historical plan.
 
 ## Authority boundary
 
 This document owns scope, dependencies and acceptance gates for M00–M06.
-[Architecture](packed-cas-v1/architecture.md) owns the frozen **proposed** C,
-JSON, binary, wire and ownership contracts; [handoffs](packed-cas-v1/handoffs.md)
-owns bounded implementation packets. The [as-built map](../spec/README.md)
-continues to own implemented behavior. M00 changes no runtime or `docs/spec/`
-contract. Follow the [documentation guidelines](../documentation-guidelines.md)
+[Architecture](packed-cas-v1/architecture.md) preserves the frozen target C,
+JSON, binary, wire and ownership design; [handoffs](packed-cas-v1/handoffs.md)
+preserves bounded implementation packets. These are historical assignments, not
+competing current contracts. The [as-built map](../spec/README.md) owns implemented
+behavior, especially [packed CAS](../spec/cas.md), [transfer](../spec/transfer.md)
+and [synchronization](../spec/sync.md). M00 itself changed no runtime contract. Follow the [documentation guidelines](../documentation-guidelines.md)
 and [validation policy](../validation-policy.md).
+
+## Completion ledger
+
+| Packet | Completion commit |
+| --- | --- |
+| M00 design freeze and finite model | `14b4dd6` |
+| M01 caller-transaction DMLF import | `5b65e35` |
+| M02 private DMLK codec and verified cache | `000776e` |
+| M03 additive range transport | `0b8c606` |
+| M04 atomic packed cutover | `d203e4e` |
+| M05 online native repack | `e1439ea` |
+| M06 documentation and independent acceptance | This reconciliation; exact final SHA and gate results are in the completion report. |
 
 ## Outcome and exclusions
 

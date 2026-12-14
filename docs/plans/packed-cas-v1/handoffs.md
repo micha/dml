@@ -1,18 +1,19 @@
 # Packed CAS v1 successor packets
 
-Status: frozen **proposed implementation assignments**, not as-built behavior.
-Starting baseline `afa0e03`; before each packet, record M00 and prerequisite
-completion SHAs and a clean worktree. A milestone number never substitutes for
-an actual reviewed SHA.
+Status: **Completed implementation assignments, M00–M06**, not as-built behavior.
+The [completion ledger](../packed-cas-v1.md#completion-ledger) records prerequisite
+SHAs. Starting baseline was `afa0e03`; the entry/exit requirements below preserve
+the historical handoff obligations. A milestone number never substitutes for an
+actual reviewed SHA or passing acceptance evidence.
 
 ## Authority boundary
 
 This document owns bounded file sets, test obligations, exclusions and successor
-inputs. [Architecture](architecture.md) owns all exact proposed signatures,
-wire/binary/JSON grammar, ownership, errors and limits; referenced sections are
-part of each packet, not optional background. [Epic](../packed-cas-v1.md) owns
-dependencies. Current [as-built contracts](../../spec/README.md) remain authority
-until each implementation updates its owners. Apply the
+inputs. [Architecture](architecture.md) preserves the agreed target signatures,
+wire/binary/JSON grammar, ownership, errors and limits; referenced sections were
+part of each packet, not optional background. [Epic](../packed-cas-v1.md) records
+dependencies. Current [as-built contracts](../../spec/README.md) are authoritative
+for implemented behavior; these packets do not override them. Apply the
 [validation policy](../../validation-policy.md); keep fault injection private,
 C replay one API per step and application workflow evidence separate.
 

@@ -532,7 +532,7 @@ native repositories with independent
 cover live-head/tag/non-first-parent recovery, every distinct batch root, exact
 stream/manifest matching, one source authorization/export snapshot under a real
 concurrent writer, complete-source probes and corrupt-file no-repair, integrity
-blocked collection, native v6 receipt non-retention, open/borrowed handles,
+blocked collection, native v1 receipt non-retention, open/borrowed handles,
 DMLM v1 staging inventory, exact cleanup and partial-failure reinspection.
 
 `remote-maintenance-transport` runs
@@ -553,8 +553,9 @@ The installed [M4 smoke](smoke_remote_maintenance.py) uses actual OpenSSH and th
 real SDK/SigV4 S3 loopback. It checks paused SSH single/batch fetch after cleanup,
 head-advance recovery, deleted/force-pushed-away and one-unreachable-batch rejection,
 default and enabled maintenance privileges (including direct unauthorized RPCs),
-exact cleanup, native GC/receipt survival, ambiguous native GC, and CAS GC retaining
-**all** batch receipt put roots after live ref deletion. It does not establish real
+exact cleanup, native GC/receipt survival, ambiguous native GC, and CAS GC
+retaining catalogued packs after all live refs and receipts disappear while
+sweeping only uncatalogued packs. It does not establish real
 AWS/IAM/TLS or external SSH deployment coverage.
 
 ```sh
@@ -874,6 +875,74 @@ Those historical staging-design results predate M4's separately modeled
 For current operation safety and limitations, use the owning
 [external staging contract](../docs/spec/incremental-sync.md#external-staging-administration).
 
+## Packed CAS and delta import
+
+The current contracts are [DMLF caller-transaction import](../docs/spec/transfer.md#caller-transaction-dmlf-import)
+and [native packed CAS](../docs/spec/cas.md). Repository DMLL/DMLM/pieces remain
+separate; old CAS layouts/intents are rejection vectors, not another runtime.
+These checks are registered in `scripts/check.sh --quint`:
+
+- `quint-frames-core` runs [`run_frames_core.py`](run_frames_core.py) and
+  [`frames_replay.c`](frames_replay.c). Each step observes one public C call;
+  [independent Quint rules](../spec/frames_rules.qnt) decide transaction state,
+  exact status, committed contents and rollback. `native-file-transfer-boundaries`
+  covers every immutable kind, all parents, composite/ERROR dependencies, exact
+  framing/EOF, duplicate reuse, maximum records, many-frame streaming and real
+  spill/map-full rollback; `native-transfer-faults` adds instrumented failures.
+  `frames-python-binding` checks PathLike conversion and the distinction between
+  pre-C conversion errors and native failures that poison a usable writer.
+- `native-cas-pack-vectors` runs [`pack_vectors.py`](pack_vectors.py) against
+  ordinary, fault-instrumented, reduced-map and reduced-index/tail C binaries.
+  Independent stdlib zlib vectors check both interoperability directions, raw
+  and compressed chunks/indexes, malformed streams and hashes, index/frame
+  cross-checking, bounded zip-bomb rejection, exact policy limits, 64-bit offsets,
+  verified default/override cache replacement and no-clobber output cleanup.
+  Python here is a test oracle, not an installed semantic codec.
+- `packed-sync-core-replay` runs [`run_packed_sync_core.py`](run_packed_sync_core.py)
+  and [`packed_sync_replay.c`](packed_sync_replay.c) against
+  [independent Quint rules](../spec/packed_sync_core_rules.qnt). One-public-call
+  histories cover fresh/existing immutable staging, wrong events/counts,
+  original-ETag rejection and read-only historical reclassification, missing
+  indexes, clean budget pause and sticky stage/close uncertainty. Broader native
+  driver, binding, adapter and installed workflows cover fetch and recovery.
+
+Installed-C consumers call DMLF import, codec/index access, source validation and
+native planned-pack enumeration through public headers/archive. Wheel checks
+repeat the binding/driver/workflow boundary without importing checkout runtime
+modules. Package audits require the exact miniz MIT notice, no compression
+runtime dependency or vendor symbol exports, no production SQLite and the exact
+reviewed native/host surface. Fault hooks remain outside installed libdml.
+
+## Online packed CAS repack
+
+`native-cas-repack` uses [`cas_repack.c`](cas_repack.c), including the public-only
+installed CAS fixture, with test-only allocation, LMDB, disk and upload faults.
+It checks tag/all-parent reachability, duplicate typed-ID reuse, dead catalog
+removal, small-pack coalescing, no-op zero writes, original-ETag conflict and old
+snapshot readers. Resource vectors cover byte-for-byte retention of a live large
+singleton and compressed all-live pack with at least 8 MiB decoded frames,
+explicit import-map exhaustion and many dead-pack indexes without body fetch.
+
+`packed-repack-workflow` runs [`run_packed_repack.py`](run_packed_repack.py) through
+real public CLI subprocesses and executable fixtures. Separate
+[Quint workflow rules](../spec/packed_repack_workflow_rules.qnt) decide catalog,
+reachability, old-reader, count/outcome and wire-order observations. It verifies
+zero list/delete calls, at most one metadata CAS, preserved physical packs and
+non-catalog metadata, no-op behavior, damaged/missing live packs, failed-close
+uncertainty and rejected repository/budget/quiescence operands. Packaging repeats
+it against the installed CLI; binding/porcelain and real SDK loopback checks
+cover the other public surfaces. Repack needs no quiescence or deletion grant;
+physical reclamation remains a separate guarded GC operation.
+
+The finite [packed remote design model](../spec/s3_packed_remote_design.qnt)
+checks publication, explicit recovery, online repack/old readers and quiescent GC.
+Its source records finite assumptions and bounds. With Quint 0.33.1 and Java 21,
+run exhaustive TLC `safety` and each of its six `bad*` transition controls as
+specified in the [acceptance architecture](../docs/plans/packed-cas-v1/architecture.md#10-design-safety-evidence).
+A negative control must reach an actual invariant violation, not a tooling error;
+a positive search with queued states is not complete. This is design safety,
+not codec/runtime, liveness, real AWS/IAM/TLS or hostile-filesystem proof.
+
 ## Explicit guarded CAS GC
 
 The [native GC service](../docs/spec/cas.md#guarded-gc-planning-and-execution)
@@ -883,9 +952,9 @@ allocator/LMDB/cleanup fault sweeps in `native-cas-metadata`, and
 [`cas_gc_core_rules.qnt`](../spec/cas_gc_core_rules.qnt). Each replay step makes
 one public C API call; the dispatcher reports observations and Quint decides
 whether they satisfy the contract. `test_cas_gc_binding` independently constructs
-canonical token inputs and receipt-only all-parent fixtures, exercises callback
-ownership, partial evidence, strict TTL boundaries and guards, and checks the
-thin Python endpoint. `cas-gc-binding-allocation` and `cas-gc-binding-memory`
+canonical token inputs and all-parent fixtures, distinguishes nonretaining
+receipts from catalog retention, exercises callback ownership, partial evidence,
+strict TTL boundaries and guards, and checks the thin Python endpoint. `cas-gc-binding-allocation` and `cas-gc-binding-memory`
 exercise Python allocation failures, retained memory and owned-scratch cleanup.
 The wheel audit rejects production SQLite imports.
 
@@ -921,9 +990,10 @@ continuation/truncation/size/order/duplicate/escape rejection, exact immutable
 operands and definite versus ambiguous deletion failures. These are hermetic
 observations, not real AWS, IAM, TLS or arbitrary concurrent-administrator evidence.
 
-Before runtime implementation, [`cas_gc_design.qnt`](../spec/cas_gc_design.qnt)
-was checked with Quint 0.34.0 and TLC/Java 21: **197,775 generated / 78,895 distinct
-states, depth 22**, all 15 observations reached. Bounds are three closures with
+The following is **historical pre-packed design evidence**, not the current
+retention contract or packed acceptance model. Before that runtime implementation,
+[`cas_gc_design.qnt`](../spec/cas_gc_design.qnt) was checked with Quint 0.34.0 and
+TLC/Java 21: **197,775 generated / 78,895 distinct states, depth 22**, all 15 observations reached. Bounds are three closures with
 seven immutable keys (including a shared piece), two heads, a historical receipt,
 one publisher/head update/delete, one pruner and an inspected one-key sweep with
 partial/unknown interruption. Strong ETags, SHA-256/size validation and truthful
@@ -971,8 +1041,8 @@ python -B tests/check_installed_c.py /path/to/node --quint-script /path/to/cli.j
 ```
 
 The runner verifies the exact C install inventory (archive, public headers,
-`dml.pc` and three vendor license notices), matching pkg-config/header/library
-versions, prefix paths containing spaces, public-only metadata and no
+`dml.pc` and four vendor license notices, including exact pinned miniz MIT bytes),
+matching pkg-config/header/library versions, prefix paths containing spaces, public-only metadata and no
 checkout/build paths or private vendor-header leakage. It clears
 inherited include/link/pkg-config paths. Empty discovery directories, a removed
 installed header and a removed archive must fail; restored artifacts must build
@@ -1105,21 +1175,22 @@ bounded typed roots, callback scratch validation, absent-only staging and atomic
 single/batch/delete-only publication without Python. Its real C-only M22 action
 loop invokes native prepare/stage/publish against a separate disk-backed remote,
 including actual-write attempt events and clean-close acknowledgment.
-It checks exact receipts,
-TTL crossing, no-repair preflight, captured typed membership, lost original ETag
+It checks exact nonretaining receipts, TTL crossing, selected-source validation,
+verified index membership and native planned-pack enumeration, lost original ETag
 and uncertain PUT/CAS failures. `native-cas-metadata` adds parser/publication
 allocation sweeps, scratch LMDB faults, aliased outputs and reduced-map exhaustion
 through test-only objects. `test_cas_binding` uses independent stdlib
-metadata/receipt and manifest vectors, callback failure/cleanup and busy-handle
-checks. Separate `cas-binding-allocation` and `cas-binding-memory` modes check
-both snapshot and publication CPython allocation recovery and bounded retained
+packed metadata/receipt vectors, callback failure/cleanup, repository-owner
+borrowing and busy-handle checks. Separate `cas-binding-allocation` and
+`cas-binding-memory` modes check both snapshot and publication CPython allocation recovery and bounded retained
 Python growth; native Valgrind is separate. Packaging repeats the binding vectors.
 `test_sync_driver_binding` also checks the live M22/CAS publication bridge,
 immutable PUT timeout, original-ETag conflict without refresh and failed close.
 
-[`cas_publication_design.qnt`](../spec/cas_publication_design.qnt) is a finite
-M26 design recheck, separate from implementation replay. It bounds one retained
-root, one candidate piece and one rival metadata writer, distinguishes immutable
+[`cas_publication_design.qnt`](../spec/cas_publication_design.qnt) is a historical
+pre-packed finite M26 design recheck, separate from current implementation replay
+and the [packed design model](../spec/s3_packed_remote_design.qnt). It bounds one
+retained root, one candidate piece and one rival metadata writer, distinguishes immutable
 staging attempts from metadata-publication markers, and checks no repair before
 preflight, original ETag, sticky uncertainty and no staging-only publication ACK.
 Strong immutable checksums and native all-parent validation are assumptions;
@@ -1168,8 +1239,11 @@ Existing scalar, batch, filesystem, SSH and CAS workflow suites exercise the sam
 native action interpreter. Packaging repeats the public binding and installed-C
 consumer. Native Valgrind remains separate; no transport or injected fault state
 enters installed libdml.
-The installed-C runner requires the exact 20-header/25-artifact manifest and
-32 checks on POSIX (31 on Windows, where the `nm` symbol audit does not run).
+The installed-C runner requires the exact 20-header/26-artifact manifest and
+34 checks on POSIX (33 on Windows, where the `nm` symbol audit does not run).
+The archive audit rejects exported miniz/mz_/tinfl_/tdefl_ and installed fault
+symbols; public repack entry points must be present. Installed `dml.pc` must expose
+neither miniz/zlib dependencies nor private headers/defines/checkout paths.
 
 `installed-c-consumers` and `installed-c-harness-controls` are registered in the
 Quint Meson suite, so `scripts/check.sh --quint` and its complete-inventory audit
@@ -1319,7 +1393,7 @@ installed_python -EB tests/smoke_tag_openssh.py --dml /venv/bin/dml \
 
 ## Spike 2 M4 executable/CAS typed tags
 
-The [preimplementation finite design](../spec/cas_tags_design.qnt) bounds one
+The historical pre-packed [finite design](../spec/cas_tags_design.qnt) bounds one
 equal-named head/tag pair, absence/two IDs, an exact typed receipt, one competing
 metadata writer and complete-closure validity. A second scenario checks explicit
 GC over three closures sharing a piece, with independent live heads/tags and
@@ -1886,23 +1960,26 @@ The current [incremental contract](../docs/spec/incremental-sync.md) is covered 
   `invalid_bounds` above the 10-MiB reply bound, and oversized rogue-wire replies
   classified `transport_error` with child reaping. Scalar requests/replies remain
   4096 bytes and batches 64 KiB; CAS metadata remains separately bounded to 1 MiB.
-- `incremental-sync-s3`: conditional/checksum disk fixture, multi-head/receipt
-  preflight, distinct-piece HEAD dedup, warm verified control cache, missing/corrupt
-  old/other-head/historical-manifest no-repair, bounded final candidate/old-piece
-  rechecks with a three-item batch limit, late missing/checksum/size faults despite
-  warm caches, stale/checksum/CAS/lost-ACK cases, and damaged selected source
-  rejected despite complete native receiver reuse. Its 22 Quint scenarios use
-  [`incremental_s3_bridge.py`](incremental_s3_bridge.py), the test-only
-  embedded-client bridge to the installed `ObjectStoreEndpoint`. The bridge is
-  not part of either wheel; production S3 sessions use `dml-remote-s3`.
+- `incremental-sync-s3`: counted conditional/checksum disk fixture and 29 native
+  packed SDK-fixture histories. Independent Quint rules check selected-record
+  deltas, same-tip zero payload, cold exact index ranges/hot verified-cache reuse,
+  no old-body repair/preflight, nonretaining historical receipts, fresh PUT with
+  zero readback and create-conflict PUT with exactly one size/SHA HEAD, checksum/
+  absence faults, original-ETag races and lost-ACK recovery after payload/source
+  loss. Fetch checks damaged/missing required packs with atomic local rollback;
+  complete local closures skip remote bodies. The test-only
+  [`incremental_s3_bridge.py`](incremental_s3_bridge.py) supplies byte transport
+  to installed `ObjectStoreEndpoint`, not a host planner or manifest bridge. It
+  is absent from both wheels; production S3 sessions use `dml-remote-s3`.
 
 The native single-C-call and boundary suites listed above cover the bounded
 record exporter and version-1 DMLP receipts. Quint judges replay observations;
-application histories do not replace native API replay. Preimplementation finite
-TLC checks are [incremental_sync_design.qnt](../spec/incremental_sync_design.qnt)
-and [incremental_s3_design.qnt](../spec/incremental_s3_design.qnt). See
-[the evidence record](../docs/incremental-sync-validation.md) for assumptions,
-negative controls and exact results.
+application histories do not replace native API replay. Historical pre-packed
+finite TLC checks are [incremental_sync_design.qnt](../spec/incremental_sync_design.qnt)
+and [incremental_s3_design.qnt](../spec/incremental_s3_design.qnt). Their
+[evidence record](../docs/incremental-sync-validation.md) owns historical assumptions,
+negative controls and results, not current packed retention or request budgets.
+The [packed acceptance model](#online-packed-cas-repack) is checked separately.
 
 For the installed large consumer, build both wheels and install them in **separate
 clean virtual environments**. Environment A needs only `daggerml`; environment B
@@ -1982,8 +2059,8 @@ tracking inspection, offline guarded apply, changed push/fetch with exactly
 **1452 new decoded frame bytes** in the changed closure, and payload-free
 historical lookup. S3 transfers immutable packs and metadata-only SELECT, with
 whole-body verification only for missing reachable records. The CLI fixture uses
-nine 64-KiB values; the separate default incremental smoke above supplies the
-75-MiB/two-pack evidence. S3 additionally compares cold/warm verified index tails,
+nine 64-KiB values; the separate default incremental smoke above checks a closure
+over 64 MiB spanning multiple packs. S3 additionally compares cold/warm verified index tails,
 forces overlapping real HTTP HEADs at default 8 and explicit 16/32 workers, checks
 serial 1-worker operation, and rejects runtime-option persistence in saved intent
 and native remote metadata. Pool sizing supports all 32 allowed HEAD workers.

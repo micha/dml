@@ -29,7 +29,7 @@ with TemporaryDirectory() as directory:
         result = operation.resume()
         assert result["heads"]["main"].id == main.id
         assert result["tags"]["release"].id == release.id
-        assert origin.receipts.inspect(operation.operation_id).batch_count == 2
+        assert len(origin.receipts.inspect(operation.operation_id).updates) == 2
         operation.discard()  # Explicit caller-state cleanup after completion.
 
         # Build a different history. Force relaxes ancestry, not the tracked lease.
@@ -50,6 +50,10 @@ with TemporaryDirectory() as directory:
 ```
 
 A stale lease rejects the entire batch. Tags are create-only, never forceable.
+Packed CAS uses one original-ETag metadata CAS for refs, receipt and configured
+TTL; native repositories use one writer transaction. Receipt IDs describe the
+historical operation, not object retention roots. A later repack/GC may remove
+unreferenced payload while exact receipt lookup still succeeds.
 An unknown publication outcome requires explicit inspection/recovery, not a new
 operation ID or an automatic retry. Continue with
 [maintenance and caller-state cleanup](10-maintenance-and-state.md).

@@ -100,11 +100,12 @@ no manifest bridge or recursive temporary-directory exception.
 The mandatory directory identity rejects copied/replaced paths. Canonical intent,
 seal, binding and marker validation delegates to the saved-operation v1 codec
 and pure classifier; no historical operation family or DMLM version is accepted.
-Captured caller-owned directory identity must match this directory. As with
-saved-operation load, an existing captured local repository's `data.mdb` handle
-identity must still match; a missing repository is allowed for offline inspection.
-That no-follow identity probe does not read the file or open LMDB. Endpoint paths
-are never contacted.
+Captured caller-owned directory identity must match this directory. Offline
+administration checks an existing captured local repository's `data.mdb` handle
+identity; a missing repository is allowed. This differs from packed-push envelope
+load and historical lookup, which defer all source probing until receipt absence.
+The admin no-follow identity probe does not read the file or open LMDB. Endpoint
+paths are never contacted.
 
 ### Closed packed data grammar
 

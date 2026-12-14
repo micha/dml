@@ -8,14 +8,31 @@ historical context.
 
 ## Native semantic core v1 baseline
 
-**Status:** Architecture frozen by M00; successor services and format cutovers
-are **not implemented**. The [epic](plans/native-core-v1.md) owns scheduling;
-its [architecture freeze](plans/native-core-v1/architecture.md) owns exact planned
-v1 shapes and the six resolved gates, and the
-[source inventory](plans/native-core-v1/inventory.md) assigns current producers
-and consumers. Per-record CAS is retained; packed CAS is a separate proposal.
-M00 adds installed-C discovery/consumer validation only. Current behavior remains
-owned by the [as-built specification](spec/README.md), not those target contracts.
+**Status:** Completed through M30. The [epic](plans/native-core-v1.md),
+[architecture freeze](plans/native-core-v1/architecture.md) and
+[source inventory](plans/native-core-v1/inventory.md) preserve the delivery plan
+and original producer/consumer assignments. That baseline retained per-record
+CAS; the completed packed-CAS successor below replaces it. Current behavior is
+owned by the [as-built specification](spec/README.md), not historical target
+contracts.
+
+## Native packed CAS v1
+
+**Status:** Implemented. The [completed epic](plans/packed-cas-v1.md) and its
+[architecture](plans/packed-cas-v1/architecture.md) and
+[handoffs](plans/packed-cas-v1/handoffs.md) preserve M00–M06 scope and acceptance
+obligations. [Packed CAS](spec/cas.md) owns current remote metadata, DMLK codec,
+verified index caching, native delta planning, online repack and GC contracts;
+[transfer](spec/transfer.md) owns caller-transaction DMLF import.
+
+`dml-cas-packed-v1` replaces the old remote layout without migration, fallback or
+an old-layout reader. Native libdml owns compression, graph traversal and policy;
+Python and the standalone S3 adapter own conversion and host/SDK I/O. Metadata,
+packs, verified index tails and ephemeral LMDB scratch add no repository entities.
+Packed receipts retain no objects. Online repack never deletes physical packs;
+GC requires all endpoint users stopped and offers distinct default and deep
+inspection. The core wheel still has no runtime dependencies; private miniz is
+not an exported library dependency.
 
 ## Python plumbing and porcelain
 
@@ -95,8 +112,8 @@ Explicit [receipt inspection and guarded pruning](spec/cli.md#push-receipt-inspe
 is implemented across native metadata and sync endpoints. Guards identify exact
 values, not generations; no tombstones are added. Pruning relinquishes historical
 acknowledgement, does not cancel in-flight publication, and never permits ID reuse.
-CAS prune reclaims bounded metadata and historical pins while preserving live-head
-integrity; it does not itself collect objects. Timestamped DMLP v5/CAS receipts,
+CAS prune reclaims bounded acknowledgement metadata, not historical object pins;
+it does not itself collect objects. Timestamped DMLP v1/packed CAS receipts,
 explicit age pruning, opt-in TTL and exact-lease heads-only force push are now
 implemented; see [their owning contract](spec/incremental-sync.md#guarded-force-push-and-receipt-expiry).
 TTL defaults off; force relaxes ancestry, never structural validation or CAS.
@@ -127,14 +144,16 @@ is implemented for filesystem endpoints and separately privilege-gated SSH/repos
 adapters. `serve --allow-gc` and `--allow-staging-cleanup` default off. GC pairs
 read-only integrity/statistics with explicit atomic native collection; sidecar
 cleanup retains exact-token/quiescence and partial-failure reinspection. Native
-receipts retain no objects; CAS receipts protect every saved put-root closure.
-No core/storage-format or third-party dependency change is involved.
+and packed CAS receipts retain no objects. These administration APIs do not add
+repository storage entities or Python runtime dependencies.
 
 Explicit [guarded CAS GC](spec/incremental-sync.md#explicit-cas-garbage-collection)
-is implemented separately from routine sync. It retains every live head and
-retained receipt, validates complete live closures before any deletion, and
-requires an exact inspected inventory/metadata token plus operator quiescence.
-Foreign keys, missing metadata and damaged live data block collection. Optional
+is implemented separately from routine sync. It retains every catalogued pack;
+receipts are not retention roots. Default inspection verifies indexes, head/tag
+root membership, exact pack HEADs, listing and metadata stability. Deep inspection
+additionally verifies every pack body and complete head/tag closure. Collection
+requires the same depth, an exact inspected inventory/metadata token and operator
+quiescence. Foreign keys, missing metadata and detected damage block collection. Optional
 bounded list/one-key delete IO belongs to CAS adapters; routine publishers need no
 delete authority. Partial/unknown sweeps require reinspection, never automatic retry.
 No lock, generation identity, version purge or physical-space promise is added.

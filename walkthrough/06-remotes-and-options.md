@@ -112,11 +112,29 @@ with tempfile.TemporaryDirectory() as tmp:
 ```
 
 `pack_cache` overrides the native verified index-tail cache for CAS backends,
-not filesystem/SSH sync. It never certifies a remote pack body.
+not filesystem/SSH sync; its default is `<repo>/.dml-pack-cache`. It never certifies
+a remote pack body or retains objects. These files and private ephemeral LMDB
+planning indexes are outside repository storage, and compact copies exclude them.
+There is no `manifest_cache` compatibility option. For packed CAS, `piece_budget`
+counts missing packs actually transferred; repository endpoints count pieces.
 Timeout is finite and in `(0, 86400]`; a piece budget is a nonnegative exact
 integer. Paths are nonempty string-valued paths. Runtime options are a strict
 JSON object, at most 4096 encoded bytes. Construction does not open these paths.
 `Remote` and `RemoteRef` are returned handles, not supported direct constructors.
+
+## S3 deployment boundary
+
+Install `dml-remote-s3` separately on trusted PATH; the core wheel has no SDK or
+other runtime dependency. Use a dedicated initially empty prefix in an existing
+general-purpose bucket. Credentials, SSH configuration and runtime options stay
+outside saved targets. Routine sync, receipt administration and online repack
+make no listing/deletion calls and need no deletion permission. They need
+metadata/pack read-write permissions; AWS may additionally require scoped
+`ListBucket` permission for absence visibility rather than HTTP 403. A separate
+GC role needs prefix-scoped listing and deletion only under `PREFIX/packs/*`,
+never `metadata.json`. Advertised GC capabilities do not grant IAM permissions.
+The [S3 deployment contract](../docs/spec/remote-adapters.md#s3-deployment-and-limits)
+owns the exact requirements; the examples here do not verify AWS, IAM or TLS.
 
 ## Guarded retarget and deletion
 

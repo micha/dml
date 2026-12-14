@@ -1,16 +1,17 @@
 # Packed CAS remote design
 
-Status: **proposed post-M30 replacement**, not implemented by M00.
+Status: **Completed post-M30 replacement**. This page preserves design history;
+[packed CAS](spec/cas.md) owns implemented behavior.
 
 ## Authority boundary
 
-This page is the entry point for the packed-CAS proposal; it does not duplicate
-its contracts. The reconciled [packed-CAS v1 epic](plans/packed-cas-v1.md) owns
-M00–M06 scope and gates, [frozen architecture](plans/packed-cas-v1/architecture.md)
-owns exact proposed APIs/formats/ownership, and
-[successor packets](plans/packed-cas-v1/handoffs.md) own bounded implementation
-assignments. The [as-built map](spec/README.md) remains authoritative for shipped
-behavior.
+This page is the historical entry point, not a competing contract. The completed
+[packed-CAS v1 epic](plans/packed-cas-v1.md) records M00–M06 scope, prerequisite
+SHAs and gates; [architecture](plans/packed-cas-v1/architecture.md) and
+[packets](plans/packed-cas-v1/handoffs.md) preserve the agreed design and delivery
+assignments. The [as-built map](spec/README.md) owns shipped behavior, including
+[CAS](spec/cas.md), [DMLF transfer](spec/transfer.md),
+[synchronization](spec/sync.md) and [adapter/IAM boundaries](spec/remote-adapters.md).
 
 ## Reconciliation with the native-core baseline
 
@@ -33,10 +34,10 @@ quiescence and offers a deep closure audit.
 
 The original draft's repo.h import placement, Python/SQLite engine, separate
 packed intent profiles, receipt shapes, `tests/s3_fixture.py` path and four-stage
-milestones are superseded by the reconciled plan. M00 changes **only** planning
-documents and the [finite design model](../spec/s3_packed_remote_design.qnt), not
-runtime code or `docs/spec/` contracts. Implementation milestones update owning
-as-built contracts as behavior lands.
+milestones were superseded by the reconciled plan. M00 changed **only** planning
+documents and the [finite design model](../spec/s3_packed_remote_design.qnt).
+M01–M05 implemented the native services and updated owning as-built contracts;
+M06 reconciles navigation, walkthroughs and independent final acceptance.
 
 ## Design verification
 
@@ -45,5 +46,5 @@ operation-ID collisions, FF/guarded force/create-only tags, online repack, an ol
 snapshot reader, metadata-only administration and guarded quiescent GC. Exhaustive
 TLC safety and six genuine negative mutations are M00 acceptance gates. Its
 [comments and actions](../spec/s3_packed_remote_design.qnt) define exact bounds and
-assumptions; passing it does not verify codecs, LMDB, SDKs, IAM, TLS or eventual
+assumptions; passing it does not verify codecs, LMDB, SDKs, IAM, TLS or the
 runtime implementation. See the [validation policy](validation-policy.md).

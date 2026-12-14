@@ -1,17 +1,23 @@
-# Packed CAS v1: frozen target architecture
+# Packed CAS v1: completed target architecture
 
-Status: **proposed**, frozen by packed-CAS M00 against `afa0e03`. Every new
-symbol, field, file and changed signature below is a target for M01–M06, not an
-assertion that it exists today. Normative MUST requirements apply to that target.
+Status: **Historical design for the completed M00–M06 delivery**. Frozen by M00
+against `afa0e03`, with approved M04 clarifications recorded below. Prospective
+wording and MUST requirements describe the implementation assignments at that
+baseline; they are not a second as-built authority. See the
+[completion ledger](../packed-cas-v1.md#completion-ledger) and final acceptance
+report for revision-specific evidence.
 
 ## Authority boundary
 
-This document owns proposed native boundaries, exact API deltas, resource limits,
-DMLF/DMLK, metadata, saved intent, wire and CLI contracts. The
-[epic](../packed-cas-v1.md) owns scheduling; [handoffs](handoffs.md) owns file/test
-assignments. [As-built contracts](../../spec/README.md) retain current authority
-until the implementing milestone updates the owning document. The
-[original proposal](../../s3-packed-remote-design.md) is a navigation entry only.
+This document preserves the agreed native boundaries, API deltas, resource limits,
+DMLF/DMLK, metadata, saved intent, wire and CLI design. The
+[epic](../packed-cas-v1.md) and [handoffs](handoffs.md) preserve scope and file/test
+assignments. [As-built contracts](../../spec/README.md) own current behavior:
+[transfer](../../spec/transfer.md), [CAS](../../spec/cas.md),
+[sync](../../spec/sync.md), [operation](../../spec/operation.md),
+[adapters](../../spec/remote-adapters.md) and [CLI](../../spec/cli.md).
+The [original proposal](../../s3-packed-remote-design.md) is a historical navigation
+entry only.
 
 ## 1. Baseline and native ownership
 
@@ -23,10 +29,10 @@ endpoint,admin,repo}.h`, `src/cas_{metadata,publish,admin,gc}.c`, `src/sync.c`,
 `_sync_driver.py` interprets native actions. `tests/packaging_audit.py` already
 rejects production `sqlite3` and same-wheel native capability fallbacks.
 
-Current CAS metadata uses `dml-cas-typed-refs-v1`, digest-named `manifests/` and
+At the M00 baseline, CAS metadata used `dml-cas-typed-refs-v1`, digest-named `manifests/` and
 `pieces/`, complete retained-closure preflight and closure-retaining CAS receipts.
 `dml_cas_pointer`, `DML_CAS_MANIFEST`, `DML_CAS_PIECE` and manifest-based publication
-callbacks are real baseline APIs. **None is a packed API.** M04 removes their
+callbacks were real baseline APIs, not packed APIs. M04 removed their
 CAS production use and obsolete public forms atomically; repository-mode DMLL,
 DMLM, DMLP and their manifest/piece services remain unchanged.
 

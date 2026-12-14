@@ -16,4 +16,10 @@ is authoritative.
 7. [Sync and Tracking](07-sync-and-tracking.md) — push, fetch, pull, and inspect local tracking snapshots.
 8. [Sync Recovery and Errors](08-sync-recovery-and-errors.md) — resume sealed operations and interpret typed failures.
 9. [Atomic Batches and Guarded Force](09-batches-and-force.md) — publish mixed refs atomically and replace a diverged head under its tracking lease.
-10. [Maintenance and Caller State](10-maintenance-and-state.md) — inspect frozen reports, open read-only copies, and explicitly clean staging, receipts and saved operations.
+10. [Maintenance and Caller State](10-maintenance-and-state.md) — inspect frozen reports, distinguish online packed repack from quiescent default/deep GC, and explicitly clean staging, receipts and saved operations.
+
+Lessons use temporary filesystem endpoints for executable examples. The CAS
+notes explain `pack_cache`, nonretaining receipts and the separate S3 routine/GC
+permission boundary; they do not require a cloud account or establish AWS/IAM/TLS
+coverage. All Python blocks are independent and use the installed wheel, not
+imports from the checkout.
