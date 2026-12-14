@@ -1,4 +1,4 @@
-# Native CAS metadata, publication, administration and GC
+# Native CAS codec, metadata, publication, administration and GC
 
 ## Authority boundary
 
@@ -6,12 +6,102 @@ This document owns the installed [`dml/cas.h`](../../include/dml/cas.h)
 metadata-v1 parser, copied snapshot/publication identity, bounded root plan,
 callback-driven closure validation, immutable staging, original-ETag
 publication, metadata-only receipt/ref administration and guarded GC planning,
-tokens and execution. [Saved-operation identity](operation.md) owns receipt-intent codecs;
+tokens and execution, plus the standalone DMLK v1 codec and verified index cache.
+The codec does not change the active manifest/piece remote layout documented below.
+[Saved-operation identity](operation.md) owns receipt-intent codecs;
 [native manifests](manifest.md) owns DMLM and typed piece validation.
 [Remote adapters](remote-adapters.md#shared-repository-authority)
 owns transport and permissions;
 [incremental sync](incremental-sync.md#explicit-cas-garbage-collection) owns GC
 retention, operator quiescence and collection scope.
+
+## Standalone DMLK v1 codec
+
+The installed `dml_cas_pack_build`, `dml_cas_pack_validate` and
+`dml_cas_pack_index_open/next/close` APIs operate on local files. They do not
+access a repository, call transport callbacks or activate a packed remote layout.
+Inputs, outputs and error storage must be disjoint; outputs start zero/NULL and
+remain unchanged on failure. `scratch_parent=NULL` selects system temporary
+storage. Private LMDB scratch is fixed at 8 GiB on 64-bit POSIX and 256 MiB on
+Windows/32-bit, with no growth or RAM fallback. Heap payload work is bounded by
+one record frame and one chunk/compressor state; index decoding streams in
+64-KiB blocks rather than allocating a record-count-sized array.
+
+`build` consumes one dependency-ordered DMLF v1 file: a 16-byte `DMLF`, uint32
+version 1, uint64 count header followed by count native record frames. A frame
+is uint16 type (2–6), uint16 reserved zero, uint32 packed length (20–16 MiB),
+16-byte raw ID and the complete canonical native record. All integers here and
+below are unsigned little-endian. An empty input rejects. Build creates a fresh
+output exclusively, flushes/fsyncs it before success and removes only its owned
+output on failure. The source is never modified. One call builds exactly one
+pack: small-record decoded frames total at most 16 MiB; a packed record at least
+1 MiB must be the sole record and is stored raw.
+
+DMLK v1 has these exact structures, with no padding or unindexed frame bytes:
+
+| Structure | Fields in order |
+| --- | --- |
+| File header (12 bytes) | `DMLK`, uint32 version 1, uint32 flags 0 |
+| Chunk header (12 bytes) | uint32 stored length, uint32 raw length, uint32 codec |
+| Index header (12 bytes) | uint32 codec, uint32 stored length, uint32 entry count |
+| Decoded index entry (36 bytes) | uint16 type, uint16 reserved 0, raw ID (16 bytes), uint64 chunk-header offset, uint32 decoded frame offset, uint32 full frame length |
+| Footer (32 bytes) | `DMLK`, uint32 version 1, uint64 index offset, uint64 index bytes, uint32 records, uint32 chunks |
+
+Sequential chunks contain complete native frames; multi-frame chunks are at most
+256 KiB decoded, while a singleton may reach 16 MiB + 24 bytes. Codec 0 is raw
+with equal stored/decoded lengths. Codec 1 is exactly one RFC 1950 zlib stream,
+with stored length strictly smaller than decoded length. Dictionary, gzip,
+raw-DEFLATE, concatenated streams, trailing bytes, wrong Adler-32, absent EOF and
+wrong decoded length reject. Bounds are enforced while decoding, including zip
+bombs. Build attempts level-6 compression for ordinary chunks and the index,
+selecting it only when strictly shorter; bitstream equality with another zlib
+implementation is not required.
+
+The file is nonempty, over 56 bytes and at most 2 GiB. Records are 1–16,777,216;
+chunks are 1–records. The tail includes index header, stored index and footer:
+`index_bytes = size - index_offset`, bounded to 64 MiB. The decoded index is
+exactly `36 * records` bytes, also bounded to 64 MiB before multiplication or
+insertion. Every addition/offset is checked before seeking. `dml_cas_pack_info`
+copies whole-file SHA-256, exact-tail SHA-256, size, index offset, records and
+chunks. Full validation requires a descriptor with nonzero chunks, verifies both
+hashes and all bytes, checks native record identities and dependency-first order
+for edges whose endpoints are in the pack. External edges remain valid and do
+not certify a complete closure. Duplicate typed IDs reject.
+
+Index entries are strictly sorted by numeric type then raw ID. Full validation
+cross-checks every entry against an exact complete frame boundary, typed ID and
+length; overlaps, omissions, chunk crossings and header/footer aliases reject.
+Index-open verifies exact tail length, descriptor SHA, footer and syntax, then
+builds bounded private scratch. Descriptor `chunks=0` is allowed only for
+index-open, where the footer supplies it. A verified tail does not prove that a
+remote body exists or is sound. Next copies a row, advances position only on a
+row and reports `found=false` at EOF without modifying the row. No borrowed
+LMDB page survives a call; close accepts NULL.
+
+Unsupported versions/codecs return `unsupported_profile`; malformed framing is
+`protocol_error`, damaged hash-bound bytes are `integrity_error`, invalid caller
+bounds are `invalid_bounds`, allocation/fixed scratch exhaustion is
+`resource_error` with the native cause. Cleanup preserves the first failure.
+Fault injection is private to test subjects, never the installed library.
+Compression is statically private miniz with explicit bounded per-stream
+allocators and no system zlib/miniz dependency or exported vendor symbols.
+[Vendor provenance](../../vendor/README.md#miniz) owns its pin, integration patch,
+digests and MIT redistribution notice.
+
+## Verified index cache
+
+Private native cache helpers use `<repo>/.dml-pack-cache/<whole-sha256>.idx` by
+default or an explicit runtime directory override. They store exact index-tail
+bytes, never decoded records or an LMDB database. Each hit verifies descriptor
+size/SHA, footer and complete index syntax; missing/corrupt bytes are a miss,
+never authority. Store validates a supplied tail before exclusive temporary
+creation, fsync and atomic replacement; write failures are reported, not ignored.
+Replacement is the final fallible step, preserving an existing cache on failure;
+this recoverable cache does not promise directory-entry crash durability.
+This standalone helper boundary performs no remote I/O. Existing read-only CAS
+inspection and the active manifest/piece driver do not write this cache.
+[Compact copies](repository.md#explicit-compaction) neither copy nor remove it
+and reject direct, nested and resolved-alias cache destinations.
 
 ## Metadata and snapshot identity
 

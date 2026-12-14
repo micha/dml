@@ -4,6 +4,7 @@ import ast
 import configparser
 from email import policy
 from email.parser import BytesParser
+from hashlib import sha256
 from pathlib import PurePosixPath
 import re
 from zipfile import BadZipFile, ZipFile
@@ -45,7 +46,8 @@ CORE_CAS_METHODS = ("cas_snapshot_open", "cas_snapshot_info", "cas_snapshot_vali
                     "cas_admin_finish", "cas_admin_recheck", "cas_admin_close",
                     "cas_gc_validate", "cas_gc_open", "cas_gc_inspect", "cas_gc_collect",
                     "cas_gc_info", "cas_gc_report", "cas_gc_removed_key", "cas_gc_finish", "cas_gc_close")
-CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/README.md")
+CORE_STRUCTURED_LICENSES = ("vendor/yyjson/LICENSE", "vendor/ryu/LICENSE-Apache2", "vendor/ryu/LICENSE-Boost", "vendor/miniz/LICENSE", "vendor/README.md")
+MINIZ_LICENSE_SHA256 = "0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3"
 CORE_CALLS_METHODS = ("calls_new", "calls_poison", "calls_finish", "calls_close",
                       "calls_load", "calls_literal", "calls_source", "calls_arguments",
                       "calls_call", "calls_supports", "calls_trace", "calls_returned", "calls_dag",
@@ -213,6 +215,8 @@ def audit_wheel(path, kind):
                     member = f"{dist_info}/licenses/{license_file}"
                     _require(member in files and wheel.read(member).strip(),
                              f"core wheel missing structured vendor notice: {license_file}")
+                _require(sha256(wheel.read(f"{dist_info}/licenses/vendor/miniz/LICENSE")).hexdigest() ==
+                         MINIZ_LICENSE_SHA256, "core wheel miniz MIT notice differs from pinned exact bytes")
             else:
                 _require(len(requirements) == 1 and _adapter_requirement(requirements[0]),
                          "adapter must depend only on boto3>=1.35.69,<2")

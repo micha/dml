@@ -1,0 +1,3 @@
+# Preserve pinned upstream bytes, including CRLF and upstream whitespace.
+vendor/miniz/LICENSE -text -whitespace
+vendor/miniz/miniz.h -text -whitespace

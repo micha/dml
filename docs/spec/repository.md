@@ -125,9 +125,10 @@ snapshot during copy; later commits are not part of that copy.
 The destination MUST be a new or empty directory with an existing parent.
 Source/self aliases return `invalid_argument`; an occupied directory or a
 non-directory returns `invalid_state`. Paths containing the exact component
-`.dml-incremental-sync-v1`, including resolved aliases and paths below that
-component, MUST be rejected without modifying that staging state. A source
-inside that component is also rejected. Existing unrelated contents are never
+`.dml-incremental-sync-v1` or `.dml-pack-cache`, including resolved aliases and
+paths below either component, MUST be rejected without modifying that external
+state, even when the destination directory is empty. A source inside either
+component is also rejected. Existing unrelated contents are never
 removed. Alias resolution includes Windows junctions; source identity is resolved
 at open, independent of later changes to the current working directory.
 
@@ -147,7 +148,8 @@ replacing an existing file. On error, the call MUST NOT publish a new repository
 at the destination root or alter source data. New empty directories may remain;
 cleanup removes only artifacts owned by this attempt, and operating-system
 cleanup failures may leave private artifacts. The call never copies, deletes or
-cleans incremental-sync sidecars. Separate [native offline administration](admin.md)
+cleans incremental-sync sidecars or [verified pack caches](cas.md#verified-index-cache).
+Separate [native offline administration](admin.md)
 uses its own exact-token plans; adding that API does not relax compact-copy
 exclusion or couple compaction to cleanup. Reader-lock-table activity and independent
 concurrent commits are not source-data changes by this operation.

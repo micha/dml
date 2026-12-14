@@ -6,6 +6,42 @@
 #define DML_CAS_METADATA_MAX_SIZE (1024u * 1024u)
 #define DML_CAS_ETAG_MAX_SIZE 256u
 
+/* Native DMLK v1 codec; independent of the current remote CAS layout.
+ * Outputs start zero/NULL and remain unchanged on failure. Inputs, outputs and
+ * optional error storage must be disjoint. Files/scratch never mutate a repo. */
+typedef struct {
+  uint8_t sha256[32], index_sha256[32];
+  uint64_t size, index_offset;
+  uint32_t records, chunks;
+} dml_cas_pack_info;
+typedef struct {
+  dml_record_type type;
+  dml_object_id id;
+  uint64_t chunk_offset;
+  uint32_t offset_in_chunk, frame_len;
+} dml_cas_pack_entry;
+typedef struct dml_cas_pack_index dml_cas_pack_index;
+/* One nonempty dependency-ordered DMLF fitting one pack. Creates path exclusively,
+ * flushes/fsyncs before success and removes only its own output on failure.
+ * scratch_parent=NULL selects system temporary storage. */
+dml_service_code dml_cas_pack_build(const char *frames_path, const char *path,
+    const char *scratch_parent, dml_cas_pack_info *out, dml_service_error *error);
+dml_service_code dml_cas_pack_validate(const char *path,
+    const dml_cas_pack_info *expected, const char *scratch_parent,
+    dml_service_error *error);
+/* tail_path contains exactly the index header, stored index and footer. A valid
+ * tail proves index syntax/identity, not the existence or integrity of a body.
+ * expected is required; only index_open permits chunks=0 (footer supplies it). */
+dml_service_code dml_cas_pack_index_open(const char *tail_path,
+    const dml_cas_pack_info *expected, const char *scratch_parent,
+    dml_cas_pack_index **out, dml_service_error *error);
+/* Sorted numeric (type,raw ID) iteration; position advances only on a row.
+ * EOF sets found=false without changing out or position. Rows are copied. */
+dml_service_code dml_cas_pack_index_next(dml_cas_pack_index *index,
+    uint64_t *position, dml_cas_pack_entry *out, bool *found,
+    dml_service_error *error);
+void dml_cas_pack_index_close(dml_cas_pack_index *index);
+
 typedef struct dml_cas_snapshot dml_cas_snapshot;
 typedef struct {
   dml_ref_kind ref_kind;
