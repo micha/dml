@@ -674,6 +674,13 @@ if get_option('quint_tests')
     timeout: replay_timeout,
   )
   test(
+    'atomic-sync-concurrency-controls', python,
+    args: ['-B', files('tests/test_atomic_sync_controls.py')],
+    env: binding_env,
+    depends: public_python_core,
+    timeout: replay_timeout,
+  )
+  test(
     'atomic-sync-workflow', python,
     args: ['-B', files('tests/run_atomic_sync.py'), quint.full_path(),
            files('spec/atomic_sync_workflow_rules.qnt'), '--testnative-exe', adapter_testnative,
