@@ -945,6 +945,15 @@ Node traversal is lossless even when `.value` raises:
   GC. Persisted same-Repository sources and selectors may be reused across active
   builders. Foreign Repository Nodes reject.
 
+The private projection path consumes the final native provenance query's
+resolved node kind together with its complete selected source association,
+without a second datum-closure read merely for kind. Staged/host topology keeps
+the full-data fallback. This metadata is local to construction, not a retained
+transaction, pin or cross-read validity cache. GC after the query may remove the
+source before construction returns; later reads and builder adoption still
+revalidate the original source/selector edges, and
+[native persistence](author.md#frozen-staged-node-plans) checks their stored closures.
+
 Pure literal inputs, including literal-only collections, use `NODE_LITERAL`.
 Every collection containing a Node at any depth uses ordinary `NODE_SUBDAG`
 records where needed to retain each immediate member Node (including nested
