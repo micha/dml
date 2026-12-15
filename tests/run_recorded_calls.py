@@ -2,19 +2,19 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from hashlib import sha256
 from importlib import import_module
 import json
-from os import cpu_count
+from os import cpu_count, environ
 from pathlib import Path
 import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 
 from daggerml import core
 from native_stream_helpers import export_commit, import_staged
@@ -799,14 +799,64 @@ class Processes:
                 history.native.close()
 
 
-def observe_histories(suite, directory, histories):
+def history_workers(limit):
+    if type(limit) is not int or limit not in (1, 2, 4):
+        raise ValueError("recorded-call suite limit must be 1, 2 or 4")
+    # Meson already bounds active suites, including an explicit `meson test -j`.
+    # Its resolved -j is not exported; conservatively budget the nested pool
+    # against all configured slots rather than guessing from inherited settings.
+    return max(1, min(4, (cpu_count() or 1) // limit))
+
+
+@contextmanager
+def recorded_call_slot(slot_dir, limit):
+    """Hold one build-local POSIX slot until close or process exit.
+
+    All suites in an invocation use the same limit and persistent slot files.
+    Never unlink them while runners are alive: flock ownership is inode-local.
+    Meson's unchanged suite deadline includes waiting and owns tree cleanup.
+    """
+    workers = history_workers(limit)
+    if sys.platform == "win32":
+        raise ValueError("recorded-call slots require POSIX flock")
+    import fcntl
+
+    started = monotonic()
+    slot_dir.mkdir(parents=True, exist_ok=True)
+    while True:
+        for index in range(limit):
+            # Python opens non-inheritable descriptors; CLI/Quint execs must not
+            # retain a killed runner's slot. Closing also handles exceptions.
+            with (slot_dir / f"slot-{index}.lock").open("a+b") as slot:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                acquired = monotonic()
+                try:
+                    print("Recorded-call slot " + json.dumps({
+                        "event": "acquired", "slot": index, "limit": limit,
+                        "at": acquired, "waited_seconds": acquired - started,
+                        "history_workers": workers,
+                    }), file=sys.stderr, flush=True)
+                    yield index
+                finally:
+                    print("Recorded-call slot " + json.dumps({
+                        "event": "releasing", "slot": index, "limit": limit,
+                        "at": monotonic(),
+                    }), file=sys.stderr, flush=True)
+                return
+        sleep(0.05)
+
+
+def observe_histories(suite, directory, histories, *, workers=None):
     def observe(index):
         return {**replay_history(suite, directory / f"history-{index}", histories[index]), "scenario": index}
 
     # Each history serially drives its own repositories and starts a subprocess
     # per CLI step. Start longer histories first, then restore the spec's order.
     order = sorted(range(len(histories)), key=lambda index: len(histories[index]), reverse=True)
-    with ThreadPoolExecutor(max_workers=min(4, cpu_count() or 1)) as executor:
+    with ThreadPoolExecutor(max_workers=min(4, cpu_count() or 1) if workers is None else workers) as executor:
         return sorted(executor.map(observe, order), key=lambda observation: observation["scenario"])
 
 
@@ -816,16 +866,30 @@ def main():
     for name in ("example", "histories", "rules"):
         parser.add_argument(name, type=absolute_path)
     parser.add_argument("modules", nargs="*", type=absolute_path, help="shared Quint modules")
+    parser.add_argument("--suite-slots", type=absolute_path, help="build-local slot directory (Meson wide suites only)")
+    parser.add_argument("--suite-limit", type=int, choices=(1, 2, 4), help="override DML_RECORDED_CALLS_LIMIT (default: 4)")
     args = parser.parse_args()
+    slot_context, workers = nullcontext(), None
+    if args.suite_slots is None:
+        if args.suite_limit is not None:
+            parser.error("--suite-limit requires --suite-slots")
+    else:
+        value = args.suite_limit if args.suite_limit is not None else environ.get("DML_RECORDED_CALLS_LIMIT", "4")
+        try:
+            limit = int(value)
+            workers = history_workers(limit)
+        except (TypeError, ValueError) as error:
+            parser.error(f"invalid recorded-call suite limit: {value!r}: {error}")
+        slot_context = recorded_call_slot(args.suite_slots, limit)
     quint = quint_command(args)
     sys.path.insert(0, str(args.example.parent))
-    with TemporaryDirectory(prefix="dml-recorded-calls-") as tmp:
+    with slot_context, TemporaryDirectory(prefix="dml-recorded-calls-") as tmp:
         directory = Path(tmp).resolve(strict=True)
         started = monotonic()
         histories = read_histories(quint, args.histories, directory / "histories.itf.json", ["init"])
         loaded = monotonic()
         print(f"Loaded {len(histories)} recorded-call histories in {loaded - started:.2f}s", file=sys.stderr, flush=True)
-        observations = observe_histories(Processes(args.example), directory, histories)
+        observations = observe_histories(Processes(args.example), directory, histories, workers=workers)
         replayed = monotonic()
         print(f"Collected recorded-call observations in {replayed - loaded:.2f}s", file=sys.stderr, flush=True)
         # Sparse columns keep the full evidence without repeating its wide type for each step.

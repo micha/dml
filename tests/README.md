@@ -2373,6 +2373,18 @@ also request individual native reads and fixture writes on the same repositories
 The [rules](../spec/recorded_calls_rules.qnt) compare CLI reports to independent
 native reads of commit parents, tree entries, and producer DAG edges.
 
+On Linux, the 13 wide `recorded-calls-*` entries beginning with `reuse` share four
+build-local process-released slots; Meson's outer worker limit still applies.
+`DML_RECORDED_CALLS_LIMIT=1`, `2` or `4` selects the slot limit for an invocation.
+The nested history pool uses at most four workers and is conservatively divided
+by that limit. Waiting counts against each unchanged Meson deadline. Slot files
+must remain in place while runners live; do not run concurrent Meson invocations
+against the same build directory. [Slot controls](test_recorded_call_slots.py)
+exercise real contention, failure, interruption and Meson deadline cleanup.
+macOS and Windows retain the original serial registrations pending measurements;
+`recorded-calls`, `recorded-calls-durable` and `argument-map-trace` do not opt in.
+Every suite still checks its complete histories, Quint verdicts and controls.
+
 For split recording, the runner passes an explicit immutable ID, never the
 current pin target. CLI steps can name a prior receipt or use `native:<alias>`
 for a native ID. Native ID operands can use `sum:<ref>`, `scale:<role>:<ref>`,
