@@ -1677,8 +1677,12 @@ with tempfile.TemporaryDirectory() as tmp:
     timeout: replay_timeout,
   )
 
-  # These verdicts are wide. Keep the extra Quint evaluators out of parallel
-  # replay (the main recorded-calls suite timed out on Windows).
+  # Bound wide Linux verdicts independently of Meson's outer worker count.
+  # Keep unmeasured macOS and the original Windows timeout workaround serial.
+  recorded_call_slots_args = []
+  if host_machine.system() == 'linux'
+    recorded_call_slots_args = ['--suite-slots', meson.current_build_dir() / 'recorded-call-slots']
+  endif
   adoption_fixture_modules = files('spec/recorded_calls_adoption_fixture.qnt', 'spec/recorded_calls_adoption_checks.qnt')
   foreach suite : ['reuse', 'selection', 'adoption', 'policy', 'intent', 'supersession', 'supersession-invalid',
                    'table-capacity', 'table-scope', 'intent-table-edit', 'intent-table-route', 'python', 'identity']
@@ -1702,14 +1706,24 @@ with tempfile.TemporaryDirectory() as tmp:
       args: ['-B', files('tests/run_recorded_calls.py'), quint.full_path(),
              files('examples/recorded_calls.py', 'spec/recorded_calls_' + module_suffix + '_histories.qnt',
                    'spec/recorded_calls_' + module_suffix + '_rules.qnt', 'spec/recorded_calls_histories.qnt',
-                   'spec/recorded_calls_rules.qnt')] + recorded_calls_modules + extra_modules + quint_args,
+                   'spec/recorded_calls_rules.qnt')] + recorded_calls_modules + extra_modules + quint_args
+          + recorded_call_slots_args,
       env: binding_env,
       depends: public_python_core,
-      is_parallel: false,
+      is_parallel: host_machine.system() == 'linux',
       priority: 1,
       timeout: replay_timeout,
     )
   endforeach
+  if host_machine.system() == 'linux'
+    test(
+      'recorded-call-slot-controls', python,
+      args: ['-B', files('tests/test_recorded_call_slots.py')],
+      env: binding_env,
+      depends: public_python_core,
+      timeout: 60,
+    )
+  endif
 
   test(
     'argument-map-trace', python,
