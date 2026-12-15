@@ -1,12 +1,16 @@
 """Observe atomic multi-ref workflows; independent Quint rules decide verdicts."""
 
 import argparse
+from contextlib import ExitStack
 import json
+import math
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
@@ -14,9 +18,17 @@ import daggerml as dml
 from daggerml import _incremental_sync as sync
 from daggerml._sync_files import encoded, read_json
 from run_histories import add_quint_arguments, check_verdicts, quint_command
-from atomic_sync_evidence import evaluate
+from atomic_sync_evidence import evaluate, REF_FIELDS, UPDATE_FIELDS
+from process_watchdog import CLEANUP_TIMEOUT, _cleanup_tree, _group_exists
 
 MAP_SIZE = 32 << 20
+BACKENDS = ("filesystem", "ssh", "testnative", "testcas")
+# Includes setup and queued backends; leave cleanup margin inside the unchanged
+# shortest Meson deadline (420s) and installed-consumer deadline (600s).
+BACKEND_TIMEOUT = 360
+REF_LIST_FIELDS = ("beforeRefs", "afterRefs", "beforeTracking", "afterTracking")
+ATTEMPT_FIELDS = {"backend", "label", "status", "updates", *REF_LIST_FIELDS,
+                  "beforeReceipts", "afterReceipts", "acknowledged"}
 
 
 def workflow(directory, backend, args):
@@ -209,25 +221,220 @@ def workflow(directory, backend, args):
     return rows
 
 
-def main():
+def effective_jobs(jobs):
+    if type(jobs) is not int or jobs not in (1, 2):
+        raise ValueError("jobs must be 1 or 2")
+    return 1 if os.name == "nt" else min(jobs, os.cpu_count() or 1)
+
+
+def worker_command(backend, directory, args):
+    # Installed consumers use -EB. Preserve their interpreter and -E boundary;
+    # source consumers still need Meson's binding PYTHONPATH.
+    command = [sys.executable, "-EB" if sys.flags.ignore_environment else "-B",
+               str(Path(__file__).resolve()), str(args.quint.absolute()),
+               str(args.rules.absolute()), "--worker", backend,
+               "--worker-directory", str(directory)]
+    if args.quint_script is not None:
+        command += ["--quint-script", str(args.quint_script.absolute())]
+    for name in ("testnative", "testcas", "ssh"):
+        command += ["--" + name + "-exe", str(getattr(args, name + "_exe").absolute())]
+    return command
+
+
+def worker_environment(directory):
+    private = {"DML_TEST_ADAPTER_FIXTURE", "DML_TEST_ADAPTER_PYTHON", "DML_TEST_PYTHON",
+               "DML_TEST_CLI_RECEIPT_TTL", "DML_TEST_CLI_ALLOW_GC", "DML_TEST_CLI_ALLOW_STAGING",
+               "DML_M4_ADAPTER_TRACE", "DML_M4_MAINTENANCE_FAULT_TRACE"}
+    env = {key: value for key, value in os.environ.items()
+           if key not in private and not key.startswith("DML_TEST_CLI_SSH_")}
+    if sys.flags.ignore_environment:
+        # The unchanged workflow also launches -B CLI/fixture grandchildren.
+        # Do not let an installed -E caller reintroduce source import overrides.
+        for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
+            env.pop(key, None)
+    env.update(TMPDIR=str(directory / "tmp"), TEMP=str(directory / "tmp"), TMP=str(directory / "tmp"))
+    return env
+
+
+def read_worker_rows(directory, backend):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key: " + key)
+            result[key] = value
+        return result
+    try:
+        report = json.loads((directory / backend / "observations.json").read_text(encoding="utf-8"),
+                            object_pairs_hook=unique_object)
+        if (type(report) is not dict or report.keys() != {"backend", "attempts"}
+                or report["backend"] != backend or type(report["attempts"]) is not list
+                or not report["attempts"]):
+            raise ValueError("expected one nonempty backend report")
+        labels = set()
+        for row in report["attempts"]:
+            if type(row) is not dict or row.keys() != ATTEMPT_FIELDS:
+                raise ValueError("attempt fields changed")
+            if (row["backend"] != backend or any(type(row[key]) is not str or not row[key]
+                    for key in ("backend", "label", "status")) or row["label"] in labels):
+                raise ValueError("foreign backend, invalid string or duplicate label")
+            labels.add(row["label"])
+            for field, fields in (("updates", UPDATE_FIELDS), *((key, REF_FIELDS) for key in REF_LIST_FIELDS)):
+                if type(row[field]) is not list or any(type(item) is not dict or item.keys() != set(fields)
+                        or any(type(item[key]) is not str for key in fields) for item in row[field]):
+                    raise ValueError("invalid typed facts: " + field)
+            if (any(type(row[key]) is not int or row[key] < 0 for key in ("beforeReceipts", "afterReceipts"))
+                    or type(row["acknowledged"]) is not bool):
+                raise ValueError("invalid receipt count or acknowledgement")
+        # Expected labels, statuses, effects and complete coverage remain Quint's
+        # responsibility; this boundary validates only transported observations.
+        return report["attempts"]
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise ValueError(f"atomic {backend}: invalid worker report: {error}") from error
+
+
+def run_backends(directory, args, *, jobs=2, timeout=BACKEND_TIMEOUT):
+    jobs = effective_jobs(jobs)
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("positive finite backend orchestration timeout required")
+    deadline = time.monotonic() + timeout
+    directory = Path(directory).resolve()
+    active, records, results = {}, {}, {}
+    captures, previous_handlers, cancelled = ExitStack(), [], []
+
+    def cancel(signum, frame):
+        # Never raise between Popen returning and ownership registration.
+        cancelled.append(signum)
+
+    def check_limits():
+        if cancelled:
+            raise RuntimeError(f"atomic backends interrupted by signal {cancelled[0]}")
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired("atomic backend workflows (including queue wait)", timeout)
+
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.signal(signum, cancel)
+            previous_handlers.append((signum, previous))
+        directory.mkdir(parents=True, exist_ok=True)
+        next_backend = 0
+        while next_backend < len(BACKENDS) or active:
+            check_limits()
+            while next_backend < len(BACKENDS) and len(active) < jobs:
+                check_limits()
+                backend = BACKENDS[next_backend]
+                work = directory / backend
+                work.mkdir()
+                (work / "tmp").mkdir()
+                records[backend] = work
+                stdout = captures.enter_context((work / "stdout").open("wb"))
+                stderr = captures.enter_context((work / "stderr").open("wb"))
+                command, env = worker_command(backend, work, args), worker_environment(work)
+                check_limits()
+                process = subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL,
+                    stdout=stdout, stderr=stderr, start_new_session=os.name != "nt")
+                active[backend] = process
+                next_backend += 1
+                check_limits()
+            for backend, process in list(active.items()):
+                check_limits()
+                if process.poll() is None:
+                    continue
+                if process.returncode:
+                    raise RuntimeError(f"atomic {backend}: worker exited {process.returncode}")
+                if os.name != "nt":
+                    if _group_exists(process.pid):
+                        raise RuntimeError(f"atomic {backend}: worker leaked a descendant")
+                    clean, detail = _cleanup_tree(process, None, None)
+                    if not clean:
+                        raise RuntimeError(f"atomic {backend}: subtree cleanup failed: {detail}")
+                results[backend] = read_worker_rows(directory, backend)
+                del active[backend]
+            if active:
+                check_limits()
+                time.sleep(min(.01, max(0, deadline - time.monotonic())))
+        check_limits()
+    finally:
+        cleanup_errors = []
+        # Signal every owned tree before waiting for any one of them. Completed
+        # workers remain owned until exit, tree cleanup and report validation.
+        for backend, process in active.items():
+            try:
+                if os.name == "nt":
+                    if process.poll() is None:
+                        process.kill()
+                else:
+                    os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                # The existing helper independently verifies Darwin zombie-only
+                # EPERM; a denied live tree still fails its cleanup.
+                pass
+            except OSError as error:
+                cleanup_errors.append(f"{backend}: signal failed: {error}")
+        for backend, process in active.items():
+            try:
+                if os.name != "nt":
+                    clean, detail = _cleanup_tree(process, None, None)
+                    if not clean:
+                        cleanup_errors.append(f"{backend}: {detail}")
+                else:
+                    process.wait(timeout=CLEANUP_TIMEOUT)
+            except Exception as error:
+                # Still drain siblings, close captures and restore handlers if a
+                # cleanup operation itself fails unexpectedly.
+                cleanup_errors.append(f"{backend}: {type(error).__name__}: {error}")
+        try:
+            captures.close()
+            for backend in BACKENDS:
+                if backend in records:
+                    for filename, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
+                        path = records[backend] / filename
+                        if path.is_file():
+                            print(path.read_text(encoding="utf-8", errors="replace"), end="", file=stream, flush=True)
+        finally:
+            for signum, previous in reversed(previous_handlers):
+                signal.signal(signum, previous)
+        if cleanup_errors:
+            raise RuntimeError("atomic backend cleanup failed: " + "; ".join(cleanup_errors))
+    # Also catch a latched signal during successful cleanup/log printing. Signals
+    # after handler restoration have their original behavior, not a lost latch.
+    check_limits()
+    if results.keys() != set(BACKENDS):
+        raise ValueError("atomic backend reports incomplete")
+    return [row for backend in BACKENDS for row in results[backend]]
+
+
+def run_worker(directory, backend, args):
+    binpath = directory / "bin"
+    binpath.mkdir()
+    for name in ("testnative", "testcas", "ssh"):
+        shutil.copy2(getattr(args, name + "_exe"), binpath / ("ssh" if name == "ssh" else "dml-remote-" + name))
+    os.environ.update(PATH=str(binpath) + os.pathsep + os.environ["PATH"], DML_TEST_ADAPTER_PYTHON=sys.executable,
+        DML_TEST_PYTHON=sys.executable, DML_TEST_CLI_SSH_FIXTURE=str(Path(__file__).with_name("cli_ssh_fixture.py").absolute()))
+    rows = workflow(directory, backend, args)
+    (directory / "observations.json").write_text(json.dumps({"backend": backend, "attempts": rows}) + "\n", encoding="utf-8")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_quint_arguments(parser)
     parser.add_argument("rules", type=Path)
     for name in ("testnative", "testcas", "ssh"):
         parser.add_argument("--" + name + "-exe", type=Path, required=True)
     parser.add_argument("--evidence", type=Path)
-    args = parser.parse_args()
+    parser.add_argument("--jobs", type=int, choices=(1, 2), default=2,
+                        help="backend subprocesses (default: 2; always 1 on Windows)")
+    parser.add_argument("--worker", choices=BACKENDS, help=argparse.SUPPRESS)
+    parser.add_argument("--worker-directory", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if bool(args.worker) != bool(args.worker_directory):
+        parser.error("--worker and --worker-directory must be used together")
+    if args.worker:
+        run_worker(args.worker_directory.resolve(), args.worker, args)
+        return
     with TemporaryDirectory(prefix="dml-atomic-workflow-") as temporary:
         directory = Path(temporary).resolve()
-        binpath = directory / "bin"
-        binpath.mkdir()
-        for name in ("testnative", "testcas", "ssh"):
-            shutil.copy2(getattr(args, name + "_exe"), binpath / ("ssh" if name == "ssh" else "dml-remote-" + name))
-        os.environ.update(PATH=str(binpath) + os.pathsep + os.environ["PATH"], DML_TEST_ADAPTER_PYTHON=sys.executable,
-            DML_TEST_PYTHON=sys.executable, DML_TEST_CLI_SSH_FIXTURE=str(Path(__file__).with_name("cli_ssh_fixture.py").absolute()))
-        rows = []
-        for backend in ("filesystem", "ssh", "testnative", "testcas"):
-            rows.extend(workflow(directory, backend, args))
+        rows = run_backends(directory, args, jobs=args.jobs)
         observations = [{"attempts": rows}]
         if args.evidence:
             args.evidence.write_text(json.dumps(observations, indent=2) + "\n")
