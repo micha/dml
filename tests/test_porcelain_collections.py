@@ -577,6 +577,318 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, "invalid_bounds")
         self.assertEqual(caught.exception.stage, "profile.bounds")
 
+    def test_final_native_provenance_kind_avoids_selected_source_data_reread(self):
+        expected = dml.Error("builtins.ValueError", "failed")
+        with self.head.dag("failed") as dag:
+            dag["hidden"] = "complete failed boundary"
+            dag.fail(expected)
+        failed = self.head["failed"]
+        with self.head.dag("members") as dag:
+            source = dag.put([failed, expected])
+            dag.commit(source)
+        with self.repo._transaction() as tx:
+            _, edges = operation(tx, source)
+            association = edges["member.0"]
+            view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, association))
+            self.assertEqual(core.object_view_info(view)[1], core.NODE_SUBDAG)
+            self.assertEqual(target, failed.dag._id)
+        before = stats(self.repo)
+        reads = []
+        real_data = dml.Node._data
+
+        def observed(node, **options):
+            if node._id == association:
+                reads.append(node)
+            return real_data(node, **options)
+
+        with patch.object(dml.Node, "_data", observed):
+            projected, literal_error = source[0], source[1]
+        self.assertEqual(reads, [])
+        self.assertEqual(projected._source._id, association)
+        # The operation consumes copied metadata, not a newly seeded wrapper cache.
+        self.assertEqual(projected._source._kind, core.NODE_LITERAL)
+        self.assertEqual(projected.error, expected)
+        with self.assertRaises(dml.DagExecutionError):
+            _ = projected.value
+        self.assertEqual(literal_error.value, expected)
+        self.assertIsNone(literal_error.error)
+        self.assertIsNone(projected.dag)
+        self.assertEqual(stats(self.repo), before)
+        self.check_integrity()
+
+    def test_only_final_native_selector_supplies_failed_member_kind(self):
+        from daggerml._porcelain_datums import _encode
+        from daggerml._porcelain_profiles import PROJECTION_ROLES
+        expected = dml.Error("builtins.ValueError", "nested failure")
+        with self.head.dag("failed") as dag:
+            dag.fail(expected)
+        with self.head.dag("nested") as dag:
+            nested = dag.put([[self.head["failed"]]])
+            dag.commit(nested)
+        selector = dml.Node._view(self.repo, _encode(0))
+        role = PROJECTION_ROLES[core.DATUM_LIST]
+        # Host topology has no recovered source shortcut: provenance must cross
+        # one native collection with a selector still pending, then its member.
+        host = dml.Node._view(self.repo, _encode([expected]),
+                              (role, (("container", nested), ("index", selector))))
+        observations = []
+        real_provenance = core.profile_provenance
+
+        def observed(*args):
+            result = real_provenance(*args)
+            observations.append((result["classification"], result["node_kind"]))
+            return result
+
+        with patch.object(core, "profile_provenance", observed):
+            projected = host[0]
+        self.assertEqual(observations, [("ordinary", core.NODE_LITERAL),
+                                        ("failed", core.NODE_ERROR)])
+        self.assertEqual(projected.error, expected)
+        with self.assertRaises(dml.DagExecutionError):
+            _ = projected.value
+        self.check_integrity()
+
+    def test_staged_member_source_fallback_refreshes_stale_wrapper_kind(self):
+        expected = dml.Error("builtins.ValueError", "staged failure")
+        with self.head.dag("failed") as dag:
+            dag.fail(expected)
+        failed = self.head["failed"]
+        real_data = dml.Node._data
+        reads = []
+
+        def observed(node, **options):
+            if node is failed:
+                reads.append(options)
+            return real_data(node, **options)
+
+        with self.head.dag("staged") as builder:
+            staged = builder._prepare([failed])
+            self.assertIs(staged._owner, builder)
+            self.assertIsNone(staged._id)
+            failed._kind = core.NODE_LITERAL
+            before = stats(self.repo)
+            with patch.object(dml.Node, "_data", observed):
+                projected = staged[0]
+            self.assertEqual(reads, [{"allow_error": True}])
+            self.assertEqual(projected.error, expected)
+            with self.assertRaises(dml.DagExecutionError):
+                _ = projected.value
+            self.assertEqual(stats(self.repo), before)
+            builder.abort()
+        with self.assertRaises(dml.InvalidStateError):
+            _ = projected.value
+
+    def test_detached_projection_rejects_collected_source_when_member_survives(self):
+        self.repo.refs.heads["source"] = self.head
+        source_head = self.repo.refs.heads["source"]
+        with source_head.dag("temporary") as dag:
+            member = dag.put(7)
+            dag["hidden"] = "unselected boundary"
+            dag.commit([member])
+        source = source_head["temporary"]
+        projected = source[0]
+        self.assertEqual(projected.value, 7)
+        with self.head.dag("keep-member") as dag:
+            dag.commit(member)
+        del self.repo.refs.heads["source"]
+        self.repo.gc()
+        self.assertEqual(member.value, 7)
+        self.assertEqual(self.head["keep-member"].value, 7)
+        for read in (lambda: projected.value, lambda: projected.dag,
+                     lambda: source[0]):
+            with self.assertRaises(dml.NotFoundError):
+                read()
+        with self.head.dag("reject") as builder:
+            before = stats(self.repo)
+            with self.assertRaises(dml.NotFoundError):
+                builder.put(projected)
+            self.assertEqual(stats(self.repo), before)
+            builder.abort()
+        self.check_integrity()
+
+    def test_projection_refreshes_persisted_selector_after_gc(self):
+        with self.head.dag("source") as dag:
+            member = dag.put(11)
+            dag.commit([member, 22])
+        source = self.head["source"]
+        self.repo.refs.heads["selector"] = self.head
+        selector_head = self.repo.refs.heads["selector"]
+        with selector_head.dag("index") as dag:
+            dag.commit(-1)
+        selector = selector_head["index"]
+        projected = source[selector]
+        self.assertEqual(projected.value, 22)
+        self.assertIsNone(projected.dag)
+        del self.repo.refs.heads["selector"]
+        self.repo.gc()
+        self.assertEqual(source[-1].value, 22)
+        for read in (lambda: projected.value, lambda: projected.dag,
+                     lambda: source[selector]):
+            with self.assertRaises(dml.NotFoundError):
+                read()
+        with self.head.dag("reject") as builder:
+            before = stats(self.repo)
+            with self.assertRaises(dml.NotFoundError):
+                builder.put(projected)
+            self.assertEqual(stats(self.repo), before)
+            builder.abort()
+        self.check_integrity()
+
+    def test_completed_provenance_observation_does_not_pin_source_against_gc(self):
+        from contextlib import contextmanager
+        self.repo.refs.heads["source"] = self.head
+        source_head = self.repo.refs.heads["source"]
+        with source_head.dag("member") as dag:
+            dag["hidden"] = "collect selected source boundary"
+            dag.commit(7)
+        member = source_head["member"]
+        with source_head.dag("temporary") as dag:
+            dag["hidden"] = "collect outer boundary"
+            dag.commit([member])
+        source = source_head["temporary"]
+        with self.head.dag("keep-member") as dag:
+            # Retain the same terminal datum/node, not its complete user DAG.
+            dag.commit(7)
+        real_provenance = core.profile_provenance
+        real_transaction = self.repo._transaction
+        state = {"pending": False, "collected": None}
+
+        def observed(*args):
+            result = real_provenance(*args)
+            self.assertNotEqual(result["node_id"], bytes(16))
+            state["pending"] = True
+            return result
+
+        @contextmanager
+        def transaction(write=False):
+            with real_transaction(write=write) as tx:
+                yield tx
+            if state["pending"]:
+                # Only after the real provenance read transaction has closed.
+                state["pending"] = False
+                del self.repo.refs.heads["source"]
+                state["collected"] = self.repo.gc()
+
+        with patch.object(core, "profile_provenance", observed), \
+                patch.object(self.repo, "_transaction", transaction):
+            projected = source[0]
+        self.assertGreater(state["collected"], 0)
+        self.assertEqual(self.head["keep-member"].value, 7)
+        for read in (lambda: projected.value, lambda: projected.dag):
+            with self.assertRaises(dml.NotFoundError):
+                read()
+        with self.head.dag("reject") as builder:
+            before = stats(self.repo)
+            with self.assertRaises(dml.NotFoundError):
+                builder.put(projected)
+            self.assertEqual(stats(self.repo), before)
+            builder.abort()
+        self.check_integrity()
+
+    def test_provenance_checks_incomplete_and_empty_before_kind_metadata(self):
+        with self.head.dag("source") as dag:
+            source = dag.put([1])
+            dag.commit(source)
+        real_provenance = core.profile_provenance
+
+        def empty(*args):
+            result = real_provenance(*args)
+            self.assertEqual(result["classification"], "ordinary")
+            self.assertEqual(result["node_id"], bytes(16))
+            del result["node_kind"]
+            return result
+
+        with patch.object(core, "profile_provenance", empty):
+            projected = source[0]
+        self.assertIsNone(projected._source)
+        self.assertEqual(projected.value, 1)
+
+        def incomplete(*args):
+            real_provenance(*args)
+            return {"classification": "incomplete"}
+
+        with patch.object(core, "profile_provenance", incomplete):
+            with self.assertRaisesRegex(dml.InvalidStateError, "in progress"):
+                source[0]
+        self.check_integrity()
+
+    def test_retained_native_provenance_resource_errors_propagate(self):
+        with self.head.dag("source") as dag:
+            member = dag.put(1)
+            source = dag.put([member])
+            dag.commit(source)
+        error = core.Error("resource_error", 12, "profile scratch allocation failed")
+        error.stage, error.cause = "profile.result", "out_of_memory"
+        before = stats(self.repo)
+        real_provenance = core.profile_provenance
+
+        def fail_result(*args):
+            real_provenance(*args)
+            raise error
+
+        with patch.object(core, "profile_provenance", fail_result):
+            with self.assertRaises(dml.DmlError) as caught:
+                source[0]
+        self.assertEqual(caught.exception.status, "resource_error")
+        self.assertEqual(caught.exception.stage, "profile.result")
+        self.assertEqual(caught.exception.cause, "out_of_memory")
+        self.assertEqual(caught.exception.native_code, 12)
+        self.assertEqual(stats(self.repo), before)
+        self.assertEqual(source[0].value, 1)
+        self.check_integrity()
+
+    def test_native_flush_revalidates_source_and_selector_after_plan_gc(self):
+        for dependency in ("source", "selector"):
+            with self.subTest(dependency=dependency):
+                self.repo.refs.heads["detached"] = self.head
+                detached = self.repo.refs.heads["detached"]
+                if dependency == "source":
+                    with detached.dag("temporary") as dag:
+                        member = dag.put(7)
+                        dag["hidden"] = "unselected source boundary"
+                        dag.commit([member])
+                    source, selector = detached["temporary"], 0
+                    with self.head.dag("keep-member") as dag:
+                        dag.commit(member)
+                else:
+                    with self.head.dag("stable-source") as dag:
+                        member = dag.put(17)
+                        dag.commit([member, 23])
+                    source = self.head["stable-source"]
+                    with detached.dag("index") as dag:
+                        dag.commit(-1)
+                    selector = detached["index"]
+                projected = source[selector]
+                self.assertEqual(projected.value, 7 if dependency == "source" else 23)
+                with self.head.dag("reject-" + dependency) as builder:
+                    real_plan = builder._plan_node
+                    capture, wip, head_id = builder._capture, builder._wip_id, self.head.id
+                    capture_info = core.author_capture_info(capture)
+                    observed = {}
+
+                    def collect_after_plan(node):
+                        plan = real_plan(node)
+                        del self.repo.refs.heads["detached"]
+                        observed["removed"] = self.repo.gc()
+                        observed["stats"] = stats(self.repo)
+                        return plan
+
+                    with patch.object(builder, "_plan_node", collect_after_plan):
+                        with self.assertRaises(dml.NotFoundError):
+                            builder.put(projected)
+                    self.assertGreater(observed["removed"], 0)
+                    self.assertEqual(stats(self.repo), observed["stats"])
+                    self.assertEqual(self.head.id, head_id)
+                    self.assertIs(builder._capture, capture)
+                    self.assertEqual(core.author_capture_info(capture), capture_info)
+                    self.assertEqual(builder._wip_id, wip)
+                    self.assertEqual(self.repo.refs.index[builder.index_name].id, wip)
+                    self.assertTrue(builder._active)
+                    self.assertEqual(dict(builder), {})
+                    self.assertIsNone(projected._id)
+                    builder.abort()
+                self.check_integrity()
+
     def test_deep_mixed_publication_and_read_only_projection_chain_are_iterative(self):
         depth = 1301
         with self.head.dag("deep") as dag:

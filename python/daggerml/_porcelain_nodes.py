@@ -155,7 +155,7 @@ class Node:
                                      if name not in ("role", "value"))
 
     def _member_source(self, key, *, map_key=False):
-        """Find a selected provenance member, iteratively through projections."""
+        """Return the complete source association and an optional fresh kind."""
         current, selectors = self, [(key, map_key)]
         while current is not None:
             if current._source is not None:
@@ -171,14 +171,15 @@ class Node:
                 if result["classification"] == "incomplete":
                     raise InvalidStateError("DAG is still in progress")
                 if result["node_id"] == bytes(16):
-                    return None
+                    return None, None
                 current = Node(current._repo, result["node_id"])
                 if not selectors:
-                    return current
+                    # Only the final native query supplies this operation's kind.
+                    return current, result["node_kind"]
                 continue
             operation = current._operation()
             if operation is None:
-                return None
+                return None, None
             role, edges = operation
             fields = dict(edges)
             if role not in COLLECTION_ROLES.values():
@@ -187,7 +188,7 @@ class Node:
                 current = fields["container"]
                 continue
             if not selectors:
-                return current
+                return current, None
             selected, select_key = selectors.pop()
             datum = current._data()
             names = _source_names(role, len(edges))
@@ -202,8 +203,8 @@ class Node:
                 name = names[position]
             current = fields[name]
             if not selectors:
-                return current
-        return None
+                return current, None
+        return None, None
 
     def _projection_builder(self, *nodes):
         """The top entered context owns projections, never a suspended outer."""
@@ -234,10 +235,13 @@ class Node:
         # Projection construction is always read-only, including inside with.
         # A consuming builder flushes the whole projection closure in one txn.
         result = Node._view(self._repo, datum, op)
-        result._source = self._member_source(key._data(), map_key=map_key)
+        result._source, source_kind = self._member_source(key._data(), map_key=map_key)
         if result._source is not None:
-            result._source._data(allow_error=True)
-            result._kind = result._source._kind
+            if source_kind is None:
+                # Host/staged topology has no fresh native provenance metadata.
+                result._source._data(allow_error=True)
+                source_kind = result._source._kind
+            result._kind = source_kind
         return result
 
     @property
