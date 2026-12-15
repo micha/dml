@@ -765,9 +765,14 @@ if get_option('quint_tests')
            '--testnative-exe', adapter_testnative],
     env: binding_env,
     depends: public_python_core,
-    # Seven serialized configurations now include guarded deletion sessions;
-    # Windows process startup needs a larger aggregate bound, not fewer cases.
+    # Eight configurations include guarded deletion sessions; Windows stays
+    # serial and needs a larger aggregate bound, not fewer cases.
     timeout: 2 * replay_timeout,
+  )
+  test(
+    'remote-adapter-concurrency-controls', python,
+    args: ['-B', files('tests/test_remote_adapter_conformance_controls.py')],
+    timeout: replay_timeout,
   )
   test(
     'remote-adapter-black-box-controls', process_launcher,
