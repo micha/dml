@@ -923,6 +923,47 @@ cycles within the [native profile resource bounds](profile.md#integrity-errors-a
 Reads after repository close raise `InvalidStateError`; a missing initial object
 raises `NotFoundError`, while a missing required dependency raises `IntegrityError`.
 
+### Intrinsic LIST construction
+
+A Node whose resolved datum is exactly `Uri("dml://builtin/list")` is callable:
+
+```python
+with head.dag("example") as dag:
+    listfy = dag.put(Uri("dml://builtin/list"))
+    n = dag.put(1)
+    expression = listfy(n, 2, 3)
+    assert expression.value == [1, 2, 3]
+    dag.commit(expression)
+```
+
+The URI is ordinary stored data: the callable Node may be recovered from a DAG
+binding, a collection projection or a reopened repository. Dispatch matches the
+exact canonical URI datum, not STRING/BYTES text, a URI prefix or a function
+registry. Other Nodes raise `TypeError` on calls; failed Nodes retain their
+normal `DagExecutionError`. Calls accept positional arguments only.
+
+A call snapshots raw arguments using the same exact literal conversion and
+Node provenance rules as `dag.put`. It synchronously returns an ownerless,
+lazy LIST expression, including for zero arguments or only raw arguments.
+Construction, `.value` and traversal perform no writes, inside or outside a
+builder, including on a read-only repository. Reading an expression does not
+materialize it or retain its dependencies against GC. Nested expressions and
+projections revalidate their original sources; repository, ownership, unfinished
+DAG and lifetime checks remain unchanged. Reads reuse immutable expression and
+projection datums rather than reconstructing their native plans. This reuse does
+not cache source validity: original stored dependencies are checked again on each
+read and by native materialization. Decoded host containers remain fresh copies.
+
+A consuming `dag.put`, assignment or `commit` materializes the expression and
+its lazy dependencies in one short write transaction through the existing native
+author service. The stored expression is the ordinary
+[LIST collection profile](#collection-and-projection-provenance), even for empty
+or raw-only calls. `listfy(n, 2, 3)` has the same native Node ID and member
+edges as `dag.put([n, 2, 3])`; its callable URI is not an additional dependency.
+There is no new datum kind, record type, storage schema or persisted execution
+registry. Pure literal `dag.put([1, 2, 3])` and `dag.put((1, 2, 3))` remain
+`NODE_LITERAL` constants and are not rewritten into intrinsic expressions.
+
 ### Collection and projection provenance
 
 Node traversal is lossless even when `.value` raises:
@@ -933,10 +974,13 @@ Node traversal is lossless even when `.value` raises:
   datum identity, including unhashable or Python-equal distinct keys.
 - `iter(node)` yields element Nodes for LIST/SET and key Nodes for MAP;
   `node.keys()` yields MAP keys, and `node.items()` yields `(key Node, value Node)`
-  pairs. LIST order is preserved; persisted SET/MAP traversal follows native
-  member/key ID order. `len(node)` counts native members, never a decoded Python
-  projection.
-- Traversal always creates lazy read-only projections over persisted sources,
+  pairs. LIST order is preserved; SET/MAP traversal follows native member/key
+  ID order, including literal and mixed collections inside unmaterialized
+  expressions. Materialization and repository reopen do not change this order.
+  Native packed membership determines wrapper order without reordering or
+  rebinding the operation's original source edges. `len(node)` counts native
+  members, never a decoded Python projection.
+- Traversal always creates lazy read-only projections over source Nodes,
   including inside an active builder. Unpacking (`[*node]`) and `items()` do not
   perform write transactions. A consuming `put`, assignment or `commit` flushes
   all derived source/selector edges in one write transaction, not one per member.
@@ -954,8 +998,10 @@ source before construction returns; later reads and builder adoption still
 revalidate the original source/selector edges, and
 [native persistence](author.md#frozen-staged-node-plans) checks their stored closures.
 
-Pure literal inputs, including literal-only collections, use `NODE_LITERAL`.
-Every collection containing a Node at any depth uses ordinary `NODE_SUBDAG`
+Pure literal `put`/assignment inputs, including literal-only collections, use
+`NODE_LITERAL`; explicit [intrinsic LIST calls](#intrinsic-list-construction)
+remain expressions even without Node arguments. Every collection containing a
+Node at any depth uses ordinary `NODE_SUBDAG`
 records where needed to retain each immediate member Node (including nested
 collection operations). There is no sixteen-member cap. The operation DAG root
 is a literal Node for the exact result datum. A projection selecting a failed
