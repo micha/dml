@@ -5,13 +5,14 @@ from contextvars import ContextVar
 
 from . import core
 from ._porcelain_datums import (
-    _collection, _decode, _decode_scalar, _encode, _freeze, _packed, _read_datum, _scalar,
+    Map, Set, _collection, _decode, _decode_scalar, _encode, _freeze, _packed, _read_datum, _scalar,
 )
 from ._porcelain_errors import (
     DagExecutionError, IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError, translate,
 )
 from ._porcelain_profiles import (
-    COLLECTION_ROLES, MAP_KEY_ROLE, PROJECTION_ROLES, _profile, _resolve_node, _source_names,
+    COLLECTION_ROLES, INTRINSIC_ROLES, MAP_INSERT_ROLE, MAP_KEY_ROLE, PROJECTION_ROLES,
+    _profile, _resolve_node, _source_names,
 )
 
 
@@ -75,7 +76,7 @@ def _collection_node(repo, kind, children, diagnostics=None, *, owner=None, oper
     return Node._staged(owner, datum, op) if owner is not None else Node._view(repo, datum, op)
 
 
-def _prepare_value(repo, value, adopt, *, owner=None, operation=False):
+def _prepare_value(repo, value, adopt, *, owner=None, operation=False, operands=False):
     """Freeze literal/mixed inputs once, optionally making the root an expression."""
     if isinstance(value, Node):
         return adopt(value)
@@ -104,6 +105,9 @@ def _prepare_value(repo, value, adopt, *, owner=None, operation=False):
         return node._datum, node, mixed, tuple(child[1] for child in flat)
 
     datum, node, _, children = _freeze(value, scalar, collection)
+    if operands:
+        # The temporary argument tuple is not an expression or a dependency.
+        return children
     if operation:
         role = COLLECTION_ROLES[datum.kind]
         node._op = role, tuple(zip(_source_names(role, len(children)), children))
@@ -230,6 +234,19 @@ class Node:
                 return None, None
             role, edges = operation
             fields = dict(edges)
+            if role == MAP_INSERT_ROLE:
+                if not selectors:
+                    return current, None
+                selected, select_key = selectors[-1]
+                if fields["key"]._data(allow_error=True).key == selected.key:
+                    selectors.pop()
+                    current = fields["key" if select_key else "item"]
+                    if not selectors:
+                        return current, None
+                else:
+                    # Even an empty input map remains an original dependency.
+                    current = fields["container"]
+                continue
             if role not in COLLECTION_ROLES.values():
                 selector = fields[_source_names(role, 2)[1]]
                 selectors.append((selector._data(), role == MAP_KEY_ROLE))
@@ -318,10 +335,12 @@ class Node:
         return Dag(self._repo, target)
 
     def __call__(self, *args):
-        """Evaluate the one intrinsic URI as a lazy, read-only LIST expression."""
+        """Evaluate a fixed collection intent without a write or callee edge."""
         datum = self._data()
-        if datum.kind != core.DATUM_URI or _decode_scalar(datum).text != "dml://builtin/list":
-            raise TypeError("only the dml://builtin/list URI Node is callable")
+        uri = _decode_scalar(datum).text if datum.kind == core.DATUM_URI else None
+        role = INTRINSIC_ROLES.get(uri)
+        if role is None:
+            raise TypeError("only exact intrinsic collection URI Nodes are callable")
         self._projection_builder()
 
         def adopt(node):
@@ -330,15 +349,68 @@ class Node:
             node._projection_builder()
             return node
 
-        # Freeze one root so shared raw arguments and Nodes are visited once.
-        return _prepare_value(self._repo, args, adopt, operation=True)
+        if role in COLLECTION_ROLES.values():
+            if uri == "dml://builtin/map/empty" and args:
+                raise TypeError("map/empty requires no operands")
+            if role == COLLECTION_ROLES[core.DATUM_LIST]:
+                value = args
+            elif role == COLLECTION_ROLES[core.DATUM_SET]:
+                value = Set(args)
+            else:
+                pairs = []
+                for pair in args:
+                    if isinstance(pair, Node):
+                        adopt(pair)
+                        data = pair._data()
+                        if data.kind != core.DATUM_LIST or len(data.members) != 2:
+                            raise TypeError("map requires two-item LIST Node or list/tuple pairs")
+                        pairs.append((pair[0], pair[1]))
+                    elif type(pair) in (list, tuple) and len(pair) == 2:
+                        pairs.append(pair)
+                    else:
+                        raise TypeError("map requires two-item LIST Node or list/tuple pairs")
+                value = Map(pairs)
+            # One root snapshots shared raw operands and retains exact Nodes.
+            return _prepare_value(self._repo, value, adopt, operation=True)
+
+        count = 3 if role == MAP_INSERT_ROLE else 2
+        if len(args) != count:
+            raise TypeError(f"{uri} requires {count} positional operands")
+        nodes = _prepare_value(self._repo, args, adopt, operands=True)
+        container, key = nodes[:2]
+        if role == MAP_INSERT_ROLE:
+            return container._insert(key, nodes[2])
+        kind = (core.DATUM_MAP if role == MAP_KEY_ROLE else
+                next(kind for kind, projection in PROJECTION_ROLES.items() if projection == role))
+        return container._get(key, expected=kind, map_key=role == MAP_KEY_ROLE)
+
+    def _get(self, key, *, expected=None, map_key=False, datum=None):
+        """Shared intrinsic and porcelain projection evaluation."""
+        if datum is None:
+            datum = self._data()
+        if expected is not None and datum.kind != expected:
+            raise TypeError("intrinsic container has the wrong collection kind")
+        return self._project(_select(datum, key._data(), map_key=map_key), key,
+                             datum.kind, map_key=map_key)
+
+    def _insert(self, key, item):
+        datum = self._data()
+        if datum.kind != core.DATUM_MAP:
+            raise TypeError("map/insert requires a MAP container")
+        self._projection_builder(key, item)
+        # Native authoring validates canonical duplicates and ordering, just as
+        # for a mixed Map. Keep the whole original map as a separate source.
+        result = _collection(core.DATUM_MAP,
+                             (*datum.members, (key._data(allow_error=True), item._data(allow_error=True))))
+        _packed(result)
+        op = MAP_INSERT_ROLE, tuple(zip(_source_names(MAP_INSERT_ROLE, 3), (self, key, item)))
+        return Node._view(self._repo, result, op)
 
     def __getitem__(self, value):
         datum = self._data()
         if datum.kind not in (core.DATUM_LIST, core.DATUM_MAP):
             raise TypeError("only DML LIST and MAP support indexing")
-        key = self._selector(value)
-        return self._project(_select(datum, key._data()), key, datum.kind)
+        return self._get(self._selector(value), datum=datum)
 
     def __len__(self):
         datum = self._data()

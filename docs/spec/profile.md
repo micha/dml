@@ -20,8 +20,8 @@ and repository close. Copies are observations, not retention roots.
 - `dml_profile_resolve` follows NODE/SUBDAG roots to a terminal datum.
 - `dml_profile_operation` finds the first exact operation along nested roots.
 - `dml_profile_select` selects from packed LIST/SET/MAP datums without storage.
-- `dml_profile_provenance` follows exact collection/projection edges to a selected
-  source association. Its `node_id` retains that binding's complete native Node,
+- `dml_profile_provenance` follows exact collection/projection/insertion edges to
+  a selected source association. Its `node_id` retains that binding's complete native Node,
   including a user SUBDAG with unselected bindings; `node_kind` and `datum_id`
   describe the resolved terminal value.
 - `dml_profile_datums` copies a complete datum closure in dependency-first order.
@@ -39,7 +39,7 @@ The independent result classification is:
 | --- | --- |
 | `ordinary` | Valid native data without an exact recognized operation; provenance with no exact source also returns an empty ordinary result. |
 | `incomplete` | An exact WIP root/envelope, including through aliases, or an otherwise exact operation whose required member/source/selector is WIP. No packed terminal datum is returned. |
-| `valid` | Exact complete collection/projection operation. |
+| `valid` | Exact complete collection/projection/insertion operation. |
 | `failed` | The resolved source/root is `NODE_ERROR`, independently of role recognition. |
 
 A literal `DATUM_ERROR` is successful data, not `failed`. A collection may embed
@@ -50,8 +50,8 @@ does not validate or construct the Python canonical Error payload schema.
 
 ## Exact v1 roles
 
-Every collection/projection operation has a literal STRING `role` binding and a
-`value` binding identical to its root Node. Additional bindings are exactly:
+Every collection/projection/insertion operation has a literal STRING `role`
+binding and a `value` binding identical to its root Node. Additional bindings are exactly:
 
 | Role STRING | Additional bindings |
 | --- | --- |
@@ -61,6 +61,7 @@ Every collection/projection operation has a literal STRING `role` binding and a
 | `dml-porcelain-set-get-v1` | `container`, `key` |
 | `dml-porcelain-map-get-v1` | `container`, `key` |
 | `dml-porcelain-map-key-v1` | `container`, `key` |
+| `dml-porcelain-map-insert-v1` | `container`, `key`, `item` |
 
 Collection roots are literal Nodes of the matching datum kind/cardinality.
 Every resolved member datum ID agrees with the root's members. LIST order is
@@ -70,14 +71,25 @@ datum ID equals the exact selection from the resolved container. LIST selectors
 are I64, including negative indices; SET selectors identify a member; MAP
 selectors identify a key. Map-key returns that key, not its mapped value.
 
+Map-insert has a literal MAP root and a successful MAP `container`. Its key is
+absent from the original MAP by canonical datum identity; the result contains
+exactly the original pairs plus that key and the resolved `item` datum. Failed
+key/item Nodes embed their ERROR datum as data while retaining their failed
+source associations. Provenance follows the inserted `key`/`item` association
+for the new pair and the original container for old pairs, including through
+nested projections and insertion chains. The entire container Node remains a
+real dependency, even when its MAP is empty. Existing role enum values are
+unchanged; `DML_PROFILE_MAP_INSERT` follows `DML_PROFILE_WIP`.
+
 `dml-porcelain-wip-v1` identifies an exact retention envelope with `role`, `value`
 and contiguous `pin.0` through `pin.N-1` bindings. Its root is a literal NULL or
 an error Node. A DAG whose root is a SUBDAG of that envelope is also incomplete.
 Root traversal detects envelopes through ordinary aliases.
 
 Unknown roles, extra/missing fields, mistyped roles, noncontiguous indices,
-duplicate or inconsistent member identities and mismatched selected values are
-ordinary user DAGs. Names are not reserved. Recognition does not relax native
+duplicate or inconsistent member identities, mismatched selected values and
+inconsistent insertion results are ordinary user DAGs. Names are not reserved.
+Recognition does not relax native
 integrity checks for ordinary or near-match DAGs.
 
 ## Integrity, errors and bounds

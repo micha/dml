@@ -20,10 +20,10 @@
 static const char *const roles[] = {
   NULL, "dml-porcelain-list-v1", "dml-porcelain-set-v1", "dml-porcelain-map-v1",
   "dml-porcelain-list-get-v1", "dml-porcelain-set-get-v1", "dml-porcelain-map-get-v1",
-  "dml-porcelain-map-key-v1", "dml-porcelain-wip-v1"
+  "dml-porcelain-map-key-v1", "dml-porcelain-wip-v1", "dml-porcelain-map-insert-v1"
 };
 const char *dml_profile_role_name(dml_profile_role role) {
-  return role > DML_PROFILE_NONE && role <= DML_PROFILE_WIP ? roles[role] : NULL;
+  return role > DML_PROFILE_NONE && role <= DML_PROFILE_MAP_INSERT ? roles[role] : NULL;
 }
 static bool overlaps(const void *a, size_t an, const void *b, size_t bn) {
   if (a == NULL || b == NULL || an == 0 || bn == 0) return false;
@@ -137,7 +137,7 @@ static dml_profile_role role_of(dml_checked_dag *g, dml_object_view v) {
   if (n.node_kind != DML_NODE_LITERAL) return DML_PROFILE_NONE;
   dml_datum_view d = datum(row(g, DML_REC_DATUM, &n.reference));
   if (d.kind != DML_DATUM_STRING) return DML_PROFILE_NONE;
-  for (unsigned i = 1; i <= DML_PROFILE_WIP; i++)
+  for (unsigned i = 1; i <= DML_PROFILE_MAP_INSERT; i++)
     if (d.payload_len == strlen(roles[i]) && memcmp(d.payload, roles[i], d.payload_len) == 0) return (dml_profile_role)i;
   return DML_PROFILE_NONE;
 }
@@ -282,6 +282,32 @@ static dml_service_code recognize(dml_checked_dag *g, const dml_object_id *id,
     if (code != DML_SERVICE_OK) return code;
     if (match) *out = role;
     return DML_SERVICE_OK;
+  }
+  if (role == DML_PROFILE_MAP_INSERT) {
+    dml_object_id container, key, item;
+    if (v.count != 5 || n.node_kind != DML_NODE_LITERAL || d.kind != DML_DATUM_MAP ||
+        !binding(v, "container", &container) || !binding(v, "key", &key) ||
+        !binding(v, "item", &item)) return DML_SERVICE_OK;
+    resolved c = {0}, k = {0}, value_source = {0};
+    dml_service_code code = resolve(g, DML_REC_NODE, container, &c, steps, e);
+    if (code == DML_SERVICE_OK) code = resolve(g, DML_REC_NODE, key, &k, steps, e);
+    if (code == DML_SERVICE_OK) code = resolve(g, DML_REC_NODE, item, &value_source, steps, e);
+    if (c.incomplete || k.incomplete || value_source.incomplete) *out = DML_PROFILE_WIP;
+    if (code != DML_SERVICE_OK || c.incomplete || k.incomplete || value_source.incomplete) return code;
+    dml_datum_view original = datum(row(g, DML_REC_DATUM, &c.datum));
+    if (c.kind != DML_NODE_LITERAL || original.kind != DML_DATUM_MAP ||
+        (uint64_t)d.count != (uint64_t)original.count + 1) return DML_SERVICE_OK;
+    size_t position = 0; dml_object_id mapped;
+    if (member_index(original, &k.datum, &position, &mapped) ||
+        !member_index(d, &k.datum, &position, &mapped) ||
+        !same(&mapped, &value_source.datum)) return DML_SERVICE_OK;
+    for (size_t i = 0; i < original.count; i++) {
+      dml_datum_map_entry before, after;
+      (void)dml_datum_view_map_entry(&original, i, &before, NULL);
+      (void)dml_datum_view_map_entry(&d, i + (i >= position), &after, NULL);
+      if (!same(&before.key, &after.key) || !same(&before.value, &after.value)) return DML_SERVICE_OK;
+    }
+    *out = role; return DML_SERVICE_OK;
   }
   dml_datum_kind kind = role == DML_PROFILE_LIST_GET ? DML_DATUM_LIST :
       role == DML_PROFILE_SET_GET ? DML_DATUM_SET : DML_DATUM_MAP;
@@ -465,7 +491,28 @@ dml_service_code dml_profile_provenance(dml_txn *tx, dml_record_type type,
     if (code != DML_SERVICE_OK || role == DML_PROFILE_NONE) break;
     if (role == DML_PROFILE_WIP) { selected_source.incomplete = true; found = true; break; }
     dml_object_view v = object(row(&g, DML_REC_DAG, &dag));
-    if (role > DML_PROFILE_MAP) {
+    if (role == DML_PROFILE_MAP_INSERT) {
+      resolved container = {0}, inserted_key = {0}; dml_object_id key_node;
+      code = resolve(&g, DML_REC_DAG, dag, &container, &steps, e);
+      if (code != DML_SERVICE_OK || container.incomplete) break;
+      selector_frame key = selectors[count - 1]; dml_profile_selection selection = {0};
+      code = select_view(datum(row(&g, DML_REC_DATUM, &container.datum)),
+          key.view, &key.id, key.map_key, &selection, e);
+      if (code != DML_SERVICE_OK) break;
+      (void)binding(v, "key", &key_node);
+      code = resolve(&g, DML_REC_NODE, key_node, &inserted_key, &steps, e);
+      if (code != DML_SERVICE_OK || inserted_key.incomplete) break;
+      if (same(&inserted_key.datum, &key.id)) {
+        count--;
+        (void)binding(v, key.map_key ? "key" : "item", &current); type = DML_REC_NODE;
+        if (count == 0) {
+          code = resolve(&g, type, current, &selected_source, &steps, e);
+          found = code == DML_SERVICE_OK; break;
+        }
+      } else { (void)binding(v, "container", &current); type = DML_REC_NODE; }
+      continue;
+    }
+    if (role >= DML_PROFILE_LIST_GET && role <= DML_PROFILE_MAP_KEY) {
       if (count >= DML_PROFILE_PROVENANCE_LIMIT) { code = bounds(e, "pending provenance selector ceiling exceeded"); break; }
       dml_object_id key;
       (void)binding(v, role == DML_PROFILE_LIST_GET ? "index" : "key", &key);

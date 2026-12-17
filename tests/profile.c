@@ -35,13 +35,16 @@ static bool empty_result(dml_profile_result *r) {
 static void native_checks(dml_repo *repo, fixture *f) {
   dml_txn *tx = NULL; dml_profile_result r = {0}; dml_service_error e = {0};
   OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
-  for (unsigned query = 0; query < 3; query++) {
-    dml_buffer key = {0}; OK(dml_datum_encode(&(dml_datum_input){.kind = DML_DATUM_I64}, &key, NULL));
+  for (unsigned query = 0; query < 5; query++) {
+    dml_buffer key = {0}; OK(dml_datum_encode(&(dml_datum_input){.kind = DML_DATUM_I64,
+        .value.i64 = query >= 3 ? 42 : 0}, &key, NULL));
     allocation = operation_count = 0;
     dml_profile_datum_graph graph = {0};
     if (query == 0) SERVICE(dml_profile_recognize(tx, &f->mixed, &r, &e));
     if (query == 1) SERVICE(dml_profile_provenance(tx, DML_REC_DAG, &f->mixed, (dml_bytes){key.data,key.len}, false, &r, &e));
     if (query == 2) SERVICE(dml_profile_datums(tx, &f->error, &graph, &e));
+    if (query == 3) SERVICE(dml_profile_recognize(tx, &f->insertion, &r, &e));
+    if (query == 4) SERVICE(dml_profile_provenance(tx, DML_REC_DAG, &f->insertion, (dml_bytes){key.data,key.len}, false, &r, &e));
     size_t allocations = allocation, operations = operation_count;
     dml_profile_result_free(&r); dml_profile_datum_graph_free(&graph);
     for (unsigned mode = 0; mode < 2; mode++) {
@@ -51,7 +54,9 @@ static void native_checks(dml_repo *repo, fixture *f) {
         dml_service_code code;
         if (query == 0) code = dml_profile_recognize(tx, &f->mixed, &r, &e);
         else if (query == 1) code = dml_profile_provenance(tx, DML_REC_DAG, &f->mixed, (dml_bytes){key.data,key.len}, false, &r, &e);
-        else code = dml_profile_datums(tx, &f->error, &graph, &e);
+        else if (query == 2) code = dml_profile_datums(tx, &f->error, &graph, &e);
+        else if (query == 3) code = dml_profile_recognize(tx, &f->insertion, &r, &e);
+        else code = dml_profile_provenance(tx, DML_REC_DAG, &f->insertion, (dml_bytes){key.data,key.len}, false, &r, &e);
         if (code != DML_SERVICE_RESOURCE_ERROR || !empty_result(&r) || graph.items != NULL || graph.count != 0)
           fprintf(stderr,"fault query=%u mode=%u at=%zu/%zu code=%s stage=%s detail=%s\n",query,mode,i,count,dml_service_code_name(code),e.stage,e.detail);
         CHECK(code == DML_SERVICE_RESOURCE_ERROR && empty_result(&r) && graph.items == NULL && graph.count == 0);

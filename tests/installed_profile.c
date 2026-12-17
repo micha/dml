@@ -27,7 +27,8 @@ static dml_object_id dag(dml_txn *tx, dml_object_id root, dml_dag_binding *bindi
 static dml_object_id role(dml_txn *tx, dml_profile_role r) {
   static const char *const expected[] = {NULL, "dml-porcelain-list-v1", "dml-porcelain-set-v1",
     "dml-porcelain-map-v1", "dml-porcelain-list-get-v1", "dml-porcelain-set-get-v1",
-    "dml-porcelain-map-get-v1", "dml-porcelain-map-key-v1", "dml-porcelain-wip-v1"};
+    "dml-porcelain-map-get-v1", "dml-porcelain-map-key-v1", "dml-porcelain-wip-v1",
+    "dml-porcelain-map-insert-v1"};
   const char *s = expected[r]; CHECK(strcmp(dml_profile_role_name(r), s) == 0);
   return node(tx, DML_NODE_LITERAL, data(tx, (dml_datum_input){.kind = DML_DATUM_STRING,
       .value.bytes = {(const uint8_t *)s, strlen(s)}}));
@@ -40,6 +41,7 @@ static dml_object_id operation(dml_txn *tx, dml_profile_role r, dml_object_id ro
 typedef struct {
   dml_object_id scalar, scalar_node, error, failed, error_data, index, key, list, set, map;
   dml_object_id collections[3], projections[4], wip, alias, failed_user, mixed;
+  dml_object_id insertion, inserted_item, near_insertions[6];
 } fixture;
 static fixture create(dml_txn *tx) {
   fixture f = {0};
@@ -77,6 +79,27 @@ static fixture create(dml_txn *tx) {
   dml_object_id mixed = data(tx, (dml_datum_input){.kind = DML_DATUM_LIST, .value.ids = {errors, 2}});
   dml_dag_binding edges[] = {{B("member.0"), source}, {B("member.1"), f.error_data}};
   f.mixed = operation(tx, DML_PROFILE_LIST, node(tx, DML_NODE_LITERAL, mixed), edges, 2);
+  /* Inserted failed data keeps its full source boundary; old members continue
+   * through the original MAP, not freshly synthesized literal associations. */
+  f.inserted_item = source;
+  dml_datum_map_entry inserted[] = {{f.key, f.scalar}, {f.scalar, f.error}};
+  dml_object_id result = data(tx, (dml_datum_input){.kind = DML_DATUM_MAP, .value.map = {inserted, 2}});
+  dml_dag_binding insert_edges[] = {{B("container"), node(tx, DML_NODE_SUBDAG, f.collections[2])},
+    {B("key"), f.scalar_node}, {B("item"), source}, {B("extra"), source}};
+  dml_object_id insert_root = node(tx, DML_NODE_LITERAL, result);
+  f.insertion = operation(tx, DML_PROFILE_MAP_INSERT, insert_root, insert_edges, 3);
+  f.near_insertions[0] = operation(tx, DML_PROFILE_MAP_INSERT, insert_root, insert_edges, 2);
+  f.near_insertions[1] = operation(tx, DML_PROFILE_MAP_INSERT, insert_root, insert_edges, 4);
+  f.near_insertions[2] = operation(tx, DML_PROFILE_MAP_INSERT,
+      node(tx, DML_NODE_LITERAL, f.map), insert_edges, 3);
+  insert_edges[1].node = key_node; /* Duplicate original key. */
+  f.near_insertions[3] = operation(tx, DML_PROFILE_MAP_INSERT, insert_root, insert_edges, 3);
+  insert_edges[1].node = f.scalar_node; insert_edges[2].node = f.scalar_node;
+  f.near_insertions[4] = operation(tx, DML_PROFILE_MAP_INSERT, insert_root, insert_edges, 3);
+  insert_edges[2].node = source; inserted[0].value = f.error;
+  result = data(tx, (dml_datum_input){.kind = DML_DATUM_MAP, .value.map = {inserted, 2}});
+  f.near_insertions[5] = operation(tx, DML_PROFILE_MAP_INSERT,
+      node(tx, DML_NODE_LITERAL, result), insert_edges, 3);
   return f;
 }
 #ifdef DML_PROFILE_NATIVE_TEST
@@ -98,6 +121,24 @@ int main(int argc, char **argv) {
     SERVICE(dml_profile_recognize(tx, &f.projections[i], &result, NULL));
     CHECK(result.classification == DML_PROFILE_VALID && result.role == DML_PROFILE_LIST_GET + i);
     dml_profile_result_free(&result);
+  }
+  SERVICE(dml_profile_recognize(tx, &f.insertion, &result, NULL));
+  CHECK(result.classification == DML_PROFILE_VALID && result.role == DML_PROFILE_MAP_INSERT && result.binding_count == 5);
+  dml_profile_result_free(&result);
+  for (unsigned i = 0; i < 6; i++) {
+    SERVICE(dml_profile_recognize(tx, &f.near_insertions[i], &result, NULL));
+    CHECK(result.classification == DML_PROFILE_ORDINARY && result.role == DML_PROFILE_NONE);
+    dml_profile_result_free(&result);
+  }
+  for (unsigned old = 0; old < 2; old++) for (unsigned map_key = 0; map_key < 2; map_key++) {
+    dml_buffer selector = {0};
+    OK(dml_txn_get_datum(tx, old ? &f.key : &f.scalar, &selector, NULL));
+    SERVICE(dml_profile_provenance(tx, DML_REC_DAG, &f.insertion,
+        (dml_bytes){selector.data, selector.len}, map_key != 0, &result, NULL));
+    CHECK(same(result.datum_id, old ? (map_key ? f.key : f.scalar) : (map_key ? f.scalar : f.error)));
+    CHECK(result.node_kind == (!old && !map_key ? DML_NODE_ERROR : DML_NODE_LITERAL));
+    if (!old) CHECK(same(result.node_id, map_key ? f.scalar_node : f.inserted_item));
+    dml_profile_result_free(&result); dml_buffer_free(&selector);
   }
   SERVICE(dml_profile_recognize(tx, &f.alias, &result, NULL)); CHECK(result.role == DML_PROFILE_NONE);
   dml_profile_result_free(&result);

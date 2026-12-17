@@ -44,8 +44,9 @@ const dml_profile_datum_graph *dml_author_plan_datums(const dml_author_plan *pla
 const dml_object_id *dml_author_plan_value_id(const dml_author_plan *plan, size_t index);
 dml_bytes dml_author_plan_value_packed(const dml_author_plan *plan, size_t index);
 /* Native-owned edge labels: collection index is semantic order; projection
- * index 0/1 is container/selector; WIP index is pin order. Returns false for
- * invalid roles/indices. Name output requires DML_NAME_MAX_SIZE+1 bytes. */
+ * index 0/1 is container/selector; insertion is container/key/item; WIP index
+ * is pin order. Returns false for invalid roles/indices. Name output requires
+ * DML_NAME_MAX_SIZE+1 bytes. */
 bool dml_author_profile_source_name(dml_profile_role role, size_t index,
     char out[DML_NAME_MAX_SIZE + 1]);
 /* Caller owns the writer and durability. No callbacks/commit/nested writer.
@@ -57,9 +58,10 @@ dml_service_code dml_author_plan_write(dml_txn *txn, const dml_author_plan *plan
 
 typedef struct { dml_object_id node_id, dag_id; } dml_author_profile_result;
 /* Exact porcelain profile construction. Collection sources are in semantic
- * order (MAP alternating key,item); projections take container,selector; WIP
- * takes caller-ordered pin IDs. Native owns field names, role/value nodes,
- * record assembly and exact consistency checks. value is the terminal datum
+ * order (MAP alternating key,item); projections take container,selector;
+ * insertion takes container,key,item; WIP takes caller-ordered pin IDs.
+ * Native owns field names, role/value nodes, record assembly and exact
+ * consistency checks. value is the terminal datum
  * ID; node_kind is LITERAL or ERROR. Failure poisons the caller writer and
  * leaves a zeroed output empty; no publication/ref/lifecycle policy. */
 dml_service_code dml_author_profile_build(dml_txn *txn, dml_profile_role role,

@@ -364,9 +364,13 @@ dml_service_code dml_author_plan_write(dml_txn *t,const dml_author_plan *p,
   return poison(t,code);
 }
 bool dml_author_profile_source_name(dml_profile_role role,size_t i,char out[DML_NAME_MAX_SIZE+1]) {
-  if (!out || role<=DML_PROFILE_NONE || role>DML_PROFILE_WIP || i>=DML_AUTHOR_MEMBER_LIMIT) return false;
+  if (!out || role<=DML_PROFILE_NONE || role>DML_PROFILE_MAP_INSERT || i>=DML_AUTHOR_MEMBER_LIMIT) return false;
   if (role<=DML_PROFILE_MAP) snprintf(out,DML_NAME_MAX_SIZE+1,role==DML_PROFILE_MAP ? (i%2?"item.%zu":"key.%zu") : "member.%zu",role==DML_PROFILE_MAP ? i/2 : i);
   else if (role==DML_PROFILE_WIP) snprintf(out,DML_NAME_MAX_SIZE+1,"pin.%zu",i);
+  else if (role==DML_PROFILE_MAP_INSERT) {
+    if (i>2) return false;
+    snprintf(out,DML_NAME_MAX_SIZE+1,"%s",i==0?"container":i==1?"key":"item");
+  }
   else { if (i>1) return false; snprintf(out,DML_NAME_MAX_SIZE+1,"%s",i==0?"container":role==DML_PROFILE_LIST_GET?"index":"key"); }
   return true;
 }
@@ -395,8 +399,9 @@ dml_service_code dml_author_profile_build(dml_txn *t,dml_profile_role role,
   for (size_t i=0;i<2;i++) for (size_t j=2;j<4;j++)
     if (overlap(ptr[i],len[i],ptr[j],len[j])) return poison(t,invalid(e,"profile input overlaps transaction state"));
   if (!t || t->mode!=DML_TXN_WRITE || t->poisoned || !value || !out || !empty(out,sizeof(*out)) || (n && !sources) ||
-      role<=DML_PROFILE_NONE || role>DML_PROFILE_WIP || (node_kind!=DML_NODE_LITERAL && node_kind!=DML_NODE_ERROR) ||
-      (role==DML_PROFILE_MAP && n%2) || (role>DML_PROFILE_MAP && role<DML_PROFILE_WIP && n!=2))
+      role<=DML_PROFILE_NONE || role>DML_PROFILE_MAP_INSERT || (node_kind!=DML_NODE_LITERAL && node_kind!=DML_NODE_ERROR) ||
+      (role==DML_PROFILE_MAP && n%2) || (role>DML_PROFILE_MAP && role<DML_PROFILE_WIP && n!=2) ||
+      (role==DML_PROFILE_MAP_INSERT && n!=3))
     return poison(t,invalid(e,"invalid typed profile operands or caller writer"));
   size_t record_bytes=89; /* DAG prefix plus role/value bindings. */
   for (size_t i=0;i<n;i++) {

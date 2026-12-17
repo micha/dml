@@ -81,7 +81,7 @@ static PyObject *nodes_plan(PyObject *self, PyObject *args) {
         !dml_python_read_id(PyTuple_GET_ITEM(row, 1), &nodes[i].target) ||
         !integer(PyTuple_GET_ITEM(row, 2), &node_kind) ||
         !integer(PyTuple_GET_ITEM(row, 3), &role)) goto done;
-    if (kind > DML_AUTHOR_NODE_PROFILE || node_kind > UINT32_MAX || role > DML_PROFILE_WIP) {
+    if (kind > DML_AUTHOR_NODE_PROFILE || node_kind > UINT32_MAX || role > DML_PROFILE_MAP_INSERT) {
       PyErr_SetString(PyExc_ValueError, "node kind or profile outside native bounds"); goto done;
     }
     nodes[i].kind = (dml_author_node_kind)kind; nodes[i].node_kind = (uint32_t)node_kind;
