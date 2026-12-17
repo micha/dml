@@ -329,6 +329,19 @@ def _prepare_native(datum):
             object.__setattr__(current, "members", native.members)
             object.__setattr__(current, "diagnostics", None)
             object.__setattr__(current, "_native_error", native._native_error)
+    # Packed native membership is authoritative even before persistence. Keep
+    # the existing child wrappers (and their associations), but expose native
+    # SET/MAP order rather than the caller's freezing order. Profile source
+    # edges live separately on Nodes and must never be rebound by this step.
+    for current in originals:
+        if current.kind == core.DATUM_MAP:
+            by_id = {key._native_id: (key, value) for key, value in current.members}
+            members = tuple(by_id[key] for key, _ in core.datum_members(current._native_packed))
+            object.__setattr__(current, "members", members)
+        elif current.kind == core.DATUM_SET:
+            by_id = {member._native_id: member for member in current.members}
+            members = tuple(by_id[item] for item in core.datum_members(current._native_packed))
+            object.__setattr__(current, "members", members)
     object.__setattr__(datum, "_native_plan", plan)
     object.__setattr__(datum, "_native_ids", tuple(identifier for identifier, _ in graph))
     return plan

@@ -4,7 +4,9 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 
 from . import core
-from ._porcelain_datums import _decode, _decode_scalar, _encode, _packed, _read_datum
+from ._porcelain_datums import (
+    _collection, _decode, _decode_scalar, _encode, _freeze, _packed, _read_datum, _scalar,
+)
 from ._porcelain_errors import (
     DagExecutionError, IntegrityError, InvalidArgumentError, InvalidStateError, NotFoundError, translate,
 )
@@ -60,6 +62,55 @@ def _select(datum, key, *, map_key=False):
     return next(member for member in candidates if member._native_id == identifier)
 
 
+def _collection_node(repo, kind, children, diagnostics=None, *, owner=None, operation=False,
+                     members):
+    """Combine already-frozen values without rereading their Node closures."""
+    children = tuple(children)
+    flat = tuple(part for pair in children for part in pair) if kind == core.DATUM_MAP else children
+    datum = _collection(kind, members, diagnostics)
+    op = None
+    if operation:
+        role = COLLECTION_ROLES[kind]
+        op = role, tuple(zip(_source_names(role, len(flat)), flat))
+    return Node._staged(owner, datum, op) if owner is not None else Node._view(repo, datum, op)
+
+
+def _prepare_value(repo, value, adopt, *, owner=None, operation=False):
+    """Freeze literal/mixed inputs once, optionally making the root an expression."""
+    if isinstance(value, Node):
+        return adopt(value)
+    adopted = {}
+
+    def scalar(current):
+        if isinstance(current, Node):
+            if current not in adopted:
+                node = adopt(current)
+                adopted[current] = node._data(allow_error=True), node, True, ()
+            return adopted[current]
+        datum = _scalar(current)
+        node = Node._staged(owner, datum) if owner is not None else Node._view(repo, datum)
+        return datum, node, False, ()
+
+    def collection(kind, children, diagnostics=None):
+        children = tuple(children)
+        flat = tuple(part for pair in children for part in pair) if kind == core.DATUM_MAP else children
+        mixed = kind != core.DATUM_ERROR and any(child[2] for child in flat)
+        nodes = (tuple((key[1], item[1]) for key, item in children)
+                 if kind == core.DATUM_MAP else tuple(child[1] for child in children))
+        members = (tuple((key[0], item[0]) for key, item in children)
+                   if kind == core.DATUM_MAP else tuple(child[0] for child in children))
+        node = _collection_node(repo, kind, nodes, diagnostics, owner=owner,
+                                operation=mixed, members=members)
+        return node._datum, node, mixed, tuple(child[1] for child in flat)
+
+    datum, node, _, children = _freeze(value, scalar, collection)
+    if operation:
+        role = COLLECTION_ROLES[datum.kind]
+        node._op = role, tuple(zip(_source_names(role, len(children)), children))
+    _packed(datum)
+    return node
+
+
 class Node:
     """A read-only value association, with identity equality and hashing."""
 
@@ -104,8 +155,9 @@ class Node:
             self._owner._check()
 
     def _data(self, *, allow_error=False):
-        # Refresh ownerless projection dependencies iteratively. A read never
-        # pins native sources, and long projection chains use no Python stack.
+        # Validate original dependencies on every read, but reuse immutable
+        # results. Cached datums are not native object pins or validity proofs.
+        # Long expression/projection chains use no Python stack.
         pending, active, values = [(self, False)], set(), {}
         while pending:
             current, leaving = pending.pop()
@@ -119,8 +171,7 @@ class Node:
                     with current._repo._transaction() as tx:
                         current._kind, values[current] = _resolve(tx, current._id, current._dag_id)
                 continue
-            role, edges = current._op
-            fields = dict(edges)
+            _, edges = current._op
             if not leaving:
                 if current in active:
                     raise IntegrityError("cycle in read-only projection provenance")
@@ -128,9 +179,6 @@ class Node:
                 pending.append((current, True))
                 pending.extend((node, False) for _, node in reversed(edges))
                 continue
-            datum = values[fields["container"]]
-            key = values[fields[_source_names(role, 2)[1]]]
-            current._datum = _select(datum, key, map_key=role == MAP_KEY_ROLE)
             values[current] = current._datum
             active.remove(current)
         if not allow_error and self._kind == core.NODE_ERROR:
@@ -268,6 +316,22 @@ class Node:
             if core.object_view_info(view)[1] in (core.NODE_LITERAL, core.NODE_ERROR) or _profile(tx, target):
                 return None
         return Dag(self._repo, target)
+
+    def __call__(self, *args):
+        """Evaluate the one intrinsic URI as a lazy, read-only LIST expression."""
+        datum = self._data()
+        if datum.kind != core.DATUM_URI or _decode_scalar(datum).text != "dml://builtin/list":
+            raise TypeError("only the dml://builtin/list URI Node is callable")
+        self._projection_builder()
+
+        def adopt(node):
+            if node._repo is not self._repo:
+                raise InvalidArgumentError("Node belongs to another Repository")
+            node._projection_builder()
+            return node
+
+        # Freeze one root so shared raw arguments and Nodes are visited once.
+        return _prepare_value(self._repo, args, adopt, operation=True)
 
     def __getitem__(self, value):
         datum = self._data()

@@ -6,13 +6,12 @@ import time
 
 from . import core
 from ._porcelain import Commit, _name
-from ._porcelain_datums import (Error, _collection, _encode, _freeze, _packed,
-                                _prepare_native, _scalar)
+from ._porcelain_datums import Error, _encode, _prepare_native
 from ._porcelain_errors import (ConflictError, DagExecutionError,
                                 InvalidArgumentError, InvalidStateError, NotFoundError,
                                 translate)
-from ._porcelain_nodes import Node, _ACTIVE_BUILDER
-from ._porcelain_profiles import COLLECTION_ROLES, ROLE_IDS, _is_wip_root, _source_names
+from ._porcelain_nodes import Node, _ACTIVE_BUILDER, _prepare_value
+from ._porcelain_profiles import ROLE_IDS, _is_wip_root
 
 
 class DagBuilder(Mapping):
@@ -107,40 +106,13 @@ class DagBuilder(Mapping):
                         raise InvalidStateError("DAG is still in progress")
             if current._op is not None:
                 pending.extend(child for _, child in current._op[1])
-                current._datum = current._data(allow_error=True)
+        if node._op is not None:
+            # One dependency validation pass, not one for every nested root.
+            node._data(allow_error=True)
         return node
 
     def _prepare(self, value):
-        if isinstance(value, Node):
-            return self._adopt(value)
-
-        def scalar(current):
-            if isinstance(current, Node):
-                node = self._adopt(current)
-                return node._data(allow_error=True), node, True
-            datum = _scalar(current)
-            return datum, Node._staged(self, datum), False
-
-        def collection(kind, children, diagnostics=None):
-            children = tuple(children)
-            flat = tuple(part for pair in children for part in pair) if kind == core.DATUM_MAP else children
-            members = (tuple((key[0], item[0]) for key, item in children)
-                       if kind == core.DATUM_MAP else tuple(child[0] for child in children))
-            datum = _collection(kind, members, diagnostics)
-            mixed = any(child[2] for child in flat)
-            if kind == core.DATUM_ERROR:
-                return datum, Node._staged(self, datum), False
-            op = None
-            if mixed:
-                role = COLLECTION_ROLES[kind]
-                links = tuple(zip(_source_names(role, len(flat)), (child[1] for child in flat)))
-                op = role, links
-            return datum, Node._staged(self, datum, op), mixed
-
-        # Python collection traversal, copying and validation never hold a writer.
-        node = _freeze(value, scalar, collection)[1]
-        _packed(node._datum)
-        return node
+        return _prepare_value(self._repo, value, self._adopt, owner=self)
 
     def _plan_node(self, node):
         """Freeze wrapper topology without a writer; native owns dependencies."""

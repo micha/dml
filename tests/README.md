@@ -53,6 +53,15 @@ native ERROR payloads. Native-authored failed DAG tests check `.error`, unchange
 Collection/authoring tests check failed member data versus projected control flow,
 real SUBDAG edges and deleted-source GC retention, successful literal Error
 results, and failed-root commit rejection without publication or builder sealing.
+Collection tests also cover [intrinsic LIST calls](../docs/spec/python.md#intrinsic-list-construction):
+exact URI dispatch, canonical member edges, lazy read-only construction and
+traversal, one-write materialization, raw/empty expressions versus literal
+constants, nested mixed collections, ownership, GC, failure and conflict rollback.
+Regressions compare lazy MAP/SET traversal with native packed order before and
+through materialization/reopen, including lossless keys and source associations.
+Non-timing plan-count checks cover nested/shared expressions, repeated reads and
+materialization; warmed-cache GC checks ensure immutable-result reuse is not a
+source-validity cache. Each new native plan still validates its complete closure.
 Pre-Spike 3 M4 replaces staging with immediately active write-through builders,
 flat indexed WIP snapshots and explicit `commit`/`fail`/`abort`. Authoring tests
 exercise real cross-process live inspection and crash retention, WIP value/adoption
