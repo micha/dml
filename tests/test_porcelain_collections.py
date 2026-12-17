@@ -366,6 +366,318 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaises(dml.InvalidStateError):
             self.repo.refs.heads["main"].dag("reject")
 
+    def collection_functions(self):
+        names = ("list", "set", "map", "list/get", "set/get", "map/get", "map/key",
+                 "map/empty", "map/insert")
+        with self.head.dag("functions") as dag:
+            dag.commit({name: dml.Uri("dml://builtin/" + name) for name in names})
+        return {name: self.head["functions"][name] for name in names}
+
+    def test_remaining_intrinsic_constructors_match_mixed_profiles_losslessly(self):
+        funcs = self.collection_functions()
+        with self.head.dag("construct") as dag:
+            truth = dag.put(True)
+            pairs = ((truth, "bool"), (1, "int"), (1.0, "float"), ([1], "list"))
+            mapping = funcs["map"](*pairs)
+            members = funcs["set"](truth, 1, 1.0, [1])
+            for expression, canonical in ((mapping, dag.put(dml.Map(pairs))),
+                                          (members, dag.put(dml.Set([truth, 1, 1.0, [1]])))):
+                self.assertIsNone(expression._id)
+                with self.assertRaises(ValueError):
+                    _ = expression.value
+                self.assertEqual(len(expression), 4)
+                self.assert_native_traversal(expression)
+                dag.put(expression)
+                self.assertEqual(expression._id, canonical._id)
+                with self.repo._transaction() as tx:
+                    _, edges = operation(tx, expression)
+                    self.assertNotIn("callee", edges)
+                    self.assertEqual(edges["key.0" if expression is mapping else "member.0"], truth._id)
+            for key, expected in ((True, "bool"), (1, "int"), (1.0, "float"), ([1], "list")):
+                self.assertEqual(funcs["map/get"](mapping, key).value, expected)
+            empty = funcs["map/empty"]()
+            plain_empty = funcs["map"]()
+            for expression in (empty, plain_empty, funcs["set"]()):
+                self.assertIsNone(expression._id)
+                literal_empty = dag.put({} if expression._datum.kind == core.DATUM_MAP else dml.Set([]))
+                dag.put(expression)
+                self.assertNotEqual(expression._id, literal_empty._id)
+            self.assertEqual(empty._id, plain_empty._id)
+            dag.commit(mapping)
+        self.assertEqual(len(self.head["construct"]), 4)
+        self.check_integrity()
+
+    def test_remaining_intrinsic_map_list_node_pairs_keep_whole_pair_sources(self):
+        funcs = self.collection_functions()
+        with self.head.dag("pair") as dag:
+            dag["hidden"] = "pair boundary"
+            dag.commit([[1], [2]])
+        pair = self.head["pair"]
+        expression = funcs["map"](pair, (True, "bool"), (1, "int"))
+        self.assertEqual(expression[[1]].value, [2])
+        with self.head.dag("mapping") as dag:
+            canonical = dag.put(dml.Map([(pair[0], pair[1]), (True, "bool"), (1, "int")]))
+            dag.put(expression)
+            self.assertEqual(expression._id, canonical._id)
+            dag.commit(expression)
+        self.assertEqual(self.head["mapping"][[1]].value, [2])
+        self.assertEqual(pair.dag["hidden"].value, "pair boundary")
+        self.check_integrity()
+
+    def test_remaining_intrinsic_getters_match_porcelain_exact_ids_and_edges(self):
+        funcs = self.collection_functions()
+        with self.head.dag("projections") as dag:
+            member = dag.put(7)
+            sequence = dag.put([1, member])
+            mapping = dag.put(dml.Map([([member], member), (True, "bool"), (1, "int")]))
+            members = dag.put(dml.Set([[member], True, 1]))
+            index, key = dag.put(-1), dag.put([7])
+            set_member = next(node for node in members if node._data().kind == core.DATUM_LIST)
+            map_key = next(node for node in mapping if node._data().kind == core.DATUM_LIST)
+            cases = (("list/get", sequence, index, sequence[index]),
+                     ("map/get", mapping, key, mapping[key]),
+                     ("set/get", members, key, set_member),
+                     ("map/key", mapping, key, map_key))
+            for name, container, selector, canonical in cases:
+                expression = funcs[name](container, selector)
+                self.assertIsNone(expression._id)
+                self.assertEqual(expression.value, canonical.value)
+                dag.put(canonical)
+                dag.put(expression)
+                self.assertEqual(expression._id, canonical._id)
+                with self.repo._transaction() as tx:
+                    _, edges = operation(tx, expression)
+                    self.assertEqual(set(edges), {"role", "value", "container",
+                                                 "index" if name == "list/get" else "key"})
+                    self.assertEqual(edges["container"], container._id)
+                    self.assertEqual(edges["index" if name == "list/get" else "key"], selector._id)
+            self.assertEqual(funcs["list/get"]([1, 2], -1).value, 2)
+            self.assertEqual(funcs["map/get"](dml.Map([([member], 9)]), [7]).value, 9)
+            self.assertEqual(funcs["set/get"](dml.Set([[1], True, 1]), [1]).value, [1])
+            self.assertIs(funcs["map/key"](dml.Map([(True, 1), (1, 2)]), True).value, True)
+            dag.commit(mapping)
+        self.check_integrity()
+
+    def test_remaining_intrinsic_insert_is_immutable_and_preserves_empty_boundary(self):
+        funcs = self.collection_functions()
+        self.repo.refs.heads["source"] = self.head
+        source = self.repo.refs.heads["source"]
+        with source.dag("empty") as dag:
+            dag["hidden"] = "original empty map"
+            dag.commit({})
+        original = source["empty"]
+        expression = funcs["map/insert"](original, [1], [2])
+        self.assertEqual(len(original), 0)
+        self.assertEqual(expression[[1]].value, [2])
+        with self.head.dag("inserted") as dag:
+            dag.commit(expression)
+        original_dag = original.dag._id
+        with self.repo._transaction() as tx:
+            _, edges = operation(tx, expression)
+            self.assertEqual(set(edges), {"role", "value", "container", "key", "item"})
+            _, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, edges["container"]))
+            self.assertEqual(target, original_dag)
+        self.assertEqual(dml.Node(self.repo, edges["role"]).value, "dml-porcelain-map-insert-v1")
+        del self.repo.refs.heads["source"]
+        self.repo.gc()
+        self.assertEqual(original.dag["hidden"].value, "original empty map")
+        restored = self.head["inserted"]
+        self.assertEqual(restored[[1]].value, [2])
+        updated = funcs["map/insert"](restored, True, 3)
+        self.assertEqual(len(restored), 1)
+        self.assertEqual(updated[True].value, 3)
+        self.assertEqual(updated[[1]].value, [2])
+        before = stats(self.repo)
+        for key in ([1],):
+            with self.assertRaises(dml.InvalidArgumentError):
+                funcs["map/insert"](restored, key, 4)
+        with self.assertRaises(dml.InvalidArgumentError):
+            funcs["map/insert"]({"é": 1}, "e\u0301", 2)
+        self.assertEqual(stats(self.repo), before)
+        self.check_integrity()
+
+    def test_remaining_intrinsic_failed_and_literal_error_provenance_nested(self):
+        funcs = self.collection_functions()
+        error = dml.Error("failure", "same datum, distinct control flow")
+        with self.head.dag("failed") as dag:
+            dag["hidden"] = "failed boundary"
+            dag.fail(error)
+        failed = self.head["failed"]
+        expression = funcs["map/insert"](
+            funcs["map"](("old", funcs["list"](failed)), ("literal", error)),
+            failed, funcs["list"](failed))
+        members = funcs["set"](failed, 1)
+
+        def check(mapping, collection):
+            selected = funcs["map/get"](mapping, error)
+            nodes = (funcs["map/get"](mapping, "old")[0], selected[0],
+                     funcs["map/key"](mapping, error), funcs["set/get"](collection, error))
+            for node in nodes:
+                self.assertEqual(node.error, error)
+                with self.assertRaises(dml.DagExecutionError):
+                    _ = node.value
+            self.assertIsNone(funcs["map/get"](mapping, "literal").error)
+            self.assertEqual(funcs["map/get"](mapping, "literal").value, error)
+
+        check(expression, members)
+        with self.head.dag("errors") as dag:
+            dag["set"] = members
+            dag.commit(expression)
+        check(self.head["errors"], self.head["errors"].dag["set"])
+        self.check_integrity()
+
+    def test_remaining_intrinsic_calls_are_read_only_and_consume_one_writer(self):
+        funcs = self.collection_functions()
+        real_begin, writes = core.txn_begin, []
+
+        def counted(handle, flags):
+            if flags == core.TXN_WRITE:
+                writes.append(flags)
+            return real_begin(handle, flags)
+
+        with patch.object(core, "txn_begin", counted):
+            mapping = funcs["map"](([1], funcs["set"](True, 1)))
+            inserted = funcs["map/insert"](mapping, "new", funcs["list"](2, 3))
+            selected = funcs["list/get"](funcs["map/get"](inserted, "new"), -1)
+            self.assertEqual(selected.value, 3)
+            self.assertEqual(funcs["map/key"](inserted, [1]).value, [1])
+            self.assertEqual(funcs["set/get"](mapping[[1]], 1).value, 1)
+            self.assertEqual(writes, [])
+        with self.head.dag("consume") as dag:
+            with patch.object(core, "txn_begin", counted):
+                dag.commit(selected)
+            self.assertEqual(len(writes), 1)
+        self.assertEqual(self.head["consume"].value, 3)
+        path = Path(self.directory.name) / "repo"
+        self.repo.close()
+        self.repo = dml.open(path, read_only=True)
+        funcs = {name: self.repo.refs.heads["main"]["functions"][name] for name in funcs}
+        before = stats(self.repo)
+        expression = funcs["map/insert"](funcs["map/empty"](), [1], funcs["set"](2, 3))
+        self.assertEqual(funcs["set/get"](funcs["map/get"](expression, [1]), 2).value, 2)
+        self.assertEqual(stats(self.repo), before)
+
+    def test_remaining_intrinsic_invalid_operands_and_exact_dispatch_do_not_write(self):
+        funcs = self.collection_functions()
+        before = stats(self.repo)
+        for name, args in (("list/get", ([],)), ("set/get", (dml.Set([]),)),
+                           ("map/get", ({},)), ("map/key", ({},)),
+                           ("map/insert", ({}, "key")), ("map/empty", (1,)),
+                           ("map", (1,)), ("map", ((1, 2, 3),)), ("map", ({1: 2},)),
+                           ("list/get", ({}, 0)), ("map/get", ([], 0)),
+                           ("set/get", ([], 0)), ("map/key", ([], 0)),
+                           ("map/insert", ([], "key", 1)), ("list/get", ([1], True))):
+            with self.subTest(name=name, args=args), self.assertRaises(TypeError):
+                funcs[name](*args)
+        for name, args in (("map", (("é", 1), ("e\u0301", 2))),
+                           ("set", ("é", "e\u0301")), ("set", (object(),)),
+                           ("map/insert", ({}, "key", 1 << 63))):
+            with self.subTest(name=name), self.assertRaises(dml.InvalidArgumentError):
+                funcs[name](*args)
+        for name, args in (("map/get", ({}, "absent")), ("map/key", ({}, "absent")),
+                           ("set/get", (dml.Set([]), "absent"))):
+            with self.assertRaises(dml.NotFoundError):
+                funcs[name](*args)
+        for index in (-3, 2):
+            with self.assertRaises(IndexError):
+                funcs["list/get"]([1, 2], index)
+        for name in funcs:
+            with self.assertRaises(TypeError):
+                funcs[name](value=1)
+        self.assertEqual(stats(self.repo), before)
+        with self.head.dag("near") as dag:
+            for uri in ("dml://builtin/set/", "dml://builtin/map?x=1", "dml://builtin/map/key#x"):
+                with self.assertRaises(TypeError):
+                    dag.put(dml.Uri(uri))()
+            dag.abort()
+
+    def test_remaining_intrinsic_sources_revalidate_without_retaining_callee(self):
+        self.repo.refs.heads["callee"] = self.head
+        callee = self.repo.refs.heads["callee"]
+        with callee.dag("insert") as dag:
+            dag["hidden"] = "not a dependency"
+            dag.commit(dml.Uri("dml://builtin/map/insert"))
+        function = callee["insert"]
+        expression = function({}, "new", 1)
+        del self.repo.refs.heads["callee"]
+        self.repo.gc()
+        self.assertEqual(expression.value, {"new": 1})
+        with self.assertRaises(dml.NotFoundError):
+            _ = function.value
+        self.repo.refs.heads["source"] = self.head
+        source = self.repo.refs.heads["source"]
+        with source.dag("map") as dag:
+            dag.commit({})
+        funcs = self.collection_functions()
+        expired = funcs["map/insert"](source["map"], "new", 1)
+        self.assertEqual(expired.value, {"new": 1})
+        del self.repo.refs.heads["source"]
+        self.repo.gc()
+        for read in (lambda: expired.value, lambda: expired.dag, lambda: expired["new"]):
+            with self.assertRaises(dml.NotFoundError):
+                read()
+        with self.head.dag("reject") as dag:
+            before = stats(self.repo)
+            with self.assertRaises(dml.NotFoundError):
+                dag.put(expired)
+            self.assertEqual(stats(self.repo), before)
+            dag.abort()
+
+    def test_remaining_intrinsic_foreign_and_inactive_scopes_reject_without_writes(self):
+        funcs = self.collection_functions()
+        with dml.open(Path(self.directory.name) / "foreign", create=True) as foreign:
+            with foreign.refs.heads["main"].dag("source") as dag:
+                dag.commit(1)
+            node = foreign.refs.heads["main"]["source"]
+            before = stats(self.repo)
+            for name, args in (("set", (node,)), ("map", (("key", [node]),)),
+                               ("map", (node,)), ("list/get", ([node], 0)),
+                               ("map/get", ({}, node)), ("map/insert", ({}, "key", node))):
+                with self.subTest(name=name), self.assertRaises(dml.InvalidArgumentError):
+                    funcs[name](*args)
+            self.assertEqual(stats(self.repo), before)
+        with self.head.dag("owner") as owner:
+            staged = owner._prepare({})
+            expression = funcs["map/insert"](staged, "key", 1)
+            with self.head.dag("suspended") as inner:
+                before = stats(self.repo)
+                with self.assertRaises(dml.InvalidStateError):
+                    funcs["map/insert"](staged, "key", 1)
+                self.assertEqual(stats(self.repo), before)
+                inner.abort()
+            owner.abort()
+        with self.assertRaises(dml.InvalidStateError):
+            _ = expression.value
+
+    def test_remaining_intrinsic_shared_plans_do_not_reconstruct_nested_values(self):
+        from daggerml import _porcelain_datums as datums
+        funcs = self.collection_functions()
+        depth, shared = 40, [1]
+        for _ in range(depth):
+            shared = dml.Map([("map", dml.Set([shared]))])
+        real_collection, constructions = datums._collection, []
+
+        def counted(*args, **kwargs):
+            constructions.append(args[0])
+            return real_collection(*args, **kwargs)
+
+        with patch.object(datums, "_collection", counted), \
+             patch("daggerml._porcelain_nodes._collection", counted):
+            expression = funcs["map"](("first", shared), ("second", shared))
+            inserted = funcs["map/insert"](expression, "third", shared)
+            before_reads = len(constructions)
+            for _ in range(3):
+                self.assertEqual(len(inserted), 3)
+                self.assertIsNone(inserted.dag)
+                self.assert_native_traversal(inserted)
+            # Two independent snapshots, but no repeated reconstruction on read.
+            self.assertEqual(len(constructions), before_reads)
+            self.assertLess(before_reads, depth * 5)
+        with self.head.dag("shared") as dag:
+            dag.commit(inserted)
+        self.assertEqual(len(self.head["shared"]), 3)
+        self.check_integrity()
+
     def test_pure_literal_and_nested_mixed_nodes_do_not_flatten(self):
         with self.head.dag("nested") as dag:
             leaf = dag.put(7)

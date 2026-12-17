@@ -53,10 +53,18 @@ native ERROR payloads. Native-authored failed DAG tests check `.error`, unchange
 Collection/authoring tests check failed member data versus projected control flow,
 real SUBDAG edges and deleted-source GC retention, successful literal Error
 results, and failed-root commit rejection without publication or builder sealing.
-Collection tests also cover [intrinsic LIST calls](../docs/spec/python.md#intrinsic-list-construction):
-exact URI dispatch, canonical member edges, lazy read-only construction and
-traversal, one-write materialization, raw/empty expressions versus literal
-constants, nested mixed collections, ownership, GC, failure and conflict rollback.
+Collection tests also cover [intrinsic collection calls](../docs/spec/python.md#intrinsic-collection-calls):
+LIST/SET/MAP constructors, all four selectors, empty MAP and immutable MAP
+insertion, exact URI dispatch, canonical member/source edges, lazy read-only
+construction and traversal, one-write materialization, raw/empty expressions
+versus literal constants, nested mixed collections, ownership, GC, failure and
+conflict rollback. Insertion checks distinguish old and inserted source
+associations and retain whole original MAP boundaries, including empty inputs;
+canonical duplicate keys reject without mutation.
+The native profile harness and installed-C profile/author consumers independently
+check the appended insertion role, exact result consistency, near-match rejection,
+failed-item provenance, source naming and direct/staged source arity. Native
+allocation/scratch fault sweeps also exercise insertion recognition/provenance.
 Regressions compare lazy MAP/SET traversal with native packed order before and
 through materialization/reopen, including lossless keys and source associations.
 Non-timing plan-count checks cover nested/shared expressions, repeated reads and

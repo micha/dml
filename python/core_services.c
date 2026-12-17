@@ -440,7 +440,7 @@ static PyObject *author_profile(PyObject *self, PyObject *args) {
   }
   long role = PyLong_AsLong(role_obj); unsigned long kind = PyLong_AsUnsignedLong(kind_obj);
   if (PyErr_Occurred()) return NULL;
-  if (role < DML_PROFILE_NONE || role > DML_PROFILE_WIP || kind > UINT32_MAX) {
+  if (role < DML_PROFILE_NONE || role > DML_PROFILE_MAP_INSERT || kind > UINT32_MAX) {
     PyErr_SetString(PyExc_ValueError, "author profile role or node kind outside native bounds"); return NULL;
   }
   dml_txn *txn; dml_object_id value;
@@ -526,8 +526,8 @@ static PyObject *author_source_names(PyObject *self, PyObject *args) {
 }
 static PyObject *author_roles(PyObject *self, PyObject *ignored) {
   (void)self; (void)ignored;
-  PyObject *result = PyTuple_New(DML_PROFILE_WIP + 1); if (result == NULL) return NULL;
-  for (int i = 0; i <= DML_PROFILE_WIP; ++i) {
+  PyObject *result = PyTuple_New(DML_PROFILE_MAP_INSERT + 1); if (result == NULL) return NULL;
+  for (int i = 0; i <= DML_PROFILE_MAP_INSERT; ++i) {
     const char *name = dml_profile_role_name((dml_profile_role)i);
     PyObject *item = PyUnicode_FromString(name == NULL ? "" : name);
     if (item == NULL) { Py_DECREF(result); return NULL; }

@@ -923,28 +923,58 @@ cycles within the [native profile resource bounds](profile.md#integrity-errors-a
 Reads after repository close raise `InvalidStateError`; a missing initial object
 raises `NotFoundError`, while a missing required dependency raises `IntegrityError`.
 
-### Intrinsic LIST construction
+### Intrinsic collection calls
 
-A Node whose resolved datum is exactly `Uri("dml://builtin/list")` is callable:
+A Node whose resolved datum is one of these exact `Uri` values is callable.
+Calls accept positional arguments only; the URI prefix in this table is
+`dml://builtin/`.
+
+| URI suffix | Operands | Result |
+| --- | --- | --- |
+| `list` | Zero or more members | LIST expression in argument order |
+| `set` | Zero or more members | SET expression with canonical duplicate rejection |
+| `map` | Zero or more key/value pairs | MAP expression with canonical duplicate-key rejection |
+| `list/get` | LIST container, I64 index | Selected element projection; negative indices accepted |
+| `set/get` | SET container, member key | Exact member projection |
+| `map/get` | MAP container, key | Mapped value projection |
+| `map/key` | MAP container, key | Stored key projection, not the supplied selector's association |
+| `map/empty` | None | Empty MAP expression, identical to a zero-argument `map` call |
+| `map/insert` | MAP container, new key, item | New MAP expression; input unchanged, existing key rejects |
+
+Each `map` pair is an exact two-item Python list/tuple or an eligible two-item
+LIST Node. Pair Nodes contribute projections retaining their complete source
+boundary. `Map(pairs)` and `Set(items)` remain literal input wrappers, not
+callable factories. Raw operands and same-Repository Node operands may be mixed
+at any depth. Canonical identity, not Python equality or hashability, governs
+SET members and MAP keys; unhashable and Python-equal distinct keys remain
+available through lossless Node traversal.
+
+Informative example:
 
 ```python
 with head.dag("example") as dag:
     listfy = dag.put(Uri("dml://builtin/list"))
+    mapfy = dag.put(Uri("dml://builtin/map"))
+    insert = dag.put(Uri("dml://builtin/map/insert"))
     n = dag.put(1)
-    expression = listfy(n, 2, 3)
-    assert expression.value == [1, 2, 3]
+    expression = insert(mapfy(("items", listfy(n, 2, 3))), "count", 3)
+    assert expression.value == {"items": [1, 2, 3], "count": 3}
     dag.commit(expression)
 ```
 
 The URI is ordinary stored data: the callable Node may be recovered from a DAG
 binding, a collection projection or a reopened repository. Dispatch matches the
-exact canonical URI datum, not STRING/BYTES text, a URI prefix or a function
-registry. Other Nodes raise `TypeError` on calls; failed Nodes retain their
-normal `DagExecutionError`. Calls accept positional arguments only.
+exact canonical URI datum, not STRING/BYTES text, a URI prefix or a dynamic
+function registry. Other Nodes raise `TypeError` on calls; failed Nodes retain
+their normal `DagExecutionError`. Wrong arity, malformed pairs, wrong container
+kinds and non-I64 LIST selectors raise `TypeError`. Out-of-range LIST indices
+raise `IndexError`; missing SET members/MAP keys raise `NotFoundError`.
+Canonical duplicate members/keys, including insertion of an existing key, raise
+`InvalidArgumentError` before writes. There is no overwrite or deduplication.
 
 A call snapshots raw arguments using the same exact literal conversion and
 Node provenance rules as `dag.put`. It synchronously returns an ownerless,
-lazy LIST expression, including for zero arguments or only raw arguments.
+lazy expression, including for zero arguments or only raw arguments.
 Construction, `.value` and traversal perform no writes, inside or outside a
 builder, including on a read-only repository. Reading an expression does not
 materialize it or retain its dependencies against GC. Nested expressions and
@@ -956,13 +986,25 @@ read and by native materialization. Decoded host containers remain fresh copies.
 
 A consuming `dag.put`, assignment or `commit` materializes the expression and
 its lazy dependencies in one short write transaction through the existing native
-author service. The stored expression is the ordinary
-[LIST collection profile](#collection-and-projection-provenance), even for empty
-or raw-only calls. `listfy(n, 2, 3)` has the same native Node ID and member
-edges as `dag.put([n, 2, 3])`; its callable URI is not an additional dependency.
+author service. Construction and selection use the ordinary
+[collection/projection profiles](#collection-and-projection-provenance), even for
+empty or raw-only calls. `listfy(n, 2, 3)` has the same native Node ID and member
+edges as `dag.put([n, 2, 3])`; SET/MAP constructors and selectors likewise use
+their existing profile identities. The callable URI is not an additional edge.
+
+Insertion uses the exact
+[native map-insert profile](profile.md#exact-v1-roles), retaining the complete
+input container, key and item associations. Existing pair projections follow
+the original container; the inserted pair follows the supplied key/item Nodes.
+Even an empty input MAP retains its whole source DAG. Failed key/item Nodes embed
+ERROR data while projections preserve their failure; a failed container rejects.
+This is distinct from flattening the result into a new MAP collection profile.
+
 There is no new datum kind, record type, storage schema or persisted execution
-registry. Pure literal `dag.put([1, 2, 3])` and `dag.put((1, 2, 3))` remain
-`NODE_LITERAL` constants and are not rewritten into intrinsic expressions.
+registry. Pure literal collection `dag.put`/assignment inputs remain
+`NODE_LITERAL` constants, not intrinsic expressions. These calls do not invoke
+`Recorder`, native builtin evaluation, Python callbacks or implementation
+closures; their existing APIs and stricter builtin argument profiles are unchanged.
 
 ### Collection and projection provenance
 
@@ -999,7 +1041,7 @@ revalidate the original source/selector edges, and
 [native persistence](author.md#frozen-staged-node-plans) checks their stored closures.
 
 Pure literal `put`/assignment inputs, including literal-only collections, use
-`NODE_LITERAL`; explicit [intrinsic LIST calls](#intrinsic-list-construction)
+`NODE_LITERAL`; explicit [intrinsic collection calls](#intrinsic-collection-calls)
 remain expressions even without Node arguments. Every collection containing a
 Node at any depth uses ordinary `NODE_SUBDAG`
 records where needed to retain each immediate member Node (including nested

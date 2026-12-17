@@ -55,6 +55,8 @@ checks the result with the same exact recognizer used by read-only queries.
 
 - LIST/SET sources are semantic member order; MAP sources alternate key/item.
 - Projection and map-key sources are the container and selector.
+- Map-insert sources are the container, key and item, with binding names
+  `container`, `key`, `item`; the reserved `value` binding remains the result root.
 - WIP sources are caller-ordered pins. The value is NULL or an ERROR datum with
   the corresponding literal/error node kind.
 
@@ -71,8 +73,10 @@ WIP operations below own that policy.
 its supplied frozen datum plans. A row identifies an existing Node, a complete
 DAG boundary, a literal/error datum target, or an exact profile with source-row
 indices. Forward references are allowed; cycles, unreachable rows, invalid
-profile operands and excessive depth reject. Existing DAGs become `NODE_SUBDAG`
-edges, preserving their complete boundary rather than flattening their root.
+profile operands and excessive depth reject. Map-insert requires exactly three
+sources; WIP envelopes remain unavailable as caller-authored staged profiles.
+Existing DAGs become `NODE_SUBDAG` edges, preserving their complete boundary
+rather than flattening their root.
 Input arrays and datum plans may be destroyed immediately after creation.
 
 `dml_author_nodes_write` writes copied datum dependencies and nodes through the

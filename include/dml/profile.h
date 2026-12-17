@@ -19,7 +19,7 @@ typedef enum {
 typedef enum {
   DML_PROFILE_NONE = 0, DML_PROFILE_LIST, DML_PROFILE_SET, DML_PROFILE_MAP,
   DML_PROFILE_LIST_GET, DML_PROFILE_SET_GET, DML_PROFILE_MAP_GET,
-  DML_PROFILE_MAP_KEY, DML_PROFILE_WIP
+  DML_PROFILE_MAP_KEY, DML_PROFILE_WIP, DML_PROFILE_MAP_INSERT
 } dml_profile_role;
 typedef struct { char name[DML_NAME_MAX_SIZE + 1]; dml_object_id node; } dml_profile_binding;
 typedef struct {
@@ -66,7 +66,7 @@ dml_service_code dml_profile_operation(dml_txn *txn, dml_record_type type,
  * The two immutable input spans may overlap; output/error storage may not. */
 dml_service_code dml_profile_select(dml_bytes container, dml_bytes selector,
     bool map_key, dml_profile_selection *out, dml_service_error *error);
-/* Follows exact collection/projection provenance to the selected source node.
+/* Follows exact collection/projection/insertion provenance to the selected source node.
  * If no exact source is available, succeeds with an ordinary empty result.
  * Failed source nodes are reported as FAILED, unlike literal ERROR-as-data.
  * The selector is a packed datum; no publication or construction is performed. */

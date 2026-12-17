@@ -201,9 +201,10 @@ dml_service_code dml_author_nodes_plan_create(const dml_author_node *v,size_t n,
         (x->kind!=DML_AUTHOR_NODE_PROFILE && (x->source_count || x->role!=DML_PROFILE_NONE)) ||
         ((x->kind==DML_AUTHOR_NODE_DATUM || x->kind==DML_AUTHOR_NODE_PROFILE) &&
          x->node_kind!=DML_NODE_LITERAL && x->node_kind!=DML_NODE_ERROR) ||
-        (x->kind==DML_AUTHOR_NODE_PROFILE && (x->role<=DML_PROFILE_NONE || x->role>=DML_PROFILE_WIP ||
-          (x->role==DML_PROFILE_MAP && x->source_count%2) ||
-          (x->role>DML_PROFILE_MAP && x->source_count!=2))))
+        (x->kind==DML_AUTHOR_NODE_PROFILE && (x->role<=DML_PROFILE_NONE || x->role>DML_PROFILE_MAP_INSERT ||
+          x->role==DML_PROFILE_WIP || (x->role==DML_PROFILE_MAP && x->source_count%2) ||
+          (x->role>DML_PROFILE_MAP && x->role<DML_PROFILE_WIP && x->source_count!=2) ||
+          (x->role==DML_PROFILE_MAP_INSERT && x->source_count!=3))))
       return invalid(e,"invalid staged node/profile operands");
     if (x->source_count>DML_AUTHOR_MEMBER_LIMIT-members || x->source_count>SIZE_MAX/sizeof(size_t)) return bounds(e,"staged edge ceiling exceeded");
     members+=x->source_count;

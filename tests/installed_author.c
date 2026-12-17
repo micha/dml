@@ -248,7 +248,48 @@ int main(int argc, char **argv) {
   }
   SERVICE(dml_author_profile_build(tx, DML_PROFILE_WIP, DML_NODE_LITERAL, &ids[9],
       &collection[0].node_id, 1, &wip, NULL));
+  size_t insert_members[] = {2, 3, 0, 1};
+  dml_author_value insert_values[] = {
+    {.kind = DML_AUTHOR_ID, .value.id = ids[0]}, {.kind = DML_AUTHOR_ID, .value.id = ids[5]},
+    {.kind = DML_AUTHOR_ID, .value.id = ids[1]}, {.kind = DML_AUTHOR_ID, .value.id = ids[2]},
+    {.kind = DML_AUTHOR_MAP, .value.children = {insert_members, 4}}
+  };
+  dml_author_plan *insert_plan = NULL;
+  SERVICE(dml_author_plan_create(insert_values, 5, 4, &insert_plan, NULL));
+  dml_object_id insert_datum = {0}; SERVICE(dml_author_plan_write(tx, insert_plan, &insert_datum, NULL));
+  dml_object_id insert_sources[] = {collection[2].node_id, scalar, node(tx, DML_NODE_ERROR, ids[5])};
+  dml_author_profile_result insertion = {0};
+  SERVICE(dml_author_profile_build(tx, DML_PROFILE_MAP_INSERT, DML_NODE_LITERAL,
+      &insert_datum, insert_sources, 3, &insertion, NULL));
+  char source_name[DML_NAME_MAX_SIZE + 1];
+  CHECK(dml_author_profile_source_name(DML_PROFILE_MAP_INSERT, 2, source_name) && !strcmp(source_name, "item"));
+  CHECK(!dml_author_profile_source_name(DML_PROFILE_MAP_INSERT, 3, source_name));
+  dml_author_plan_free(insert_plan);
+  size_t insert_indices[] = {0, 1, 2};
+  dml_author_node insert_nodes[] = {
+    {.kind = DML_AUTHOR_NODE_STORED, .target = insert_sources[0]},
+    {.kind = DML_AUTHOR_NODE_STORED, .target = insert_sources[1]},
+    {.kind = DML_AUTHOR_NODE_STORED, .target = insert_sources[2]},
+    {.kind = DML_AUTHOR_NODE_PROFILE, .target = insert_datum, .node_kind = DML_NODE_LITERAL,
+     .role = DML_PROFILE_MAP_INSERT, .sources = insert_indices, .source_count = 3}
+  };
+  dml_author_nodes_plan *insert_staged = NULL;
+  for (size_t arity = 0; arity < 3; arity++) {
+    insert_nodes[3].source_count = arity;
+    CHECK(dml_author_nodes_plan_create(insert_nodes, 4, 3, NULL, 0, &insert_staged, NULL) == DML_SERVICE_INVALID_ARGUMENT && !insert_staged);
+  }
+  insert_nodes[3].source_count = 3;
+  SERVICE(dml_author_nodes_plan_create(insert_nodes, 4, 3, NULL, 0, &insert_staged, NULL));
+  dml_author_nodes_result insert_written = {0};
+  SERVICE(dml_author_nodes_write(tx, insert_staged, &insert_written, NULL));
+  CHECK(same(insert_written.root, insertion.node_id));
+  dml_author_nodes_result_free(&insert_written); dml_author_nodes_plan_free(insert_staged);
   OK(dml_txn_commit(&tx, NULL));
+  OK(dml_txn_begin(repo, DML_TXN_WRITE, &tx, NULL));
+  dml_author_profile_result rejected = {0};
+  CHECK(dml_author_profile_build(tx, DML_PROFILE_MAP_INSERT, DML_NODE_LITERAL,
+      &insert_datum, insert_sources, 2, &rejected, NULL) == DML_SERVICE_INVALID_ARGUMENT);
+  CHECK(same(rejected.node_id, (dml_object_id){0})); dml_txn_abort(&tx);
   OK(dml_txn_begin(repo, DML_TXN_READ, &tx, NULL));
   for (unsigned i = 0; i < 3; ++i) {
     dml_profile_result result = {0};
@@ -262,6 +303,14 @@ int main(int argc, char **argv) {
     CHECK(result.classification == DML_PROFILE_VALID && result.role == DML_PROFILE_LIST_GET + i);
     dml_profile_result_free(&result);
   }
+  dml_profile_result inserted = {0};
+  SERVICE(dml_profile_recognize(tx, &insertion.dag_id, &inserted, NULL));
+  CHECK(inserted.classification == DML_PROFILE_VALID && inserted.role == DML_PROFILE_MAP_INSERT);
+  dml_profile_result_free(&inserted);
+  SERVICE(dml_profile_provenance(tx, DML_REC_DAG, &insertion.dag_id,
+      dml_author_plan_value_packed(plan, 0), false, &inserted, NULL));
+  CHECK(inserted.classification == DML_PROFILE_FAILED && same(inserted.node_id, insert_sources[2]));
+  dml_profile_result_free(&inserted);
   dml_profile_result provenance = {0};
   dml_bytes selector = dml_author_plan_value_packed(plan, 8);
   SERVICE(dml_profile_provenance(tx, DML_REC_DAG, &collection[0].dag_id, selector, false, &provenance, NULL));
