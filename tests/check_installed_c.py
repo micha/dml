@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ("sync.h", "endpoint.h", "admin.h", "author.h", "builtin.h", "calls.h", "cas.h", "dml.h", "error.h", "history.h", "manifest.h", "merge.h", "object.h", "profile.h", "record.h", "repo.h", "service.h", "structured.h", "operation.h", "transfer.h")
 SOURCES = ("tests/installed_frames.c", "tests/installed_sync_driver.c", "tests/installed_sync_outcome.c", "tests/installed_endpoint.c", "tests/installed_discovery.c", "tests/installed_maintenance.c", "tests/dependencies.c",
            "tests/installed_guarded_refs.c", "tests/installed_receipts.c", "tests/installed_history.c", "tests/installed_merge.c",
-           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/packed_admin_cases.h", "tests/installed_cas.c", "tests/installed_pack.c", "tests/cas_gc_cases.h", "tests/cas_admin_cases.h", "tests/installed_calls.c", "tests/installed_manifest.c",
+           "tests/installed_profile.c", "tests/installed_author.c", "tests/installed_multiset.c", "tests/installed_builtin.c", "tests/installed_structured.c", "tests/installed_operation.c", "tests/installed_admin.c", "tests/packed_admin_cases.h", "tests/installed_cas.c", "tests/installed_pack.c", "tests/cas_gc_cases.h", "tests/cas_admin_cases.h", "tests/installed_calls.c", "tests/installed_manifest.c",
            "tests/handoff_fixture.c", "examples/provenance_handoff.c",
            "examples/handoff_request.h", "examples/transfer_stream.h",
            "examples/transfer_example.h", "examples/lineage.h")
@@ -47,6 +47,7 @@ executable('installed_history', 'tests/installed_history.c', dependencies: dml)
 executable('installed_merge', 'tests/installed_merge.c', dependencies: dml)
 executable('installed_profile', 'tests/installed_profile.c', dependencies: dml)
 executable('installed_author', 'tests/installed_author.c', dependencies: dml)
+executable('installed_multiset', 'tests/installed_multiset.c', dependencies: dml)
 executable('installed_builtin', 'tests/installed_builtin.c', dependencies: dml)
 executable('installed_structured', 'tests/installed_structured.c', dependencies: dml)
 executable('installed_operation', 'tests/installed_operation.c', dependencies: dml)
@@ -222,6 +223,7 @@ def run(args, work):
     commands.run("installed-merge", [executable("installed_merge"), work / "merge"], env=env)
     commands.run("installed-profile", [executable("installed_profile"), work / "profile"], env=env)
     commands.run("installed-author", [executable("installed_author"), work / "author"], env=env)
+    commands.run("installed-multiset", [executable("installed_multiset"), work / "multiset"], env=env)
     commands.run("installed-builtin", [executable("installed_builtin"), work / "builtin"], env=env)
     commands.run("installed-structured", [executable("installed_structured")], env=env)
     commands.run("installed-operation", [executable("installed_operation")], env=env)
@@ -248,7 +250,7 @@ def run(args, work):
         "no-system-package-fallback", "configure-external-consumers",
         "missing-installed-header", "missing-installed-library", "compile-external-consumers",
         "installed-header-library-version", "installed-dependencies", "installed-frames", "installed-receipts",
-        "installed-history", "installed-merge", "installed-profile", "installed-author",
+        "installed-history", "installed-merge", "installed-profile", "installed-author", "installed-multiset",
         "installed-builtin", "installed-structured", "installed-operation", "installed-admin", "installed-cas", "installed-pack",
         "installed-calls", "installed-manifest", "installed-endpoint", "installed-sync-outcome", "installed-sync-driver", "installed-maintenance",
         "installed-guarded-refs", "installed-process-handoff",
@@ -258,7 +260,7 @@ def run(args, work):
     report = {"ok": True, "platform": sys.platform, "version": os.fsdecode(version),
               "installed": sorted(installed), "checks": commands.rows}
     (args.log_dir / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, builtin, structured, operation, administration, CAS, calls, manifest, strict endpoints, shared session outcomes, transport-neutral repository/CAS driver, maintenance and Quint process handoff passed.", flush=True)
+    print("Installed C-only discovery, dependencies, guarded refs, receipts, history, merge, profile, author, multiset, builtin, structured, operation, administration, CAS, calls, manifest, strict endpoints, shared session outcomes, transport-neutral repository/CAS driver, maintenance and Quint process handoff passed.", flush=True)
 
 
 def main():

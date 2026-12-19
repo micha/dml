@@ -22,7 +22,7 @@ _UNSET = object()
 _TYPES = {getattr(core, 'REC_' + name.upper()): name
           for name in ('datum', 'node', 'dag', 'tree', 'commit')}
 _KINDS = {getattr(core, 'DATUM_' + name.upper()): name
-          for name in ('null', 'bool', 'i64', 'f64', 'bytes', 'string', 'uri', 'list', 'set', 'map', 'error')}
+          for name in ('null', 'bool', 'i64', 'f64', 'bytes', 'string', 'uri', 'list', 'set', 'map', 'error', 'multiset')}
 _DAMAGE = ('broken_refs', 'invalid_entries', 'invalid_objects', 'broken_reachable_edges',
            'broken_unreachable_edges', 'broken_unreachable_objects')
 

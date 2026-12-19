@@ -51,7 +51,7 @@ and remains required.
 | `_porcelain` | Repository/context lifetime and ergonomic ref/snapshot wrappers. |
 | `_porcelain_errors`, `_merge` | Exception and copied native merge-result conversion. |
 | `_porcelain_datums` | Freeze/thaw exact Python values and exception diagnostics; native authoring owns encoding. |
-| `_porcelain_nodes`, `_porcelain_profiles` | Read-only wrappers, native role/query conversion and host projection topology. |
+| `_porcelain_nodes`, `_porcelain_profiles` | Stored-identity references, native query conversion and immediate provenance authoring. |
 | `_porcelain_builder` | User context/exception handling and native author-plan lifetime; no writer spans user code. |
 | `builtin`, `calls` | Copied native profiles and scoped Python callbacks, thread/context and object ownership. |
 | `remotes`, `_porcelain_remotes`, `_porcelain_tracking` | Typed descriptors, runtime-option conversion and lazy/offline selectors over native guarded operations. |
@@ -709,7 +709,7 @@ Names use the native name profile.
 #### Write-through snapshots
 
 - `dag.put(value)` and `dag[name] = value` validate/freeze input, then persist
-  datums, nodes and lazy projection dependencies in one short write transaction.
+  datums and complete nodes in one short write transaction.
   Every returned Node immediately has a native 16-byte ID. Direct Node input
   preserves the Python object and exact literal ID, or writes a `NODE_SUBDAG`
   edge to its complete selected DAG boundary. Inputs must belong to the same
@@ -758,8 +758,7 @@ Names use the native name profile.
   expected WIP ID, write the final DAG with only current bindings and the chosen
   root (no WIP envelope), preserve other entries in the full base Tree, create a
   one-parent child Commit on `base.id`, advance the head and delete the index.
-  Only successful storage commit advances the Head handle, promotes any lazy
-  result wrappers and seals the builder. Ordinary failures roll back all writes
+  Only successful storage commit advances the Head handle and seals the builder. Ordinary failures roll back all writes
   and leave it active for retry or abort. A moved/deleted head raises
   `ConflictError`, including another operation on the same Head handle.
 - `dag.abort()` expected-deletes only its index ref and seals the builder; it
@@ -854,6 +853,7 @@ Input uses exact Python types, with no subclass or numeric coercion:
 | frozen standalone `Error(type, message, traceback="", cause=None, context=None)` | ERROR | `Error` |
 | `list`, `tuple` | LIST | fresh `list` |
 | `set`, `frozenset`, `Set(items)` | SET | fresh `set` |
+| `Multiset(items)` | MULTISET | fresh `Multiset` with canonical member order and repetitions |
 | `dict`, `Map(pairs)` | MAP | fresh `dict` |
 
 Scalar canonicalization uses the native encoder: negative zero becomes positive
@@ -873,6 +873,17 @@ iterable of members. These frozen wrappers allow unhashable or Python-colliding
 keys/members; their nested input values are frozen when put/assigned, not at
 wrapper construction. They do not change native ordering or IDs. Such data can
 be authored even when its `.value` projection refuses a lossy Python container.
+
+`Multiset(items)` snapshots an iterable into a frozen, unhashable wrapper. Its
+`.items` tuple, iteration and length retain every occurrence, including unhashable
+members and Python-equal distinct types. Nested inputs are frozen at authoring,
+not wrapper construction. Equality compares canonical native datum identity,
+independent of input order and preserving typed multiplicities. Mixed and nested
+Node operands resolve their stored datums read-only, including failed Nodes as
+ERROR data; equality neither authors Nodes nor collapses Python-equal types.
+Missing or closed Node references raise the normal lookup/lifetime errors. Decoding always
+returns a fresh `Multiset`, never a Python set or frequency map; normal nested
+SET/MAP decoding restrictions still apply.
 
 `Error` is distinct from a dict and has exact string `type`, `message` and
 `traceback` fields; `cause` and `context` accept only exact `Error` or `None`.
@@ -909,14 +920,23 @@ literal, direct error or recognized porcelain collection/projection node. A Tree
 always retains its whole selected DAG boundary, even if its shape matches an
 operation profile. `Dag` is a read-only `Mapping[str, Node]` over canonical named
 bindings; `Dag.value` does not exist. Nodes compare and hash by Python object identity,
-never by raw value. Reading does not write objects or pin them against native GC.
+never by raw value. Inspection (`.value`, `.error`, `.dag`, `len`, and named DAG
+binding lookup) does not write objects or pin them against native GC. For example,
+`x.value[0]` indexes a decoded Python list without authoring a DML projection.
+
+A Node retains only its repository and stored identity (and the selected DAG
+identity for a Tree boundary), not a Python expression graph, datum, provenance,
+plan or predicted identity. Every dereference looks up the stored object again.
+If GC collects a detached Node, dereferencing it raises `NotFoundError` even when
+its result datum or original container survives. The handle never reconstructs
+the missing Node or serves a cached value.
 
 Native NULL, BOOL, I64, F64, BYTES and STRING decode to `None`, `bool`, `int`,
 `float`, `bytes` and `str`. URI decodes to frozen standalone `Uri(text)`, not a
 `str` subclass; constructing this value type canonicalizes via
 `core.uri_canonicalize`. ERROR decodes to standalone `Error`, not a dict.
 LIST, SET and MAP decode to fresh `list`, `set` and
-`dict` containers. A SET/MAP projection raises `ValueError` for unhashable
+`dict` containers; MULTISET decodes to a fresh `Multiset`. A SET/MAP projection raises `ValueError` for unhashable
 members/keys or cardinality loss from Python equality (for example native
 `True`, `1` and `1.0`). Datum and nested root reads are iterative and detect
 cycles within the [native profile resource bounds](profile.md#integrity-errors-and-bounds).
@@ -933,6 +953,7 @@ Calls accept positional arguments only; the URI prefix in this table is
 | --- | --- | --- |
 | `list` | Zero or more members | LIST expression in argument order |
 | `set` | Zero or more members | SET expression with canonical duplicate rejection |
+| `multiset` | Zero or more members | Unordered MULTISET expression retaining every occurrence |
 | `map` | Zero or more key/value pairs | MAP expression with canonical duplicate-key rejection |
 | `list/get` | LIST container, I64 index | Selected element projection; negative indices accepted |
 | `set/get` | SET container, member key | Exact member projection |
@@ -943,8 +964,8 @@ Calls accept positional arguments only; the URI prefix in this table is
 
 Each `map` pair is an exact two-item Python list/tuple or an eligible two-item
 LIST Node. Pair Nodes contribute projections retaining their complete source
-boundary. `Map(pairs)` and `Set(items)` remain literal input wrappers, not
-callable factories. Raw operands and same-Repository Node operands may be mixed
+boundary. `Map(pairs)`, `Set(items)` and `Multiset(items)` remain literal input
+wrappers, not callable factories. Raw operands and same-Repository Node operands may be mixed
 at any depth. Canonical identity, not Python equality or hashability, governs
 SET members and MAP keys; unhashable and Python-equal distinct keys remain
 available through lossless Node traversal.
@@ -973,24 +994,26 @@ Canonical duplicate members/keys, including insertion of an existing key, raise
 `InvalidArgumentError` before writes. There is no overwrite or deduplication.
 
 A call snapshots raw arguments using the same exact literal conversion and
-Node provenance rules as `dag.put`. It synchronously returns an ownerless,
-lazy expression, including for zero arguments or only raw arguments.
-Construction, `.value` and traversal perform no writes, inside or outside a
-builder, including on a read-only repository. Reading an expression does not
-materialize it or retain its dependencies against GC. Nested expressions and
-projections revalidate their original sources; repository, ownership, unfinished
-DAG and lifetime checks remain unchanged. Reads reuse immutable expression and
-projection datums rather than reconstructing their native plans. This reuse does
-not cache source validity: original stored dependencies are checked again on each
-read and by native materialization. Decoded host containers remain fresh copies.
+Node provenance rules as `dag.put`. It synchronously stores or reuses the fully
+realized expression before returning a Node with its real native ID, including
+for zero arguments or only raw arguments. Calls require a writable Repository;
+read-only repositories reject without deferred execution or a fallback.
 
-A consuming `dag.put`, assignment or `commit` materializes the expression and
-its lazy dependencies in one short write transaction through the existing native
-author service. Construction and selection use the ordinary
+An entered, active same-Repository builder appends the result through its guarded
+WIP transaction, retaining it in the index. The top entered context controls this
+choice; a suspended outer builder is not used. Without such a builder, a call
+allocates immediately in one transaction but creates no retention root or ref.
+A Python handle is not a GC root. Temporary conversion buffers and native plans
+are scoped to this one operation and are discarded after it. Subsequent `put`,
+assignment or `commit` reuses the stored Node rather than promoting a Python
+expression. Construction and selection use the ordinary
 [collection/projection profiles](#collection-and-projection-provenance), even for
 empty or raw-only calls. `listfy(n, 2, 3)` has the same native Node ID and member
 edges as `dag.put([n, 2, 3])`; SET/MAP constructors and selectors likewise use
-their existing profile identities. The callable URI is not an additional edge.
+their existing profile identities. `multiset(a, b)` and
+`dag.put(Multiset([a, b]))` share expression identity when a Node operand is
+present. Native MULTISET datum and expression identities follow the independent
+[datum/source ordering rules](profile.md#exact-v1-roles). The callable URI is not an additional edge.
 
 Insertion uses the exact
 [native map-insert profile](profile.md#exact-v1-roles), retaining the complete
@@ -1000,8 +1023,8 @@ Even an empty input MAP retains its whole source DAG. Failed key/item Nodes embe
 ERROR data while projections preserve their failure; a failed container rejects.
 This is distinct from flattening the result into a new MAP collection profile.
 
-There is no new datum kind, record type, storage schema or persisted execution
-registry. Pure literal collection `dag.put`/assignment inputs remain
+MULTISET adds a native datum kind, not a record type, storage schema or persisted
+execution registry. Pure literal collection `dag.put`/assignment inputs remain
 `NODE_LITERAL` constants, not intrinsic expressions. These calls do not invoke
 `Recorder`, native builtin evaluation, Python callbacks or implementation
 closures; their existing APIs and stricter builtin argument profiles are unchanged.
@@ -1014,31 +1037,31 @@ Node traversal is lossless even when `.value` raises:
   Node; negative indices follow Python indexing. BOOL, slices and non-I64 Nodes
   reject. MAP lookup accepts a literal or eligible Node key and compares canonical
   datum identity, including unhashable or Python-equal distinct keys.
-- `iter(node)` yields element Nodes for LIST/SET and key Nodes for MAP;
+- `iter(node)` yields element Nodes for LIST/SET/MULTISET and key Nodes for MAP;
   `node.keys()` yields MAP keys, and `node.items()` yields `(key Node, value Node)`
   pairs. LIST order is preserved; SET/MAP traversal follows native member/key
-  ID order, including literal and mixed collections inside unmaterialized
-  expressions. Materialization and repository reopen do not change this order.
+  ID order, including literal and mixed collections. Repository reopen does not
+  change this order.
   Native packed membership determines wrapper order without reordering or
   rebinding the operation's original source edges. `len(node)` counts native
   members, never a decoded Python projection.
-- Traversal always creates lazy read-only projections over source Nodes,
-  including inside an active builder. Unpacking (`[*node]`) and `items()` do not
-  perform write transactions. A consuming `put`, assignment or `commit` flushes
-  all derived source/selector edges in one write transaction, not one per member.
-- Lazy views retain their source/selector descriptions and revalidate sources on
-  reads; neither the views nor their cached values pin detached objects against
-  GC. Persisted same-Repository sources and selectors may be reused across active
-  builders. Foreign Repository Nodes reject.
+- Every traversal projection stores or reuses its complete source/selector
+  provenance before returning. `node[index]` uses one short writer. Unpacking
+  (`[*node]`), iteration, `keys()` and `items()` eagerly author their projections
+  as one native batch, not one write transaction per member. Empty traversal
+  authors no objects, but still requires a writable Repository.
+- Allocation and retention follow the same active-builder rules as calls.
+  Outside a builder, keeping the original container reachable does not retain
+  its projections: each projection points to its container, not the reverse.
+  Persisted same-Repository sources and selectors may be reused across builders;
+  foreign Repository Nodes reject.
 
-The private projection path consumes the final native provenance query's
-resolved node kind together with its complete selected source association,
-without a second datum-closure read merely for kind. Staged/host topology keeps
-the full-data fallback. This metadata is local to construction, not a retained
-transaction, pin or cross-read validity cache. GC after the query may remove the
-source before construction returns; later reads and builder adoption still
-revalidate the original source/selector edges, and
-[native persistence](author.md#frozen-staged-node-plans) checks their stored closures.
+The private projection path uses native provenance metadata for the exact source
+association and terminal node kind. Batch traversal resolves all members in one
+checked native closure, then validates the authored forest with shared
+operation-local native indices. These buffers are not Python cross-operation
+caches, retention roots or lifetime proofs. The authoring writer rechecks stored
+sources, so GC between read/planning and writing cannot publish broken edges.
 
 Pure literal `put`/assignment inputs, including literal-only collections, use
 `NODE_LITERAL`; explicit [intrinsic collection calls](#intrinsic-collection-calls)
@@ -1052,6 +1075,14 @@ successful literal. Named binding `value` is that same root and `role` is a
 literal STRING Node. The [native profile contract](profile.md#exact-v1-roles)
 owns the exact v1 role strings, binding sets and value-consistency rules.
 
+MULTISET iteration produces one projection per occurrence, using the private
+[native occurrence selector](profile.md#exact-v1-roles). There is no public
+MULTISET indexing, negative indexing, value lookup or `multiset/get` intrinsic.
+Tied values preserve their exact stored source Node: canonical occurrence order
+uses datum ID first and full source Node ID second, with repetitions. There is
+no speculative identity preview or Python occurrence cache. Literal-only
+MULTISET members have no source association.
+
 SET member projection uses a member key, not a storage-order ordinal. All member,
 source and selector bindings are real native edges; Tree-selected sources retain
 all original bindings. Thus a destination can retain a source DAG after the source
@@ -1062,8 +1093,8 @@ Failed Nodes may be assigned or put directly without value access. In a mixed
 collection, their ERROR datum is embedded as data, while the exact member edge
 retains the failed sub-DAG and its bindings. Thus `[ok_node, failed_node]` decodes
 to `[ok_value, Error(...)]`, but projecting the failed member returns a Node whose
-value access raises `DagExecutionError`. This also applies to SET members and MAP
-keys/items, including nested and later-persisted projections. `node.dag` still
+value access raises `DagExecutionError`. This also applies to SET/MULTISET members and MAP
+keys/items, including nested projections. `node.dag` still
 exposes failed user sub-DAGs for inspection.
 
 Recognition hides `.dag` only for complete, value-consistent
@@ -1073,14 +1104,15 @@ persisted recognition, root/operation lookup, datum closure reads and source
 provenance to the native service. Host freezing and wrapper assembly remain
 Python responsibilities. Frozen host selectors and authored values use native
 indexed datum plans for recursive encoding, canonical duplicate checks and Error
-schema handling; read-only selection never writes the repository. Collection,
+schema handling. Inspection is read-only; provenance-recording selection is
+immediate authoring. Collection,
 projection, map-key and WIP envelopes are constructed by the native author service,
 not by a second Python profile schema. Native immutable captures and staged-node
 plans own base guards, dependency writes, pin retention, WIP append and explicit
 [terminal persistence operations](author.md#finalization-promotion-abort-and-failure-retention).
 Python freezes host values and topology, selects finalization/promotion, abort or
 explicit failure retention, opens/commits the short caller writer, and adopts
-returned capture/wrapper IDs only after commit. Context and exception plumbing
+returned captures and real stored wrapper IDs only after commit. Context and exception plumbing
 remain Python-owned; publication and retention records do not.
 
 ### Direct native author binding
@@ -1088,7 +1120,7 @@ remain Python-owned; publication and retention records do not.
 `core.author_plan(rows, root)` accepts an exact tuple of frozen operand tuples and
 returns a thread-affine, owning native plan capsule. Row tags are
 `AUTHOR_SCALAR` (packed scalar bytes), `AUTHOR_ID` (16-byte datum ID),
-`AUTHOR_LIST`/`AUTHOR_SET`/`AUTHOR_MAP` (tuple of child indices),
+`AUTHOR_LIST`/`AUTHOR_SET`/`AUTHOR_MULTISET`/`AUTHOR_MAP` (tuple of child indices),
 `AUTHOR_RAW_ERROR` (one child index), and `AUTHOR_ERROR` (UTF-8 diagnostic bytes
 for type/message/traceback and optional cause/context indices, with `None` for
 absence). MAP operands alternate key/value. Indices are exact nonnegative ints.
@@ -1109,11 +1141,15 @@ is an exact tuple of `(id, packed)` rows. Plans retain no repository or writer;
 release them by dropping the capsule. Write failures preserve the native
 [poisoned rollback contract](author.md#ownership-failures-and-bounds).
 
-`core.author_nodes_plan(rows, root, datums)` copies frozen staged topology and a
-tuple of datum-plan capsules. Each exact row is `(kind, target_id, node_kind,
-role, sources)`, with `AUTHOR_NODE_STORED`, `AUTHOR_NODE_DAG`, `AUTHOR_NODE_DATUM`
-or `AUTHOR_NODE_PROFILE`; source indices and numeric tags are exact ints.
-`core.author_nodes_write(writer, plan)` returns copied IDs in input-row order.
+`core.author_nodes_plan(rows, root, datums)` copies one operation's frozen
+topology and datum-plan capsules. `root` is an exact nonnegative int or a nonempty
+exact tuple of root indices for an explicit forest; the first root is the primary
+result and every row must be reachable from the selected roots. No synthetic
+aggregate Node is stored. Each exact row is `(kind, target_id, node_kind, role,
+sources)`, with `AUTHOR_NODE_STORED`, `AUTHOR_NODE_DAG`, `AUTHOR_NODE_DATUM` or
+`AUTHOR_NODE_PROFILE`; source indices and numeric tags are exact ints.
+`core.author_nodes_write(writer, plan)` returns copied IDs in input-row order,
+following the [native authoring contract](author.md#frozen-staged-node-plans).
 
 `core.author_capture(snapshot, head_name, base_id, dag_name, index_name)` returns
 an owning, thread-affine capture bound to the originating repository instance,
@@ -1279,6 +1315,7 @@ Arguments are positional. Functions without a listed result return `None`.
 | `profile_resolve(txn, type, id)` / `profile_operation(txn, type, id)` | Resolve a NODE/DAG root or find its first exact nested operation. |
 | `profile_select(container, selector, map_key)` | Pure packed-datum selection; return `(datum_id, member_index)`. |
 | `profile_provenance(txn, type, id, selector, map_key)` | Copy the exact selected source association and its resolved value. |
+| `profile_members(txn, type, id)` | Copy all `(source_node_id, terminal_node_kind)` pairs in canonical member order, MAP flattened key/item; zero ID/kind means no exact provenance. One checked collection closure, no writes. |
 | `profile_datums(txn, id)` | Return dependency-first copied `(id, packed)` datum rows. |
 | `builtin_supports(func_uri, source_uri)` | Check the [fixed builtin func/source pair](builtin.md#services); return `None`. |
 | `builtin_inspect(txn, dag, seen=(), limits=None)` | Strictly inspect/recompute without writes; return copied `root`, `profiles` and `reached`. |
@@ -1294,10 +1331,10 @@ Arguments are positional. Functions without a listed result return `None`.
 | `calls_closure_put(writer, intent, implementation, captures, limits=None)` | Frozen tuple of `(name_bytes, DAG_ID)` captures; return the closure DAG ID. |
 | `calls_closure_inspect(txn, dag, names, limits=None)` | Frozen tuple of expected capture names; return copied `(dag, intent_URI, implementation_URI, sorted_captures)`. |
 | `record_dependencies(packed)` | Fully validate immutable packed-record `bytes`, then return a tuple of copied `(record_type: int, id: bytes)` dependencies in [native semantic order](objects.md#checked-typed-dependency-enumeration), preserving repeats. |
-| `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST` or `DATUM_SET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
+| `datum_encode(kind, value)` | Packed datum. Inputs: `DATUM_NULL` (`None`), `DATUM_BOOL` (`bool`), `DATUM_I64` (signed 64-bit integer), `DATUM_F64` (`float`), `DATUM_BYTES` (arbitrary bytes), `DATUM_STRING` (UTF-8 bytes), `DATUM_URI` (already canonical URI bytes), `DATUM_LIST`, `DATUM_SET` or `DATUM_MULTISET` (list or tuple of datum IDs), `DATUM_MAP` (list or tuple of `(key_id, value_id)` tuples), or `DATUM_ERROR` (one 16-byte target datum ID). |
 | `uri_canonicalize(value)` | Canonical absolute URI `bytes` from URI input `bytes`; no repository required. |
 | `datum_decode(packed)` | `(payload_bytes, kind)`; payload is canonical [packed bytes](records.md#packed-representation), not a converted Python value. |
-| `datum_members(packed)` | Tuple of copied member IDs in LIST order or native SET ID order, `(key_id, value_id)` pairs in native MAP key order, or `(target_id,)` for ERROR. Other datum kinds raise `ValueError`; malformed packed bytes raise `core.Error`. |
+| `datum_members(packed)` | Tuple of copied member IDs in LIST order or native SET/MULTISET ID order (with MULTISET repetitions), `(key_id, value_id)` pairs in native MAP key order, or `(target_id,)` for ERROR. Other datum kinds raise `ValueError`; malformed packed bytes raise `core.Error`. |
 | `object_encode(type, ...)` | Packed object; see operand shapes below. |
 | `object_decode(packed)` | `(view, reference_id, count)`; reference and count follow [`dml_object_view`](../../include/dml/object.h). |
 | `object_view_entry(view, index)` | `(dag_id, name)` for a tree; index is zero-based. |
@@ -1605,11 +1642,12 @@ Never reuse operation IDs. See the owning
 BOOL accepts only `True` or `False`, not integers or general truthy objects.
 F64 accepts Python floats, not integer or general numeric coercions; native
 canonicalization maps negative zero to positive zero and all NaNs to one encoding.
-LIST/SET members, both MAP IDs in each pair and the ERROR target MUST be
+LIST/SET/MULTISET members, both MAP IDs in each pair and the ERROR target MUST be
 16-byte `bytes`. `DATUM_ERROR = 11` is a native unary composite; decoding returns
 `(target_id, DATUM_ERROR)`, not a porcelain error object. The
-[C encoder](records.md#datum-model) preserves LIST order, sorts SET IDs and MAP keys,
-and rejects duplicate SET members or MAP key IDs. `datum_encode`, `datum_decode`, and `datum_members`
+[C encoder](records.md#datum-model) preserves LIST order, sorts SET/MULTISET IDs
+and MAP keys, retains MULTISET repetitions (`DATUM_MULTISET = 12`), and rejects
+duplicate SET members or MAP key IDs. `datum_encode`, `datum_decode`, and `datum_members`
 need no repository; `txn_put_datum` checks that each member ID resolves to a
 datum. For URI canonical-form rules, see [records](records.md#text-numbers-and-uris).
 

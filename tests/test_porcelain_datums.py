@@ -514,7 +514,8 @@ class PorcelainDatumsTests(unittest.TestCase):
                     with self.subTest(input_type=type(value).__name__):
                         mixed = dag.put(value)
                         self.assertEqual(len(mixed._id), 16)
-                        self.assertIsNone(mixed._op)
+                        self.assertFalse(hasattr(mixed, "_op"))
+                        self.assertFalse(hasattr(mixed, "_datum"))
                         self.assertIsNone(mixed.dag)
                         with self.repo._transaction() as tx:
                             view, _, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, mixed._id))

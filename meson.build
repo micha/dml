@@ -322,7 +322,7 @@ if get_option('quint_tests')
   test('sync-driver-binding-memory', python,
     args: ['-B', files('tests/test_sync_driver_binding.py'), '--memory-sweep'],
     env: binding_env, depends: public_python_core, timeout: 180)
-  foreach suite : ['test_sync_driver_binding', 'test_sync_outcome_binding', 'test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_cas_gc_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_porcelain_collections', 'test_porcelain_merge']
+  foreach suite : ['test_sync_driver_binding', 'test_sync_outcome_binding', 'test_endpoint_binding', 'test_admin_binding', 'test_structured_binding', 'test_operation_binding', 'test_cas_binding', 'test_cas_gc_binding', 'test_native_manifest', 'test_snapshot_export', 'test_author_binding', 'test_author_wip_binding', 'test_builtin_binding', 'test_calls_binding', 'test_native_primitives', 'test_porcelain', 'test_porcelain_tags', 'test_porcelain_tracking', 'test_porcelain_remotes', 'test_porcelain_sync', 'test_atomic_sync', 'test_stream_grammar', 'test_porcelain_nodes', 'test_porcelain_authoring', 'test_porcelain_datums', 'test_multiset_equality', 'test_porcelain_collections', 'test_porcelain_merge']
     test(
       suite, python,
       args: ['-B', files('tests/' + suite + '.py')],
@@ -963,6 +963,10 @@ if get_option('quint_tests')
     dependencies: dml_dep,
   )
   test('native-dependencies', dependencies_test, timeout: 120)
+  multiset_test = executable('multiset', 'tests/installed_multiset.c', dependencies: dml_dep)
+  test('native-multiset', python,
+    args: ['-B', files('tests/run_sync_driver_native.py'), multiset_test.full_path()],
+    depends: multiset_test, timeout: 120)
 
   export_force_header = ['-include', meson.current_source_dir() / 'tests/export_faults.h']
   if meson.get_compiler('c').get_id() == 'msvc'
@@ -1181,7 +1185,8 @@ if get_option('quint_tests')
         '-Dmdb_env_set_mapsize=dml_profile_set_mapsize', '-Dmdb_txn_begin=dml_profile_txn_begin',
         '-Dmdb_dbi_open=dml_profile_dbi_open', '-Dmdb_get=dml_profile_get',
         '-Dmdb_put=dml_profile_put', '-Dmdb_txn_commit=dml_profile_commit',
-        '-Ddml_txn_borrow_object=dml_profile_borrow'] + profile_force_header
+        '-Ddml_txn_borrow_object=dml_profile_borrow',
+        '-Ddml_object_view_binding=dml_profile_scan_binding'] + profile_force_header
     elif variant == 'visits'
       profile_args = ['-DDML_PROFILE_VISIT_LIMIT=32']
     elif variant == 'edges'
@@ -1297,7 +1302,8 @@ if get_option('quint_tests')
     c_args: ['-D_POSIX_C_SOURCE=200809L', '-DDML_AUTHOR_WIP_FAULT_LIBC',
       '-Ddml_datum_encode=dml_author_wip_datum_encode', '-Ddml_object_encode=dml_author_wip_object_encode',
       '-Ddml_txn_put_datum=dml_author_wip_put_datum', '-Ddml_txn_put_object=dml_author_wip_put_object',
-      '-Ddml_txn_ref_update_expected=dml_author_wip_update'] + author_wip_force_header)
+      '-Ddml_txn_ref_update_expected=dml_author_wip_update',
+      '-Dmdb_get=dml_author_wip_scratch_get', '-Dmdb_put=dml_author_wip_scratch_put'] + author_wip_force_header)
   author_wip_binaries = [executable('author_wip_full', 'tests/author_wip.c',
     objects: [author_wip_subject.extract_all_objects(recursive: false),
       author_wip_repo_subject.extract_all_objects(recursive: false)],

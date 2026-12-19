@@ -54,22 +54,25 @@ Collection/authoring tests check failed member data versus projected control flo
 real SUBDAG edges and deleted-source GC retention, successful literal Error
 results, and failed-root commit rejection without publication or builder sealing.
 Collection tests also cover [intrinsic collection calls](../docs/spec/python.md#intrinsic-collection-calls):
-LIST/SET/MAP constructors, all four selectors, empty MAP and immutable MAP
-insertion, exact URI dispatch, canonical member/source edges, lazy read-only
-construction and traversal, one-write materialization, raw/empty expressions
-versus literal constants, nested mixed collections, ownership, GC, failure and
-conflict rollback. Insertion checks distinguish old and inserted source
+LIST/SET/MAP/MULTISET constructors, all four public selectors, empty MAP and
+immutable MAP insertion, exact URI dispatch, canonical member/source edges,
+immediate stored results, read-only inspection, read-only authoring rejection,
+batched traversal, raw/empty expressions versus literal constants, nested mixed
+collections, builder retention, detached-result GC, failure and conflict rollback. Insertion checks distinguish old and inserted source
 associations and retain whole original MAP boundaries, including empty inputs;
 canonical duplicate keys reject without mutation.
 The native profile harness and installed-C profile/author consumers independently
 check the appended insertion role, exact result consistency, near-match rejection,
 failed-item provenance, source naming and direct/staged source arity. Native
 allocation/scratch fault sweeps also exercise insertion recognition/provenance.
-Regressions compare lazy MAP/SET traversal with native packed order before and
-through materialization/reopen, including lossless keys and source associations.
-Non-timing plan-count checks cover nested/shared expressions, repeated reads and
-materialization; warmed-cache GC checks ensure immutable-result reuse is not a
-source-validity cache. Each new native plan still validates its complete closure.
+Regressions compare MAP/SET/MULTISET traversal with native packed order through
+reopen, including lossless keys, exact source associations and repeated occurrences.
+Query/write counts check one native member query and one atomic authoring batch.
+Native scratch-work bounds at 200/400/600 repeated members cover both resolution
+and projection writes/verification. Reads always look up stored identity; GC
+checks reject missing detached Nodes even when their datum/container survives.
+[`test_multiset_equality.py`](test_multiset_equality.py) checks read-only typed
+canonical datum equality for mixed/nested Node operands and ERROR-as-data.
 Pre-Spike 3 M4 replaces staging with immediately active write-through builders,
 flat indexed WIP snapshots and explicit `commit`/`fail`/`abort`. Authoring tests
 exercise real cross-process live inspection and crash retention, WIP value/adoption
@@ -82,7 +85,8 @@ snapshots preserve the captured base Tree, including direct sibling reads and
 exact sibling DAG IDs for both insertion and replacement. Default and strict merges
 into a diverged sibling branch check that WIP snapshots introduce no phantom deletions;
 rival head-only changes never enter the builder's WIP Tree. Collection tests count real native
-write transactions to check lazy unpacking/items batching on bind/put/commit.
+write transactions to check immediate unpacking/items batching separately from
+subsequent bind/put/commit.
 Remote checks keep index refs out of fetch/push/pull and orphan-tracking guards.
 These checks also run against the isolated installed wheel.
 

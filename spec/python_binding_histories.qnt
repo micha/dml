@@ -76,7 +76,7 @@ module python_binding_histories {
       check("datum_members", List("py:short_packed:map"), nativeError("invalid_header", "record_type=unknown;detail=total_len")),
       check("datum_members", List("py:mutable_packed:map"), typeError),
       check("datum_encode", List("null", "none", "null"), bytesResult),
-      check("datum_members", List("null"), pythonError("ValueError", "datum members require a LIST, SET, MAP or ERROR"))))
+      check("datum_members", List("null"), pythonError("ValueError", "datum members require a LIST, SET, MULTISET, MAP or ERROR"))))
 
   pure val badListShapes = List(List("iter:0"), List("set:1", lowBytes), List(lowBytes), List("tuple:1", mutableId))
     .mapList(operands => listEncode(operands, "bad", typeError)).append(
@@ -237,7 +237,16 @@ module python_binding_histories {
       nativeError("invalid_payload", "record_type=datum;detail=set_not_strictly_sorted")),
     typedEncode("set", List("set:1", lowBytes), "bad", typeError),
     typedEncode("set", List("tuple:1", mutableId), "bad", typeError),
-    typedEncode("set", List("tuple:1", longId), "bad", idLength))
+    typedEncode("set", List("tuple:1", longId), "bad", idLength),
+    { ...typedEncode("multiset", List("tuple:3", highBytes, lowBytes, lowBytes), "multiset", bytesResult), save: "multiset" },
+    decode("multiset", 12, "030000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff"),
+    members("multiset", List("tuple:3", "bytes", "bytes", "bytes"), 3, List(Exact(low), Exact(low), Exact(high))),
+    typedEncode("multiset", List("list:3", lowBytes, highBytes, lowBytes), "multiset2", { ...bytesResult, value: SavedPacked("multiset") }),
+    typedEncode("multiset", List("tuple:0"), "emptyMultiset", bytesResult),
+    members("emptyMultiset", List("tuple:0"), 0, List()),
+    typedEncode("multiset", List("set:1", lowBytes), "bad", typeError),
+    typedEncode("multiset", List("tuple:1", mutableId), "bad", typeError),
+    typedEncode("multiset", List("tuple:1", longId), "bad", idLength))
 
   pure val uriNormalization = List(
     check("uri_canonicalize", List("DML://SOURCE/a/../b/%7e?q=%41", "canonical"),

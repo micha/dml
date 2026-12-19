@@ -127,7 +127,7 @@ order, preserving repeated references:
 | Record | Direct references, in order |
 | --- | --- |
 | Scalar datum | None |
-| LIST, SET or ERROR datum | Datum members in packed order (one for ERROR) |
+| LIST, SET, MULTISET or ERROR datum | Datum members in packed order, including repetitions (one for ERROR) |
 | MAP datum | Key then value for each packed entry |
 | Literal or error node | One datum target |
 | Sub-DAG node | One DAG target |

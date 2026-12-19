@@ -161,7 +161,7 @@ static void codecs(void) {
   CHECK(dml_datum_view_id(&v, 1, &out, NULL) == DML_INVALID_ARGUMENT);
   /* Keep envelope/payload bounds self-consistent so the unary-width rule rejects. */
   b.data[8] = 55; b.data[24] = 15; CHECK(dml_record_validate(b.data, 55, NULL) == DML_INVALID_PAYLOAD);
-  b.data[8] = 56; b.data[24] = 16; b.data[20] = 12; CHECK(dml_record_validate(b.data, 56, NULL) == DML_INVALID_KIND);
+  b.data[8] = 56; b.data[24] = 16; b.data[20] = DML_DATUM_MULTISET + 1; CHECK(dml_record_validate(b.data, 56, NULL) == DML_INVALID_KIND);
   dml_buffer_free(&b);
 }
 /* A correctly hashed/encoded graph with a semantically wrong error-node target. */

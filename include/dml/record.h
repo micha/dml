@@ -32,7 +32,8 @@ typedef enum {
   DML_DATUM_LIST = 8,
   DML_DATUM_SET = 9,
   DML_DATUM_MAP = 10,
-  DML_DATUM_ERROR = 11
+  DML_DATUM_ERROR = 11,
+  DML_DATUM_MULTISET = 12
 } dml_datum_kind;
 
 typedef struct {
@@ -93,7 +94,7 @@ dml_status dml_record_validate(const uint8_t *data, size_t len, dml_error *error
 /* A decoded view borrows the packed input bytes. */
 dml_status dml_datum_decode(const uint8_t *data, size_t len, dml_datum_view *out,
                             dml_error *error);
-/* LIST/SET members, or the sole ERROR target at index zero. */
+/* LIST/SET/MULTISET members, or the sole ERROR target at index zero. */
 dml_status dml_datum_view_id(const dml_datum_view *view, size_t index,
                              dml_object_id *out, dml_error *error);
 dml_status dml_datum_view_map_entry(const dml_datum_view *view, size_t index,

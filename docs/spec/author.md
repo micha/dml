@@ -24,7 +24,7 @@ transaction and borrows inputs only during the call. Typed indexed operands are:
 
 - scalar `dml_datum_input` values, restricted to NULL through URI;
 - already-stored datum IDs;
-- LIST/SET child indices and alternating MAP key/value indices;
+- LIST/SET/MULTISET child indices and alternating MAP key/value indices;
 - canonical Error diagnostics with optional cause/context indices;
 - raw ERROR targeting any datum operand.
 
@@ -54,6 +54,8 @@ the role/value nodes, exact binding names, envelope DAG and sub-DAG Node, then
 checks the result with the same exact recognizer used by read-only queries.
 
 - LIST/SET sources are semantic member order; MAP sources alternate key/item.
+- MULTISET sources may arrive in any order. Native construction sorts full Node
+  IDs with repetition, independently of the result's sorted datum IDs.
 - Projection and map-key sources are the container and selector.
 - Map-insert sources are the container, key and item, with binding names
   `container`, `key`, `item`; the reserved `value` binding remains the result root.
@@ -79,9 +81,24 @@ Existing DAGs become `NODE_SUBDAG` edges, preserving their complete boundary
 rather than flattening their root.
 Input arrays and datum plans may be destroyed immediately after creation.
 
+`dml_author_nodes_plan_create_many` accepts an explicit nonempty array of root
+indices. Every row must be reachable from at least one listed root; duplicate
+roots are accepted. The first root is the returned result root and the root used
+by named WIP append or finalization. Other roots are independent authored
+results, not children of a synthetic aggregate. WIP append retains every returned
+Node identity, including every forest root. Root indices are consumed during
+creation and need not outlive the call. The single-root constructor retains its
+stricter one-root reachability rule. There is no speculative Node-ID preview API.
+
 `dml_author_nodes_write` writes copied datum dependencies and nodes through the
 caller writer. It checks external typed closures, rejects unfinished WIP roots,
-and validates authored profiles. It returns an owning `dml_author_nodes_result`
+and validates authored profiles. Existing sources share one pre-write checked
+closure; all newly assembled profiles share one final checked forest after the
+last put. No borrowed writer pages survive an intervening put. Thus a batch of
+projections does not recheck or reorder the complete shared container once per
+projection. Validation still checks every authored profile and every original
+dependency; failure poisons the writer and rolls back the entire batch.
+It returns an owning `dml_author_nodes_result`
 with IDs in input-row order and a copied root. Free it with
 `dml_author_nodes_result_free`; free the plan with `dml_author_nodes_plan_free`.
 This dependency-only operation does not publish refs or select a captured base.

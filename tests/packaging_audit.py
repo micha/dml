@@ -22,7 +22,7 @@ CORE_MANIFEST_METHODS = ("manifest_open", "manifest_info", "manifest_next", "man
                          "manifest_validate_piece_reader")
 CORE_MERGE_METHODS = ("merge_plan", "merge_plan_info", "merge_apply", "merge_plan_close")
 CORE_PROFILE_METHODS = ("datum_id", "profile_recognize", "profile_resolve", "profile_operation",
-                        "profile_select", "profile_provenance", "profile_datums")
+                        "profile_select", "profile_provenance", "profile_members", "profile_datums")
 CORE_BUILTIN_METHODS = ("builtin_supports", "builtin_inspect", "builtin_evaluate", "builtin_recompute")
 CORE_STRUCTURED_METHODS = ("structured_canonicalize", "structured_encode", "structured_target")
 CORE_OPERATION_METHODS = ("operation_canonicalize", "operation_digest", "operation_path_identity",

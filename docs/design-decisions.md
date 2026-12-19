@@ -68,6 +68,85 @@ options stay external; `dml` is the sole public sync CLI.
 The atomic publication example illustrates where semantics belong; it is not
 a promise of a new core function or signature.
 
+## LMDB as DML's persistent heap
+
+**Status:** Implemented for the [Python porcelain](spec/python.md#intrinsic-collection-calls).
+Calls and provenance-recording projections allocate immediately; inspection stays
+read-only. Extrinsic functions remain separate design direction.
+
+Treat LMDB as DML's persistent, content-addressed heap. Its memory-mapped
+[packed records](spec/records.md#packed-representation) are the authoritative
+object graph. A Python `Node` refers to a repository and a stored object by ID.
+Python can use temporary memory for conversion, but does not keep a second graph
+of cached datums, provenance edges, predicted IDs or plans for later writes.
+
+- **Inspection** reads existing records. For a LIST node `x`, `x.value[0]`
+  decodes the value and indexes the resulting Python list. It creates no DML node.
+- **Authoring** stores or reuses a complete node before returning it. `x[0]`
+  constructs a projection with edges to the container and selector. Like any
+  function application, it returns a fulfilled node with a real identity, not
+  an expression awaiting a later `put` or `commit`.
+- **Retention** is separate from allocation. An active builder's
+  [index ref](spec/repository.md#index-refs) keeps its work reachable. Outside a
+  builder, `y = x[0]` is valid in a writable repository but creates no retention
+  root. The projection references `x`, not the other way around. Keeping `x`
+  reachable or holding the Python handle `y` does not protect the projection.
+- **After collection**, dereferencing a missing node (for example, `y.value`)
+  raises `NotFoundError`, even if its result datum still exists. Use the normal
+  repository lookup; do not reconstruct the node or return a cached value.
+
+An explicit way to temporarily prevent GC could be considered later. This
+model does not require a GC lock.
+
+## Callable nodes and collection identity
+
+**Status:** [Intrinsic collection calls](spec/python.md#intrinsic-collection-calls)
+include MULTISET. Extrinsic calls and reuse below are design direction, not a
+public API. See the [session handoff](funcs-and-multiset-handoff.md) for the
+original examples and open questions.
+
+A `func` is an ordinary, immutable, first-class callable node. A literal is a
+constant, not a recorded constructor call. An application is an expression
+whose stored node records its result and provenance.
+Intrinsic functions are pure, deterministic and synchronous. DML defines their
+semantics; they need no implementation binding or ordered execution trace.
+Publication, retention and ref updates are repository operations, not functions.
+
+### Multisets
+
+Add a native **MULTISET** datum: unordered like SET, but retaining every
+occurrence like LIST. Canonicalize values by sorting **datum IDs** with
+repetition. Independently canonicalize construction edges by sorting **source
+node IDs** with repetition. Thus permutations share an expression identity,
+while two different sources of the same value remain distinguishable from two
+references to one source. A multimap can be a MAP of MULTISETs; it does not need
+another native datum kind. A frequency map records counts, not source edges.
+
+### Extrinsic calls and reuse
+
+- Separate **definition** (computational intent), **binding** (implementation
+  and captures), **naming** (how the caller finds a node) and **application**.
+  Aliasing or rebinding does not redefine intent. Binding derives a new value;
+  a moving default does not retarget an existing binding. Descriptive metadata
+  is not part of the mathematical contract.
+- Extrinsic calls are asynchronous and use an execution adapter, even for local
+  work. Inputs are already fulfilled nodes. The host language manages ordering
+  and concurrency; DML retains computational dependencies, not every step the
+  host took. A pending request is not a mutable value node.
+- Use an isolated per-invocation context exchanged through a DML remote.
+  Prefer a dedicated `refs/calls/<uuid>` namespace over sharing the caller's
+  live index or using ordinary branches. This namespace does not exist yet.
+- Record each request separately from its execution attempts. Reuse matches
+  computational intent and the full canonical argument value, not source history
+  or implementation identity. Same-intent equivalence is a user declaration,
+  not a proof. Result-affecting variation belongs in arguments or a new intent.
+  Retain both the requested binding and sources and the actual producer's
+  binding, inputs, attempt and result.
+- Keep in-flight coordination separate from historical reuse. An atomic claim
+  can let compatible concurrent requests share one attempt. A versioned
+  selection chooses a completed attempt in a particular snapshot. Fresh work
+  and adopting its result as the new selection are distinct decisions.
+
 ## Local storage maintenance
 
 **Status:** Implemented: [repository statistics and explicit copy compaction](spec/repository.md#repository-statistics)

@@ -79,6 +79,9 @@ static dml_status validate_composite(uint32_t kind, const uint8_t *payload,
                                      size_t payload_len, size_t *count,
                                      dml_error *error) {
   size_t width = kind == DML_DATUM_MAP ? 32 : 16;
+  if (kind == DML_DATUM_MULTISET && payload_len < 4)
+    return dml_set_error(error, DML_INVALID_BOUNDS, 0,
+                         "record_type=datum;detail=multiset_payload_too_short");
   if (payload_len < 4) {
     return dml_set_error(error, DML_INVALID_BOUNDS, 0,
                          kind == DML_DATUM_LIST
@@ -89,6 +92,9 @@ static dml_status validate_composite(uint32_t kind, const uint8_t *payload,
   }
   *count = dml_read_u32_le(payload);
   if (*count > (payload_len - 4) / width || payload_len - 4 != *count * width) {
+    if (kind == DML_DATUM_MULTISET)
+      return dml_set_error(error, DML_INVALID_BOUNDS, 0,
+                           "record_type=datum;detail=multiset_count_mismatch");
     return dml_set_error(error, DML_INVALID_BOUNDS, 0,
                          kind == DML_DATUM_LIST
                              ? "record_type=datum;detail=list_count_mismatch"
@@ -99,8 +105,12 @@ static dml_status validate_composite(uint32_t kind, const uint8_t *payload,
   if (kind != DML_DATUM_LIST) {
     size_t stride = width;
     for (size_t i = 1; i < *count; i++) {
-      if (memcmp(payload + 4 + (i - 1) * stride,
-                 payload + 4 + i * stride, DML_OBJECT_ID_SIZE) >= 0) {
+      int order = memcmp(payload + 4 + (i - 1) * stride,
+                         payload + 4 + i * stride, DML_OBJECT_ID_SIZE);
+      if (order > 0 || (order == 0 && kind != DML_DATUM_MULTISET)) {
+        if (kind == DML_DATUM_MULTISET)
+          return dml_set_error(error, DML_INVALID_PAYLOAD, 0,
+                               "record_type=datum;detail=multiset_not_sorted");
         return dml_set_error(error, DML_INVALID_PAYLOAD, 0,
                              kind == DML_DATUM_SET
                                  ? "record_type=datum;detail=set_not_strictly_sorted"
@@ -130,7 +140,7 @@ static dml_status validate_datum(const uint8_t *data, size_t len,
     return dml_set_error(error, DML_INVALID_BOUNDS, 0,
                          "record_type=datum;detail=payload_bounds");
   }
-  if (kind < DML_DATUM_NULL || kind > DML_DATUM_ERROR) {
+  if (kind < DML_DATUM_NULL || kind > DML_DATUM_MULTISET) {
     return dml_set_error(error, DML_INVALID_KIND, 0,
                          "record_type=datum;detail=kind");
   }
@@ -271,7 +281,7 @@ dml_status dml_datum_encode(const dml_datum_input *input, dml_buffer *out,
   out->data = NULL;
   out->len = 0;
   dml_error_clear(error);
-  if (input->kind < DML_DATUM_NULL || input->kind > DML_DATUM_ERROR) {
+  if (input->kind < DML_DATUM_NULL || input->kind > DML_DATUM_MULTISET) {
     return dml_set_error(error, DML_INVALID_KIND, 0,
                          "record_type=datum;detail=kind");
   }
@@ -316,6 +326,7 @@ dml_status dml_datum_encode(const dml_datum_input *input, dml_buffer *out,
       break;
     case DML_DATUM_LIST:
     case DML_DATUM_SET:
+    case DML_DATUM_MULTISET:
       if (input->value.ids.items == NULL && input->value.ids.count != 0) {
         return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid id array");
       }
@@ -373,10 +384,11 @@ dml_status dml_datum_encode(const dml_datum_input *input, dml_buffer *out,
       break;
     case DML_DATUM_LIST:
     case DML_DATUM_SET:
+    case DML_DATUM_MULTISET:
       dml_write_u32_le(payload, (uint32_t)input->value.ids.count);
       if (input->value.ids.count != 0) {
         memcpy(payload + 4, input->value.ids.items, input->value.ids.count * 16);
-        if (input->kind == DML_DATUM_SET) {
+        if (input->kind == DML_DATUM_SET || input->kind == DML_DATUM_MULTISET) {
           qsort(payload + 4, input->value.ids.count, 16, compare_ids);
         }
       }
@@ -403,7 +415,8 @@ dml_status dml_datum_encode(const dml_datum_input *input, dml_buffer *out,
 dml_status dml_datum_view_id(const dml_datum_view *view, size_t index,
                              dml_object_id *out, dml_error *error) {
   if (view == NULL || out == NULL ||
-      (view->kind != DML_DATUM_LIST && view->kind != DML_DATUM_SET && view->kind != DML_DATUM_ERROR) ||
+      (view->kind != DML_DATUM_LIST && view->kind != DML_DATUM_SET &&
+       view->kind != DML_DATUM_MULTISET && view->kind != DML_DATUM_ERROR) ||
       index >= view->count) {
     return dml_set_error(error, DML_INVALID_ARGUMENT, 0, "invalid datum id access");
   }

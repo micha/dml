@@ -39,6 +39,14 @@ def operation(tx, node):
     return fields(tx, target)
 
 
+def member_source(node):
+    role, links = node._operation()
+    links = dict(links)
+    selector = next(value for name, value in links.items() if name != "container")
+    from daggerml._porcelain_profiles import MAP_KEY_ROLE
+    return links["container"]._member_source(selector._data(), map_key=role == MAP_KEY_ROLE)[0]
+
+
 class CollectionTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -72,7 +80,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(greeting.dag["a"].value, "replacement")
         self.assertIsNone(greeting.dag["c"].dag)
         with self.repo._transaction() as tx:
-            _, exported = fields(tx, greeting.dag._id)
+            _, exported = fields(tx, greeting._dag_id)
             self.assertEqual(exported["c"], exported["alias"])
             _, members = operation(tx, collection)
             self.assertEqual(members["member.0"], first._id)
@@ -88,7 +96,7 @@ class CollectionTests(unittest.TestCase):
         with self.head.dag("intrinsic") as dag:
             member = dag.put(1)
             result = listfy(member, 2, 3)
-            self.assertIsNone(result._id)
+            self.assertIs(type(result._id), bytes)
             self.assertEqual(result.value, [1, 2, 3])
             self.assertIsNone(result.dag)
             canonical = dag.put([member, 2, 3])
@@ -112,7 +120,7 @@ class CollectionTests(unittest.TestCase):
                     literal_list = dag.put(list(arguments))
                     literal_tuple = dag.put(arguments)
                     self.assertEqual(expression.value, list(arguments))
-                    self.assertIsNone(expression._id)
+                    self.assertIs(type(expression._id), bytes)
                     self.assertEqual(literal_list._id, literal_tuple._id)
                     dag.put(expression)
                     self.assertNotEqual(expression._id, literal_list._id)
@@ -124,46 +132,36 @@ class CollectionTests(unittest.TestCase):
             dag.commit(expression)
         self.check_integrity()
 
-    def test_intrinsic_calls_and_traversal_are_read_only_until_one_consuming_write(self):
+    def test_calls_and_projections_are_stored_before_return_and_inspection_is_read_only(self):
         with self.head.dag("function") as dag:
             dag.commit(dml.Uri("dml://builtin/list"))
         listfy = self.head["function"]
-        real_begin = core.txn_begin
-        writes = []
-
-        def counted(handle, flags):
-            if flags == core.TXN_WRITE:
-                writes.append(flags)
-            return real_begin(handle, flags)
-
+        real_begin, writes = core.txn_begin, []
+        def counted(handle, mode):
+            if mode == core.TXN_WRITE:
+                writes.append(mode)
+            return real_begin(handle, mode)
         with patch.object(core, "txn_begin", counted):
             outside = listfy(1, [2], {"key": 3})
-            self.assertEqual(outside.value, [1, [2], {"key": 3}])
-            self.assertEqual(outside[1][0].value, 2)
-            self.assertEqual([node.value for node in outside], outside.value)
+            self.assertEqual(len(writes), 1)
+            self.assertIs(type(outside._id), bytes)
+            selected = outside[1]
+            self.assertEqual(len(writes), 2)
+            self.assertIs(type(selected._id), bytes)
+            before = len(writes)
+            self.assertEqual(outside.value[1][0], 2)
+            self.assertIsNone(outside.error)
+            self.assertIsNone(outside.dag)
             self.assertEqual(len(outside), 3)
-            self.assertEqual(writes, [])
-        for method in ("put", "bind", "commit"):
-            with self.subTest(method=method), self.head.dag(method) as dag:
-                with patch.object(core, "txn_begin", counted):
-                    before = len(writes)
-                    expression = listfy(outside[0], listfy(4, 5), outside[2]["key"])
-                    selected = expression[1][0]
-                    self.assertEqual(expression.value, [1, [4, 5], 3])
-                    self.assertEqual(selected.value, 4)
-                    self.assertIsNone(expression._id)
-                    self.assertEqual(len(writes), before)
-                    if method == "put":
-                        dag.put(expression)
-                    elif method == "bind":
-                        dag["expression"] = expression
-                    else:
-                        dag.commit(expression)
-                    self.assertEqual(len(writes), before + 1)
-                    self.assertEqual(len(expression._id), 16)
-                if method != "commit":
-                    dag.abort()
-        self.assertEqual(self.head["commit"].value, [1, [4, 5], 3])
+            self.assertEqual(len(writes), before)
+            members = list(outside)
+            self.assertEqual(len(writes), before + 1)
+            self.assertTrue(all(type(node._id) is bytes for node in members))
+        self.assertEqual([node.value for node in members], [1, [2], {"key": 3}])
+        with self.repo._transaction() as tx:
+            _, edges = operation(tx, outside)
+            self.assertNotIn("callee", edges)
+            core.txn_get_object(tx, core.REC_NODE, selected._id)
         self.check_integrity()
 
     def test_intrinsic_dispatch_requires_the_exact_uri_and_positional_arguments(self):
@@ -221,7 +219,7 @@ class CollectionTests(unittest.TestCase):
             _, edges = operation(tx, expression)
             view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, edges["member.1"]))
             self.assertEqual(core.object_view_info(view)[1], core.NODE_SUBDAG)
-            self.assertEqual(target, failed.dag._id)
+            self.assertEqual(target, failed._dag_id)
         self.check_integrity()
 
     def test_intrinsic_nested_mixed_maps_sets_and_lists_keep_canonical_topology(self):
@@ -241,7 +239,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(self.head["nested-intrinsic"][0]["key"].value, [7])
         self.check_integrity()
 
-    def test_intrinsic_materialization_retains_whole_argument_boundaries(self):
+    def test_intrinsic_stored_result_retains_whole_argument_boundaries(self):
         self.repo.refs.heads["source"] = self.head
         source = self.repo.refs.heads["source"]
         with source.dag("argument") as dag:
@@ -260,7 +258,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(argument.dag["hidden"].value, "whole source")
         self.check_integrity()
 
-    def test_unmaterialized_intrinsic_revalidates_collected_arguments_and_close(self):
+    def test_detached_intrinsic_rejects_collected_identity_and_close(self):
         self.repo.refs.heads["source"] = self.head
         source = self.repo.refs.heads["source"]
         with source.dag("argument") as dag:
@@ -306,7 +304,7 @@ class CollectionTests(unittest.TestCase):
             dag.abort()
         self.assertEqual(expression.value, [3])
 
-    def test_intrinsic_ownerless_calls_survive_nested_builder_abort(self):
+    def test_nested_builder_context_retains_immediate_calls_and_restores_outer(self):
         from daggerml._porcelain_nodes import _ACTIVE_BUILDER
         with self.head.dag("function") as dag:
             dag.commit(dml.Uri("dml://builtin/list"))
@@ -316,62 +314,72 @@ class CollectionTests(unittest.TestCase):
             with self.head.dag("inner") as inner:
                 expression = listfy(member, 8)
                 selected = expression[0]
-                self.assertIsNone(expression._owner)
-                self.assertIsNone(expression._id)
+                self.assertTrue({expression._id, selected._id} <= inner._pins)
+                self.assertNotIn(expression._id, outer._pins)
                 inner.abort()
             self.assertIs(_ACTIVE_BUILDER.get(), outer)
-            self.assertEqual(expression.value, [7, 8])
             self.assertEqual(selected.value, 7)
+            resumed = listfy(member)
+            self.assertIn(resumed._id, outer._pins)
+            self.repo.gc()
+            with self.assertRaises(dml.NotFoundError):
+                _ = expression.value
+            self.assertEqual(resumed.value, [7])
             outer.abort()
-        self.assertEqual(expression.value, [7, 8])
         self.assertIsNone(_ACTIVE_BUILDER.get())
 
-    def test_intrinsic_conflicting_materialization_does_not_promote_lazy_nodes(self):
+    def test_immediate_call_and_projection_conflicts_roll_back_without_result(self):
         with self.head.dag("function") as dag:
             dag.commit(dml.Uri("dml://builtin/list"))
         listfy = self.head["function"]
-        stale = self.head.dag("stale")
-        nested = listfy(2)
-        expression = listfy(1, nested)
-        try:
+        expression = listfy(1, listfy(2))
+        with self.head.dag("stale") as stale:
             with self.head.dag("advance") as dag:
                 dag.commit(0)
-            before = stats(self.repo)
-            with self.assertRaises(dml.ConflictError):
-                stale.put(expression)
-            self.assertEqual(stats(self.repo), before)
-            self.assertIsNone(expression._id)
-            self.assertIsNone(nested._id)
-            self.assertEqual(expression.value, [1, [2]])
-        finally:
+            before, capture = stats(self.repo), stale._capture
+            for author in (lambda: listfy(99), lambda: expression[0],
+                           lambda: list(expression), lambda: stale.put(expression)):
+                with self.assertRaises(dml.ConflictError):
+                    author()
+                self.assertEqual(stats(self.repo), before)
+                self.assertIs(stale._capture, capture)
             stale.abort()
-        with self.head.dag("retry") as dag:
-            dag.commit(expression)
-        self.assertEqual(self.head["retry"].value, [1, [2]])
+        self.assertEqual(expression.value, [1, [2]])
         self.check_integrity()
 
-    def test_intrinsic_calls_work_in_read_only_repositories(self):
+    def test_read_only_rejects_calls_and_every_projection_but_allows_inspection(self):
         with self.head.dag("function") as dag:
-            dag.commit({"list": dml.Uri("dml://builtin/list")})
+            dag["list"] = dml.Uri("dml://builtin/list")
+            dag.commit({"list": [1, 2], "map": {"key": 3}, "set": dml.Set([1])})
+        # Select retained binding references without creating projections.
+        selected = self.head["function"]
+        function_id = selected.dag["list"]._id
         path = Path(self.directory.name) / "repo"
         self.repo.close()
         self.repo = dml.open(path, read_only=True)
-        listfy = self.repo.refs.heads["main"]["function"]["list"]
+        node = self.repo.refs.heads["main"]["function"]
+        listfy = dml.Node(self.repo, function_id)
         before = stats(self.repo)
-        expression = listfy(1, 2, 3)
-        self.assertEqual(expression.value, [1, 2, 3])
-        self.assertEqual(expression[-1].value, 3)
-        self.assertIsNone(expression._id)
+        self.assertEqual(node.value["list"][0], 1)
+        self.assertEqual(len(node), 3)
+        self.assertIsNone(node.error)
+        self.assertEqual(list(node.dag), ["list"])
+        for author in (lambda: listfy(), lambda: listfy(1), lambda: node["list"],
+                       lambda: iter(node), lambda: node.keys(), lambda: node.items()):
+            with self.assertRaises(dml.InvalidStateError):
+                author()
         self.assertEqual(stats(self.repo), before)
-        with self.assertRaises(dml.InvalidStateError):
-            self.repo.refs.heads["main"].dag("reject")
 
     def collection_functions(self):
         names = ("list", "set", "map", "list/get", "set/get", "map/get", "map/key",
                  "map/empty", "map/insert")
         with self.head.dag("functions") as dag:
-            dag.commit({name: dml.Uri("dml://builtin/" + name) for name in names})
-        return {name: self.head["functions"][name] for name in names}
+            mapping = dag.put({name: dml.Uri("dml://builtin/" + name) for name in names})
+            functions = {name: mapping[name] for name in names}
+            for name, function in functions.items():
+                dag[name.replace("/", "-")] = function
+            dag.commit(mapping)
+        return functions
 
     def test_remaining_intrinsic_constructors_match_mixed_profiles_losslessly(self):
         funcs = self.collection_functions()
@@ -382,7 +390,7 @@ class CollectionTests(unittest.TestCase):
             members = funcs["set"](truth, 1, 1.0, [1])
             for expression, canonical in ((mapping, dag.put(dml.Map(pairs))),
                                           (members, dag.put(dml.Set([truth, 1, 1.0, [1]])))):
-                self.assertIsNone(expression._id)
+                self.assertIs(type(expression._id), bytes)
                 with self.assertRaises(ValueError):
                     _ = expression.value
                 self.assertEqual(len(expression), 4)
@@ -398,8 +406,8 @@ class CollectionTests(unittest.TestCase):
             empty = funcs["map/empty"]()
             plain_empty = funcs["map"]()
             for expression in (empty, plain_empty, funcs["set"]()):
-                self.assertIsNone(expression._id)
-                literal_empty = dag.put({} if expression._datum.kind == core.DATUM_MAP else dml.Set([]))
+                self.assertIs(type(expression._id), bytes)
+                literal_empty = dag.put({} if expression._data().kind == core.DATUM_MAP else dml.Set([]))
                 dag.put(expression)
                 self.assertNotEqual(expression._id, literal_empty._id)
             self.assertEqual(empty._id, plain_empty._id)
@@ -440,7 +448,7 @@ class CollectionTests(unittest.TestCase):
                      ("map/key", mapping, key, map_key))
             for name, container, selector, canonical in cases:
                 expression = funcs[name](container, selector)
-                self.assertIsNone(expression._id)
+                self.assertIs(type(expression._id), bytes)
                 self.assertEqual(expression.value, canonical.value)
                 dag.put(canonical)
                 dag.put(expression)
@@ -526,35 +534,108 @@ class CollectionTests(unittest.TestCase):
         check(self.head["errors"], self.head["errors"].dag["set"])
         self.check_integrity()
 
-    def test_remaining_intrinsic_calls_are_read_only_and_consume_one_writer(self):
+    def test_raw_mixed_getter_operands_preserve_failure_and_literal_error(self):
+        funcs = self.collection_functions()
+        error = dml.Error("example.Failure", "same typed datum")
+        with self.head.dag("failed") as dag:
+            dag["hidden"] = "whole failure"
+            dag.fail(error)
+        failed = self.head["failed"]
+        for name, args in (("list/get", ([failed], 0)),
+                           ("set/get", (dml.Set([failed]), error)),
+                           ("map/get", ({"x": failed}, "x")),
+                           ("map/key", (dml.Map([(failed, 1)]), error))):
+            with self.subTest(name=name):
+                projected = funcs[name](*args)
+                self.assertIs(type(projected._id), bytes)
+                self.assertEqual(projected.error, error)
+                with self.assertRaises(dml.DagExecutionError):
+                    _ = projected.value
+        for name, args in (("list/get", ([error], 0)),
+                           ("set/get", (dml.Set([error]), error)),
+                           ("map/get", ({"x": error}, "x")),
+                           ("map/key", (dml.Map([(error, 1)]), error))):
+            with self.subTest(name=name):
+                projected = funcs[name](*args)
+                self.assertIsNone(projected.error)
+                self.assertEqual(projected.value, error)
+        self.check_integrity()
+
+    def test_immediate_authoring_result_conversion_failure_rolls_back_builder_and_detached(self):
+        import daggerml._porcelain_builder as builders
+        with self.head.dag("function") as dag:
+            dag.commit(dml.Uri("dml://builtin/list"))
+        listfy = self.head["function"]
+        with self.head.dag("guarded") as dag:
+            before, capture, index = stats(self.repo), dag._capture, dag._wip_id
+            with patch.object(builders, "frozenset", side_effect=MemoryError("pins"), create=True):
+                with self.assertRaises(MemoryError):
+                    listfy(987654321)
+            self.assertEqual(stats(self.repo), before)
+            self.assertIs(dag._capture, capture)
+            self.assertEqual(dag._wip_id, index)
+            self.assertEqual(self.repo.refs.index[dag.index_name].id, index)
+            self.assertEqual(dict(dag), {})
+            dag.abort()
+        before = stats(self.repo)
+        write = core.author_nodes_write
+        def fail_after_write(tx, plan):
+            write(tx, plan)
+            raise MemoryError("converted result")
+        with patch.object(core, "author_nodes_write", fail_after_write):
+            with self.assertRaises(MemoryError):
+                listfy(987654321)
+        self.assertEqual(stats(self.repo), before)
+
+    def test_foreign_top_context_does_not_retain_in_suspended_same_repo_builder(self):
+        from daggerml._porcelain_nodes import _ACTIVE_BUILDER
+        with self.head.dag("function") as dag:
+            dag.commit(dml.Uri("dml://builtin/list"))
+        listfy = self.head["function"]
+        with dml.open(Path(self.directory.name) / "other", create=True) as other:
+            with self.head.dag("outer") as outer:
+                with other.refs.heads["main"].dag("inner") as inner:
+                    expression = listfy(321)
+                    self.assertIs(_ACTIVE_BUILDER.get(), inner)
+                    self.assertNotIn(expression._id, outer._pins)
+                    self.assertEqual(expression.value, [321])
+                    self.repo.gc()
+                    with self.assertRaises(dml.NotFoundError):
+                        _ = expression.value
+                    inner.abort()
+                resumed = listfy(654)
+                self.assertIn(resumed._id, outer._pins)
+                self.repo.gc()
+                self.assertEqual(resumed.value, [654])
+                outer.abort()
+
+    def test_all_intrinsics_allocate_immediately_and_reject_read_only(self):
         funcs = self.collection_functions()
         real_begin, writes = core.txn_begin, []
-
-        def counted(handle, flags):
-            if flags == core.TXN_WRITE:
-                writes.append(flags)
-            return real_begin(handle, flags)
-
+        def counted(handle, mode):
+            if mode == core.TXN_WRITE:
+                writes.append(mode)
+            return real_begin(handle, mode)
         with patch.object(core, "txn_begin", counted):
             mapping = funcs["map"](([1], funcs["set"](True, 1)))
             inserted = funcs["map/insert"](mapping, "new", funcs["list"](2, 3))
             selected = funcs["list/get"](funcs["map/get"](inserted, "new"), -1)
+            self.assertEqual(len(writes), 6)
             self.assertEqual(selected.value, 3)
-            self.assertEqual(funcs["map/key"](inserted, [1]).value, [1])
-            self.assertEqual(funcs["set/get"](mapping[[1]], 1).value, 1)
-            self.assertEqual(writes, [])
+            self.assertIs(type(selected._id), bytes)
         with self.head.dag("consume") as dag:
-            with patch.object(core, "txn_begin", counted):
-                dag.commit(selected)
-            self.assertEqual(len(writes), 1)
-        self.assertEqual(self.head["consume"].value, 3)
+            dag.commit(selected)
+        ids = {name: func._id for name, func in funcs.items()}
         path = Path(self.directory.name) / "repo"
         self.repo.close()
         self.repo = dml.open(path, read_only=True)
-        funcs = {name: self.repo.refs.heads["main"]["functions"][name] for name in funcs}
         before = stats(self.repo)
-        expression = funcs["map/insert"](funcs["map/empty"](), [1], funcs["set"](2, 3))
-        self.assertEqual(funcs["set/get"](funcs["map/get"](expression, [1]), 2).value, 2)
+        for name, args in (("list", ()), ("set", (1,)), ("map", ()),
+                           ("map/empty", ()), ("map/insert", ({}, "k", 1)),
+                           ("list/get", ([1], 0)), ("set/get", (dml.Set([1]), 1)),
+                           ("map/get", ({"k": 1}, "k")), ("map/key", ({"k": 1}, "k"))):
+            with self.subTest(name=name), self.assertRaises(dml.InvalidStateError):
+                dml.Node(self.repo, ids[name])(*args)
         self.assertEqual(stats(self.repo), before)
 
     def test_remaining_intrinsic_invalid_operands_and_exact_dispatch_do_not_write(self):
@@ -599,6 +680,8 @@ class CollectionTests(unittest.TestCase):
             dag.commit(dml.Uri("dml://builtin/map/insert"))
         function = callee["insert"]
         expression = function({}, "new", 1)
+        with self.head.dag("keep-result") as dag:
+            dag.commit(expression)
         del self.repo.refs.heads["callee"]
         self.repo.gc()
         self.assertEqual(expression.value, {"new": 1})
@@ -623,12 +706,12 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(stats(self.repo), before)
             dag.abort()
 
-    def test_remaining_intrinsic_foreign_and_inactive_scopes_reject_without_writes(self):
+    def test_foreign_operands_reject_and_stored_nodes_cross_nested_builders(self):
         funcs = self.collection_functions()
         with dml.open(Path(self.directory.name) / "foreign", create=True) as foreign:
             with foreign.refs.heads["main"].dag("source") as dag:
-                dag.commit(1)
-            node = foreign.refs.heads["main"]["source"]
+                node = dag.put(1)
+                dag.commit(node)
             before = stats(self.repo)
             for name, args in (("set", (node,)), ("map", (("key", [node]),)),
                                ("map", (node,)), ("list/get", ([node], 0)),
@@ -637,45 +720,25 @@ class CollectionTests(unittest.TestCase):
                     funcs[name](*args)
             self.assertEqual(stats(self.repo), before)
         with self.head.dag("owner") as owner:
-            staged = owner._prepare({})
-            expression = funcs["map/insert"](staged, "key", 1)
-            with self.head.dag("suspended") as inner:
-                before = stats(self.repo)
-                with self.assertRaises(dml.InvalidStateError):
-                    funcs["map/insert"](staged, "key", 1)
-                self.assertEqual(stats(self.repo), before)
+            stored = owner.put({})
+            with self.head.dag("inner") as inner:
+                expression = funcs["map/insert"](stored, "key", 1)
+                self.assertIn(expression._id, inner._pins)
                 inner.abort()
+            self.assertEqual(expression.value, {"key": 1})
             owner.abort()
-        with self.assertRaises(dml.InvalidStateError):
-            _ = expression.value
 
-    def test_remaining_intrinsic_shared_plans_do_not_reconstruct_nested_values(self):
-        from daggerml import _porcelain_datums as datums
+    def test_stored_reads_use_lmdb_without_datum_or_plan_caches(self):
         funcs = self.collection_functions()
-        depth, shared = 40, [1]
-        for _ in range(depth):
-            shared = dml.Map([("map", dml.Set([shared]))])
-        real_collection, constructions = datums._collection, []
-
-        def counted(*args, **kwargs):
-            constructions.append(args[0])
-            return real_collection(*args, **kwargs)
-
-        with patch.object(datums, "_collection", counted), \
-             patch("daggerml._porcelain_nodes._collection", counted):
-            expression = funcs["map"](("first", shared), ("second", shared))
-            inserted = funcs["map/insert"](expression, "third", shared)
-            before_reads = len(constructions)
-            for _ in range(3):
-                self.assertEqual(len(inserted), 3)
-                self.assertIsNone(inserted.dag)
-                self.assert_native_traversal(inserted)
-            # Two independent snapshots, but no repeated reconstruction on read.
-            self.assertEqual(len(constructions), before_reads)
-            self.assertLess(before_reads, depth * 5)
-        with self.head.dag("shared") as dag:
-            dag.commit(inserted)
-        self.assertEqual(len(self.head["shared"]), 3)
+        expression = funcs["map"](("first", {"nested": [1]}))
+        self.assertEqual(set(dml.Node.__slots__), {"_repo", "_id", "_dag_id"})
+        with patch.object(core, "author_plan", wraps=core.author_plan) as plans, \
+             patch.object(core, "profile_datums", wraps=core.profile_datums) as reads:
+            first = expression.value
+            first["first"]["nested"].append(2)
+            self.assertEqual(expression.value, {"first": {"nested": [1]}})
+            self.assertEqual(plans.call_count, 0)
+            self.assertEqual(reads.call_count, 2)
         self.check_integrity()
 
     def test_pure_literal_and_nested_mixed_nodes_do_not_flatten(self):
@@ -725,7 +788,7 @@ class CollectionTests(unittest.TestCase):
             mapping[False]
         self.check_integrity()
 
-    def test_native_authored_collections_are_lossless_without_writes(self):
+    def test_native_authored_collection_traversal_stores_real_projections(self):
         with self.repo._transaction(write=True) as tx:
             truth = datum(tx, core.DATUM_BOOL, True)
             one = datum(tx, core.DATUM_I64, 1)
@@ -743,7 +806,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(mapping[[1]].value, 1)
         self.assertEqual(mapping[True].value, 1)
         self.assertIs(mapping[1].value, True)
-        self.assertEqual(stats(self.repo), before)
+        self.assertGreater(stats(self.repo)["entries"], before["entries"])
 
     def test_failed_members_preserve_control_flow_edges_and_gc_retention(self):
         self.repo.refs.heads["source"] = self.head
@@ -883,7 +946,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(found.value, "x")
         for node in [last, found, *map_keys, *set_members]:
             self.assertIsNone(node.dag)
-            self.assertIsNone(node._owner)
+            self.assertFalse(hasattr(node, "_owner"))
         with self.repo._transaction() as tx:
             _, edge = operation(tx, last)
             self.assertEqual(edge["index"], index._id)
@@ -895,7 +958,7 @@ class CollectionTests(unittest.TestCase):
                 self.assertNotIn("index", edge)
         self.check_integrity()
 
-    def test_outside_projection_read_only_and_later_binding_retains_source(self):
+    def test_outside_projection_allocates_and_later_binding_retains_source(self):
         self.repo.refs.heads["source"] = self.head
         source = self.repo.refs.heads["source"]
         with source.dag("original") as dag:
@@ -906,7 +969,7 @@ class CollectionTests(unittest.TestCase):
         outside = source_node[0][0]
         self.assertEqual(outside.value, "chosen")
         self.assertIsNone(outside.dag)
-        self.assertEqual(stats(self.repo), before)
+        self.assertGreater(stats(self.repo)["entries"], before["entries"])
         with self.head.dag("destination") as dag:
             self.assertIs(dag.put(outside), outside)
             dag.commit(outside)
@@ -964,7 +1027,7 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaises(dml.InvalidStateError):
             _ = projected.value
 
-    def test_lazy_projections_survive_abort_and_restore_nested_context(self):
+    def test_stored_projections_survive_abort_until_gc_and_restore_nested_context(self):
         from daggerml._porcelain_nodes import _ACTIVE_BUILDER
         with self.head.dag("literal") as dag:
             dag.commit([1, 2])
@@ -974,8 +1037,8 @@ class CollectionTests(unittest.TestCase):
             with self.head.dag("inner") as inner:
                 self.assertEqual(persisted[0].value, 3)
                 projected = source[0]
-                self.assertIsNone(projected._owner)
-                self.assertIsNone(projected._id)
+                self.assertFalse(hasattr(projected, "_owner"))
+                self.assertIs(type(projected._id), bytes)
                 self.assertIs(_ACTIVE_BUILDER.get(), inner)
                 inner.abort()
             self.assertEqual(projected.value, 1)
@@ -989,7 +1052,7 @@ class CollectionTests(unittest.TestCase):
         with self.head.dag("suspended") as outer:
             with self.repo.refs.heads["other"].dag("inner") as inner:
                 inner.commit(0)
-                self.assertIsNone(source[0]._id)
+                self.assertIs(type(source[0]._id), bytes)
                 self.assertIs(_ACTIVE_BUILDER.get(), inner)
             self.assertIs(_ACTIVE_BUILDER.get(), outer)
             outer.abort()
@@ -1011,7 +1074,7 @@ class CollectionTests(unittest.TestCase):
                 self.assertEqual(local[persisted].value, 2)
                 dag.commit({"nested": [persisted]})
 
-    def test_lazy_unpacking_flushes_in_one_real_write_transaction(self):
+    def test_unpacking_and_items_each_author_one_atomic_native_batch(self):
         with self.head.dag("source") as dag:
             dag["map"] = {str(index): index for index in range(32)}
             dag.commit(list(range(128)))
@@ -1031,8 +1094,8 @@ class CollectionTests(unittest.TestCase):
                     before = len(writes)
                     projections = [*source]
                     pairs = list(source.dag["map"].items())
-                    self.assertEqual(len(writes), before)
-                    self.assertTrue(all(node._id is None for node in projections))
+                    self.assertEqual(len(writes), before + 2)
+                    self.assertTrue(all(type(node._id) is bytes for node in projections))
                     value = [projections, dml.Map(pairs)]
                     if method == "bind":
                         builder["expanded"] = value
@@ -1041,7 +1104,7 @@ class CollectionTests(unittest.TestCase):
                         self.assertEqual(len(result._id), 16)
                     else:
                         builder.commit(value)
-                    self.assertEqual(len(writes), before + 1)
+                    self.assertEqual(len(writes), before + 3)
                     self.assertTrue(all(len(node._id) == 16 for node in projections))
                 if method != "commit":
                     builder.abort()
@@ -1154,7 +1217,7 @@ class CollectionTests(unittest.TestCase):
                 null = datum(tx, core.DATUM_NULL, None)
                 root = literal(tx, core.DATUM_LIST, (null,))
                 role = literal(tx, core.DATUM_STRING, b"dml-porcelain-list-v1")
-                member = put(tx, core.REC_NODE, core.NODE_SUBDAG, unfinished.dag._id)
+                member = put(tx, core.REC_NODE, core.NODE_SUBDAG, unfinished._dag_id)
                 profile = put(tx, core.REC_DAG, root, b"role", role, b"value", root,
                               b"member.0", member)
                 source = dml.Node(self.repo, put(tx, core.REC_NODE, core.NODE_SUBDAG, profile))
@@ -1189,7 +1252,7 @@ class CollectionTests(unittest.TestCase):
             association = edges["member.0"]
             view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, association))
             self.assertEqual(core.object_view_info(view)[1], core.NODE_SUBDAG)
-            self.assertEqual(target, failed.dag._id)
+            self.assertEqual(target, failed._dag_id)
         before = stats(self.repo)
         reads = []
         real_data = dml.Node._data
@@ -1202,79 +1265,44 @@ class CollectionTests(unittest.TestCase):
         with patch.object(dml.Node, "_data", observed):
             projected, literal_error = source[0], source[1]
         self.assertEqual(reads, [])
-        self.assertEqual(projected._source._id, association)
+        self.assertEqual(member_source(projected)._id, association)
         # The operation consumes copied metadata, not a newly seeded wrapper cache.
-        self.assertEqual(projected._source._kind, core.NODE_LITERAL)
+        self.assertEqual(member_source(projected)._resolved()[0], core.NODE_ERROR)
         self.assertEqual(projected.error, expected)
         with self.assertRaises(dml.DagExecutionError):
             _ = projected.value
         self.assertEqual(literal_error.value, expected)
         self.assertIsNone(literal_error.error)
         self.assertIsNone(projected.dag)
-        self.assertEqual(stats(self.repo), before)
+        self.assertGreater(stats(self.repo)["entries"], before["entries"])
         self.check_integrity()
 
-    def test_only_final_native_selector_supplies_failed_member_kind(self):
-        from daggerml._porcelain_datums import _encode
-        from daggerml._porcelain_profiles import PROJECTION_ROLES
-        expected = dml.Error("builtins.ValueError", "nested failure")
-        with self.head.dag("failed") as dag:
-            dag.fail(expected)
+    def test_nested_projection_uses_exact_failed_source_kind(self):
+        with self.head.dag("failure") as dag:
+            dag.fail("nested")
+        failed = self.head["failure"]
         with self.head.dag("nested") as dag:
-            nested = dag.put([[self.head["failed"]]])
-            dag.commit(nested)
-        selector = dml.Node._view(self.repo, _encode(0))
-        role = PROJECTION_ROLES[core.DATUM_LIST]
-        # Host topology has no recovered source shortcut: provenance must cross
-        # one native collection with a selector still pending, then its member.
-        host = dml.Node._view(self.repo, _encode([expected]),
-                              (role, (("container", nested), ("index", selector))))
-        observations = []
-        real_provenance = core.profile_provenance
-
-        def observed(*args):
-            result = real_provenance(*args)
-            observations.append((result["classification"], result["node_kind"]))
-            return result
-
-        with patch.object(core, "profile_provenance", observed):
-            projected = host[0]
-        self.assertEqual(observations, [("ordinary", core.NODE_LITERAL),
-                                        ("failed", core.NODE_ERROR)])
-        self.assertEqual(projected.error, expected)
-        with self.assertRaises(dml.DagExecutionError):
-            _ = projected.value
-        self.check_integrity()
-
-    def test_staged_member_source_fallback_refreshes_stale_wrapper_kind(self):
-        expected = dml.Error("builtins.ValueError", "staged failure")
-        with self.head.dag("failed") as dag:
-            dag.fail(expected)
-        failed = self.head["failed"]
-        real_data = dml.Node._data
-        reads = []
-
-        def observed(node, **options):
-            if node is failed:
-                reads.append(options)
-            return real_data(node, **options)
-
-        with self.head.dag("staged") as builder:
-            staged = builder._prepare([failed])
-            self.assertIs(staged._owner, builder)
-            self.assertIsNone(staged._id)
-            failed._kind = core.NODE_LITERAL
-            before = stats(self.repo)
-            with patch.object(dml.Node, "_data", observed):
-                projected = staged[0]
-            self.assertEqual(reads, [{"allow_error": True}])
-            self.assertEqual(projected.error, expected)
+            container = dag.put([[failed, failed.error]])
+            selected = container[0]
+            actual, literal_error = list(selected)
+            self.assertEqual(actual.error, failed.error)
             with self.assertRaises(dml.DagExecutionError):
-                _ = projected.value
-            self.assertEqual(stats(self.repo), before)
-            builder.abort()
-        with self.assertRaises(dml.InvalidStateError):
-            _ = projected.value
+                _ = actual.value
+            self.assertIsNone(literal_error.error)
+            self.assertEqual(literal_error.value, failed.error)
+            dag.commit(container)
+
+    def test_no_staged_public_nodes_escape_an_operation(self):
+        with self.head.dag("values") as dag:
+            a = dag.put(7)
+            expression = dag.put([[a], {"x": a}])
+            selected = expression[0][0]
+            for node in (a, expression, selected):
+                self.assertIs(type(node._id), bytes)
+                self.assertFalse(hasattr(node, "_datum"))
+                self.assertFalse(hasattr(node, "_op"))
+                self.assertFalse(hasattr(node, "_owner"))
+            dag.commit(expression)
 
     def test_detached_projection_rejects_collected_source_when_member_survives(self):
         self.repo.refs.heads["source"] = self.head
@@ -1332,56 +1360,27 @@ class CollectionTests(unittest.TestCase):
             builder.abort()
         self.check_integrity()
 
-    def test_completed_provenance_observation_does_not_pin_source_against_gc(self):
-        from contextlib import contextmanager
-        self.repo.refs.heads["source"] = self.head
-        source_head = self.repo.refs.heads["source"]
-        with source_head.dag("member") as dag:
-            dag["hidden"] = "collect selected source boundary"
-            dag.commit(7)
-        member = source_head["member"]
-        with source_head.dag("temporary") as dag:
-            dag["hidden"] = "collect outer boundary"
-            dag.commit([member])
-        source = source_head["temporary"]
-        with self.head.dag("keep-member") as dag:
-            # Retain the same terminal datum/node, not its complete user DAG.
-            dag.commit(7)
-        real_provenance = core.profile_provenance
-        real_transaction = self.repo._transaction
-        state = {"pending": False, "collected": None}
-
-        def observed(*args):
-            result = real_provenance(*args)
-            self.assertNotEqual(result["node_id"], bytes(16))
-            state["pending"] = True
-            return result
-
-        @contextmanager
-        def transaction(write=False):
-            with real_transaction(write=write) as tx:
-                yield tx
-            if state["pending"]:
-                # Only after the real provenance read transaction has closed.
-                state["pending"] = False
-                del self.repo.refs.heads["source"]
-                state["collected"] = self.repo.gc()
-
-        with patch.object(core, "profile_provenance", observed), \
-                patch.object(self.repo, "_transaction", transaction):
-            projected = source[0]
-        self.assertGreater(state["collected"], 0)
-        self.assertEqual(self.head["keep-member"].value, 7)
-        for read in (lambda: projected.value, lambda: projected.dag):
+    def test_provenance_observation_does_not_pin_or_recreate_detached_node(self):
+        with self.head.dag("source") as dag:
+            dag.commit([42])
+        source = self.head["source"]
+        selected = source[0]
+        identifier = selected._id
+        self.assertEqual(selected.value, 42)
+        self.assertEqual(selected.value, 42)
+        self.assertGreater(self.repo.gc(), 0)
+        # Source and datum are retained, only the projection was detached.
+        self.assertEqual(source.value, [42])
+        surviving_datum = source._data().members[0].key
+        with self.repo._transaction() as tx:
+            core.txn_get_datum(tx, surviving_datum)
+        for read in (lambda: selected.value, lambda: selected.error, lambda: selected.dag):
             with self.assertRaises(dml.NotFoundError):
                 read()
-        with self.head.dag("reject") as builder:
-            before = stats(self.repo)
-            with self.assertRaises(dml.NotFoundError):
-                builder.put(projected)
-            self.assertEqual(stats(self.repo), before)
-            builder.abort()
-        self.check_integrity()
+        self.assertEqual(selected._id, identifier)
+        replacement = source[0]
+        self.assertEqual(replacement._id, identifier)
+        self.assertEqual(replacement.value, 42)
 
     def test_provenance_checks_incomplete_and_empty_before_kind_metadata(self):
         with self.head.dag("source") as dag:
@@ -1398,7 +1397,7 @@ class CollectionTests(unittest.TestCase):
 
         with patch.object(core, "profile_provenance", empty):
             projected = source[0]
-        self.assertIsNone(projected._source)
+        self.assertIsNone(member_source(projected))
         self.assertEqual(projected.value, 1)
 
         def incomplete(*args):
@@ -1483,11 +1482,11 @@ class CollectionTests(unittest.TestCase):
                     self.assertEqual(self.repo.refs.index[builder.index_name].id, wip)
                     self.assertTrue(builder._active)
                     self.assertEqual(dict(builder), {})
-                    self.assertIsNone(projected._id)
+                    self.assertIs(type(projected._id), bytes)
                     builder.abort()
                 self.check_integrity()
 
-    def test_deep_mixed_publication_and_read_only_projection_chain_are_iterative(self):
+    def test_deep_mixed_authoring_and_inspection_are_iterative(self):
         depth = 1301
         with self.head.dag("deep") as dag:
             leaf = dag.put(7)
@@ -1501,12 +1500,15 @@ class CollectionTests(unittest.TestCase):
             decoded = decoded[0]
         self.assertEqual(decoded, 7)
         before = stats(self.repo)
-        projected = mixed
-        for _ in range(depth):
-            projected = projected[0]
-        self.assertEqual(projected.value, 7)
-        self.assertIsNone(projected.dag)
+        self.assertIs(type(mixed.value[0]), list)
         self.assertEqual(stats(self.repo), before)
+        projected = mixed[0]
+        decoded = projected.value
+        for _ in range(depth - 1):
+            decoded = decoded[0]
+        self.assertEqual(decoded, 7)
+        self.assertIsNone(projected.dag)
+        self.assertIs(type(projected._id), bytes)
         self.check_integrity()
 
     def test_index_errors_scalar_protocol_and_exact_key_kinds(self):
@@ -1574,7 +1576,7 @@ class CollectionTests(unittest.TestCase):
                         _ = node.value
 
         check(expression)
-        self.assertEqual(stats(self.repo), before)
+        self.assertGreater(stats(self.repo)["entries"], before["entries"])
         with self.head.dag("ordered") as dag:
             # The intrinsic outer LIST has ordinary collection-profile identity.
             canonical = dag.put([dag.put(mapping), dag.put(members), dag.put(nested)])
@@ -1614,10 +1616,10 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(selected.value, "chosen")
         self.assertEqual(chosen_key.value, [1])
         self.assertEqual(chosen_member.value, [1])
-        self.assertIs(chosen_key._source, key)
-        self.assertIs(chosen_member._source, key)
-        self.assertIs(selected._source, value)
-        self.assertEqual(stats(self.repo), before)
+        self.assertEqual(member_source(chosen_key)._id, key._id)
+        self.assertEqual(member_source(chosen_member)._id, key._id)
+        self.assertEqual(member_source(selected)._id, value._id)
+        self.assertGreater(stats(self.repo)["entries"], before["entries"])
         with self.head.dag("retained") as dag:
             canonical = dag.put([raw_map, raw_set])
             dag.put(expression)
@@ -1644,7 +1646,7 @@ class CollectionTests(unittest.TestCase):
         for name in ("key", "member", "selected"):
             self.assertIsNone(retained.dag[name].dag)
 
-    def test_intrinsic_nested_chains_construct_each_datum_once(self):
+    def test_intrinsic_nested_chains_use_operation_local_plans_and_inspection_never_plans(self):
         with self.head.dag("function") as dag:
             dag.commit(dml.Uri("dml://builtin/list"))
         listfy = self.head["function"]
@@ -1665,45 +1667,38 @@ class CollectionTests(unittest.TestCase):
                 with patch.object(core, "author_plan", wraps=core.author_plan) as materialization:
                     dag.commit(expression)
                 self.assertEqual(self.head[f"depth{depth}"].value, expected)
-                self.assertLessEqual(calls, depth + 1)
-                # Each distinct native plan may inspect its complete closure once.
-                self.assertLessEqual(rows, (depth + 1) * (depth + 2) // 2)
+                # Each operation validates conversion and copies its authoring
+                # plan afresh; no plan survives on a returned Node or datum.
+                self.assertLessEqual(calls, 2 * (depth + 1))
+                self.assertLessEqual(rows, (depth + 1) * (depth + 2))
                 self.assertEqual(reads.call_count, 0)
                 self.assertEqual(materialization.call_count, 0)
         self.check_integrity()
 
-    def test_intrinsic_shared_expression_and_literal_plans_are_reused(self):
+    def test_shared_stored_inputs_preserve_exact_edges_and_fresh_values(self):
         with self.head.dag("function") as dag:
             dag.commit(dml.Uri("dml://builtin/list"))
         listfy = self.head["function"]
         raw = {"nested": [1, 2]}
         shared = listfy(raw)
-        with patch.object(core, "author_plan", wraps=core.author_plan) as construction:
-            expression = listfy([raw, raw], shared, shared)
+        expression = listfy([raw, raw], shared, shared)
         raw["nested"].append(3)
         expected = [[{"nested": [1, 2]}, {"nested": [1, 2]}],
                     [{"nested": [1, 2]}], [{"nested": [1, 2]}]]
-        with patch.object(core, "author_plan", wraps=core.author_plan) as reads:
-            self.assertEqual(expression.value, expected)
-            decoded = expression.value
-            decoded[0][0]["nested"].append("changed")
-            self.assertEqual(decoded[0][1], {"nested": [1, 2]})
-            self.assertEqual(expression.value, expected)
-        with self.head.dag("shared") as dag:
-            with patch.object(core, "author_plan", wraps=core.author_plan) as materialization:
-                dag.commit(expression)
-        # One raw-literal root and one outer expression, not one per shared use.
-        self.assertLessEqual(construction.call_count, 2)
-        self.assertEqual(reads.call_count, 0)
-        self.assertEqual(materialization.call_count, 0)
+        self.assertEqual(expression.value, expected)
+        changed = expression.value
+        changed[0][0]["nested"].append(99)
+        self.assertEqual(changed[0][1], {"nested": [1, 2]})
+        self.assertEqual(expression.value, expected)
         with self.repo._transaction() as tx:
             _, edges = operation(tx, expression)
-            self.assertEqual(edges["member.1"], edges["member.2"])
             self.assertEqual(edges["member.1"], shared._id)
-        self.assertEqual(self.head["shared"].value, expected)
+            self.assertEqual(edges["member.2"], shared._id)
+        with self.head.dag("shared") as dag:
+            dag.commit(expression)
         self.check_integrity()
 
-    def test_intrinsic_cached_nested_maps_sets_revalidate_collected_sources(self):
+    def test_intrinsic_nested_maps_sets_reject_collected_stored_nodes(self):
         self.repo.refs.heads["source"] = self.head
         source = self.repo.refs.heads["source"]
         with source.dag("temporary") as dag:
@@ -1730,13 +1725,299 @@ class CollectionTests(unittest.TestCase):
             with self.assertRaises(dml.NotFoundError):
                 dag.put(expression)
             self.assertEqual(stats(self.repo), before)
-            self.assertIsNone(expression._id)
+            self.assertIs(type(expression._id), bytes)
             dag.abort()
         self.check_integrity()
         self.repo.close()
         for read in (lambda: expression.value, lambda: list(mapping.keys()), lambda: list(members)):
             with self.assertRaises(dml.InvalidStateError):
                 read()
+
+
+class MultisetTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.path = Path(self.directory.name) / "repo"
+        self.repo = dml.open(self.path, create=True)
+        self.head = self.repo.refs.heads["main"]
+        with self.head.dag("functions") as dag:
+            dag.commit({"multiset": dml.Uri("dml://builtin/multiset"),
+                        "list": dml.Uri("dml://builtin/list")})
+        self.multiset = self.head["functions"]["multiset"]
+        self.listfy = self.head["functions"]["list"]
+
+    def tearDown(self):
+        self.repo.close()
+        self.directory.cleanup()
+
+    def identity(self, node):
+        self.assertIs(type(node._id), bytes)
+        return node._id
+
+    def test_lossless_typed_repeated_unhashable_literal_and_fresh_values(self):
+        original = dml.Multiset([True, 1, 1.0, 1, [2], [2], dml.Map([([3], "x")])])
+        with self.head.dag("raw") as dag:
+            node = dag.put(original)
+            self.assertEqual(node._data().kind, core.DATUM_MULTISET)
+            from daggerml.cli import _inspect
+            datum_id = node._data().key.hex()
+            with self.repo._transaction() as tx:
+                inspected = _inspect(tx, "datum", datum_id)
+                self.assertEqual(inspected["kind"], "multiset")
+                self.assertEqual(len(inspected["value"]), 7)
+                self.assertEqual(inspected["value"], sorted(inspected["value"]))
+                view, _, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, node._id))
+                self.assertEqual(core.object_view_info(view)[1], core.NODE_LITERAL)
+            dag.commit(node)
+        # A nested MAP with unhashable keys is intentionally still a lossy
+        # Python MAP projection. Node traversal, including all occurrences, is lossless.
+        projected = list(node)
+        self.assertEqual(len(projected), 7)
+        self.assertEqual(sum(child._data().kind == core.DATUM_I64 for child in projected), 2)
+        mapped = next(child for child in projected if child._data().kind == core.DATUM_MAP)
+        self.assertEqual([(key.value, value.value) for key, value in mapped.items()], [([3], "x")])
+        with self.assertRaises(ValueError):
+            _ = node.value
+        with self.head.dag("simple") as dag:
+            dag.commit(dml.Multiset([True, 1, 1.0, 1, [2], [2]]))
+        simple = self.head["simple"]
+        first = simple.value
+        self.assertIs(type(first), dml.Multiset)
+        self.assertEqual(first, dml.Multiset([[2], 1, 1.0, True, [2], 1]))
+        self.assertNotEqual(dml.Multiset([True]), dml.Multiset([1]))
+        self.assertNotEqual(dml.Multiset([1, 1]), dml.Multiset([1]))
+        next(item for item in first if type(item) is list).append(99)
+        self.assertEqual(simple.value, dml.Multiset([True, 1, 1.0, 1, [2], [2]]))
+        self.assertEqual(len(simple), 6)
+        for invalid in (0, -1, True, slice(None)):
+            with self.assertRaises(TypeError):
+                _ = simple[invalid]
+        with self.assertRaises(dml.InvalidArgumentError):
+            dml.Multiset(1)
+        with self.assertRaises(TypeError):
+            hash(first)
+
+    def test_acceptance_identity_classes_independent_sources_and_literal_calls(self):
+        with self.head.dag("a") as dag:
+            dag["hidden"] = "a"
+            dag.commit(42)
+        with self.head.dag("b") as dag:
+            dag["hidden"] = "b"
+            dag.commit(42)
+        with self.head.dag("matrix") as dag:
+            a, b = dag.put(self.head["a"]), dag.put(self.head["b"])
+            self.assertNotEqual(a._id, b._id)
+            expressions = [self.multiset(a, b), self.multiset(b, a), self.multiset(a, a),
+                           self.multiset(b, b), self.multiset(a)]
+            identities = [self.identity(node) for node in expressions]
+            for expression in expressions:
+                dag.put(expression)
+            self.assertEqual(identities, [node._id for node in expressions])
+            self.assertEqual(expressions[0]._id, expressions[1]._id)
+            self.assertEqual(len({node._id for node in expressions}), 4)
+            self.assertEqual(len({node._data().key for node in expressions[:4]}), 1)
+            self.assertNotEqual(expressions[0]._data().key, expressions[4]._data().key)
+            self.assertEqual(dag.put(dml.Multiset([b, a]))._id, expressions[0]._id)
+            for expression in expressions:
+                with self.repo._transaction() as tx:
+                    _, edges = operation(tx, expression)
+                sources = [edges[f"member.{i}"] for i in range(len(expression))]
+                self.assertEqual(sources, sorted(sources))
+            for args in ((), (1, 1, [2])):
+                call = self.multiset(*args)
+                self.assertEqual(call.value, dml.Multiset(args))
+                raw = dag.put(dml.Multiset(args))
+                dag.put(call)
+                self.assertNotEqual(raw._id, call._id)
+            dag.commit(expressions[0])
+        self.assertEqual(self.head["matrix"].value, dml.Multiset([42, 42]))
+        self.assertEqual(self.repo.check().invalid_objects, 0)
+
+    def test_stored_occurrence_order_stable_on_alias_nested_and_reopen(self):
+        # Both sources are stored projections, with identical typed values but
+        # different full Node identities. Deliberately reverse argument order.
+        a = self.listfy(42)[0]
+        b = self.listfy(self.listfy(42))[0][0]
+        left = self.multiset(b, a, b)
+        right = self.multiset(a, b, b)
+        expected_ids = sorted([self.identity(a), self.identity(b), self.identity(b)])
+        before = stats(self.repo)
+        first = list(left)
+        self.assertEqual([self.identity(member_source(node)) for node in first], expected_ids)
+        self.assertEqual([self.identity(member_source(node)) for node in list(right)], expected_ids)
+        self.assertGreater(stats(self.repo)["entries"], before["entries"])
+        self.assertTrue(all(type(node._id) is bytes for node in (a, b, left, right)))
+        projected_ids = [self.identity(node) for node in first]
+        with self.head.dag("nested") as dag:
+            dag["bag"] = left
+            dag["alias"] = left
+            nested = self.listfy({"bag": left})[0]["bag"]
+            selected = list(nested)
+            self.assertEqual([self.identity(member_source(node)) for node in selected], expected_ids)
+            dag["selected"] = list(first)
+            dag.commit(nested)
+        self.assertEqual([self.identity(node) for node in list(left)], projected_ids)
+        self.repo.close()
+        self.repo = dml.open(self.path)
+        self.head = self.repo.refs.heads["main"]
+        bag = self.head["nested"].dag["bag"]
+        alias = self.head["nested"].dag["alias"]
+        self.assertEqual(bag._id, alias._id)
+        self.assertEqual([self.identity(member_source(node)) for node in list(bag)], expected_ids)
+        self.assertEqual([self.identity(node) for node in list(bag)], projected_ids)
+        self.assertEqual([self.identity(member_source(node)) for node in list(self.head["nested"])], expected_ids)
+
+    def test_occurrence_primary_datum_order_not_source_order_and_literal_no_source(self):
+        a, b = self.listfy("z")[0], self.listfy("a")[0]
+        expression = self.multiset(b, a, a, True, 1)
+        expected = sorted(tuple(node for _, node in expression._operation()[1]),
+                          key=lambda node: (node._data().key, self.identity(node)))
+        selected = list(expression)
+        self.assertEqual([self.identity(member_source(node)) for node in selected],
+                         [self.identity(node) for node in expected])
+        with self.head.dag("literal") as dag:
+            literal_bag = dag.put(dml.Multiset([42, 42]))
+            self.assertTrue(all(member_source(node) is None for node in literal_bag))
+            dag.commit(literal_bag)
+
+    def test_failed_source_and_equal_literal_error_remain_distinct(self):
+        error = dml.Error("builtins.ValueError", "same datum")
+        with self.head.dag("failure") as dag:
+            dag["hidden"] = "preserve failed boundary"
+            dag.fail(error)
+        failed = self.head["failure"]
+        expression = self.multiset(failed, error, failed)
+        expected_sources = sorted([self.identity(failed), self.identity(failed),
+                                   next(node._id for _, node in expression._operation()[1] if node.error is None)])
+        before = list(expression)
+        self.assertEqual([self.identity(member_source(node)) for node in before], expected_sources)
+        self.assertEqual(sum(node.error is not None for node in before), 2)
+        for node in before:
+            if node.error is not None:
+                with self.assertRaises(dml.DagExecutionError):
+                    _ = node.value
+            else:
+                self.assertEqual(node.value, error)
+        with self.head.dag("errors") as dag:
+            dag.commit(self.listfy(expression)[0])
+        after = list(self.head["errors"])
+        self.assertEqual([self.identity(member_source(node)) for node in after], expected_sources)
+        self.assertEqual(sum(node.error is not None for node in after), 2)
+        self.assertEqual(self.head["errors"].value, dml.Multiset([error, error, error]))
+
+    def test_multiset_iteration_batches_and_read_only_inspection_never_authors(self):
+        a, b = self.listfy(42)[0], self.listfy(self.listfy(42))[0][0]
+        expression = self.multiset(a, b)
+        with patch.object(core, "profile_members", wraps=core.profile_members) as members, \
+             patch.object(core, "profile_provenance", wraps=core.profile_provenance) as single, \
+             patch.object(core, "author_nodes_write", wraps=core.author_nodes_write) as writes:
+            selected = list(expression)
+        self.assertEqual([node.value for node in selected], [42, 42])
+        self.assertEqual(members.call_count, 1)
+        self.assertEqual(single.call_count, 0)
+        self.assertEqual(writes.call_count, 1)
+        with self.head.dag("saved") as dag:
+            dag["multiset"] = self.multiset
+            dag.commit(expression)
+        self.repo.close()
+        self.repo = dml.open(self.path, read_only=True)
+        saved = self.repo.refs.heads["main"]["saved"]
+        multiset = saved.dag["multiset"]
+        before = stats(self.repo)
+        self.assertEqual(saved.value, dml.Multiset([42, 42]))
+        self.assertEqual(len(saved), 2)
+        self.assertIsNone(saved.error)
+        for author in (lambda: iter(saved), lambda: multiset(1, 1)):
+            with self.assertRaises(dml.InvalidStateError):
+                author()
+        self.assertEqual(stats(self.repo), before)
+
+    def test_stored_occurrences_do_not_resurrect_collected_dependencies(self):
+        self.repo.refs.heads["temporary"] = self.head
+        temporary = self.repo.refs.heads["temporary"]
+        with temporary.dag("source") as dag:
+            dag["hidden"] = "collect this whole source"
+            dag.commit(42)
+        source = temporary["source"]
+        expression = self.multiset(source, source)
+        selected = list(expression)[0]
+        # The datum survives, but the source boundary and Python handles are not pins.
+        with self.head.dag("keep-value") as dag:
+            dag.commit(42)
+        del self.repo.refs.heads["temporary"]
+        self.assertGreater(self.repo.gc(), 0)
+        for read in (lambda: expression.value, lambda: list(expression),
+                     lambda: selected.value, lambda: selected.dag):
+            with self.assertRaises(dml.NotFoundError):
+                read()
+        with self.head.dag("reject") as dag:
+            before = stats(self.repo)
+            with self.assertRaises(dml.NotFoundError):
+                dag.put(selected)
+            self.assertEqual(stats(self.repo), before)
+            dag.abort()
+
+    def test_native_flush_revalidates_stored_occurrence_after_plan_gc(self):
+        self.repo.refs.heads["temporary"] = self.head
+        temporary = self.repo.refs.heads["temporary"]
+        with temporary.dag("source") as dag:
+            dag["hidden"] = "collected after native plan creation"
+            dag.commit(42)
+        expression = self.multiset(temporary["source"], 42)
+        selected = list(expression)[0]
+        self.identity(selected)  # A Python handle is not a retention root.
+        with self.head.dag("reject") as builder:
+            real_plan = builder._plan_node
+            original_capture, original_head = builder._capture, self.head.id
+            observed = {}
+            def collect_after_plan(node):
+                plan = real_plan(node)
+                del self.repo.refs.heads["temporary"]
+                observed["removed"] = self.repo.gc()
+                observed["stats"] = stats(self.repo)
+                return plan
+            with patch.object(builder, "_plan_node", collect_after_plan):
+                with self.assertRaises(dml.NotFoundError):
+                    builder.put(selected)
+            self.assertGreater(observed["removed"], 0)
+            self.assertEqual(stats(self.repo), observed["stats"])
+            self.assertIs(builder._capture, original_capture)
+            self.assertEqual(self.head.id, original_head)
+            self.assertIs(type(selected._id), bytes)
+            builder.abort()
+
+    def test_stored_occurrence_retains_whole_container_and_transfers(self):
+        self.repo.refs.heads["temporary"] = self.head
+        temporary = self.repo.refs.heads["temporary"]
+        for name in ("a", "b"):
+            with temporary.dag(name) as dag:
+                dag["hidden"] = name
+                dag.commit(42)
+        a, b = temporary["a"], temporary["b"]
+        bag = self.multiset(a, b, a)
+        selected = list(bag)[0]
+        selected_source = member_source(selected)
+        with self.head.dag("kept") as dag:
+            dag.commit(selected)
+        del self.repo.refs.heads["temporary"]
+        self.repo.gc()
+        self.assertEqual(selected_source.dag["hidden"].value, "a" if selected_source._id == a._id else "b")
+        self.assertEqual(a.dag["hidden"].value, "a")
+        self.assertEqual(b.dag["hidden"].value, "b")
+        target_path = Path(self.directory.name) / "target"
+        with dml.open(target_path, create=True, default_branch=None):
+            pass
+        self.repo.remotes["target"] = dml.FilesystemRemote(str(target_path))
+        self.repo.remotes["target"].push(self.head)
+        with dml.open(target_path) as target:
+            transferred = target.refs.heads["main"]["kept"]
+            self.assertEqual(transferred.value, 42)
+            with target._transaction() as tx:
+                projection = core.profile_operation(tx, core.REC_DAG, transferred._dag_id)
+            retained = dml.Node(target, projection["bindings"]["container"])
+            self.assertEqual(sorted(member_source(node).dag["hidden"].value for node in retained),
+                             ["a", "a", "b"])
+            self.assertEqual(target.check().invalid_objects, 0)
 
 
 if __name__ == "__main__":
