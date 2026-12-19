@@ -8,7 +8,13 @@
 #define OK(x) CHECK((x)==DML_OK)
 #define SERVICE(x) do { dml_service_code c_=(x); if (c_!=DML_SERVICE_OK) fprintf(stderr,"%s %s: %s\n",dml_service_code_name(c_),e.stage,e.detail); CHECK(c_==DML_SERVICE_OK); } while (0)
 #define B(s) ((dml_bytes){(const uint8_t *)(s),sizeof(s)-1})
-static size_t allocations,fail_allocation,operations,fail_operation,writes,fail_write;
+static size_t allocations,fail_allocation,operations,fail_operation,writes,fail_write,scratch_work;
+int dml_author_wip_scratch_get(MDB_txn *t,MDB_dbi d,MDB_val *k,MDB_val *v) {
+  scratch_work++; return mdb_get(t,d,k,v);
+}
+int dml_author_wip_scratch_put(MDB_txn *t,MDB_dbi d,MDB_val *k,MDB_val *v,unsigned f) {
+  scratch_work++; return mdb_put(t,d,k,v,f);
+}
 static dml_status failure=DML_MAP_FULL;
 static bool fail_commit;
 void *dml_author_wip_malloc(size_t n) { return ++allocations==fail_allocation?NULL:malloc(n); }
@@ -66,6 +72,17 @@ static void pure(void) {
   CHECK(dml_author_nodes_plan_create(&n,1,0,NULL,0,&p,(dml_service_error *)&p)==DML_SERVICE_INVALID_ARGUMENT && !p);
   dml_author_node unused[2]={{.kind=DML_AUTHOR_NODE_STORED},{.kind=DML_AUTHOR_NODE_STORED}};
   CHECK(dml_author_nodes_plan_create(unused,2,0,NULL,0,&p,&e)==DML_SERVICE_INVALID_ARGUMENT && !p);
+  size_t roots[]={0,1};
+  SERVICE(dml_author_nodes_plan_create_many(unused,2,roots,2,NULL,0,&p,&e));
+  dml_author_nodes_plan_free(p); p=NULL;
+  CHECK(dml_author_nodes_plan_create_many(unused,2,roots,1,NULL,0,&p,&e)==DML_SERVICE_INVALID_ARGUMENT && !p);
+  CHECK(dml_author_nodes_plan_create_many(unused,2,NULL,2,NULL,0,&p,&e)==DML_SERVICE_INVALID_ARGUMENT && !p);
+  CHECK(dml_author_nodes_plan_create_many(unused,2,roots,0,NULL,0,&p,&e)==DML_SERVICE_INVALID_ARGUMENT && !p);
+  roots[1]=2;
+  CHECK(dml_author_nodes_plan_create_many(unused,2,roots,2,NULL,0,&p,&e)==DML_SERVICE_INVALID_ARGUMENT && !p);
+  roots[1]=1;
+  CHECK(dml_author_nodes_plan_create_many(unused,2,roots,SIZE_MAX,NULL,0,&p,NULL)==DML_SERVICE_INVALID_BOUNDS && !p);
+  CHECK(dml_author_nodes_plan_create_many(unused,2,roots,2,NULL,0,(dml_author_nodes_plan **)roots,&e)==DML_SERVICE_INVALID_ARGUMENT && !p);
   /* Every pure staged-plan allocation, including copied datum bytes. */
   dml_author_plan *datum=NULL; dml_author_value v={.kind=DML_AUTHOR_SCALAR,.value.scalar={.kind=DML_DATUM_NULL}};
   SERVICE(dml_author_plan_create(&v,1,0,&datum,&e));
@@ -316,11 +333,50 @@ static void writer(dml_repo *repo,dml_repo *other,dml_object_id base) {
   dml_author_capture_free(p); dml_author_capture_free(started); dml_author_capture_free(next);
   dml_author_nodes_plan_free(nodes); dml_author_nodes_plan_free(one); dml_author_nodes_plan_free(two);
 }
+static dml_object_id scale_datum(dml_txn *t,dml_datum_input input) {
+  dml_buffer b={0}; dml_object_id id;
+  OK(dml_datum_encode(&input,&b,NULL)); OK(dml_txn_put_datum(t,b.data,b.len,&id,NULL));
+  dml_buffer_free(&b); return id;
+}
+static void projection_scale(dml_repo *repo) {
+  size_t previous=0; dml_service_error e={0};
+  for (size_t count=200;count<=600;count+=200) {
+    dml_txn *t=NULL; OK(dml_txn_begin(repo,DML_TXN_WRITE,&t,NULL));
+    dml_object_id value=scale_datum(t,(dml_datum_input){.kind=DML_DATUM_I64,.value.i64=42});
+    dml_object_id source=object(t,(dml_object_input){.type=DML_REC_NODE,.value.node={DML_NODE_LITERAL,value}});
+    dml_object_id *values=calloc(count,sizeof(*values)),*sources=calloc(count,sizeof(*sources));
+    dml_author_node *rows=calloc(1+2*count,sizeof(*rows));
+    size_t *roots=calloc(count,sizeof(*roots)),(*edges)[2]=calloc(count,sizeof(*edges));
+    CHECK(values && sources && rows && roots && edges);
+    for (size_t i=0;i<count;i++) { values[i]=value; sources[i]=source; }
+    dml_object_id bag=scale_datum(t,(dml_datum_input){.kind=DML_DATUM_MULTISET,.value.ids={values,count}});
+    dml_author_profile_result profile={0};
+    SERVICE(dml_author_profile_build(t,DML_PROFILE_MULTISET,DML_NODE_LITERAL,&bag,sources,count,&profile,&e));
+    rows[0]=(dml_author_node){.kind=DML_AUTHOR_NODE_STORED,.target=profile.node_id};
+    for (size_t i=0;i<count;i++) {
+      dml_object_id selector=scale_datum(t,(dml_datum_input){.kind=DML_DATUM_I64,.value.i64=(int64_t)i});
+      rows[1+2*i]=(dml_author_node){.kind=DML_AUTHOR_NODE_DATUM,.target=selector,.node_kind=DML_NODE_LITERAL};
+      edges[i][0]=0; edges[i][1]=1+2*i; roots[i]=2+2*i;
+      rows[roots[i]]=(dml_author_node){.kind=DML_AUTHOR_NODE_PROFILE,.target=value,
+        .node_kind=DML_NODE_LITERAL,.role=DML_PROFILE_MULTISET_GET,.sources=edges[i],.source_count=2};
+    }
+    dml_author_nodes_plan *plan=NULL;
+    SERVICE(dml_author_nodes_plan_create_many(rows,1+2*count,roots,count,NULL,0,&plan,&e));
+    scratch_work=0; dml_author_nodes_result result={0};
+    SERVICE(dml_author_nodes_write(t,plan,&result,&e)); size_t work=scratch_work;
+    CHECK(result.count==1+2*count && same(result.root,result.ids[roots[0]]));
+    CHECK(work<count*500+1000);
+    if (previous) CHECK(work<previous*3);
+    printf("author_projection_forest count=%zu scratch_work=%zu\n",count,work); previous=work;
+    dml_author_nodes_result_free(&result); dml_author_nodes_plan_free(plan); dml_txn_abort(&t);
+    free(values); free(sources); free(rows); free(roots); free(edges);
+  }
+}
 #include "author_finalize_cases.h"
 int main(int argc,char **argv) {
   CHECK(argc==3); pure(); dml_repo *repo=NULL,*other=NULL; dml_repo_options o={.create=true,.map_size=16u*1024u*1024u};
   OK(dml_repo_open(argv[1],&o,&repo,NULL)); OK(dml_repo_open(argv[2],&o,&other,NULL));
-  dml_object_id base=initialize(repo); (void)initialize(other); combined_order_checks(repo); external_checks(repo); writer(repo,other,base); terminal_tests(repo,other);
+  dml_object_id base=initialize(repo); (void)initialize(other); projection_scale(repo); combined_order_checks(repo); external_checks(repo); writer(repo,other,base); terminal_tests(repo,other);
   /* Captures survive close as copied values, but never bind a reopened handle. */
   dml_service_error e={0}; dml_txn *t=NULL; dml_author_capture *old=NULL,*next=NULL;
   OK(dml_txn_begin(repo,DML_TXN_READ,&t,NULL)); OK(dml_txn_ref_get(t,B("main"),&base,NULL));

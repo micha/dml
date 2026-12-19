@@ -19,7 +19,8 @@ typedef enum {
 typedef enum {
   DML_PROFILE_NONE = 0, DML_PROFILE_LIST, DML_PROFILE_SET, DML_PROFILE_MAP,
   DML_PROFILE_LIST_GET, DML_PROFILE_SET_GET, DML_PROFILE_MAP_GET,
-  DML_PROFILE_MAP_KEY, DML_PROFILE_WIP, DML_PROFILE_MAP_INSERT
+  DML_PROFILE_MAP_KEY, DML_PROFILE_WIP, DML_PROFILE_MAP_INSERT,
+  DML_PROFILE_MULTISET, DML_PROFILE_MULTISET_GET
 } dml_profile_role;
 typedef struct { char name[DML_NAME_MAX_SIZE + 1]; dml_object_id node; } dml_profile_binding;
 typedef struct {
@@ -34,6 +35,8 @@ typedef struct {
 typedef struct { dml_object_id id; size_t index; } dml_profile_selection;
 typedef struct { dml_object_id id; dml_buffer packed; } dml_profile_datum;
 typedef struct { dml_profile_datum *items; size_t count; } dml_profile_datum_graph;
+typedef struct { dml_object_id node_id; uint32_t node_kind; } dml_profile_source;
+typedef struct { dml_profile_source *items; size_t count; } dml_profile_sources;
 
 const char *dml_profile_role_name(dml_profile_role role);
 /* All transaction queries require a caller-owned READ transaction. They never
@@ -59,8 +62,8 @@ dml_service_code dml_profile_resolve(dml_txn *txn, dml_record_type type,
 dml_service_code dml_profile_operation(dml_txn *txn, dml_record_type type,
     const dml_object_id *id, dml_profile_result *out, dml_service_error *error);
 /* Pure selection over independently validated packed datums, without storage.
- * LIST uses an I64 (negative indices accepted), SET exact member ID, MAP exact
- * key ID. map_key is only legal for MAP. Returns the packed member position.
+ * LIST uses an I64 (negative indices accepted), MULTISET a nonnegative I64
+ * occurrence ordinal, SET exact member ID, MAP exact key ID. map_key is only legal for MAP. Returns the packed member position.
  * Wrong container/selector kind: UNSUPPORTED_PROFILE; absent key: NOT_FOUND;
  * out-of-range index: INVALID_BOUNDS. Malformed input: INTEGRITY_ERROR.
  * The two immutable input spans may overlap; output/error storage may not. */
@@ -69,10 +72,21 @@ dml_service_code dml_profile_select(dml_bytes container, dml_bytes selector,
 /* Follows exact collection/projection/insertion provenance to the selected source node.
  * If no exact source is available, succeeds with an ordinary empty result.
  * Failed source nodes are reported as FAILED, unlike literal ERROR-as-data.
+ * MULTISET occurrences traverse datum IDs, then full source node IDs on ties,
+ * preserving repeated edges. Ordinals do not confer sequence semantics.
  * The selector is a packed datum; no publication or construction is performed. */
 dml_service_code dml_profile_provenance(dml_txn *txn, dml_record_type type,
     const dml_object_id *id, dml_bytes selector, bool map_key,
     dml_profile_result *out, dml_service_error *error);
+/* Resolves every member association in one checked snapshot. Output follows
+ * canonical datum member order (MAP flattened key,item), preserving MULTISET
+ * repetitions. Each item owns the full source NODE ID and terminal node kind;
+ * zero ID/kind means no exact provenance. Requires a complete collection;
+ * incomplete/scalar roots return UNSUPPORTED_PROFILE. Query-local native
+ * indices are discarded on return, not validity caches across operations. */
+dml_service_code dml_profile_members(dml_txn *txn, dml_record_type type,
+    const dml_object_id *id, dml_profile_sources *out, dml_service_error *error);
+void dml_profile_sources_free(dml_profile_sources *sources);
 /* Copies the complete datum closure in dependency-first order. Generic ERROR
  * payload validity is native record validity, not the porcelain Error schema. */
 dml_service_code dml_profile_datums(dml_txn *txn, const dml_object_id *id,

@@ -246,6 +246,23 @@ static PyObject *profile_provenance(PyObject *self, PyObject *args) {
   return code == DML_SERVICE_OK ? copy_profile_result(&result) : dml_python_raise_service(self, code, &error);
 }
 
+static PyObject *profile_members(PyObject *self, PyObject *args) {
+  PyObject *owner, *id_obj; int type;
+  if (!PyArg_ParseTuple(args, "OiO:profile_members", &owner, &type, &id_obj)) return NULL;
+  dml_txn *txn; dml_object_id id;
+  if (!dml_python_get_txn(owner, &txn) || !dml_python_read_id(id_obj, &id)) return NULL;
+  dml_profile_sources sources = {0}; dml_service_error error = {0};
+  dml_service_code code = dml_profile_members(txn, (dml_record_type)type, &id, &sources, &error);
+  if (code != DML_SERVICE_OK) return dml_python_raise_service(self, code, &error);
+  PyObject *result = PyTuple_New((Py_ssize_t)sources.count);
+  for (size_t i = 0; result != NULL && i < sources.count; i++) {
+    PyObject *item = Py_BuildValue("(y#i)", sources.items[i].node_id.bytes,
+        (Py_ssize_t)16, (int)sources.items[i].node_kind);
+    if (item == NULL) { Py_CLEAR(result); break; }
+    PyTuple_SET_ITEM(result, (Py_ssize_t)i, item);
+  }
+  dml_profile_sources_free(&sources); return result;
+}
 static PyObject *profile_datums(PyObject *self, PyObject *args) {
   PyObject *owner, *id_obj;
   if (!PyArg_ParseTuple(args, "OO:profile_datums", &owner, &id_obj)) return NULL;
@@ -339,7 +356,7 @@ static PyObject *author_plan(PyObject *self, PyObject *args) {
     }
     long kind = PyLong_AsLong(PyTuple_GET_ITEM(row, 0));
     if (PyErr_Occurred()) goto done;
-    if (kind < DML_AUTHOR_SCALAR || kind > DML_AUTHOR_RAW_ERROR) {
+    if (kind < DML_AUTHOR_SCALAR || kind > DML_AUTHOR_MULTISET) {
       PyErr_SetString(PyExc_ValueError, "unknown author value kind"); goto done;
     }
     values[i].kind = (dml_author_kind)kind;
@@ -369,7 +386,7 @@ static PyObject *author_plan(PyObject *self, PyObject *args) {
       if (++total_members > DML_AUTHOR_MAX_MEMBERS) {
         PyErr_SetString(PyExc_OverflowError, "author total members exceed native bounds"); goto done;
       }
-    } else if (kind == DML_AUTHOR_LIST || kind == DML_AUTHOR_SET || kind == DML_AUTHOR_MAP) {
+    } else if (kind == DML_AUTHOR_LIST || kind == DML_AUTHOR_SET || kind == DML_AUTHOR_MULTISET || kind == DML_AUTHOR_MAP) {
       if (!PyTuple_CheckExact(value)) { PyErr_SetString(PyExc_TypeError, "author members require a frozen tuple"); goto done; }
       size_t n = (size_t)PyTuple_GET_SIZE(value);
       if (n > DML_AUTHOR_MAX_MEMBERS - total_members || n > SIZE_MAX / sizeof(size_t)) {
@@ -440,7 +457,7 @@ static PyObject *author_profile(PyObject *self, PyObject *args) {
   }
   long role = PyLong_AsLong(role_obj); unsigned long kind = PyLong_AsUnsignedLong(kind_obj);
   if (PyErr_Occurred()) return NULL;
-  if (role < DML_PROFILE_NONE || role > DML_PROFILE_MAP_INSERT || kind > UINT32_MAX) {
+  if (role < DML_PROFILE_NONE || role > DML_PROFILE_MULTISET_GET || kind > UINT32_MAX) {
     PyErr_SetString(PyExc_ValueError, "author profile role or node kind outside native bounds"); return NULL;
   }
   dml_txn *txn; dml_object_id value;
@@ -526,8 +543,8 @@ static PyObject *author_source_names(PyObject *self, PyObject *args) {
 }
 static PyObject *author_roles(PyObject *self, PyObject *ignored) {
   (void)self; (void)ignored;
-  PyObject *result = PyTuple_New(DML_PROFILE_MAP_INSERT + 1); if (result == NULL) return NULL;
-  for (int i = 0; i <= DML_PROFILE_MAP_INSERT; ++i) {
+  PyObject *result = PyTuple_New(DML_PROFILE_MULTISET_GET + 1); if (result == NULL) return NULL;
+  for (int i = 0; i <= DML_PROFILE_MULTISET_GET; ++i) {
     const char *name = dml_profile_role_name((dml_profile_role)i);
     PyObject *item = PyUnicode_FromString(name == NULL ? "" : name);
     if (item == NULL) { Py_DECREF(result); return NULL; }
@@ -549,6 +566,7 @@ static PyMethodDef methods[] = {
   {"profile_operation", profile_operation, METH_VARARGS, NULL},
   {"profile_select", profile_select, METH_VARARGS, NULL},
   {"profile_provenance", profile_provenance, METH_VARARGS, NULL},
+  {"profile_members", profile_members, METH_VARARGS, NULL},
   {"profile_datums", profile_datums, METH_VARARGS, NULL},
   {"merge_plan", merge_plan, METH_VARARGS, NULL},
   {"merge_plan_info", merge_plan_info, METH_O, NULL},
@@ -569,6 +587,7 @@ int dml_python_register_services(PyObject *module) {
       PyModule_AddIntConstant(module, "AUTHOR_SET", DML_AUTHOR_SET) < 0 ||
       PyModule_AddIntConstant(module, "AUTHOR_MAP", DML_AUTHOR_MAP) < 0 ||
       PyModule_AddIntConstant(module, "AUTHOR_ERROR", DML_AUTHOR_ERROR) < 0 ||
-      PyModule_AddIntConstant(module, "AUTHOR_RAW_ERROR", DML_AUTHOR_RAW_ERROR) < 0) return -1;
+      PyModule_AddIntConstant(module, "AUTHOR_RAW_ERROR", DML_AUTHOR_RAW_ERROR) < 0 ||
+      PyModule_AddIntConstant(module, "AUTHOR_MULTISET", DML_AUTHOR_MULTISET) < 0) return -1;
   return 0;
 }

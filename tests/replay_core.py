@@ -16,7 +16,7 @@ from fixture_streams import retention_streams
 
 RECORD_TYPES = {"datum": 2, "node": 3, "dag": 4, "tree": 5, "commit": 6}
 DATUM_KINDS = {"null": 1, "bool": 2, "i64": 3, "f64": 4, "bytes": 5,
-               "string": 6, "uri": 7, "list": 8, "set": 9, "map": 10, "error": 11}
+               "string": 6, "uri": 7, "list": 8, "set": 9, "map": 10, "error": 11, "multiset": 12}
 NODE_KINDS = {"literal": 1, "subdag": 2, "error": 3}
 TXN_MODES = {"read": 1, "write": 2}
 FRAME = struct.Struct("<HHI16s")
@@ -130,7 +130,7 @@ def operation_for(op, args):
             if len(args) < 2 or len(args) % 2:
                 raise ValueError("map encoding needs key/value ID pairs and an output alias")
             return Operation(("datum_kind",) + ("id",) * (len(args) - 2), "packed")
-        if args[0] in ("list", "set"):
+        if args[0] in ("list", "set", "multiset"):
             return Operation(("datum_kind",) + ("id",) * (len(args) - 2), "packed")
         scalar = {"null": "null", "bool": "bool", "i64": "int", "f64": "float",
                   "bytes": "text", "string": "text", "uri": "text", "error": "id"}
@@ -289,7 +289,7 @@ class CoreHistory:
         native_args = [self.resolve(kind, arg) for kind, arg in zip(spec.inputs, args)]
         if op == "datum_encode" and args[0] == "map":
             return [native_args[0], list(zip(native_args[1::2], native_args[2::2], strict=True))]
-        if op == "datum_encode" and args[0] in ("list", "set"):
+        if op == "datum_encode" and args[0] in ("list", "set", "multiset"):
             return [native_args[0], native_args[1:]]
         return native_args
 

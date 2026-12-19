@@ -18,8 +18,9 @@ def stats(repo):
 
 
 def native_dag(repo, node):
+    identifier = node.dag._id
     with repo._transaction() as tx:
-        view, root, count = core.object_decode(core.txn_get_object(tx, core.REC_DAG, node.dag._id))
+        view, root, count = core.object_decode(core.txn_get_object(tx, core.REC_DAG, identifier))
         bindings = {name.decode(): identifier for identifier, name in
                     (core.object_view_binding(view, i) for i in range(count))}
     return root, bindings
@@ -256,7 +257,7 @@ with dml.open(sys.argv[1]) as repo:
                 access()
         with self.repo._transaction(write=True) as tx:
             alias_id = core.txn_put_object(tx, core.REC_NODE,
-                core.object_encode(core.REC_NODE, core.NODE_SUBDAG, wip.dag._id))
+                core.object_encode(core.REC_NODE, core.NODE_SUBDAG, wip._dag_id))
         alias = dml.Node(self.repo, alias_id)
         for access in (lambda: alias.value, lambda: alias.error):
             with self.assertRaises(dml.InvalidStateError):
@@ -502,7 +503,7 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
         with self.repo._transaction() as tx:
             view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, root))
             self.assertEqual(core.object_view_info(view)[1], core.NODE_SUBDAG)
-            self.assertEqual(target, whole.dag._id)
+            self.assertEqual(target, whole._dag_id)
         del self.repo.refs.heads["source"]
         collect(self.repo)
         self.assertEqual(self.head["alias"].value, "root")
@@ -542,7 +543,7 @@ os._exit(0)  # Portable fallback; no builder/repository/context cleanup.
                       (core.object_view_binding(view, i) for i in range(count))}
             view, target, _ = core.object_decode(core.txn_get_object(tx, core.REC_NODE, fields["member.1"]))
             self.assertEqual(core.object_view_info(view)[1], core.NODE_SUBDAG)
-            self.assertEqual(target, failed.dag._id)
+            self.assertEqual(target, failed._dag_id)
 
     def test_failed_collection_alone_retains_complete_error_dag_through_gc(self):
         self.repo.refs.heads["errors"] = self.head

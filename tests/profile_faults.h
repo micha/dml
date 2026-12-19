@@ -12,6 +12,7 @@
 void *dml_profile_malloc(size_t);
 void *dml_profile_calloc(size_t, size_t);
 dml_status dml_profile_borrow(dml_txn *, dml_record_type, const dml_object_id *, size_t, dml_bytes *, dml_error *);
+dml_status dml_profile_scan_binding(const dml_object_view *, size_t, dml_dag_binding *, dml_error *);
 int dml_profile_env_create(MDB_env **);
 int dml_profile_env_open(MDB_env *, const char *, unsigned, mdb_mode_t);
 int dml_profile_set_mapsize(MDB_env *, size_t);

@@ -31,14 +31,16 @@ A datum MUST be one of these kinds:
 | SET | Sorted unique datum IDs |
 | MAP | Sorted unique key-datum-ID / value-datum-ID pairs |
 | ERROR | One target datum ID; error as first-class data |
+| MULTISET | Sorted datum IDs, retaining every repeated occurrence |
 
 Composite values reference datum IDs, not arbitrary node or object IDs. Codec
 validation checks structure; repository validation checks that those references
 resolve. See [repository.md](repository.md#writes-and-reference-validation).
 
-LIST order MUST be preserved. The encoder sorts SET and MAP entries; duplicate SET
-items or MAP keys MUST be rejected, not silently removed. MAP keys may be any datum
-kind; they are not restricted to string names.
+LIST order MUST be preserved. The encoder sorts SET and MULTISET members and MAP
+entries. MULTISET MUST retain duplicates; duplicate SET items or MAP keys MUST be
+rejected, not silently removed. MAP keys may be any datum kind; they are not
+restricted to string names.
 
 ## Packed representation
 
@@ -59,7 +61,7 @@ The datum prefix extends the envelope to 40 bytes:
 
 | Offset | Field | Width |
 | --- | --- | --- |
-| 20 | Datum kind, 1 through 11 in table order above | u32 |
+| 20 | Datum kind, 1 through 12 in table order above | u32 |
 | 24 | Payload length | u64 |
 | 32 | Payload offset, exactly 40 | u64 |
 
@@ -67,9 +69,12 @@ The payload MUST occupy the complete remainder of the record. Gaps, trailing byt
 unsupported versions, nonzero reserved envelope fields and inconsistent lengths
 MUST be rejected.
 
-Collections begin with a u32 count followed by 16-byte IDs (LIST/SET) or 32-byte
-key/value ID pairs (MAP). SET ordering and MAP-key ordering use lexicographic ID
-bytes. IDs in stored SETs and MAP keys MUST be strictly increasing.
+Collections begin with a u32 count followed by 16-byte IDs (LIST/SET/MULTISET) or
+32-byte key/value ID pairs (MAP). Unordered collection ordering uses lexicographic
+ID bytes. IDs in stored SETs and MAP keys MUST be strictly increasing; MULTISET
+IDs MUST be nondecreasing. `DML_DATUM_MULTISET = 12` is a datum kind, not a new
+record type. Datum identity records values and multiplicity, not source Nodes;
+[collection profiles](profile.md#exact-v1-roles) separately preserve source edges.
 
 ERROR (`DML_DATUM_ERROR = 11`) has exactly one raw 16-byte datum ID at offset 40,
 without a collection-count prefix: 56 bytes total, payload length 16 and decoded

@@ -10,12 +10,15 @@ COLLECTION_ROLES = dict(zip((core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP), _
 PROJECTION_ROLES = dict(zip((core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP), _ROLES[4:7]))
 MAP_KEY_ROLE, WIP_ROLE = _ROLES[7:9]
 MAP_INSERT_ROLE = _ROLES[9]
+COLLECTION_ROLES[core.DATUM_MULTISET] = _ROLES[10]
+PROJECTION_ROLES[core.DATUM_MULTISET] = _ROLES[11]
 
 # Fixed language intents, not a handler registry or callable/binding lookup.
 # Construction and projection use the same profiles as mixed put/traversal.
 INTRINSIC_ROLES = {
     "dml://builtin/list": COLLECTION_ROLES[core.DATUM_LIST],
     "dml://builtin/set": COLLECTION_ROLES[core.DATUM_SET],
+    "dml://builtin/multiset": COLLECTION_ROLES[core.DATUM_MULTISET],
     "dml://builtin/map": COLLECTION_ROLES[core.DATUM_MAP],
     "dml://builtin/map/empty": COLLECTION_ROLES[core.DATUM_MAP],
     "dml://builtin/list/get": PROJECTION_ROLES[core.DATUM_LIST],

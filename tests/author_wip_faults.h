@@ -18,6 +18,8 @@ dml_status dml_author_wip_put_datum(dml_txn *,const uint8_t *,size_t,dml_object_
 dml_status dml_author_wip_put_object(dml_txn *,dml_record_type,const uint8_t *,size_t,dml_object_id *,dml_error *);
 dml_status dml_author_wip_update(dml_txn *,dml_ref_kind,dml_bytes,const dml_object_id *,const dml_ref_expected *,dml_error *);
 int dml_author_wip_repo_commit(MDB_txn *);
+int dml_author_wip_scratch_get(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *);
+int dml_author_wip_scratch_put(MDB_txn *,MDB_dbi,MDB_val *,MDB_val *,unsigned);
 
 /* The repo subject shares declarations, but not allocator injection. */
 #ifdef DML_AUTHOR_WIP_FAULT_LIBC

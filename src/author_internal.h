@@ -35,6 +35,10 @@ struct dml_author_capture {
   dml_object_id *pins;
   size_t pin_count;
 };
+/* Trusted staged assembly; caller must validate the complete batch afterward. */
+dml_service_code dml_author_private_profile_build(dml_txn *txn,dml_profile_role role,
+    uint32_t node_kind,const dml_object_id *value,const dml_object_id *sources,
+    size_t count,dml_author_profile_result *out,dml_service_error *error);
 /* Private copied-plan integration; no layout or borrowed row escapes C. */
 bool dml_author_plan_aliases(const dml_author_plan *plan,const void *p,size_t n);
 size_t dml_author_plan_value_count(const dml_author_plan *plan);

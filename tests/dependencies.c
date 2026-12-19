@@ -122,6 +122,13 @@ static void positive_and_truncated(void) {
       dml_buffer_free(&packed);
     }
   }
+  for (size_t count = 0; count <= 3; count++) {
+    dml_object_id sorted[] = {identity(1), identity(count == 3 ? 1 : 2), identity(2)};
+    dml_buffer packed = datum((dml_datum_input){.kind = DML_DATUM_MULTISET, .value.ids = {ids, count}});
+    check_record(packed, datums, sorted, count);
+    truncations(packed);
+    dml_buffer_free(&packed);
+  }
   dml_datum_map_entry entries[] = {{identity(1), identity(3)}, {identity(2), identity(3)}};
   dml_object_id map_ids[] = {identity(1), identity(3), identity(2), identity(3)};
   for (size_t count = 0; count <= 2; count++) {

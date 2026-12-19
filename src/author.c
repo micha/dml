@@ -96,7 +96,7 @@ static dml_service_code append(dml_author_plan *p, const dml_datum_input *in,
   if (in->kind >= DML_DATUM_BYTES && in->kind <= DML_DATUM_URI) {
     if (in->value.bytes.len > DML_AUTHOR_RECORD_LIMIT - 40u) return bounds(e,"scalar record ceiling exceeded");
     estimate=40+in->value.bytes.len;
-  } else if (in->kind == DML_DATUM_LIST || in->kind == DML_DATUM_SET) {
+  } else if (in->kind == DML_DATUM_LIST || in->kind == DML_DATUM_SET || in->kind == DML_DATUM_MULTISET) {
     if (DML_AUTHOR_RECORD_LIMIT < 44u || in->value.ids.count > (DML_AUTHOR_RECORD_LIMIT-44u)/16u) return bounds(e,"collection record ceiling exceeded");
     estimate=44+in->value.ids.count*16;
   } else if (in->kind == DML_DATUM_MAP) {
@@ -126,7 +126,7 @@ static dml_service_code append(dml_author_plan *p, const dml_datum_input *in,
 }
 static size_t child_count(const dml_author_value *v) {
   switch(v->kind) {
-    case DML_AUTHOR_LIST: case DML_AUTHOR_SET: case DML_AUTHOR_MAP: return v->value.children.count;
+    case DML_AUTHOR_LIST: case DML_AUTHOR_SET: case DML_AUTHOR_MAP: case DML_AUTHOR_MULTISET: return v->value.children.count;
     case DML_AUTHOR_ERROR: return (v->value.error.cause != DML_AUTHOR_ABSENT)+(v->value.error.context != DML_AUTHOR_ABSENT);
     case DML_AUTHOR_RAW_ERROR: return 1;
     default: return 0;
@@ -181,7 +181,8 @@ static dml_service_code encode_value(dml_author_plan *p, const dml_author_value 
     in=(dml_datum_input){.kind=DML_DATUM_MAP,.value.map={entries,count/2}};
     code=append(p,&in,id,e); free(entries);
   } else {
-    in=(dml_datum_input){.kind=v->kind==DML_AUTHOR_LIST ? DML_DATUM_LIST : DML_DATUM_SET,.value.ids={ids,count}};
+    in=(dml_datum_input){.kind=v->kind==DML_AUTHOR_LIST ? DML_DATUM_LIST :
+        v->kind==DML_AUTHOR_MULTISET ? DML_DATUM_MULTISET : DML_DATUM_SET,.value.ids={ids,count}};
     code=append(p,&in,id,e);
   }
   free(ids); return code;
@@ -207,7 +208,7 @@ dml_service_code dml_author_plan_create(const dml_author_value *v, size_t count,
   if (overlap(e,e?sizeof(*e):0,v,span(count,sizeof(*v))) || overlap(e,e?sizeof(*e):0,out,out?sizeof(*out):0)) return DML_SERVICE_INVALID_ARGUMENT;
   if (count > DML_AUTHOR_VALUE_LIMIT || count > SIZE_MAX/sizeof(*v)) return bounds(e,"input value ceiling exceeded");
   if (v) for (size_t i=0;i<count;i++) {
-    if (v[i].kind>=DML_AUTHOR_LIST && v[i].kind<=DML_AUTHOR_MAP &&
+    if (((v[i].kind>=DML_AUTHOR_LIST && v[i].kind<=DML_AUTHOR_MAP) || v[i].kind==DML_AUTHOR_MULTISET) &&
         overlap(e,e?sizeof(*e):0,v[i].value.children.items,span(v[i].value.children.count,sizeof(size_t)))) return DML_SERVICE_INVALID_ARGUMENT;
     if (v[i].kind==DML_AUTHOR_SCALAR && v[i].value.scalar.kind>=DML_DATUM_BYTES && v[i].value.scalar.kind<=DML_DATUM_URI &&
         overlap(e,e?sizeof(*e):0,v[i].value.scalar.value.bytes.data,v[i].value.scalar.value.bytes.len)) return DML_SERVICE_INVALID_ARGUMENT;
@@ -219,11 +220,11 @@ dml_service_code dml_author_plan_create(const dml_author_value *v, size_t count,
   if (!v || !count || root>=count || !out || *out || overlap(v,count*sizeof(*v),out,sizeof(*out))) return invalid(e,"values, root and empty separate plan output required");
   uint64_t edges=0;
   for (size_t i=0; i<count; i++) {
-    if (v[i].kind < DML_AUTHOR_SCALAR || v[i].kind > DML_AUTHOR_RAW_ERROR) return invalid(e,"unknown author value kind");
+    if (v[i].kind < DML_AUTHOR_SCALAR || v[i].kind > DML_AUTHOR_MULTISET) return invalid(e,"unknown author value kind");
     size_t n=child_count(&v[i]);
     if (n > DML_AUTHOR_MEMBER_LIMIT-edges || n > SIZE_MAX/sizeof(size_t)) return bounds(e,"plan member ceiling exceeded");
     edges+=n;
-    if (v[i].kind>=DML_AUTHOR_LIST && v[i].kind<=DML_AUTHOR_MAP) {
+    if ((v[i].kind>=DML_AUTHOR_LIST && v[i].kind<=DML_AUTHOR_MAP) || v[i].kind==DML_AUTHOR_MULTISET) {
       if ((n && !v[i].value.children.items) || (v[i].kind==DML_AUTHOR_MAP && n%2)) return invalid(e,"invalid container child array");
       if (overlap(e,e?sizeof(*e):0,v[i].value.children.items,n*sizeof(size_t))) return DML_SERVICE_INVALID_ARGUMENT;
       if (overlap(out,sizeof(*out),v[i].value.children.items,n*sizeof(size_t))) return invalid(e,"plan output overlaps children");
@@ -364,14 +365,14 @@ dml_service_code dml_author_plan_write(dml_txn *t,const dml_author_plan *p,
   return poison(t,code);
 }
 bool dml_author_profile_source_name(dml_profile_role role,size_t i,char out[DML_NAME_MAX_SIZE+1]) {
-  if (!out || role<=DML_PROFILE_NONE || role>DML_PROFILE_MAP_INSERT || i>=DML_AUTHOR_MEMBER_LIMIT) return false;
-  if (role<=DML_PROFILE_MAP) snprintf(out,DML_NAME_MAX_SIZE+1,role==DML_PROFILE_MAP ? (i%2?"item.%zu":"key.%zu") : "member.%zu",role==DML_PROFILE_MAP ? i/2 : i);
+  if (!out || role<=DML_PROFILE_NONE || role>DML_PROFILE_MULTISET_GET || i>=DML_AUTHOR_MEMBER_LIMIT) return false;
+  if (role<=DML_PROFILE_MAP || role==DML_PROFILE_MULTISET) snprintf(out,DML_NAME_MAX_SIZE+1,role==DML_PROFILE_MAP ? (i%2?"item.%zu":"key.%zu") : "member.%zu",role==DML_PROFILE_MAP ? i/2 : i);
   else if (role==DML_PROFILE_WIP) snprintf(out,DML_NAME_MAX_SIZE+1,"pin.%zu",i);
   else if (role==DML_PROFILE_MAP_INSERT) {
     if (i>2) return false;
     snprintf(out,DML_NAME_MAX_SIZE+1,"%s",i==0?"container":i==1?"key":"item");
   }
-  else { if (i>1) return false; snprintf(out,DML_NAME_MAX_SIZE+1,"%s",i==0?"container":role==DML_PROFILE_LIST_GET?"index":"key"); }
+  else { if (i>1) return false; snprintf(out,DML_NAME_MAX_SIZE+1,"%s",i==0?"container":role==DML_PROFILE_LIST_GET?"index":role==DML_PROFILE_MULTISET_GET?"occurrence":"key"); }
   return true;
 }
 static dml_service_code put_object(dml_txn *t,const dml_object_input *in,dml_object_id *id,dml_service_error *e) {
@@ -383,6 +384,9 @@ static dml_service_code put_object(dml_txn *t,const dml_object_input *in,dml_obj
   dml_buffer_free(&b);
   return s==DML_OK ? DML_SERVICE_OK : dml_service_from_core(e,&c,"author.profile",false);
 }
+static dml_service_code profile_construct(dml_txn *t,dml_profile_role role,
+    uint32_t node_kind,const dml_object_id *value,const dml_object_id *sources,size_t n,
+    dml_author_profile_result *out,dml_service_error *e);
 dml_service_code dml_author_profile_build(dml_txn *t,dml_profile_role role,
     uint32_t node_kind,const dml_object_id *value,const dml_object_id *sources,size_t n,
     dml_author_profile_result *out,dml_service_error *e) {
@@ -399,10 +403,24 @@ dml_service_code dml_author_profile_build(dml_txn *t,dml_profile_role role,
   for (size_t i=0;i<2;i++) for (size_t j=2;j<4;j++)
     if (overlap(ptr[i],len[i],ptr[j],len[j])) return poison(t,invalid(e,"profile input overlaps transaction state"));
   if (!t || t->mode!=DML_TXN_WRITE || t->poisoned || !value || !out || !empty(out,sizeof(*out)) || (n && !sources) ||
-      role<=DML_PROFILE_NONE || role>DML_PROFILE_MAP_INSERT || (node_kind!=DML_NODE_LITERAL && node_kind!=DML_NODE_ERROR) ||
+      role<=DML_PROFILE_NONE || role>DML_PROFILE_MULTISET_GET || (node_kind!=DML_NODE_LITERAL && node_kind!=DML_NODE_ERROR) ||
       (role==DML_PROFILE_MAP && n%2) || (role>DML_PROFILE_MAP && role<DML_PROFILE_WIP && n!=2) ||
-      (role==DML_PROFILE_MAP_INSERT && n!=3))
+      (role==DML_PROFILE_MAP_INSERT && n!=3) || (role==DML_PROFILE_MULTISET_GET && n!=2))
     return poison(t,invalid(e,"invalid typed profile operands or caller writer"));
+  dml_author_profile_result result={0};
+  dml_service_code code=profile_construct(t,role,node_kind,value,sources,n,&result,e);
+  if (code==DML_SERVICE_OK) code=dml_profile_validate_authored(t,&result.dag_id,role,e);
+  if (code==DML_SERVICE_OK) *out=result;
+  return poison(t,code);
+}
+static int compare_source_bindings(const void *a,const void *b) {
+  return memcmp(&((const dml_dag_binding *)a)->node,&((const dml_dag_binding *)b)->node,sizeof(dml_object_id));
+}
+/* Exact assembly. Public callers validate immediately; staged batch authoring
+ * validates every assembled profile together after its final put. */
+static dml_service_code profile_construct(dml_txn *t,dml_profile_role role,
+    uint32_t node_kind,const dml_object_id *value,const dml_object_id *sources,size_t n,
+    dml_author_profile_result *out,dml_service_error *e) {
   size_t record_bytes=89; /* DAG prefix plus role/value bindings. */
   for (size_t i=0;i<n;i++) {
     char name[DML_NAME_MAX_SIZE+1];
@@ -423,7 +441,10 @@ dml_service_code dml_author_profile_build(dml_txn *t,dml_profile_role role,
   dml_datum_input datum={.kind=DML_DATUM_STRING,.value.bytes={(const uint8_t *)text,strlen(text)}};
   dml_buffer packed={0}; dml_error cause={0};
   if (code==DML_SERVICE_OK && dml_datum_encode(&datum,&packed,&cause)!=DML_OK) code=dml_service_from_core(e,&cause,"author.profile",false);
-  if (code==DML_SERVICE_OK && dml_txn_put_datum(t,packed.data,packed.len,&role_id,&cause)!=DML_OK) code=dml_service_from_core(e,&cause,"author.profile",false);
+  if (code==DML_SERVICE_OK) {
+    dml_status status=dml_txn_put_datum(t,packed.data,packed.len,&role_id,&cause);
+    if (status!=DML_OK) code=dml_service_from_core(e,&cause,"author.profile",false);
+  }
   dml_buffer_free(&packed);
   dml_object_id role_node,value_node;
   if (code==DML_SERVICE_OK) code=put_object(t,&(dml_object_input){.type=DML_REC_NODE,.value.node={DML_NODE_LITERAL,role_id}},&role_node,e);
@@ -431,17 +452,23 @@ dml_service_code dml_author_profile_build(dml_txn *t,dml_profile_role role,
   if (code==DML_SERVICE_OK) {
     bindings[0]=(dml_dag_binding){{(const uint8_t *)"role",4},role_node};
     bindings[1]=(dml_dag_binding){{(const uint8_t *)"value",5},value_node};
+    for (size_t i=0;i<n;i++) bindings[i+2].node=sources[i];
+    if (role==DML_PROFILE_MULTISET && n>1) qsort(bindings+2,n,sizeof(*bindings),compare_source_bindings);
     for (size_t i=0;i<n;i++) {
       (void)dml_author_profile_source_name(role,i,names[i]);
-      bindings[i+2]=(dml_dag_binding){{(const uint8_t *)names[i],strlen(names[i])},sources[i]};
+      bindings[i+2].name=(dml_bytes){(const uint8_t *)names[i],strlen(names[i])};
     }
     code=put_object(t,&(dml_object_input){.type=DML_REC_DAG,.value.dag={value_node,bindings,n+2}},&r.dag_id,e);
   }
-  if (code==DML_SERVICE_OK) code=dml_profile_validate_authored(t,&r.dag_id,role,e);
   if (code==DML_SERVICE_OK) code=put_object(t,&(dml_object_input){.type=DML_REC_NODE,.value.node={DML_NODE_SUBDAG,r.dag_id}},&r.node_id,e);
   free(bindings); free(names);
   if (code==DML_SERVICE_OK) { *out=r; dml_service_error_clear(e); }
-  return poison(t,code);
+  return code;
+}
+dml_service_code dml_author_private_profile_build(dml_txn *t,dml_profile_role role,
+    uint32_t node_kind,const dml_object_id *value,const dml_object_id *sources,size_t n,
+    dml_author_profile_result *out,dml_service_error *e) {
+  return profile_construct(t,role,node_kind,value,sources,n,out,e);
 }
 void dml_author_error_result_free(dml_author_error_result *r) {
   if (!r) return;

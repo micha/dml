@@ -19,19 +19,24 @@ and repository close. Copies are observations, not retention roots.
 - `dml_profile_recognize` checks one DAG's exact operation shape.
 - `dml_profile_resolve` follows NODE/SUBDAG roots to a terminal datum.
 - `dml_profile_operation` finds the first exact operation along nested roots.
-- `dml_profile_select` selects from packed LIST/SET/MAP datums without storage.
+- `dml_profile_select` selects from packed LIST/SET/MULTISET/MAP datums without storage.
 - `dml_profile_provenance` follows exact collection/projection/insertion edges to
   a selected source association. Its `node_id` retains that binding's complete native Node,
   including a user SUBDAG with unselected bindings; `node_kind` and `datum_id`
   describe the resolved terminal value.
+- `dml_profile_members` resolves all member-source associations in one checked
+  snapshot, in canonical datum order; MAP output alternates key/item. MULTISET
+  repetitions retain their full source Node IDs and terminal node kinds. Zero
+  ID/kind means no exact association. Scalar or incomplete roots reject with
+  `unsupported_profile`, rather than returning a partial collection.
 - `dml_profile_datums` copies a complete datum closure in dependency-first order.
 
 Results start completely zeroed and remain unchanged on failure. Null, dirty or
 aliased output storage rejects with `invalid_argument`. Inputs, transaction and
 repository state, outputs and optional error storage are separate; only the two
 immutable packed inputs to `dml_profile_select` may overlap. Free results with
-`dml_profile_result_free` or `dml_profile_datum_graph_free`; both accept null and
-zero their result. Selections contain only copied values and require no free.
+`dml_profile_result_free`, `dml_profile_sources_free` or
+`dml_profile_datum_graph_free`; each accepts null and zeroes its result. Selections contain only copied values and require no free.
 
 The independent result classification is:
 
@@ -55,10 +60,11 @@ binding and a `value` binding identical to its root Node. Additional bindings ar
 
 | Role STRING | Additional bindings |
 | --- | --- |
-| `dml-porcelain-list-v1`, `dml-porcelain-set-v1` | `member.0` through `member.N-1` |
+| `dml-porcelain-list-v1`, `dml-porcelain-set-v1`, `dml-porcelain-multiset-v1` | `member.0` through `member.N-1` |
 | `dml-porcelain-map-v1` | `key.0`/`item.0` through `key.N-1`/`item.N-1` |
 | `dml-porcelain-list-get-v1` | `container`, `index` |
 | `dml-porcelain-set-get-v1` | `container`, `key` |
+| `dml-porcelain-multiset-get-v1` | `container`, `occurrence` |
 | `dml-porcelain-map-get-v1` | `container`, `key` |
 | `dml-porcelain-map-key-v1` | `container`, `key` |
 | `dml-porcelain-map-insert-v1` | `container`, `key`, `item` |
@@ -70,6 +76,23 @@ member/pair exactly once. Projection roots are literal or error Nodes whose
 datum ID equals the exact selection from the resolved container. LIST selectors
 are I64, including negative indices; SET selectors identify a member; MAP
 selectors identify a key. Map-key returns that key, not its mapped value.
+
+MULTISET construction edges MUST be nondecreasing by full source Node ID, retaining
+repeated identical edges. Their resolved datum IDs, sorted independently with
+repetition, MUST equal the result's complete datum membership. Construction-edge
+positions are not result-datum positions. Permutations share expression identity;
+replacing one equal-valued source by another changes expression identity even
+though datum identity is unchanged.
+
+The private MULTISET projection takes an exact nonnegative I64 `occurrence`
+ordinal in canonical traversal: datum ID first, then full source Node ID for
+same-datum ties, repeating identical edges. It is neither LIST indexing nor SET
+lookup; negative ordinals reject. Provenance preserves that occurrence's exact
+source, including through aliases and nested projections. A literal MULTISET has
+no member-source association. As with the other projections, result-root kind and
+selected-source kind are separate observations; provenance distinguishes a failed
+source from successful literal ERROR data with the same datum. The complete
+container and selector remain real dependencies.
 
 Map-insert has a literal MAP root and a successful MAP `container`. Its key is
 absent from the original MAP by canonical datum identity; the result contains
@@ -88,7 +111,9 @@ Root traversal detects envelopes through ordinary aliases.
 
 Unknown roles, extra/missing fields, mistyped roles, noncontiguous indices,
 duplicate or inconsistent member identities, mismatched selected values and
-inconsistent insertion results are ordinary user DAGs. Names are not reserved.
+inconsistent insertion results are ordinary user DAGs. For MULTISET, repeated
+members are valid; incorrect multiplicity, noncanonical source-edge order and
+invalid occurrence selectors are near matches, not recognized profiles. Names are not reserved.
 Recognition does not relax native
 integrity checks for ordinary or near-match DAGs.
 
@@ -103,7 +128,8 @@ object is `not_found`. The exact low-level cause is retained in
 
 Pure selection validates both complete packed records. Unsupported collection or
 selector kinds return `unsupported_profile`; absent SET/MAP keys return
-`not_found`; out-of-range LIST indices return `invalid_bounds`. No partial
+`not_found`; out-of-range LIST indices and negative/out-of-range MULTISET
+occurrence ordinals return `invalid_bounds`. No partial
 selection is returned. Malformed records remain integrity errors.
 
 Each query is nonrecursive and bounded by 1,048,576 unique typed objects,
@@ -114,7 +140,14 @@ Exceeding a ceiling returns `invalid_bounds`, never truncated success.
 
 The private policy-free checked DAG helper stores typed IDs, active/done state,
 DFS frames and dependency order in fresh private LMDB scratch, with a fixed
-resident row cache. It reuses the [native scratch lifecycle](history.md#resource-and-temporary-storage-bounds)
+resident row cache. Profile queries also keep binding-name, recognized-role and
+canonical-member association indices in this same bounded scratch. Binding
+lookup indexes each DAG in one sequential pass instead of rescanning packed
+bindings for each search. Each recognized MULTISET's datum/source ordering is
+computed once per query, including a complete `dml_profile_members` batch. These
+indices are discarded before return and never prove validity across operations.
+The batch shares the query's closure and root/provenance step ceilings.
+It reuses the [native scratch lifecycle](history.md#resource-and-temporary-storage-bounds)
 and its 8 GiB virtual map ceiling on 64-bit POSIX, 256 MiB on Windows/32-bit,
 without automatic growth. Scratch/allocation failures return `resource_error`,
 release owned temporary resources and leave outputs empty; cleanup diagnostics

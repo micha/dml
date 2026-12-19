@@ -58,6 +58,30 @@ class Set:
             raise InvalidArgumentError("Set requires an iterable") from error
 
 
+@dataclass(frozen=True, init=False, eq=False)
+class Multiset:
+    """Unordered, lossless MULTISET members, retaining every typed occurrence."""
+
+    items: tuple
+
+    def __init__(self, items):
+        try:
+            object.__setattr__(self, "items", tuple(items))
+        except TypeError as error:
+            raise InvalidArgumentError("Multiset requires an iterable") from error
+
+    def __iter__(self):
+        return iter(self.items)
+
+    def __len__(self):
+        return len(self.items)
+
+    def __eq__(self, other):
+        return type(other) is Multiset and _equality_key(self) == _equality_key(other)
+
+    __hash__ = None
+
+
 @dataclass(frozen=True, eq=False)
 class Error:
     """A standalone error value, not abnormal DAG termination or a Python dict.
@@ -131,7 +155,7 @@ class Error:
             # so an identity cannot be reused before hashability is checked.
             seen[id(current)] = current
             if current._raw is not None:
-                if current._raw.kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP):
+                if current._raw.kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MULTISET, core.DATUM_MAP):
                     raise TypeError("unhashable Error payload")
                 if current._raw.kind == core.DATUM_ERROR:
                     pending.append(current.payload)
@@ -196,11 +220,30 @@ def _encode(value):
     return datum
 
 
+def _equality_key(value):
+    """Compare typed datum identities, reading Node operands without authoring."""
+    # Imported lazily: Nodes use this module for their own literal conversion.
+    from ._porcelain_nodes import Node
+
+    nodes = {}
+
+    def scalar(current):
+        if isinstance(current, Node):
+            identity = id(current)
+            if identity not in nodes:
+                nodes[identity] = current._data(allow_error=True)
+            return nodes[identity]
+        return _scalar(current)
+
+    return _freeze(value, scalar, _collection).key
+
+
 def _freeze(value, scalar, collection):
     """Iterative exact-type traversal shared by literal and Node-aware staging."""
     kinds = {
         list: core.DATUM_LIST, tuple: core.DATUM_LIST,
         set: core.DATUM_SET, frozenset: core.DATUM_SET, Set: core.DATUM_SET,
+        Multiset: core.DATUM_MULTISET,
         dict: core.DATUM_MAP, Map: core.DATUM_MAP,
         Error: core.DATUM_ERROR,
     }
@@ -245,7 +288,7 @@ def _freeze(value, scalar, collection):
             children = tuple(part for pair in current.pairs for part in pair)
         elif type(current) is dict:
             children = tuple(part for pair in current.items() for part in pair)
-        elif type(current) is Set:
+        elif type(current) in (Set, Multiset):
             children = current.items
         else:
             children = tuple(current)
@@ -266,7 +309,7 @@ def _from_graph(rows):
     cache = {}
     for current, packed in rows:
         _, kind = core.datum_decode(packed)
-        if kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MAP, core.DATUM_ERROR):
+        if kind in (core.DATUM_LIST, core.DATUM_SET, core.DATUM_MULTISET, core.DATUM_MAP, core.DATUM_ERROR):
             ids = core.datum_members(packed)
             members = (tuple((cache[key], cache[value]) for key, value in ids)
                        if kind == core.DATUM_MAP else tuple(cache[item] for item in ids))
@@ -285,7 +328,7 @@ def _read_datum(tx, identifier):
     return _from_graph(core.profile_datums(tx, identifier))[identifier]
 
 
-def _prepare_native(datum):
+def _prepare_native(datum, covered=None):
     """Convert frozen host operands to native indexed values, without a txn."""
     pending, originals, indices = [datum], [], {}
     while pending:
@@ -297,7 +340,7 @@ def _prepare_native(datum):
         pending.extend(reversed(_children(current)))
     rows = []
     kinds = {core.DATUM_LIST: core.AUTHOR_LIST, core.DATUM_SET: core.AUTHOR_SET,
-             core.DATUM_MAP: core.AUTHOR_MAP}
+             core.DATUM_MULTISET: core.AUTHOR_MULTISET, core.DATUM_MAP: core.AUTHOR_MAP}
     try:
         for current in originals:
             children = tuple(indices[id(child)] for child in _children(current))
@@ -331,19 +374,19 @@ def _prepare_native(datum):
             object.__setattr__(current, "_native_error", native._native_error)
     # Packed native membership is authoritative even before persistence. Keep
     # the existing child wrappers (and their associations), but expose native
-    # SET/MAP order rather than the caller's freezing order. Profile source
+    # SET/MULTISET/MAP order rather than the caller's freezing order. Profile source
     # edges live separately on Nodes and must never be rebound by this step.
     for current in originals:
         if current.kind == core.DATUM_MAP:
             by_id = {key._native_id: (key, value) for key, value in current.members}
             members = tuple(by_id[key] for key, _ in core.datum_members(current._native_packed))
             object.__setattr__(current, "members", members)
-        elif current.kind == core.DATUM_SET:
+        elif current.kind in (core.DATUM_SET, core.DATUM_MULTISET):
             by_id = {member._native_id: member for member in current.members}
             members = tuple(by_id[item] for item in core.datum_members(current._native_packed))
             object.__setattr__(current, "members", members)
-    object.__setattr__(datum, "_native_plan", plan)
-    object.__setattr__(datum, "_native_ids", tuple(identifier for identifier, _ in graph))
+    if covered is not None:
+        covered.update(identifier for identifier, _ in graph)
     return plan
 
 
@@ -407,6 +450,8 @@ def _decode(datum, *, lossless=False):
                     object.__setattr__(value, name, item)
         elif current.kind == core.DATUM_LIST:
             value = children
+        elif current.kind == core.DATUM_MULTISET:
+            value = Multiset(children)
         elif current.kind == core.DATUM_SET:
             try:
                 value = set(children)

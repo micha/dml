@@ -664,7 +664,7 @@ static PyObject *datum_encode(PyObject *self, PyObject *args) {
     input.value.f64 = PyFloat_AS_DOUBLE(value);
   } else if (kind == DML_DATUM_BYTES || kind == DML_DATUM_STRING || kind == DML_DATUM_URI) {
     if (!read_bytes(value, &input.value.bytes)) return NULL;
-  } else if (kind == DML_DATUM_LIST || kind == DML_DATUM_SET) {
+  } else if (kind == DML_DATUM_LIST || kind == DML_DATUM_SET || kind == DML_DATUM_MULTISET) {
     if (!read_list_input(value, &input.value.ids, &allocated)) {
       PyMem_Free(allocated);
       return NULL;
@@ -1875,7 +1875,7 @@ static PyObject *datum_decode(PyObject *self, PyObject *record) {
 
 static PyObject *datum_member(PyObject *self, const dml_datum_view *view, size_t index) {
   dml_error error = {0};
-  if (view->kind == DML_DATUM_LIST || view->kind == DML_DATUM_SET || view->kind == DML_DATUM_ERROR) {
+  if (view->kind == DML_DATUM_LIST || view->kind == DML_DATUM_SET || view->kind == DML_DATUM_MULTISET || view->kind == DML_DATUM_ERROR) {
     dml_object_id id;
     dml_status status = dml_datum_view_id(view, index, &id, &error);
     return status == DML_OK ? id_bytes(&id) : raise_status(self, status, &error);
@@ -1894,8 +1894,8 @@ static PyObject *datum_members(PyObject *self, PyObject *record) {
   dml_error error = {0};
   dml_status status = dml_datum_decode(packed.data, packed.len, &view, &error);
   if (status != DML_OK) return raise_status(self, status, &error);
-  if (view.kind != DML_DATUM_LIST && view.kind != DML_DATUM_SET && view.kind != DML_DATUM_MAP && view.kind != DML_DATUM_ERROR) {
-    PyErr_SetString(PyExc_ValueError, "datum members require a LIST, SET, MAP or ERROR");
+  if (view.kind != DML_DATUM_LIST && view.kind != DML_DATUM_SET && view.kind != DML_DATUM_MULTISET && view.kind != DML_DATUM_MAP && view.kind != DML_DATUM_ERROR) {
+    PyErr_SetString(PyExc_ValueError, "datum members require a LIST, SET, MULTISET, MAP or ERROR");
     return NULL;
   }
   /* Each validated member occupies bytes in the original Python bytes object. */
@@ -2186,6 +2186,7 @@ PyMODINIT_FUNC MODULE_INIT(void) {
       PyModule_AddIntConstant(self, "DATUM_URI", DML_DATUM_URI) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_LIST", DML_DATUM_LIST) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_SET", DML_DATUM_SET) < 0 ||
+      PyModule_AddIntConstant(self, "DATUM_MULTISET", DML_DATUM_MULTISET) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_MAP", DML_DATUM_MAP) < 0 ||
       PyModule_AddIntConstant(self, "DATUM_ERROR", DML_DATUM_ERROR) < 0 ||
       PyModule_AddIntConstant(self, "REC_DATUM", DML_REC_DATUM) < 0 ||

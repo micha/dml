@@ -36,6 +36,41 @@ def terminal_call(operation, tx, current, plan, stored):
 
 
 class WipBindingTests(unittest.TestCase):
+    def test_explicit_node_forest_writes_independent_roots_and_rejects_orphans(self):
+        datums, rows = [], []
+        for value in (7, 8):
+            datum = core.author_plan(((core.AUTHOR_SCALAR, core.datum_encode(core.DATUM_I64, value)),), 0)
+            identifier = core.author_plan_info(datum)[0][0][0]
+            datums.append(datum)
+            rows.append((core.AUTHOR_NODE_DATUM, identifier, core.NODE_LITERAL, 0, ()))
+        with self.assertRaises(core.Error):
+            core.author_nodes_plan(tuple(rows), 0, tuple(datums))
+        for roots in ((), (0,), (0, 2)):
+            with self.assertRaises(core.Error):
+                core.author_nodes_plan(tuple(rows), roots, tuple(datums))
+        with self.assertRaises(TypeError):
+            core.author_nodes_plan(tuple(rows), (False, 1), tuple(datums))
+        plan = core.author_nodes_plan(tuple(rows), (0, 1, 0), tuple(datums))
+        with TemporaryDirectory() as directory, dml.open(Path(directory) / "repo", create=True) as repo:
+            with repo._transaction(write=True) as tx:
+                expected = core.author_nodes_write(tx, plan)
+            base = repo.refs.heads["main"].id
+            with repo._transaction() as tx:
+                for identifier in expected:
+                    self.assertEqual(core.profile_resolve(tx, core.REC_NODE, identifier)["node_kind"],
+                                     core.NODE_LITERAL)
+                initial = capture(tx, base)
+            with repo._transaction(write=True) as tx:
+                started, _ = core.author_wip_start(tx, initial)
+            with repo._transaction(write=True) as tx:
+                appended, _, written = core.author_wip_append(tx, started, plan, b"forest")
+            self.assertEqual(written, expected)
+            _, _, bindings, pins = core.author_capture_info(appended)
+            self.assertEqual(bindings, ((b"forest", expected[0]),))
+            self.assertEqual(set(pins), set(expected))
+        self.assertEqual(len(expected), 2)
+        self.assertNotEqual(*expected)
+
     def test_immutable_captures_incremental_pins_and_python_parity(self):
         with TemporaryDirectory() as directory, dml.open(Path(directory) / "repo", create=True) as repo:
             head = repo.refs.heads["main"]

@@ -826,9 +826,10 @@ Inspection objects always have `id` and `type` (`commit`, `tree`, `dag`, `node`,
 
 Head inspection adds `name`; tracking inspection adds `remote` and `name`.
 Datum kinds are lowercase `null`, `bool`, `i64`, `f64`, `bytes`, `string`, `uri`,
-`list`, `set`, `map`, `error`. Values are JSON null/Boolean/integer/finite number/string as
+`list`, `set`, `map`, `error`, `multiset`. Values are JSON null/Boolean/integer/finite number/string as
 applicable; nonfinite F64 values are strings `nan`, `infinity`, `-infinity`.
-BYTES uses `{"hex":<lowercase hex>}`. LIST/SET use ID arrays in native order;
+BYTES uses `{"hex":<lowercase hex>}`. LIST/SET/MULTISET use ID arrays in native
+order, including MULTISET repetitions;
 MAP uses arrays of `[key_ID,value_ID]` pairs in native key order; ERROR uses its
 single target datum ID as a lowercase hex string. Arbitrary binary
 bytes never depend on terminal encoding. Text mode is readable line-based output,

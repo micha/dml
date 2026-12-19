@@ -121,7 +121,7 @@ static dml_datum_view datum(inspection *c,const dml_object_id *id) {
   const dml_checked_row *r=dml_checked_dag_row(&c->checked,DML_REC_DATUM,id);
   dml_datum_view v={.record=r->packed.data,.record_len=r->packed.len,.payload=r->packed.data+40,
     .payload_len=r->packed.len-40,.kind=(dml_datum_kind)dml_read_u32_le(r->packed.data+20)};
-  if (v.kind>=DML_DATUM_LIST && v.kind<=DML_DATUM_MAP) v.count=dml_read_u32_le(v.payload);
+  if ((v.kind>=DML_DATUM_LIST && v.kind<=DML_DATUM_MAP) || v.kind==DML_DATUM_MULTISET) v.count=dml_read_u32_le(v.payload);
   return v;
 }
 static dml_bytes packed(dml_datum_view v) { return (dml_bytes){v.record,v.record_len}; }

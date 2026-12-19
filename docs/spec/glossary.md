@@ -38,6 +38,15 @@ A recorded value, such as a number, string, bytes, URI or collection. A datum is
 itself a computational node. A URI datum records a reference; it does not necessarily
 capture the referenced external contents.
 
+### Multiset occurrence
+
+One member of an unordered MULTISET, including every repetition. Its private
+projection ordinal selects a canonical traversal occurrence, not a user-visible
+sequence index or a request/attempt occurrence identifier. Datum identity records
+values and multiplicities; a collection expression separately records exact
+source Node edges. See [records](records.md#datum-model) and
+[native profiles](profile.md#exact-v1-roles).
+
 ### Node
 
 An element of a computational DAG. In the explored recursive model, a node describes

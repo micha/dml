@@ -19,8 +19,8 @@ or current validation gates.
 | Initialization, storage keys, transactions, heads/local tags/index/tracking refs, named remotes, receipt administration, retention, integrity, GC, statistics, compact copies | [Local repository and transactions](repository.md) |
 | Bounded native commit history, copied cursor rows, history service diagnostics and scratch bounds | [Native history](history.md) |
 | Guarded native merge plans/apply, genuine LCAs, Tree policy and merge resource bounds | [Native merge](merge.md) |
-| Exact porcelain role inspection, root resolution, selection, provenance and copied datum graphs | [Native profiles](profile.md) |
-| Frozen native datum/staged-node plans, captured-base WIP append, guarded finalization/promotion/abort/failure retention, exact profile construction and canonical porcelain Error payload construction/inspection | [Native authoring](author.md) |
+| Exact porcelain role inspection, root resolution, selection, single/batch provenance and copied datum graphs | [Native profiles](profile.md) |
+| Operation-local native datum/node-forest plans, captured-base WIP append, guarded finalization/promotion/abort/failure retention, exact profile construction and canonical porcelain Error payload construction/inspection | [Native authoring](author.md) |
 | Canonical JSON, bounded structured validation and built-in/plugin remote-target schemas | [Native structured data](structured.md) |
 | Native bounded snapshot/record export, DMLL streams, caller-transaction DMLF delta import, atomic single/multi-ref import, guarded single/batch receipts, local apply | [Commit transfer](transfer.md) |
 | Canonical DMLM v1, native typed pieces, split/assembly, per-root/union capture and native inventory | [Native manifests](manifest.md) |
@@ -34,7 +34,7 @@ or current validation gates.
 | Public `dml` commands, selection, output schemas, exit status, static shell completion | [Unified CLI](cli.md) |
 | Current/removed transfer entry points and compatibility | [Transfer entry points and compatibility](#transfer-entry-points-and-compatibility) |
 | Current scale implementation identities, exact request/result handoff, offline publication and receipts | [Tracked scale handoff](recorded-scale-transfer.md) |
-| Local/remote Python maintenance porcelain, immutable caller-state administration wrappers, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
+| Stored-identity Python Nodes, immediate intrinsic/projection authoring, local/remote maintenance porcelain, immutable caller-state administration wrappers, typed remote descriptors/lazy selectors, guarded synchronization/SyncOperation recovery, CPython arguments/results/errors/lifetime, named-remote helpers | [Python APIs](python.md) |
 | Native fixed builtin evaluation/recomputation, strict inspection, copied results and budgets | [Native built-ins](builtin.md) |
 | Native recorder/profile/trace authoring, exact argument-source associations, lifecycle, closure put/inspect and bounds | [Native recording and closures](calls.md) |
 | Fixed built-in handler arguments, value nodes and recorded call profiles | [Internal built-ins](../internal-builtins.md) |
@@ -44,7 +44,7 @@ or current validation gates.
 
 ## What exists today
 
-The [C core](../../src/) implements eleven datum kinds, deterministic record encoding
+The [C core](../../src/) implements twelve datum kinds, deterministic record encoding
 and content IDs, literal/sub-DAG/error nodes, rooted DAGs with named bindings, named
 trees and ordered-parent commits. LMDB stores objects and refs under local transactions, with mutable local heads,
 create-only local tags, local staging index refs and separate head/tag tracking refs. Read-only integrity/reachability checks, key/page accounting,

@@ -570,7 +570,7 @@ def installed_checks(checks, args, wheels):
     checks.run("installed-tag-transport-smoke", [core_python, "-IB",
                ROOT / "tests/tag_transport_smoke.py"])
     for suite in ("test_sync_driver_binding.py", "test_sync_outcome_binding.py", "test_endpoint_binding.py", "test_admin_binding.py", "test_structured_binding.py", "test_operation_binding.py", "test_cas_binding.py", "test_cas_gc_binding.py", "test_author_binding.py", "test_author_wip_binding.py", "test_builtin_binding.py", "test_calls_binding.py", "test_native_primitives.py", "test_porcelain.py", "test_porcelain_tags.py", "test_porcelain_tracking.py", "test_porcelain_remotes.py", "test_porcelain_sync.py", "test_atomic_sync.py", "test_stream_grammar.py", "test_native_manifest.py", "test_snapshot_export.py", "test_frames_binding.py", "test_porcelain_nodes.py",
-                  "test_porcelain_authoring.py", "test_porcelain_datums.py",
+                  "test_porcelain_authoring.py", "test_porcelain_datums.py", "test_multiset_equality.py",
                   "test_porcelain_collections.py", "test_porcelain_merge.py",
                   "test_state_admin.py", "test_porcelain_readonly.py"):
         checks.run("installed-" + suite[:-3], [core_python, "-IB", ROOT / "tests" / suite])
@@ -809,7 +809,7 @@ def run(args, work):
                args.quint, "--log-dir", checks.logs / "installed-c", "--work-parent", checks.work,
                *(["--quint-script", args.quint_script] if args.quint_script else [])], timeout=900)
     results = installed_checks(checks, args, wheels)
-    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=33 if os.name == "nt" else 34)
+    results["installed_c"] = report_ok(checks.logs / "installed-c/result.json", count=34 if os.name == "nt" else 35)
     (args.log_dir / "result.json").write_text(json.dumps({"ok": True, "platform": sys.platform, **results}, indent=2) + "\n",
                                              encoding="utf-8")
     print("Installed wheel packaging verification passed (no real AWS/IAM/TLS coverage).", flush=True)

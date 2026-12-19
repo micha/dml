@@ -6,11 +6,11 @@ import time
 
 from . import core
 from ._porcelain import Commit, _name
-from ._porcelain_datums import Error, _encode, _prepare_native
+from ._porcelain_datums import Error, _encode
 from ._porcelain_errors import (ConflictError, DagExecutionError,
                                 InvalidArgumentError, InvalidStateError, NotFoundError,
                                 translate)
-from ._porcelain_nodes import Node, _ACTIVE_BUILDER, _prepare_value
+from ._porcelain_nodes import Node, _Draft, _ACTIVE_BUILDER, _plan_node, _plan_nodes, _prepare_value
 from ._porcelain_profiles import ROLE_IDS, _is_wip_root
 
 
@@ -86,94 +86,51 @@ class DagBuilder(Mapping):
             raise InvalidStateError("DAG builder is inactive or sealed")
 
     def _adopt(self, node):
-        """Validate lazy edges before the write; native sources are rechecked in it."""
+        """Check repository and WIP boundaries; the writer rechecks sources."""
         self._check()
-        pending, seen = [node], set()
-        while pending:
-            current = pending.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            if current._repo is not self._repo:
-                raise InvalidArgumentError("Node belongs to another Repository")
-            current._check()
-            if current._owner is not None and current._owner is not self:
-                raise InvalidStateError("Node belongs to another active DAG builder")
-            identifier, dag_id = current._id, current._dag_id
-            if identifier is not None or dag_id is not None:
-                with self._repo._transaction() as tx:
-                    if _is_wip_root(tx, identifier, dag_id):
-                        raise InvalidStateError("DAG is still in progress")
-            if current._op is not None:
-                pending.extend(child for _, child in current._op[1])
-        if node._op is not None:
-            # One dependency validation pass, not one for every nested root.
-            node._data(allow_error=True)
+        if node._repo is not self._repo:
+            raise InvalidArgumentError("Node belongs to another Repository")
+        node._check()
+        with self._repo._transaction() as tx:
+            if _is_wip_root(tx, node._id, node._dag_id):
+                raise InvalidStateError("DAG is still in progress")
         return node
 
     def _prepare(self, value):
-        return _prepare_value(self._repo, value, self._adopt, owner=self)
+        return _prepare_value(self._repo, value, self._adopt)
 
-    def _plan_node(self, node):
-        """Freeze wrapper topology without a writer; native owns dependencies."""
-        originals, indices, pending = [], {}, [node]
-        while pending:
-            current = pending.pop()
-            if current in indices:
-                continue
-            current._check()
-            indices[current] = len(originals)
-            originals.append(current)
-            if current._id is None and current._dag_id is None and current._op is not None:
-                pending.extend(child for _, child in reversed(current._op[1]))
-        rows, datums, covered = [], {}, set()
-        for current in originals:
-            if current._dag_id is not None:
-                row = core.AUTHOR_NODE_DAG, current._dag_id, 0, 0, ()
-            elif current._id is not None:
-                row = core.AUTHOR_NODE_STORED, current._id, 0, 0, ()
-            else:
-                datum = current._datum
-                if datum.key not in covered:
-                    plan = getattr(datum, "_native_plan", None) or _prepare_native(datum)
-                    datums[id(plan)] = plan
-                    covered.update(datum._native_ids)
-                if current._op is None:
-                    row = core.AUTHOR_NODE_DATUM, datum.key, current._kind, 0, ()
-                else:
-                    role, links = current._op
-                    row = (core.AUTHOR_NODE_PROFILE, datum.key, current._kind,
-                           ROLE_IDS[role], tuple(indices[child] for _, child in links))
-            rows.append(row)
-        try:
-            plan = core.author_nodes_plan(tuple(rows), indices[node], tuple(datums.values()))
-        except core.Error as error:
-            raise translate(error) from error
-        return plan, originals
+    _plan_node = staticmethod(_plan_node)
 
-    @staticmethod
-    def _promote(written):
-        # No wrapper or builder state changes before native txn_commit succeeds.
-        for node, identifier in written:
-            node._id = identifier
-            node._owner = node._datum = node._op = node._source = None
-
-    def _store(self, value, binding=None):
+    def _store_drafts(self, roots, binding=None):
         self._check()
-        root = self._prepare(value)
-        plan, originals = self._plan_node(root)
+        plan, originals = self._plan_node(roots[0]) if len(roots) == 1 else _plan_nodes(roots)
+        positions = {node: index for index, node in enumerate(originals)}
+        root_positions = tuple(positions[root] for root in roots)
+        results = tuple(root if isinstance(root, Node) else Node(self._repo, bytes(16)) for root in roots)
         bindings = dict(self._bindings)
         if binding is not None:
-            bindings[binding] = root
+            bindings[binding] = results[0]
         with self._repo._transaction(write=True) as tx:
             capture, wip, ids = core.author_wip_append(
                 tx, self._capture, plan, None if binding is None else _name(binding))
-            written = tuple(zip(originals, ids))
             pins = frozenset(core.author_capture_info(capture)[3])
-        self._promote(written)
+            written = tuple((node, identifier) for node, identifier in zip(originals, ids)
+                            if isinstance(node, Node)) + tuple(
+                                (result, ids[position]) for result, position in zip(results, root_positions))
+        # All fallible result/binding allocation precedes commit. Publish real
+        # identities and the immutable successor only after storage succeeds.
+        for node, identifier in written:
+            Node._id.__set__(node, identifier)
         self._capture, self._pins, self._wip_id = capture, pins, wip
         self._bindings = bindings
-        return root
+        return results
+
+    def _store_draft(self, root, binding=None):
+        return self._store_drafts((root,), binding)[0]
+
+    def _store(self, value, binding=None):
+        self._check()
+        return self._store_draft(self._prepare(value), binding)
 
     def put(self, value):
         return self._store(value)
@@ -200,17 +157,14 @@ class DagBuilder(Mapping):
         return len(self._bindings)
 
     def _publish(self, root):
-        stored = root._id is not None and root._dag_id is None
-        plan, originals = (None, ()) if stored else self._plan_node(root)
+        stored = isinstance(root, Node) and root._dag_id is None
+        plan, _ = (None, ()) if stored else self._plan_node(root)
         with self._repo._transaction(write=True) as tx:
             if stored:
                 capture, outcome = core.author_promote(tx, self._capture, root._id)
-                written = ()
             else:
-                capture, outcome, ids = core.author_finalize(tx, self._capture, plan)
-                written = tuple(zip(originals, ids))
+                capture, outcome, _ = core.author_finalize(tx, self._capture, plan)
             published = Commit(self._repo, outcome["commit"])
-        self._promote(written)
         self._capture = capture
         self._head._commit = published
         self._active = False
@@ -219,9 +173,11 @@ class DagBuilder(Mapping):
     def commit(self, result):
         self._check()
         root = self._prepare(result)
-        error = root.error
-        if error is not None:
-            raise DagExecutionError(error)
+        # Resolve stored Nodes without converting failures into literal ERRORs.
+        if isinstance(root, Node):
+            error = root.error
+            if error is not None:
+                raise DagExecutionError(error)
         return self._publish(root)
 
     def _error_node(self, error):
@@ -231,9 +187,7 @@ class DagBuilder(Mapping):
             error = Error("builtins.RuntimeError", error)
         elif type(error) is not Error:
             raise InvalidArgumentError("fail requires a BaseException, Error or str")
-        node = Node._staged(self, _encode(error))
-        node._kind = core.NODE_ERROR
-        return node
+        return _Draft(_encode(error), kind=core.NODE_ERROR)
 
     def fail(self, error):
         self._check()

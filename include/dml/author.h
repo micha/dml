@@ -12,7 +12,7 @@
 
 typedef enum {
   DML_AUTHOR_SCALAR = 0, DML_AUTHOR_ID, DML_AUTHOR_LIST, DML_AUTHOR_SET,
-  DML_AUTHOR_MAP, DML_AUTHOR_ERROR, DML_AUTHOR_RAW_ERROR
+  DML_AUTHOR_MAP, DML_AUTHOR_ERROR, DML_AUTHOR_RAW_ERROR, DML_AUTHOR_MULTISET
 } dml_author_kind;
 typedef struct {
   dml_author_kind kind;
@@ -43,7 +43,7 @@ const dml_object_id *dml_author_plan_root(const dml_author_plan *plan);
 const dml_profile_datum_graph *dml_author_plan_datums(const dml_author_plan *plan);
 const dml_object_id *dml_author_plan_value_id(const dml_author_plan *plan, size_t index);
 dml_bytes dml_author_plan_value_packed(const dml_author_plan *plan, size_t index);
-/* Native-owned edge labels: collection index is semantic order; projection
+/* Native-owned edge labels: collection index is construction-edge order; projection
  * index 0/1 is container/selector; insertion is container/key/item; WIP index
  * is pin order. Returns false for invalid roles/indices. Name output requires
  * DML_NAME_MAX_SIZE+1 bytes. */
@@ -58,7 +58,8 @@ dml_service_code dml_author_plan_write(dml_txn *txn, const dml_author_plan *plan
 
 typedef struct { dml_object_id node_id, dag_id; } dml_author_profile_result;
 /* Exact porcelain profile construction. Collection sources are in semantic
- * order (MAP alternating key,item); projections take container,selector;
+ * order (MAP alternating key,item); MULTISET sources are sorted by full node
+ * ID with repetition, independently of result datum order. Projections take container,selector;
  * insertion takes container,key,item; WIP takes caller-ordered pin IDs.
  * Native owns field names, role/value nodes, record assembly and exact
  * consistency checks. value is the terminal datum
@@ -108,6 +109,14 @@ typedef struct { dml_object_id root; dml_object_id *ids; size_t count; } dml_aut
 dml_service_code dml_author_nodes_plan_create(const dml_author_node *nodes,
     size_t count, size_t root, const dml_author_plan *const *datums,
     size_t datum_count, dml_author_nodes_plan **out, dml_service_error *error);
+/* Explicit forest: all rows must be reachable from at least one listed root.
+ * The first root is result.root and the named/finalized WIP root. All result IDs
+ * are retained by WIP append, including other roots. No aggregate is persisted.
+ * Root indices are consumed during create; repeats are accepted. */
+dml_service_code dml_author_nodes_plan_create_many(const dml_author_node *nodes,
+    size_t count, const size_t *roots, size_t root_count,
+    const dml_author_plan *const *datums, size_t datum_count,
+    dml_author_nodes_plan **out, dml_service_error *error);
 size_t dml_author_nodes_plan_count(const dml_author_nodes_plan *plan);
 void dml_author_nodes_plan_free(dml_author_nodes_plan *plan);
 /* Writes all copied datums and staged nodes; validates complete typed closures

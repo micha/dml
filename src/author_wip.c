@@ -97,7 +97,7 @@ static dml_service_code add_external(dml_author_nodes_plan *p,const dml_object_i
 }
 static size_t datum_edges(dml_datum_view v) {
   return v.kind==DML_DATUM_ERROR?1:v.kind==DML_DATUM_MAP?v.count*2:
-    v.kind==DML_DATUM_LIST || v.kind==DML_DATUM_SET?v.count:0;
+    v.kind==DML_DATUM_LIST || v.kind==DML_DATUM_SET || v.kind==DML_DATUM_MULTISET?v.count:0;
 }
 static dml_object_id datum_child(dml_datum_view v,size_t i) {
   dml_object_id id;
@@ -177,10 +177,17 @@ static dml_service_code profile_bytes(dml_profile_role role,size_t sources,uint6
 dml_service_code dml_author_nodes_plan_create(const dml_author_node *v,size_t n,
     size_t root,const dml_author_plan *const *datums,size_t dn,
     dml_author_nodes_plan **out,dml_service_error *e) {
+  return dml_author_nodes_plan_create_many(v,n,&root,1,datums,dn,out,e);
+}
+dml_service_code dml_author_nodes_plan_create_many(const dml_author_node *v,size_t n,
+    const size_t *roots,size_t rn,const dml_author_plan *const *datums,size_t dn,
+    dml_author_nodes_plan **out,dml_service_error *e) {
   if (overlap(e,e?sizeof(*e):0,v,span(n,sizeof(*v))) ||
       overlap(e,e?sizeof(*e):0,datums,span(dn,sizeof(*datums))) ||
+      overlap(e,e?sizeof(*e):0,roots,span(rn,sizeof(*roots))) ||
       overlap(e,e?sizeof(*e):0,out,out?sizeof(*out):0)) return DML_SERVICE_INVALID_ARGUMENT;
-  if (n>DML_AUTHOR_VALUE_LIMIT || dn>DML_AUTHOR_VALUE_LIMIT || n>SIZE_MAX/sizeof(*v) || dn>SIZE_MAX/sizeof(*datums))
+  if (n>DML_AUTHOR_VALUE_LIMIT || dn>DML_AUTHOR_VALUE_LIMIT || rn>DML_AUTHOR_VALUE_LIMIT ||
+      n>SIZE_MAX/sizeof(*v) || dn>SIZE_MAX/sizeof(*datums) || rn>SIZE_MAX/sizeof(*roots))
     return bounds(e,"staged node/datum plan count ceiling exceeded");
   if (v) for (size_t i=0;i<n;i++)
     if (overlap(e,e?sizeof(*e):0,v[i].sources,span(v[i].source_count,sizeof(size_t)))) return DML_SERVICE_INVALID_ARGUMENT;
@@ -190,9 +197,11 @@ dml_service_code dml_author_nodes_plan_create(const dml_author_node *v,size_t n,
     if (g && (overlap(e,e?sizeof(*e):0,g,sizeof(*g)) || overlap(e,e?sizeof(*e):0,g->items,span(g->count,sizeof(*g->items))))) return DML_SERVICE_INVALID_ARGUMENT;
     if (g) for (size_t j=0;j<g->count;j++) if (overlap(e,e?sizeof(*e):0,g->items[j].packed.data,g->items[j].packed.len)) return DML_SERVICE_INVALID_ARGUMENT;
   }
-  if (!v || !n || root>=n || !out || *out || (dn && !datums) ||
-      overlap(out,sizeof(*out),v,n*sizeof(*v)) || overlap(out,sizeof(*out),datums,dn*sizeof(*datums)))
+  if (!v || !n || !roots || !rn || !out || *out || (dn && !datums) ||
+      overlap(out,sizeof(*out),v,n*sizeof(*v)) || overlap(out,sizeof(*out),datums,dn*sizeof(*datums)) ||
+      overlap(out,sizeof(*out),roots,rn*sizeof(*roots)))
     return invalid(e,"frozen reachable nodes and empty separate output required");
+  for (size_t i=0;i<rn;i++) if (roots[i]>=n) return invalid(e,"staged root index outside plan");
   size_t members=0,rows=0,external_capacity=n,datum_members=0; uint64_t bytes=0;
   if (external_capacity>DML_AUTHOR_MEMBER_LIMIT) return bounds(e,"staged identity ceiling exceeded");
   for (size_t i=0;i<n;i++) {
@@ -201,10 +210,11 @@ dml_service_code dml_author_nodes_plan_create(const dml_author_node *v,size_t n,
         (x->kind!=DML_AUTHOR_NODE_PROFILE && (x->source_count || x->role!=DML_PROFILE_NONE)) ||
         ((x->kind==DML_AUTHOR_NODE_DATUM || x->kind==DML_AUTHOR_NODE_PROFILE) &&
          x->node_kind!=DML_NODE_LITERAL && x->node_kind!=DML_NODE_ERROR) ||
-        (x->kind==DML_AUTHOR_NODE_PROFILE && (x->role<=DML_PROFILE_NONE || x->role>DML_PROFILE_MAP_INSERT ||
+        (x->kind==DML_AUTHOR_NODE_PROFILE && (x->role<=DML_PROFILE_NONE || x->role>DML_PROFILE_MULTISET_GET ||
           x->role==DML_PROFILE_WIP || (x->role==DML_PROFILE_MAP && x->source_count%2) ||
           (x->role>DML_PROFILE_MAP && x->role<DML_PROFILE_WIP && x->source_count!=2) ||
-          (x->role==DML_PROFILE_MAP_INSERT && x->source_count!=3))))
+          (x->role==DML_PROFILE_MAP_INSERT && x->source_count!=3) ||
+          (x->role==DML_PROFILE_MULTISET_GET && x->source_count!=2))))
       return invalid(e,"invalid staged node/profile operands");
     if (x->source_count>DML_AUTHOR_MEMBER_LIMIT-members || x->source_count>SIZE_MAX/sizeof(size_t)) return bounds(e,"staged edge ceiling exceeded");
     members+=x->source_count;
@@ -252,7 +262,7 @@ dml_service_code dml_author_nodes_plan_create(const dml_author_node *v,size_t n,
   if (metadata>DML_AUTHOR_BYTE_LIMIT-bytes) return bounds(e,"staged plan byte ceiling exceeded");
   dml_author_nodes_plan *p=calloc(1,sizeof(*p));
   if (!p) return memory(e);
-  p->count=n; p->root=root; p->constructed_bytes=constructed_bytes; p->constructed_records=constructed_records;
+  p->count=n; p->root=roots[0]; p->constructed_bytes=constructed_bytes; p->constructed_records=constructed_records;
   p->nodes=calloc(n,sizeof(*p->nodes)); p->order=malloc(n*sizeof(*p->order));
   uint8_t *state=calloc(n,1); size_t *height=calloc(n,sizeof(*height));
   typedef struct { size_t i,next; } frame;
@@ -267,9 +277,13 @@ dml_service_code dml_author_nodes_plan_create(const dml_author_node *v,size_t n,
       memcpy(copy,v[i].sources,v[i].source_count*sizeof(*copy)); p->nodes[i].sources=copy;
     }
   }
-  size_t depth=0,done=0;
-  if (code==DML_SERVICE_OK) { stack[depth++]=(frame){root,0}; state[root]=1; }
-  while (code==DML_SERVICE_OK && depth) {
+  size_t depth=0,done=0,next_root=0;
+  while (code==DML_SERVICE_OK && (depth || next_root<rn)) {
+    if (!depth) {
+      size_t root=roots[next_root++];
+      if (state[root]==2) continue;
+      stack[depth++]=(frame){root,0}; state[root]=1;
+    }
     frame *f=&stack[depth-1]; const dml_author_node *x=&p->nodes[f->i];
     if (f->next<x->source_count) {
       size_t next=x->sources[f->next++];
@@ -365,6 +379,12 @@ dml_service_code dml_author_nodes_write(dml_txn *t,const dml_author_nodes_plan *
       else if (datum.kind!=DML_DATUM_ERROR) code=invalid(e,"Error cause/context identity is not an ERROR datum");
     }
   }
+  /* Share source validation before any put, then release all borrowed pages. */
+  for (size_t i=0;i<p->count && code==DML_SERVICE_OK;i++) {
+    const dml_author_node *n=&p->nodes[i];
+    if (n->kind==DML_AUTHOR_NODE_STORED || n->kind==DML_AUTHOR_NODE_DAG)
+      code=dml_profile_validate_checked_source(&graph,n->kind==DML_AUTHOR_NODE_DAG?DML_REC_DAG:DML_REC_NODE,&n->target,e);
+  }
   if (graph.failure.code!=DML_SERVICE_OK) { code=graph.failure.code; if (e) *e=graph.failure; }
   dml_service_error cleanup={0}; dml_service_error *diagnostic=e?e:&cleanup;
   if (code==DML_SERVICE_OK) dml_service_error_clear(diagnostic);
@@ -375,12 +395,6 @@ dml_service_code dml_author_nodes_write(dml_txn *t,const dml_author_nodes_plan *
     snprintf(diagnostic->stage,sizeof(diagnostic->stage),"author.cleanup");
     snprintf(diagnostic->detail,sizeof(diagnostic->detail),"private author scratch cleanup failed");
     code=diagnostic->code;
-  }
-  /* Existing sources are checked before any put; no LMDB pages escape calls. */
-  for (size_t i=0;i<p->count && code==DML_SERVICE_OK;i++) {
-    const dml_author_node *n=&p->nodes[i];
-    if (n->kind==DML_AUTHOR_NODE_STORED || n->kind==DML_AUTHOR_NODE_DAG)
-      code=dml_profile_validate_source(t,n->kind==DML_AUTHOR_NODE_DAG?DML_REC_DAG:DML_REC_NODE,&n->target,e);
   }
   for (size_t i=0;i<p->datum_order_count && code==DML_SERVICE_OK;i++) {
     const dml_profile_datum *d=&p->datums.items[p->datum_order[i]]; dml_object_id id;
@@ -396,12 +410,19 @@ dml_service_code dml_author_nodes_write(dml_txn *t,const dml_author_nodes_plan *
       if (n->source_count && !sources) { code=memory(e); break; }
       for (size_t k=0;k<n->source_count;k++) sources[k]=r.ids[n->sources[k]];
       dml_author_profile_result profile={0};
-      code=dml_author_profile_build(t,n->role,n->node_kind,&n->target,sources,n->source_count,&profile,e);
+      code=dml_author_private_profile_build(t,n->role,n->node_kind,&n->target,sources,n->source_count,&profile,e);
       free(sources); if (code==DML_SERVICE_OK) r.ids[i]=profile.node_id;
     }
   }
   if (code==DML_SERVICE_OK) {
-    r.root=r.ids[p->root]; code=dml_profile_validate_source(t,DML_REC_NODE,&r.root,e);
+    dml_profile_role *roles=calloc(p->count,sizeof(*roles));
+    if (!roles) code=memory(e);
+    else {
+      for (size_t i=0;i<p->count;i++) roles[i]=p->nodes[i].role;
+      code=dml_profile_validate_roots(t,r.ids,roles,p->count,e);
+      free(roles);
+    }
+    r.root=r.ids[p->root];
   }
   if (code==DML_SERVICE_OK) { *out=r; dml_service_error_clear(e); }
   else dml_author_nodes_result_free(&r);

@@ -60,17 +60,21 @@ static PyObject *nodes_plan(PyObject *self, PyObject *args) {
   if (!PyTuple_CheckExact(rows) || !PyTuple_CheckExact(datums)) {
     PyErr_SetString(PyExc_TypeError, "node rows and datum plans require frozen tuples"); return NULL;
   }
-  size_t root, n = (size_t)PyTuple_GET_SIZE(rows), nd = (size_t)PyTuple_GET_SIZE(datums);
-  if (!index_value(root_obj, &root)) return NULL;
-  if (n > DML_AUTHOR_MAX_VALUES || nd > DML_AUTHOR_MAX_VALUES ||
+  size_t n = (size_t)PyTuple_GET_SIZE(rows), nd = (size_t)PyTuple_GET_SIZE(datums);
+  bool forest = PyTuple_CheckExact(root_obj);
+  size_t nr = forest ? (size_t)PyTuple_GET_SIZE(root_obj) : 1;
+  if (n > DML_AUTHOR_MAX_VALUES || nd > DML_AUTHOR_MAX_VALUES || nr > DML_AUTHOR_MAX_VALUES ||
       n > SIZE_MAX / sizeof(dml_author_node) || nd > SIZE_MAX / sizeof(dml_author_plan *)) {
     PyErr_SetString(PyExc_OverflowError, "node plan exceeds native bounds"); return NULL;
   }
   dml_author_node *nodes = PyMem_Calloc(n ? n : 1, sizeof(*nodes));
   const dml_author_plan **plans = PyMem_Calloc(nd ? nd : 1, sizeof(*plans));
   size_t **sources = PyMem_Calloc(n ? n : 1, sizeof(*sources));
+  size_t *roots = PyMem_Calloc(nr ? nr : 1, sizeof(*roots));
   PyObject *result = NULL;
-  if (nodes == NULL || plans == NULL || sources == NULL) { PyErr_NoMemory(); goto done; }
+  if (nodes == NULL || plans == NULL || sources == NULL || roots == NULL) { PyErr_NoMemory(); goto done; }
+  for (size_t i = 0; i < nr; i++)
+    if (!index_value(forest ? PyTuple_GET_ITEM(root_obj, (Py_ssize_t)i) : root_obj, roots + i)) goto done;
   size_t total = 0;
   for (size_t i = 0; i < n; ++i) {
     PyObject *row = PyTuple_GET_ITEM(rows, (Py_ssize_t)i); unsigned long kind, node_kind, role;
@@ -81,7 +85,7 @@ static PyObject *nodes_plan(PyObject *self, PyObject *args) {
         !dml_python_read_id(PyTuple_GET_ITEM(row, 1), &nodes[i].target) ||
         !integer(PyTuple_GET_ITEM(row, 2), &node_kind) ||
         !integer(PyTuple_GET_ITEM(row, 3), &role)) goto done;
-    if (kind > DML_AUTHOR_NODE_PROFILE || node_kind > UINT32_MAX || role > DML_PROFILE_MAP_INSERT) {
+    if (kind > DML_AUTHOR_NODE_PROFILE || node_kind > UINT32_MAX || role > DML_PROFILE_MULTISET_GET) {
       PyErr_SetString(PyExc_ValueError, "node kind or profile outside native bounds"); goto done;
     }
     nodes[i].kind = (dml_author_node_kind)kind; nodes[i].node_kind = (uint32_t)node_kind;
@@ -113,11 +117,11 @@ static PyObject *nodes_plan(PyObject *self, PyObject *args) {
   result = PyCapsule_New(h, NODES_CAPSULE, destroy_nodes);
   if (result == NULL) { PyMem_Free(h); goto done; }
   dml_service_error e = {0};
-  dml_service_code code = dml_author_nodes_plan_create(nodes, n, root, plans, nd, &h->plan, &e);
+  dml_service_code code = dml_author_nodes_plan_create_many(nodes, n, roots, nr, plans, nd, &h->plan, &e);
   if (code != DML_SERVICE_OK) { Py_CLEAR(result); dml_python_raise_service(self, code, &e); }
 done:
   if (sources != NULL) for (size_t i = 0; i < n; ++i) PyMem_Free(sources[i]);
-  PyMem_Free(sources); PyMem_Free(nodes); PyMem_Free(plans); return result;
+  PyMem_Free(roots); PyMem_Free(sources); PyMem_Free(nodes); PyMem_Free(plans); return result;
 }
 static PyObject *id_slots(size_t count) {
   if (count > (size_t)PY_SSIZE_T_MAX) { PyErr_SetString(PyExc_OverflowError, "node result too large"); return NULL; }
